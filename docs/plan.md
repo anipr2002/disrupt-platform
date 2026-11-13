@@ -101,7 +101,8 @@ here first, with the reason.
 - **Aim:** 1,000 signals at 1 kHz ingested continuously, 60 fps while panning and
   zooming over an hour of history, under 50 ms from sample to screen.
 
-Neither has been measured against the current engine.
+Query cost has been measured (see `learnings.md`); ingest rate, frame rate under
+interaction and end-to-end latency have not.
 
 ## Milestones
 
@@ -124,10 +125,10 @@ Milestone 2 can start before milestone 1 is finished; they touch different parts
 
 Things that are true today and will bite if forgotten. Remove an item when it is fixed.
 
-- A query's cost grows with the number of samples in its window. Long windows over
-  high-rate signals will be slow until the engine keeps pre-reduced levels of detail.
+- A query runs on one core. It no longer slows down with the number of samples, but a
+  full-width plot of 24 signals over ten minutes still takes about 15 ms, most of a
+  60 fps frame. Reducing the signals of one query in parallel is the obvious next step.
 - Nothing has been run on Linux. Linux performance needs a machine with a real GPU.
-- The desktop window has no content security policy set.
 - Traces are drawn as one-pixel lines, which look thin on high-density displays.
 - The desktop app shows synthetic signals because no machine connection exists yet.
 - Viam's Rust connection library depends on old versions of the gRPC stack. Everything

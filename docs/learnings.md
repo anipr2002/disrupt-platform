@@ -120,3 +120,62 @@ connection module so the WebRTC transport can be replaced without touching calle
 - Polling rates against real hardware over a real network.
 - Whether sign-in methods that need a browser redirect or passkeys work inside the
   Tauri webview.
+
+---
+
+## 2026-11-13: levels of detail in the engine, and a content security policy
+
+**Trust level.** Same M1 Pro, this time on mains power with Low Power Mode off, release
+build. Reproduce with `cargo run --release -p disrupt-engine --example query_bench`.
+
+### 1. Query cost no longer follows the number of samples
+
+The first engine scanned every sample in the window. Each signal now also keeps the min
+and max of every 16 samples, every 256, every 4,096 and so on, and a query assembles
+each bucket from the largest blocks that fit. Results are bit-for-bit identical to a
+full scan; a test checks that on 500 randomised windows.
+
+Median time for one query of 2,560 buckets:
+
+| Signals | Rate | Window | Samples in window | Before | After |
+|---|---|---|---|---|---|
+| 24 | 1 kHz | 10 s | 0.2 M | 3.6 ms | 1.3 ms |
+| 24 | 1 kHz | 60 s | 1.4 M | 20.7 ms | 2.6 ms |
+| 24 | 1 kHz | 600 s | 14.4 M | 155.6 ms | 14.7 ms |
+| 24 | 10 kHz | 10 s | 2.4 M | 22.8 ms | 3.5 ms |
+| 24 | 10 kHz | 60 s | 14.4 M | 104.2 ms | 13.9 ms |
+| 4 | 1 kHz | 3,600 s | 14.4 M | 94.0 ms | 4.8 ms |
+
+**What it means.**
+
+- Cost now tracks buckets times signals. Four signals over an hour cost less than 24
+  signals over ten minutes, although both windows hold the same number of samples.
+- The extra storage is small: about half a byte per sample on top of 16.
+- The widest cases are still close to a 60 fps frame budget of 16.7 ms. What remains is
+  mostly cache misses from jumping around a few hundred megabytes of samples, on one
+  core. Signals are independent, so splitting one query across cores is the next gain.
+
+**Side note.** The old scan also did a 128-bit division per sample to pick its bucket.
+The new code computes each bucket's boundary once and searches for it. How much of the
+old cost that division accounted for was not measured separately.
+
+### 2. Content security policy in the Tauri window
+
+The desktop window now has a policy: scripts and styles only from the app itself, and
+network access only to the app, Tauri's IPC and `ws://127.0.0.1:*` for the data link.
+
+- **It is enforced.** With the WebSocket entry removed from the policy, a
+  production-mode build made no connection to the data link at all. With it restored,
+  the window received about 60 frames a second.
+- **Next.js needs nothing special.** Its static export contains inline scripts, and
+  Tauri hashes those into the policy at build time.
+- **Test it in a production-mode build.** `pnpm dev` loads the UI from the Next dev
+  server, which is not how the shipped app is served. Use
+  `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` and run the
+  binary it prints.
+- **One relaxation.** Inline styles are allowed (`style-src 'unsafe-inline'`), and
+  Tauri is told not to rewrite that directive, because prerendered HTML can carry
+  `style` attributes. Scripts have no such allowance.
+
+The data link logs one line per reply at trace level (`RUST_LOG=disrupt_datalink=trace`),
+which is how the checks above counted frames without looking at the window.

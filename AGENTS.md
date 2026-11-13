@@ -39,6 +39,8 @@ Run from the repository root. `cargo` and `pnpm` must be on your `PATH`.
 | JS lint and format check | `pnpm lint` |
 | Type check | `pnpm typecheck` |
 | Build the UI | `pnpm build` |
+| Query benchmark | `cargo run --release -p disrupt-engine --example query_bench` |
+| Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
 | End-to-end tests | `pnpm test:e2e` (first time: `pnpm --filter @disrupt/desktop exec playwright install webkit`) |
 
 The end-to-end tests start the headless engine and a dev server themselves, drive the
@@ -49,6 +51,9 @@ real UI in WebKit, and need no Tauri window.
 - Run the checks above that cover what you touched. All of them pass on a clean tree.
 - For anything visible, run it and look. The end-to-end tests save a screenshot under
   `apps/desktop/test-results/`.
+- For anything that could be blocked by the window's security policy (new network
+  destinations, workers, inline scripts), test a production-mode build. The policy
+  is in `apps/desktop/src-tauri/tauri.conf.json`.
 - For anything about speed, measure it. Do not report a performance improvement
   without numbers from before and after.
 

@@ -107,6 +107,7 @@ async fn handle_connection(
             Reply::Text(json) => Message::Text(json.into()),
             Reply::Binary(bytes) => Message::Binary(bytes.into()),
         };
+        tracing::trace!(bytes = outgoing.len(), "reply sent");
         socket.send(outgoing).await?;
     }
     Ok(())
