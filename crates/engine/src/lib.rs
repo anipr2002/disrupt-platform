@@ -213,7 +213,9 @@ impl Engine {
 
     /// Returns one min/max pair per bucket for each requested signal.
     ///
-    /// Cost is currently proportional to the number of samples inside the window.
+    /// Cost grows with the number of buckets and signals, not with the number of samples
+    /// in the window: each signal keeps pre-reduced levels of detail (see the `ring`
+    /// module). The result is identical to scanning every sample.
     pub fn query(&self, query: &Query) -> Result<Frame, EngineError> {
         if query.buckets == 0 || query.buckets > MAX_BUCKETS {
             return Err(EngineError::InvalidQuery(
@@ -426,5 +428,125 @@ mod tests {
         engine.register("empty", "");
 
         assert_eq!(engine.latest_ns(), None);
+    }
+
+    /// An independent reference: visits every stored sample, with no levels of detail.
+    fn scan_every_sample(
+        samples: &[(i64, f64)],
+        t0_ns: i64,
+        t1_ns: i64,
+        buckets: usize,
+    ) -> Vec<f32> {
+        let mut out = vec![f32::NAN; buckets * 2];
+        let span = i128::from(t1_ns) - i128::from(t0_ns);
+        for &(t_ns, value) in samples {
+            let value = value as f32;
+            if t_ns < t0_ns || t_ns >= t1_ns || value.is_nan() {
+                continue;
+            }
+            let bucket = ((i128::from(t_ns) - i128::from(t0_ns)) * buckets as i128 / span) as usize;
+            let (min, max) = (bucket * 2, bucket * 2 + 1);
+            if out[min].is_nan() || value < out[min] {
+                out[min] = value;
+            }
+            if out[max].is_nan() || value > out[max] {
+                out[max] = value;
+            }
+        }
+        out
+    }
+
+    /// A tiny deterministic generator, so the test needs no dependency and never flakes.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % bound
+        }
+    }
+
+    #[test]
+    fn query_should_match_a_scan_of_every_sample_for_many_windows() {
+        // Not a multiple of the level fan-out, and overfilled five times, so blocks
+        // straddle the wrap point and old blocks are overwritten.
+        let capacity = 1_000;
+        let engine = Engine::new(capacity);
+        let id = engine.register("test", "");
+        let mut rng = Lcg(7);
+        let mut appended: Vec<(i64, f64)> = Vec::new();
+        let mut t_ns = 0i64;
+        while appended.len() < 5_300 {
+            let batch_len = 1 + rng.below(40) as usize;
+            let mut batch: Vec<(i64, f64)> = Vec::with_capacity(batch_len);
+            for _ in 0..batch_len {
+                // Irregular spacing: repeated timestamps, small steps, occasional long gaps.
+                t_ns += rng.below(4) as i64 * 250;
+                if rng.below(50) == 0 {
+                    t_ns += 100_000;
+                }
+                let value = if rng.below(97) == 0 {
+                    f64::NAN
+                } else {
+                    rng.below(2_000) as f64 - 1_000.0
+                };
+                batch.push((t_ns, value));
+            }
+            let (ts, vals): (Vec<i64>, Vec<f64>) = batch.iter().copied().unzip();
+            engine.append(id, &ts, &vals).expect("samples are ordered");
+            appended.extend(batch);
+        }
+        let stored = &appended[appended.len() - capacity..];
+        let (oldest_ns, newest_ns) = (stored[0].0, stored[capacity - 1].0);
+
+        let mismatches: Vec<String> = (0..500)
+            .filter_map(|case| {
+                // Windows start before, inside and after the stored data, at every scale.
+                let t0_ns =
+                    oldest_ns - 5_000 + rng.below((newest_ns - oldest_ns + 10_000) as u64) as i64;
+                let span_ns = 1 + rng.below((newest_ns - oldest_ns + 5_000) as u64) as i64;
+                let buckets = 1 + rng.below(700) as u32;
+
+                let frame = engine
+                    .query(&range(id, t0_ns, t0_ns + span_ns, buckets))
+                    .expect("query is valid");
+                let expected = scan_every_sample(stored, t0_ns, t0_ns + span_ns, buckets as usize);
+
+                // Compare bit patterns so that NaN (an empty bucket) equals NaN.
+                let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+                (bits(&frame.series[0].min_max) != bits(&expected))
+                    .then(|| format!("case {case}: t0={t0_ns} span={span_ns} buckets={buckets}"))
+            })
+            .collect();
+
+        assert_eq!(mismatches, Vec::<String>::new());
+    }
+
+    #[test]
+    fn query_should_leave_a_bucket_empty_when_its_only_samples_are_nan() {
+        let (engine, id) = engine_with(&[(0, 1.0), (50, f64::NAN), (60, f64::NAN)]);
+
+        let frame = engine.query(&range(id, 0, 100, 2)).expect("query is valid");
+
+        assert!(frame.series[0].min_max[2].is_nan());
+    }
+
+    #[test]
+    fn query_should_use_whole_blocks_and_still_find_one_spike_in_a_million_samples() {
+        let engine = Engine::new(1_000_000);
+        let id = engine.register("test", "");
+        let ts: Vec<i64> = (0..1_000_000).collect();
+        let mut vals = vec![0.0; 1_000_000];
+        vals[777_777] = 42.0;
+        engine.append(id, &ts, &vals).expect("samples are ordered");
+
+        let frame = engine
+            .query(&range(id, 0, 1_000_000, 10))
+            .expect("query is valid");
+
+        assert_eq!(frame.series[0].min_max[7 * 2 + 1], 42.0);
     }
 }
