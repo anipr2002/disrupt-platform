@@ -1,4 +1,5 @@
-//! Runs the engine and data link with no window, fed by synthetic signals.
+//! Runs the engine and data link with no window, fed by synthetic signals, and
+//! connects to a machine when the UI asks it to.
 //!
 //! This is what the UI talks to when it runs in a plain browser (`pnpm dev:web`) and
 //! what the end-to-end tests run against. It uses a fixed port and token so the
@@ -22,6 +23,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use disrupt_engine::{Engine, robot, synthetic};
+use disrupt_machine::Connector;
 use tokio::net::TcpListener;
 
 /// The value of the environment variable `name`, or `default` when it is not set.
@@ -88,7 +90,12 @@ async fn main() -> Result<()> {
         .with_context(|| format!("could not listen on 127.0.0.1:{port}"))?;
     tracing::info!(port, profile, signals, history_s, "data link listening");
 
-    disrupt_datalink::serve(engine, listener, token.into()).await?;
+    // Machines are connected to on request, from the UI.
+    let connector = Arc::new(Connector::new(
+        Arc::clone(&engine),
+        Duration::try_from_secs_f64(history_s).unwrap_or_default(),
+    ));
+    disrupt_datalink::serve(engine, connector, listener, token.into()).await?;
     Ok(())
 }
 

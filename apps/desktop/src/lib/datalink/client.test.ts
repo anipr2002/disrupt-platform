@@ -458,6 +458,155 @@ describe("DataLink.profile", () => {
   });
 });
 
+describe("DataLink, machine requests", () => {
+  const wire = {
+    state: "connected",
+    address: "bench:8080",
+    problem: null,
+    session: true,
+    key_id: "key-1",
+    key_problem: null,
+    resources: [
+      {
+        api: "rdk:component:motor",
+        name: "left",
+        plotted: true,
+        problem: null,
+      },
+    ],
+  };
+  const { key_id: keyId, key_problem: keyProblem, ...rest } = wire;
+  const status = { ...rest, keyId, keyProblem };
+
+  it("says when the machine refused the key", async () => {
+    const { link, socket } = await connected();
+    const asking = link.machine();
+
+    socket.reply(
+      JSON.stringify({
+        type: "machine",
+        id: 1,
+        ...wire,
+        state: "connecting",
+        key_problem: "refused",
+      }),
+    );
+
+    await expect(asking).resolves.toMatchObject({ keyProblem: "refused" });
+  });
+
+  it("sends the address to connect to", async () => {
+    const { link, socket } = await connected();
+
+    void link.connectMachine("bench:8080");
+
+    expect(socket.sent).toEqual([
+      { type: "connect", address: "bench:8080", id: 1 },
+    ]);
+  });
+
+  it("gives back the machine's status in reply to connect", async () => {
+    const { link, socket } = await connected();
+    const connecting = link.connectMachine("bench:8080");
+
+    socket.reply(JSON.stringify({ type: "machine", id: 1, ...wire }));
+
+    await expect(connecting).resolves.toEqual(status);
+  });
+
+  it("sends an API key's id and secret with the address", async () => {
+    const { link, socket } = await connected();
+
+    void link.connectMachine("bench:8080", { id: "key-1", key: "s3cret" });
+
+    expect(socket.sent).toEqual([
+      {
+        type: "connect",
+        address: "bench:8080",
+        key_id: "key-1",
+        key: "s3cret",
+        id: 1,
+      },
+    ]);
+  });
+
+  it("asks to disconnect", async () => {
+    const { link, socket } = await connected();
+
+    void link.disconnectMachine();
+
+    expect(socket.sent).toEqual([{ type: "disconnect", id: 1 }]);
+  });
+
+  it("asks for the machine's status", async () => {
+    const { link, socket } = await connected();
+    const asking = link.machine();
+
+    socket.reply(JSON.stringify({ type: "machine", id: 1, ...wire }));
+
+    expect(socket.sent).toEqual([{ type: "machine", id: 1 }]);
+    await expect(asking).resolves.toEqual(status);
+  });
+
+  it("asks to stop, and finishes when the engine says it stopped", async () => {
+    const { link, socket } = await connected();
+    const stopping = link.stop();
+
+    socket.reply(JSON.stringify({ type: "stopped", id: 1 }));
+
+    expect(socket.sent).toEqual([{ type: "stop", id: 1 }]);
+    await expect(stopping).resolves.toBeUndefined();
+  });
+
+  it("fails a stop the engine could not carry out", async () => {
+    const { link, socket } = await connected();
+    const stopping = link.stop();
+
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: 1,
+        message: "not connected to a machine",
+      }),
+    );
+
+    await expect(stopping).rejects.toThrow("not connected to a machine");
+  });
+
+  it("fails a connect request the engine refused", async () => {
+    const { link, socket } = await connected();
+    const connecting = link.connectMachine(" ");
+
+    socket.reply(JSON.stringify({ type: "error", id: 1, message: "no" }));
+
+    await expect(connecting).rejects.toThrow("no");
+  });
+
+  it("fails machine requests when the socket closes", async () => {
+    const { link, socket } = await connected();
+    const asking = link.machine();
+    const stopping = link.stop();
+
+    socket.close();
+
+    await expect(asking).rejects.toThrow("data link closed");
+    await expect(stopping).rejects.toThrow("data link closed");
+  });
+
+  it("counts machine requests while they wait", async () => {
+    const { link, socket } = await connected();
+    const asking = link.machine();
+    const stopping = link.stop();
+    const waiting = link.waiting;
+
+    socket.reply(JSON.stringify({ type: "machine", id: 1, ...wire }));
+    socket.reply(JSON.stringify({ type: "stopped", id: 2 }));
+    await Promise.all([asking, stopping]);
+
+    expect([waiting, link.waiting]).toEqual([2, 0]);
+  });
+});
+
 describe("DataLink.waiting", () => {
   it("counts the requests that have not been answered yet", async () => {
     const { link } = await connected();

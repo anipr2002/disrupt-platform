@@ -84,7 +84,9 @@ here first, with the reason.
 - **UI.** A statically exported web app. Panels request frames and draw them.
 - **Desktop shell.** A thin Tauri wrapper. It starts the engine and data link and
   handles things only a native app can do.
-- **Machine connection** (not built yet). Talks to viam-server and feeds the engine.
+- **Machine connection.** Talks to viam-server, keeps a session alive so viam-server
+  stops what we moved if the app goes quiet, and feeds every number it can read into
+  the engine. One machine at a time, for now.
 - **Agent access** (not built yet). The door an AI agent comes through. It offers the
   machine connection and the engine as tools, applies the operator's limits, asks for
   approval where required, and records every call.
@@ -173,7 +175,8 @@ by the owner. Who it is for and the principles behind it are in `AGENTS.md`.
 |---|---|
 | Tauri 2 with a Rust core | Native-speed ingest and storage, small binary, web UI |
 | Next.js as a static export | The team knows it; Tauri cannot host server features, so none are used |
-| WebSocket for data, Tauri commands for control | Tauri channels freeze the UI under bursts (measured) |
+| WebSocket for data, never Tauri channels | Tauri channels freeze the UI under bursts (measured) |
+| Machine control (connect, stop) also travels on the data link | The browser build is how the UI is tested, and it cannot reach a Tauri command. The link is loopback and needs the app's secret token |
 | WebGL2 baseline renderer | Ample headroom (measured) and the only option on Linux |
 | Stock viam-server, never forked | AGPL; a fork is a permanent liability |
 | Robot module in Go, published as open source | Viam's Go module SDK is itself AGPL; the module is small and runs on customers' robots |
@@ -242,7 +245,7 @@ may change. Whoever picks one up decides how to break it down.
 |---|---|---|
 | 0 | A skeleton that runs end to end: synthetic signals flow through the engine and data link into a live plot, in the desktop window and in tests | Done |
 | 1 | A trace viewer worth using: pan, zoom, pick signals, read values, and hold frame rate over long histories | In progress |
-| 2 | Connect to a real machine: find it, list what is on it, control each kind of component, edit its configuration, see its logs | |
+| 2 | Connect to a real machine: find it, list what is on it, control each kind of component, edit its configuration, see its logs | In progress |
 | 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | |
 | 4 | Record a session and replay it later, including what agents did | |
 | 5 | The robot module: high-rate data with timestamps taken at the source | |
@@ -278,11 +281,23 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - There is only a light theme. The references in `inspo/` include dark views.
 - The time axis shows time of day only, so a view that crosses midnight does not say
   which day is which.
-- A gap in a signal is only shown where its source appended a `NaN`. Nothing appends
-  one yet; whatever connects to a robot must do so when it loses the connection.
+- Machines are reached by typing an address, with an API key when they want one.
+  TLS is tried first, and a cloud address is looked for on the local network by mDNS,
+  as Viam's own SDKs do. Neither has been tried against a machine set up through
+  Viam's cloud, because none was available; only machines run from a local
+  configuration file, with and without a key, are tested.
+- The app cannot list the machines on the network by itself. A viam-server run from a
+  local configuration file advertises nothing useful over mDNS (see `learnings.md`),
+  and what a cloud-configured one advertises is untested.
+- API keys are kept in the engine's memory until the app closes, so after a restart a
+  key must be typed again. Keeping them in the system keychain is not built.
+- Times of samples read from a machine are taken on this computer, halfway between
+  asking and hearing back, because viam-server's API does not say when a value was
+  measured. Each component is read at most 50 times a second.
+- The demo robot keeps generating while a machine is connected, and its signals stay
+  in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an
   hour) would need 57.6 GB and cannot be held in memory at full detail.
-- The desktop app shows a simulated robot because no machine connection exists yet.
 - The flame graph comes from a simulated profiler. How to sample call stacks from a
   real viam-server and its modules (Go's profiler, our robot module, or both) is not
   designed or tried.
@@ -291,11 +306,10 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - It is untested whether sign-in flows that need a browser redirect, or passkeys, work
   inside the Tauri webview.
 - viam-server stops a machine's actuators when the client that commanded them goes
-  silent, but only if that client keeps a session alive. It is unknown whether Viam's
-  Rust connection library does. Until that is tested, nothing of ours may move
-  hardware on an agent's behalf.
-- Viam's own pages disagree on how quickly a silent client's actuators stop (about two
-  seconds on one page, twenty on another). Measure it against a local viam-server.
+  silent, but only if that client keeps a session alive. Our machine connection
+  starts and keeps its own session rather than relying on Viam's Rust library, and a
+  test proves a motor stops about 2 s after the heartbeats do. A machine with sessions turned off has no
+  such net, and the app says so.
 - Viam documents that a move started through the motion service keeps running after
   its client disconnects. Our stop control has to stop everything on the machine, not
   only close the connection.

@@ -48,6 +48,36 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
+      // A real viam-server with fake components, for the tests that connect to a
+      // machine. Needs viam-server installed; see AGENTS.md.
+      command: "viam-server -config e2e/fixtures/fake-machine.json",
+      port: 18080,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // The same, but refusing anyone without its API key.
+      command: "viam-server -config e2e/fixtures/fake-machine-with-key.json",
+      port: 18081,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of their own for the machine tests, which connect and disconnect:
+      // the connection belongs to the engine, so sharing one would make tests collide.
+      // Pages reach it with `?port=4782&token=machine`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4782",
+        DISRUPT_TOKEN: "machine",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
       command: "pnpm exec next dev --port 3100",
       // Its own build folder, so it does not collide with a desktop app left open.
       env: { DISRUPT_NEXT_DIST_DIR: ".next-e2e" },

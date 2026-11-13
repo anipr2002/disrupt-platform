@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "skills": {
+    "libraries-dev": {
+      "source": "Jakubantalik/Libraries.dev",
+      "sourceType": "github",
+      "skillPath": "skills/libraries-dev/SKILL.md",
+      "computedHash": "477ec8815013cdf66b2a887688ad59e284102ac6278dd9b4a12987df48d6855b"
+    }
+  }
+}

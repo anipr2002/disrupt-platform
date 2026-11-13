@@ -18,6 +18,7 @@ with a Rust core and a Next.js UI.
 |---|---|
 | `crates/engine` | Sample storage and viewport queries. No I/O, no async, no UI |
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
+| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
 | `inspo/` | The owner's design references. Look at them before designing anything |
@@ -27,7 +28,10 @@ Each crate's top-level doc comment explains its job and its interface. Start the
 
 ## Commands
 
-Run from the repository root. `cargo` and `pnpm` must be on your `PATH`.
+Run from the repository root. `cargo` and `pnpm` must be on your `PATH`, and so must
+`viam-server`, which the machine tests and end-to-end tests run with fake components
+(macOS: `brew tap viamrobotics/brews && brew trust viamrobotics/brews && brew install
+viam-server`; Linux: see Viam's install page). Set `VIAM_SERVER` to use another copy.
 
 | Purpose | Command |
 |---|---|
@@ -144,7 +148,10 @@ The references and house style:
   test fails if another icon library is installed or imported. How to update the set,
   and its licence, are in `apps/desktop/src/icons/README.md`.
 - UI libraries, each chosen for being small and fast: Base UI for popovers and other
-  primitives, TanStack Virtual for long lists, uFuzzy for search. Use what is
+  primitives, TanStack Virtual for long lists, uFuzzy for search. `border-beam` (from
+  Libraries.dev; its skill is in `.agents/skills/libraries-dev`) draws the pulse on the
+  machine popover's edge while connected, the one sign there that the app is live. Keep
+  it to that one place. Use what is
   installed before adding another. Motion is CSS transitions only; there is no
   animation library, and one should be added only for what CSS cannot do, such as
   animating an element out after it is removed, or drag with momentum.
@@ -163,10 +170,16 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run two engines: identical sine waves named `synthetic/<n>` on
-  the usual port, which most specs rely on, and a simulated robot (mixed rates, steps,
-  dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`.
-  Test against the robot when something depends on what real data looks like.
+- The end-to-end tests run three engines: identical sine waves named `synthetic/<n>`
+  on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
+  dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
+  and one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
+  to a machine changes the whole engine. They also run two real viam-servers with fake
+  components from `e2e/fixtures/`: one on port 18080, and one on 18081 that wants an
+  API key. Test against the
+  robot when something depends on what real data looks like.
+- Rust tests that need a machine start their own viam-server with fake components
+  (`crates/machine/tests/support/`), on a free port, and stop it when they end.
 - Check that a test can fail. Break the code it covers on purpose once, see the test
   fail, and restore it. Coverage numbers do not tell you this.
 - The two program entry points (`run` in the desktop shell and `main` in

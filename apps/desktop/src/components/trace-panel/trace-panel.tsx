@@ -828,7 +828,7 @@ export function TracePanel({
             // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable so the arrow keys can move through time
             tabIndex={0}
             aria-label="Plots. Drag or use the arrow keys to move through time; pinch or press plus and minus to zoom."
-            className="absolute inset-0 touch-pan-y overflow-y-auto outline-none"
+            className="absolute inset-0 flex touch-pan-y flex-col overflow-y-auto outline-none"
           >
             {layout.plots.length === 0 && (
               <p className="px-6 py-4 text-[13px] text-zinc-500">

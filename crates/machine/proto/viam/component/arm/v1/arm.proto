@@ -1,0 +1,342 @@
+syntax = "proto3";
+
+package viam.component.arm.v1;
+
+import "common/v1/common.proto";
+import "google/api/annotations.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "go.viam.com/api/component/arm/v1";
+option java_package = "com.viam.component.arm.v1";
+
+// An ArmService services all arms associated with a robot
+service ArmService {
+  // GetEndPosition gets the current position the end of the robot's arm expressed as X,Y,Z,ox,oy,oz,theta
+  rpc GetEndPosition(GetEndPositionRequest) returns (GetEndPositionResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/position"};
+  }
+
+  // MoveToPosition moves the mount point of the robot's end effector to the requested position.
+  // This will block until done or a new operation cancels this one
+  rpc MoveToPosition(MoveToPositionRequest) returns (MoveToPositionResponse) {
+    option (common.v1.safety_heartbeat_monitored) = true;
+    option (google.api.http) = {put: "/viam/api/v1/component/arm/{name}/position"};
+  }
+
+  // GetJointPositions lists the joint positions (in degrees) of every joint on a robot
+  rpc GetJointPositions(GetJointPositionsRequest) returns (GetJointPositionsResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/joint_positions"};
+  }
+
+  // MoveToJointPositions moves every joint on a robot's arm to specified angles which are expressed in degrees
+  // This will block until done or a new operation cancels this one
+  rpc MoveToJointPositions(MoveToJointPositionsRequest) returns (MoveToJointPositionsResponse) {
+    option (common.v1.safety_heartbeat_monitored) = true;
+    option (google.api.http) = {put: "/viam/api/v1/component/arm/{name}/joint_positions"};
+  }
+
+  // MoveThroughJointPositions moves every joint on a robot's arm to the specified JointPositions in the order they are specified,
+  // obeying the specified velocity and acceleration limits.
+  // This will block until done or a new operation cancels this one
+  rpc MoveThroughJointPositions(MoveThroughJointPositionsRequest) returns (MoveThroughJointPositionsResponse) {
+    option (common.v1.safety_heartbeat_monitored) = true;
+    option (google.api.http) = {post: "/viam/api/v1/component/arm/{name}/move_through_joint_positions"};
+  }
+
+  rpc MoveThroughJointPositionsStreamed(stream MoveThroughJointPositionsStreamedRequest) returns (stream MoveThroughJointPositionsStreamedResponse) {
+    option (common.v1.safety_heartbeat_monitored) = true;
+  }
+
+  // Stop stops a robot's arm
+  rpc Stop(StopRequest) returns (StopResponse) {
+    option (google.api.http) = {post: "/viam/api/v1/component/arm/{name}/stop"};
+  }
+
+  // IsMoving reports if a component is in motion
+  rpc IsMoving(IsMovingRequest) returns (IsMovingResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/is_moving"};
+  }
+
+  // DoCommand sends/receives arbitrary commands
+  rpc DoCommand(common.v1.DoCommandRequest) returns (common.v1.DoCommandResponse) {
+    option (google.api.http) = {post: "/viam/api/v1/component/arm/{name}/do_command"};
+  }
+
+  // GetStatus returns the status of the resource
+  rpc GetStatus(common.v1.GetStatusRequest) returns (common.v1.GetStatusResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/get_status"};
+  }
+
+  // GetKinematics returns the kinematics file for the component
+  rpc GetKinematics(common.v1.GetKinematicsRequest) returns (common.v1.GetKinematicsResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/kinematics"};
+  }
+
+  // GetGeometries returns the geometries of the component in their current configuration
+  rpc GetGeometries(common.v1.GetGeometriesRequest) returns (common.v1.GetGeometriesResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/geometries"};
+  }
+
+  // Get3DModels returns the 3D models of the component
+  rpc Get3DModels(common.v1.Get3DModelsRequest) returns (common.v1.Get3DModelsResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/3d_models"};
+  }
+
+  // SetManualMode enters or exits manual mode for an arm that supports it
+  rpc SetManualMode(SetManualModeRequest) returns (SetManualModeResponse) {
+    option (google.api.http) = {put: "/viam/api/v1/component/arm/{name}/manual_mode"};
+  }
+
+  // GetManualMode returns whether the arm is currently in manual mode
+  rpc GetManualMode(GetManualModeRequest) returns (GetManualModeResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/manual_mode"};
+  }
+
+  // GetProperties returns a message indicating which features the arm supports
+  rpc GetProperties(GetPropertiesRequest) returns (GetPropertiesResponse) {
+    option (google.api.http) = {get: "/viam/api/v1/component/arm/{name}/features"};
+  }
+}
+
+message GetEndPositionRequest {
+  // Name of an arm
+  string name = 1;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message GetEndPositionResponse {
+  // Returns 6d pose of the end effector relative to the base, represented by X,Y,Z coordinates which express
+  // millimeters and theta, ox, oy, oz coordinates which express an orientation vector
+  common.v1.Pose pose = 1;
+}
+
+message JointPositions {
+  // A list of joint positions. Rotations values are in degrees, translational values in mm.
+  // There should be 1 entry in the list per joint DOF, ordered spatially from the base toward the end effector of the arm
+  repeated double values = 1;
+}
+
+message JointVelocities {
+  // A list of joint velocities. Rotational values are in degrees per second, translational values in mm per second.
+  // There should be 1 entry in the list per joint DOF, ordered spatially from the base toward the end effector of the arm.
+  repeated double values = 1;
+}
+
+message JointAccelerations {
+  // A list of joint accelerations. Rotational values are in degrees per second squared, translational values in mm per second squared.
+  // There should be 1 entry in the list per joint DOF, ordered spatially from the base toward the end effector of the arm.
+  repeated double values = 1;
+}
+
+message GetJointPositionsRequest {
+  // Name of an arm
+  string name = 1;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message GetJointPositionsResponse {
+  //a list JointPositions
+  JointPositions positions = 1;
+}
+
+// Moves an arm to the specified pose that is within the reference frame of the arm.
+// Move request in Motion API has the same behavior except that it performs obstacle avoidance when a world_state
+// message is specified.
+message MoveToPositionRequest {
+  // Name of an arm
+  string name = 1;
+  // The destination to move the arm to; this is from the reference frame of the arm.
+  common.v1.Pose to = 2;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message MoveToPositionResponse {}
+
+message MoveToJointPositionsRequest {
+  // Name of an arm
+  string name = 1;
+  // A list of joint positions
+  // There should be 1 entry in the list per joint DOF, ordered spatially from the base toward the end effector
+  JointPositions positions = 2;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message MoveToJointPositionsResponse {}
+
+message MoveThroughJointPositionsRequest {
+  // Name of an arm
+  string name = 1;
+  // A list of joint positions which will be moved to in the order they are specified
+  repeated JointPositions positions = 2;
+  // optional specifications to be obeyed during the motion
+  optional MoveOptions options = 3;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message MoveThroughJointPositionsResponse {}
+
+// One waypoint in a streamed joint-space trajectory.
+message TrajectoryPoint {
+  // Time from the start of the motion at which this waypoint should be reached. Must be zero
+  // for the first point of the stream and strictly increasing thereafter. Server implementations
+  // should validate these constraints.
+  google.protobuf.Duration time = 1;
+
+  // Joint positions at this waypoint.
+  JointPositions positions = 2;
+
+  // Optional target kinematic constraints at this waypoint.
+  optional KinematicConstraints constraints = 3;
+
+  message KinematicConstraints {
+    // Target joint velocities at this waypoint. If provided, the first point of the stream (the t=0 sample)
+    // must have zero velocity. Server implementations should validate this constraint.
+    JointVelocities velocities = 1;
+
+    // Optional target joint accelerations at this waypoint.
+    optional JointAccelerations accelerations = 2;
+  }
+}
+
+message MoveThroughJointPositionsStreamedRequest {
+  // Name of the arm to control.
+  string name = 1;
+
+  oneof message {
+    // Stream initiation. Sent exactly once and must be the first message on the stream.
+    Init init = 2;
+
+    // A batch of trajectory points to append to the running motion. Sent N times after init.
+    TrajectoryBatch batch = 3;
+  }
+
+  message Init {
+    // Additional sticky arguments to the method.
+    google.protobuf.Struct extra = 99;
+  }
+
+  message TrajectoryBatch {
+    // Trajectory points to append to the motion, in order. Append-only; points cannot be
+    // replaced or revoked.
+    repeated TrajectoryPoint points = 1;
+  }
+}
+
+// Streamed back to the client while an arm is performing a streaming move.
+message MoveThroughJointPositionsStreamedResponse {
+  // This single-member `oneof` exists to future proof clients. We
+  // anticipate that arm implementations may in the future elect to
+  // return a wider variety of status updates during streaming, beyond
+  // simply ack'ing batches. Using a `oneof` here ensures that the
+  // addition of new update messages does not break existing clients.
+  oneof message {
+    BatchAck ack = 1;
+  }
+
+  // BatchAck is returned by arm implementations to ack a
+  // `TrajectoryBatch`. Due to the lack of actionable payload in
+  // `BatchAck`, Arm implementations are not currently obligated to
+  // ack every batch, or even any batch. It is currently unspecified
+  // whether ack'ing a batch indicates its acceptance, issue to the
+  // arm, or completion. These very relaxed requirements may become
+  // tighter if and when `BatchAck` messages begin carrying meaningful
+  // payloads back to the client. For now, the recommended practice
+  // for arm implementors is to ack each batch that has been
+  // successfully issued/enqueued to the arm.
+  message BatchAck {
+    // Additional reply data
+    google.protobuf.Struct extra = 99;
+  }
+}
+
+message StopRequest {
+  // Name of an arm
+  string name = 1;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message StopResponse {}
+
+message Status {
+  common.v1.Pose end_position = 1;
+  JointPositions joint_positions = 2;
+  bool is_moving = 3;
+}
+
+message IsMovingRequest {
+  string name = 1;
+}
+
+message IsMovingResponse {
+  bool is_moving = 1;
+}
+
+// MoveOptions specifies kinematic constraints for an arm motion. All fields
+// are optional ceilings; any combination may be set. Every constraint that
+// is set is respected at every point along the executed trajectory.
+// The limiting constraint may change throughout execution.
+message MoveOptions {
+  // Maximum allowable velocity of an arm joint, in degrees per second.
+  // The arm driver will move as fast as possible up to the set value.
+  // Ignored when max_vel_degs_per_sec_joints is set.
+  optional double max_vel_degs_per_sec = 1;
+  // Maximum allowable acceleration of an arm joint, in degrees per second squared.
+  // The arm driver will accelerate as fast as possible up to the set value.
+  // ignored when max_acc_degs_per_sec2_joints is set.
+  optional double max_acc_degs_per_sec2 = 2;
+  // Per-joint maximum velocity in degrees per second.
+  // The arm driver will move each joint as fast as possible up to its respective set value.
+  repeated double max_vel_degs_per_sec_joints = 3;
+  // Per-joint maximum acceleration in degrees per second squared.
+  // The arm driver will accelerate each joint as fast as possible up to its respective set value.
+  repeated double max_acc_degs_per_sec2_joints = 4;
+  // Maximum allowable speed of an arm's tool center point in meters per second.
+  // The arm driver will move the tool center point as fast as possible up to this set value.
+  optional double max_tcp_speed = 5;
+}
+
+message SetManualModeRequest {
+  // Name of an arm
+  string name = 1;
+  // True to enter manual mode, false to exit it
+  bool manual_mode = 2;
+  // How long to stay in manual mode, in seconds; 0 means no time limit
+  int32 enabled_for = 3;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message SetManualModeResponse {}
+
+message GetManualModeRequest {
+  // Name of an arm
+  string name = 1;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message GetManualModeResponse {
+  // True if the arm is in manual mode
+  bool manual_mode = 1;
+}
+
+message GetPropertiesRequest {
+  // Name of an arm
+  string name = 1;
+  // Additional arguments to the method
+  google.protobuf.Struct extra = 99;
+}
+
+message GetPropertiesResponse {
+  // True if the arm supports software-enabled manual mode
+  bool support_manual_mode = 1;
+  // True if the arm supports direct cartesian commands (MoveToPosition is implemented)
+  bool support_cartesian_commands = 2;
+}

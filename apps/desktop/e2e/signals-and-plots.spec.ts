@@ -487,3 +487,154 @@ test.describe("the signal list's motion", () => {
     expect(await duration(page)).toBe("0s");
   });
 });
+
+test.describe("how plots are laid out", () => {
+  const box = async (locator: import("@playwright/test").Locator) => {
+    const found = await locator.boundingBox();
+    if (!found) throw new Error("not on screen");
+    return found;
+  };
+
+  test("leave clear space between one plot's traces and the next plot's names", async ({
+    page,
+  }) => {
+    await openPlot(page);
+
+    const firstBody = await box(plots(page).nth(0).getByTestId("plot-body"));
+    const secondNames = await box(plots(page).nth(1).locator("header"));
+
+    expect(
+      secondNames.y - (firstBody.y + firstBody.height),
+    ).toBeGreaterThanOrEqual(16);
+  });
+
+  test("share the height there is when there are only a few", async ({
+    page,
+  }) => {
+    await openPlot(page);
+    for (let n = 0; n < 2; n++) {
+      await plots(page)
+        .last()
+        .getByRole("button", { name: "Remove plot" })
+        .click();
+    }
+    await expect(plots(page)).toHaveCount(2);
+
+    const view = await box(traceView(page));
+    const last = await box(plots(page).last());
+    const body = await box(plots(page).first().getByTestId("plot-body"));
+
+    // Two plots reach the bottom of the view, each taller than the least it may be.
+    expect(last.y + last.height).toBeCloseTo(view.y + view.height, -1);
+    expect(body.height).toBeGreaterThan(120);
+  });
+
+  test("keep their least height and scroll when there are many", async ({
+    page,
+  }) => {
+    await openPlot(page);
+    for (let n = 4; n < 10; n++) {
+      await page.getByRole("button", { name: "Add plot" }).click();
+      await signalOption(page, `synthetic/${n}`).click();
+    }
+
+    const body = await box(plots(page).first().getByTestId("plot-body"));
+    const scrolls = await traceView(page).evaluate(
+      (view) => view.scrollHeight > view.clientHeight,
+    );
+
+    expect([Math.round(body.height), scrolls]).toEqual([120, true]);
+  });
+
+  test("line readings up in columns when a plot's names take several rows", async ({
+    page,
+  }) => {
+    await openPlot(page);
+    for (const name of [
+      "synthetic/5",
+      "synthetic/12",
+      "synthetic/19",
+      "synthetic/20",
+      "synthetic/21",
+    ]) {
+      await search(page).fill(name);
+      await signalOption(page, name).click();
+    }
+    await search(page).fill("");
+    const readouts = plots(page).first().getByTestId("plot-readout");
+    await expect(readouts).toHaveCount(6);
+
+    const lefts = await readouts.evaluateAll((all) =>
+      all.map((node) => Math.round(node.getBoundingClientRect().left)),
+    );
+    const tops = await readouts.evaluateAll((all) =>
+      all.map((node) => Math.round(node.getBoundingClientRect().top)),
+    );
+
+    // Several rows, and readings in as many places across as there are columns.
+    expect(new Set(tops).size).toBeGreaterThan(1);
+    expect(new Set(lefts).size).toBeLessThanOrEqual(6 / new Set(tops).size + 1);
+    expect(new Set(lefts).size).toBeLessThan(6);
+  });
+
+  test("fold signals the engine does not have into one line", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "disrupt.layout.v1",
+        JSON.stringify({
+          plots: [
+            {
+              id: "p",
+              signals: [
+                { name: "synthetic/0", slot: 0 },
+                { name: "gone/a", slot: 1 },
+                { name: "gone/b", slot: 2 },
+              ],
+              range: { mode: "auto" },
+            },
+          ],
+          active: "p",
+        }),
+      );
+    });
+    await openPlot(page);
+
+    await expect(
+      plots(page).first().getByText("2 not available"),
+    ).toBeVisible();
+    await expect(plots(page).first().getByText("gone/a")).toHaveCount(0);
+  });
+
+  test("remove every signal the engine does not have in one go", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "disrupt.layout.v1",
+        JSON.stringify({
+          plots: [
+            {
+              id: "p",
+              signals: [
+                { name: "synthetic/0", slot: 0 },
+                { name: "gone/a", slot: 1 },
+                { name: "gone/b", slot: 2 },
+              ],
+              range: { mode: "auto" },
+            },
+          ],
+          active: "p",
+        }),
+      );
+    });
+    await openPlot(page);
+
+    await page
+      .getByRole("button", { name: "Remove 2 unavailable signals" })
+      .click();
+
+    await expect.poll(() => plotSignals(page)).toEqual([["synthetic/0"]]);
+  });
+});

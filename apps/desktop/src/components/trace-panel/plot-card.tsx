@@ -52,49 +52,61 @@ export function PlotCard({
   onMove,
   onRemove,
 }: Props) {
+  const available = plot.signals.filter((s) => !missing.has(s.name));
+  const unavailable = plot.signals.filter((s) => missing.has(s.name));
   return (
+    // Plots after the first are set apart by a hairline and space on both sides of it,
+    // so one plot's traces never run into the next plot's names. A plot grows to share
+    // the height there is, and never gets shorter than its body's least height.
     <article
       data-testid="plot"
       data-active={active}
       aria-label={`Plot ${index + 1}`}
-      className="group/plot relative"
+      className={clsx(
+        "group/plot relative flex flex-[1_0_auto] flex-col pb-4",
+        index > 0 && "border-t border-zinc-100",
+      )}
     >
-      <header className="flex min-h-9 items-center gap-3 bg-white pr-4 pl-6">
+      <header className="flex items-start gap-3 bg-white pt-3 pr-4 pb-1 pl-6">
         <span
           aria-hidden
           className={clsx(
-            "absolute top-2.5 left-2.5 h-4 w-0.5 rounded-full",
+            "absolute top-4 left-2.5 h-4 w-0.5 rounded-full",
             active ? "bg-indigo-400" : "bg-transparent",
           )}
         />
         {plot.signals.length === 0 ? (
-          <p className="text-[13px] text-zinc-400">
+          <p className="py-0.5 text-[13px] text-zinc-400">
             Pick a signal from the list
           </p>
         ) : (
-          <ul className="flex flex-wrap items-center gap-x-4 gap-y-0.5">
-            {plot.signals.map((signal) => (
+          // A grid, not a wrapping row: with several rows of names, each reading sits
+          // in the same place as the one above it.
+          <ul className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(21rem,24rem))] gap-x-6 gap-y-1">
+            {available.map((signal) => (
               <li
                 key={signal.name}
-                className="group/signal flex items-center gap-1.5 text-[13px] text-zinc-500"
+                className="group/signal grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-1.5 text-[13px] text-zinc-500"
               >
                 <span
                   aria-hidden
                   className="size-2 rounded-full"
                   style={{ backgroundColor: SERIES_COLORS[signal.slot] }}
                 />
-                <span data-testid="plot-signal">{signal.name}</span>
-                {missing.has(signal.name) ? (
-                  <span className="text-zinc-400">not available</span>
-                ) : (
-                  // Written by the trace panel's loop, not by React: it changes as
-                  // the pointer moves and as data arrives.
-                  <span
-                    data-testid="plot-readout"
-                    data-signal={signal.name}
-                    className={`text-xs whitespace-nowrap text-zinc-900 ${NUMBER}`}
-                  />
-                )}
+                <span
+                  data-testid="plot-signal"
+                  title={signal.name}
+                  className="truncate"
+                >
+                  {signal.name}
+                </span>
+                {/* Written by the trace panel's loop, not by React: it changes as the
+                    pointer moves and as data arrives. */}
+                <span
+                  data-testid="plot-readout"
+                  data-signal={signal.name}
+                  className={`text-xs whitespace-nowrap text-zinc-900 ${NUMBER}`}
+                />
                 <button
                   type="button"
                   aria-label={`Remove ${signal.name} from this plot`}
@@ -105,6 +117,29 @@ export function PlotCard({
                 </button>
               </li>
             ))}
+            {unavailable.length > 0 && (
+              // Signals a saved plot names that the engine does not have, such as
+              // those of another machine: one quiet line, not one entry each.
+              <li className="group/signal flex min-w-0 items-center gap-1.5 text-[13px] text-zinc-400">
+                <span aria-hidden className="size-2 rounded-full bg-zinc-200" />
+                <span
+                  title={unavailable.map((signal) => signal.name).join("\n")}
+                >
+                  {unavailable.length} not available
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${unavailable.length} unavailable signal${unavailable.length === 1 ? "" : "s"}`}
+                  onClick={() => {
+                    for (const signal of unavailable)
+                      onRemoveSignal(signal.name);
+                  }}
+                  className={`relative grid size-4 place-items-center rounded text-zinc-300 opacity-0 after:absolute after:-inset-x-1 after:-inset-y-3 hover:bg-zinc-100 hover:text-zinc-600 focus-visible:opacity-100 group-hover/signal:opacity-100 ${PRESS} ${FOCUS}`}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              </li>
+            )}
           </ul>
         )}
 
@@ -150,12 +185,13 @@ export function PlotCard({
         ref={bodyRef}
         data-testid="plot-body"
         onClick={onActivate}
-        className="relative h-30"
+        className="relative min-h-30 flex-1"
       >
         <div
           ref={axisRef}
           data-testid="value-axis"
-          className="pointer-events-none absolute inset-y-0 left-6 text-[11px] tabular-nums text-zinc-400"
+          // A white halo, not a box, keeps a label readable where a trace crosses it.
+          className="pointer-events-none absolute inset-y-0 left-6 text-[11px] tabular-nums text-zinc-400 [text-shadow:0_0_2px_#fff,0_0_4px_#fff,0_0_6px_#fff]"
         />
       </div>
     </article>

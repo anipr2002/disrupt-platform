@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 disrupt-engine = { path = "crates/engine" }
 disrupt-datalink = { path = "crates/datalink" }
+disrupt-machine = { path = "crates/machine" }
 
 anyhow = "1"
 futures-util = "0.3"

@@ -873,3 +873,83 @@ the plots moves the profile with them. A zoom is kept as a path of names rather 
 node, so it survives the twice-a-second refresh while live; a block knows its path
 directly, because program names such as `robot1/camera` contain the slash that block
 ids are joined with.
+
+---
+
+## 2026-11-13: connecting to a real viam-server
+
+Measured against viam-server v1.16.0 on this Mac, with fake components from a local
+configuration file, through the new machine connection (`crates/machine`).
+
+### 1. The safety net works, and takes two seconds
+
+viam-server gives each session a heartbeat window, and on this version it is **2 s**.
+A motor set running inside a session whose heartbeats then stop is stopped by
+viam-server **2.0 s** later (`a_motor_started_in_a_session_should_stop_once_heartbeats_stop`).
+That settles the disagreement between Viam's pages: the two-second figure is the one
+that holds for a local machine. Any call that carries the session id also counts as a
+heartbeat, so a test of the heartbeats has to use a machine with nothing to read;
+otherwise the reads alone keep the session alive and a broken heartbeat goes unseen.
+
+### 2. Reading a machine
+
+- Every component that reports numbers is read in its own task, at most 50 times a
+  second. Loopback calls take well under a millisecond, so 50 Hz is a choice, not a
+  limit; it should be revisited over a real network.
+- Sensor readings arrive as a loosely typed map. Nested values (a velocity as
+  `{x, y, z}`, a position as `{lat, lng}`) are flattened into one signal per number,
+  named by path. Units come only where Viam documents them (movement and power
+  sensors, motors, servos, encoders); everything else is left blank rather than
+  guessed.
+- A fake motor with no encoder refuses `GetPosition`, so a motor's position and power
+  are read separately and a missing position does not lose the power.
+- viam-server notices a changed configuration file by itself, and a new component
+  shows up in `ResourceNames` within a couple of seconds, so the connection checks
+  every two seconds and starts reading anything new.
+
+### 3. Building against Viam's API without `protoc`
+
+Viam's API definitions are vendored under `crates/machine/proto` and compiled at
+build time by `protox`, a protobuf compiler written in Rust, into `prost` 0.11 types
+that match the old gRPC stack Viam's Rust library is built on. The definitions'
+comments contain code in other languages, which rustdoc tried to run as tests, so
+comments are left out of the generated code.
+
+### 4. Control travels on the data link
+
+Connecting and stopping are requests on the data link rather than Tauri commands, so
+the browser build under test drives the same code as the desktop window. A stop on a
+machine that has stopped answering can hold up that socket's frames for up to the
+two-second call limit.
+
+---
+
+## 2026-11-13: finding machines, and API keys
+
+Tried against viam-server v1.16.0 on this Mac, run from local configuration files.
+
+### 1. mDNS does not find a locally configured machine
+
+A viam-server run from a local configuration file advertises `_rpc._tcp` under a
+random UUID, on the loopback interface only, at the port of one of its own internal
+servers rather than the port it was configured to serve. Nothing is advertised on the
+real network interface. So browsing the network for viam-servers finds nothing useful
+for these machines; every test run also leaves a trail of these UUID entries in the
+mDNS cache for a while.
+
+Viam's Rust library uses mDNS the other way round: given a machine's cloud address
+(`name-main.abc123.viam.cloud`), it asks the local network for that name and connects
+there over TLS, which is how a cloud-configured machine is reached with no internet.
+The connection now leaves mDNS on, so that path is available, but it is untested here
+for want of a cloud-configured machine.
+
+### 2. API keys work locally
+
+A local configuration can require an API key:
+`"auth": {"handlers": [{"type": "api-key", "config": {"keys": ["<id>"], "<id>": "<key>"}}]}`.
+With it, a call without a key fails with `Unauthenticated` and a wrong key fails the
+dial itself. Both now reach the person as "needs an API key" or "refused the API key"
+instead of the library's full error text. Trying TLS first and falling back to plain
+gRPC (`allow_downgrade`) costs nothing noticeable: a dial to a local plain-gRPC machine
+takes about 0.2 s either way, most of it the mDNS lookup.
+

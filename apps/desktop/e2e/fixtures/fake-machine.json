@@ -1,0 +1,25 @@
+{
+  "network": { "bind_address": "localhost:18080" },
+  "components": [
+    {
+      "name": "sensor1",
+      "api": "rdk:component:sensor",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "motor1",
+      "api": "rdk:component:motor",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "imu1",
+      "api": "rdk:component:movement_sensor",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "cam1",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake"
+    }
+  ]
+}

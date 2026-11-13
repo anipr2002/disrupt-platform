@@ -5,7 +5,7 @@ test.describe("what surrounds the plots", () => {
   test("names what the app is connected to", async ({ page }) => {
     await openPlot(page);
 
-    await expect(page.getByTestId("status")).toHaveText("Demo signals");
+    await expect(page.getByTestId("machine")).toHaveText("Demo signals");
   });
 
   test("shows the frame rate and keeps the other diagnostics out of the way", async ({

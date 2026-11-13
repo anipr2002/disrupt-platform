@@ -1,7 +1,7 @@
 //! The desktop shell.
 //!
-//! This crate is intentionally thin. It starts the engine, starts the data link on a
-//! private loopback port, and tells the UI where to find it. Sample data never passes
+//! This crate is intentionally thin. It starts the engine and the machine connection,
+//! starts the data link on a private loopback port, and tells the UI where to find it. Sample data never passes
 //! through Tauri's IPC (see `docs/learnings.md` for the measurements behind that), so
 //! Tauri commands here are for control only.
 
@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use disrupt_engine::{Engine, robot};
+use disrupt_machine::Connector;
 use tauri::Manager;
 
-/// Seconds of history kept per signal of the simulated robot, which is shown until a
-/// real machine connection exists.
+/// Seconds of history kept per signal: of the simulated robot, which is shown until a
+/// machine is connected, and of every machine connected to.
 const HISTORY_S: f64 = 600.0;
 
 /// Where the UI should open its WebSocket, and the secret it must present.
@@ -65,9 +66,15 @@ pub fn run() -> tauri::Result<()> {
                 token: token.clone(),
             });
 
+            let connector = Arc::new(Connector::new(
+                Arc::clone(&engine),
+                Duration::from_secs_f64(HISTORY_S),
+            ));
             tauri::async_runtime::spawn(async move {
                 let result = match tokio::net::TcpListener::from_std(listener) {
-                    Ok(listener) => disrupt_datalink::serve(engine, listener, token.into()).await,
+                    Ok(listener) => {
+                        disrupt_datalink::serve(engine, connector, listener, token.into()).await
+                    }
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {

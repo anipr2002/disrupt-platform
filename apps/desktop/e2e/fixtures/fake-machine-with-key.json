@@ -1,0 +1,18 @@
+{
+  "network": { "bind_address": "localhost:18081" },
+  "auth": {
+    "handlers": [
+      {
+        "type": "api-key",
+        "config": { "keys": ["e2e-key-id"], "e2e-key-id": "e2e-secret" }
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "sensor1",
+      "api": "rdk:component:sensor",
+      "model": "rdk:builtin:fake"
+    }
+  ]
+}

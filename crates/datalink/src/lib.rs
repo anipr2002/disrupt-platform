@@ -16,10 +16,14 @@
 //!
 //! | Client sends | Server replies |
 //! |---|---|
-//! | `{"type":"catalog"}` | text: `{"type":"catalog","signals":[{"id","name","unit"}],"latest_ns":"…"}` |
+//! | `{"type":"catalog"}` | text: `{"type":"catalog","signals":[{"id","name","unit","source"}],"latest_ns":"…"}` |
 //! | `{"type":"frame","id":1,"signals":[0,1],"span_ns":10000000000,"buckets":1200}` | binary frame, layout in [`disrupt_engine::wire`] |
 //! | `{"type":"read","id":2,"signals":[0],"t0_ns":"…","t1_ns":"…"}` | text: `{"type":"reading","id":2,"readings":[{"signal","at_start","at_end","summary"}]}` |
 //! | `{"type":"profile","id":3,"t0_ns":"…","t1_ns":"…"}` | text: `{"type":"profile","id":3,"root":{"name":"all","self":0,"children":[…]}}` |
+//! | `{"type":"connect","id":4,"address":"192.168.1.42:8080","key_id":"…","key":"…"}` | text: a `machine` reply, at once. The key is optional |
+//! | `{"type":"disconnect","id":5}` | text: a `machine` reply |
+//! | `{"type":"machine","id":6}` | text: `{"type":"machine","id":6,"state","address","problem","session","key_id","key_problem","resources":[{"api","name","plotted","problem"}]}` |
+//! | `{"type":"stop","id":7}` | text: `{"type":"stopped","id":7}` once everything that can move was told to stop |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! A `frame` request shows the most recent `span_ns` by default. Adding
@@ -37,6 +41,21 @@
 //! in the call itself (`self`) and what it called, the most sampled first. See
 //! `disrupt_engine::CallNode`.
 //!
+//! A signal's `source` is the address of the machine it was read from, or empty for
+//! signals made up inside this app.
+//!
+//! `connect` starts connecting to a viam-server and replies before that finishes;
+//! ask for `machine` to follow how it goes. `state` is one of `idle`, `connecting`,
+//! `connected` and `reconnecting`. `problem` says why the last attempt failed or the
+//! connection was lost. `session` says whether viam-server will stop what this app set
+//! moving if the app goes quiet. An API key, given as `key_id` and `key` together, is
+//! kept by the engine for that address while it runs, so connecting again by address
+//! alone presents it again; only its id is ever sent back. `key_problem` is `needed`
+//! or `refused` while the last attempt failed for want of a working key, else null. See
+//! `disrupt_machine::Connector`. Connecting is a
+//! control request carried here, not by a Tauri command, so the same UI drives it in
+//! the desktop window and in a browser under test.
+//!
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
@@ -46,6 +65,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use disrupt_engine::Engine;
+use disrupt_machine::Connector;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -54,21 +74,24 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 
 use protocol::Reply;
 
-/// Accepts renderer connections on `listener` forever.
+/// Accepts renderer connections on `listener` forever, answering from `engine` and
+/// driving the machine connection through `connector`.
 ///
 /// Returns only if the listener itself fails. A failure on one connection is logged
 /// and ends that connection alone.
 pub async fn serve(
     engine: Arc<Engine>,
+    connector: Arc<Connector>,
     listener: TcpListener,
     token: Arc<str>,
 ) -> std::io::Result<()> {
     loop {
         let (stream, peer) = listener.accept().await?;
         let engine = Arc::clone(&engine);
+        let connector = Arc::clone(&connector);
         let token = Arc::clone(&token);
         tokio::spawn(async move {
-            if let Err(error) = handle_connection(engine, stream, &token).await {
+            if let Err(error) = handle_connection(engine, connector, stream, &token).await {
                 tracing::debug!(%peer, %error, "connection ended");
             }
         });
@@ -87,6 +110,7 @@ fn has_valid_token(request: &Request, expected: &str) -> bool {
 
 async fn handle_connection(
     engine: Arc<Engine>,
+    connector: Arc<Connector>,
     stream: TcpStream,
     token: &str,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
@@ -116,7 +140,7 @@ async fn handle_connection(
             // Pings are answered by the library; binary input is not part of the protocol.
             continue;
         };
-        let reply = protocol::handle(&engine, text.as_str()).await;
+        let reply = protocol::handle(&engine, &connector, text.as_str()).await;
         let outgoing = match reply {
             Reply::Text(json) => Message::Text(json.into()),
             Reply::Binary(bytes) => Message::Binary(bytes.into()),

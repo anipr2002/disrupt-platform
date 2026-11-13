@@ -1,0 +1,458 @@
+//! One connection to one viam-server, and the calls this app makes on it.
+//!
+//! This is the only place that touches Viam's Rust connection library and the old
+//! gRPC stack it is built on (see `docs/learnings.md`), so the transport can be
+//! replaced without touching anything that uses a [`Client`].
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use viam_rust_utils::rpc::dial::{DialOptions, RPCCredentials, ViamChannel};
+
+use crate::MachineError;
+use crate::proto::viam::common::v1 as common;
+use crate::proto::viam::component::{arm, encoder, motor, servo};
+use crate::proto::viam::robot::v1 as robot;
+
+/// The metadata key viam-server reads a session id from.
+const SESSION_KEY: &str = "viam-sid";
+
+/// An API key for a machine, as Viam's app shows it: an id and the key itself.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKey {
+    /// The key's id, which says whose key it is. Not secret.
+    pub id: String,
+    /// The secret.
+    pub key: String,
+}
+
+impl std::fmt::Debug for ApiKey {
+    // Never print the secret, even in a log line or a failed assertion.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiKey")
+            .field("id", &self.id)
+            .field("key", &"…")
+            .finish()
+    }
+}
+
+/// A component or service on a machine, as viam-server names it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ResourceName {
+    /// The kind of resource, as `namespace:type:subtype`: `rdk:component:motor`.
+    pub api: String,
+    /// The name given to it in the machine's configuration.
+    pub name: String,
+}
+
+impl From<common::ResourceName> for ResourceName {
+    fn from(name: common::ResourceName) -> Self {
+        Self {
+            api: format!("{}:{}:{}", name.namespace, name.r#type, name.subtype),
+            name: name.name,
+        }
+    }
+}
+
+/// A connection to one machine's viam-server.
+///
+/// Calls made after [`Client::start_session`] belong to that session, so viam-server
+/// stops whatever they set moving if the session's heartbeats stop.
+#[derive(Clone)]
+pub struct Client {
+    channel: ViamChannel,
+    session: Option<tonic::metadata::AsciiMetadataValue>,
+    timeout: Duration,
+    address: String,
+}
+
+impl Client {
+    /// Connects to the viam-server at `address` (`host:port`) with no credentials,
+    /// giving up after `timeout`. Each call made later gets the same limit. See
+    /// [`Client::connect`].
+    pub async fn dial(address: &str, timeout: Duration) -> Result<Self, MachineError> {
+        Self::connect(address, None, timeout).await
+    }
+
+    /// Connects to the viam-server at `address`, presenting `key` if given, and gives
+    /// up after `timeout`. Each call made later gets the same limit.
+    ///
+    /// TLS is tried first and plain gRPC second, so a machine set up through Viam's
+    /// cloud and one run from a local configuration file both work. A cloud address
+    /// (`name-main.abc123.viam.cloud`) is looked for on the local network by mDNS, which
+    /// is how a machine is reached with no internet. Only direct gRPC is used, never
+    /// WebRTC through Viam's cloud.
+    pub async fn connect(
+        address: &str,
+        key: Option<&ApiKey>,
+        timeout: Duration,
+    ) -> Result<Self, MachineError> {
+        let builder = DialOptions::builder().uri(address);
+        let dial = async {
+            match key {
+                Some(key) => {
+                    builder
+                        .with_credentials(RPCCredentials::new(
+                            Some(key.id.clone()),
+                            "api-key".to_owned(),
+                            key.key.clone(),
+                        ))
+                        .allow_downgrade()
+                        .disable_webrtc()
+                        .connect()
+                        .await
+                }
+                None => {
+                    builder
+                        .without_credentials()
+                        .allow_downgrade()
+                        .disable_webrtc()
+                        .connect()
+                        .await
+                }
+            }
+        };
+        let channel = tokio::time::timeout(timeout, dial)
+            .await
+            .map_err(|_| MachineError::TimedOut {
+                what: format!("connecting to {address}"),
+            })?
+            .map_err(|error| dial_error(address, &format!("{error:#}"), key.is_some()))?;
+        Ok(Self {
+            channel,
+            session: None,
+            timeout,
+            address: address.to_owned(),
+        })
+    }
+
+    /// The same connection, with each call given up on after `timeout`.
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Starts a session, or carries on the one called `resume` if viam-server still
+    /// has it, and returns how long viam-server waits for a heartbeat before it ends
+    /// the session and stops what it moved.
+    pub async fn start_session(&mut self, resume: &str) -> Result<Duration, MachineError> {
+        let reply: robot::StartSessionResponse = self
+            .call(
+                "/viam.robot.v1.RobotService/StartSession",
+                robot::StartSessionRequest {
+                    resume: resume.to_owned(),
+                },
+            )
+            .await?;
+        let window = reply.heartbeat_window.unwrap_or_default();
+        let window = Duration::new(
+            u64::try_from(window.seconds).unwrap_or(0),
+            u32::try_from(window.nanos).unwrap_or(0),
+        );
+        self.session = Some(reply.id.parse().map_err(|_| MachineError::Protocol {
+            what: "viam-server sent a session id that cannot be sent back".to_owned(),
+        })?);
+        Ok(window)
+    }
+
+    /// The id of this client's session, if one was started.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_ref().and_then(|id| id.to_str().ok())
+    }
+
+    /// Tells viam-server this client is still here.
+    pub async fn heartbeat(&self) -> Result<(), MachineError> {
+        let id = self.session().unwrap_or_default().to_owned();
+        let _: robot::SendSessionHeartbeatResponse = self
+            .call(
+                "/viam.robot.v1.RobotService/SendSessionHeartbeat",
+                robot::SendSessionHeartbeatRequest { id },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The ids of the sessions viam-server is keeping alive.
+    pub async fn sessions(&self) -> Result<Vec<String>, MachineError> {
+        let reply: robot::GetSessionsResponse = self
+            .call(
+                "/viam.robot.v1.RobotService/GetSessions",
+                robot::GetSessionsRequest {},
+            )
+            .await?;
+        Ok(reply.sessions.into_iter().map(|s| s.id).collect())
+    }
+
+    /// Everything on the machine, in order of kind, then name.
+    pub async fn resource_names(&self) -> Result<Vec<ResourceName>, MachineError> {
+        let reply: robot::ResourceNamesResponse = self
+            .call(
+                "/viam.robot.v1.RobotService/ResourceNames",
+                robot::ResourceNamesRequest {},
+            )
+            .await?;
+        let mut names: Vec<ResourceName> = reply
+            .resources
+            .into_iter()
+            .map(ResourceName::from)
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    /// Stops every component on the machine that can move.
+    pub async fn stop_all(&self) -> Result<(), MachineError> {
+        let _: robot::StopAllResponse = self
+            .call(
+                "/viam.robot.v1.RobotService/StopAll",
+                robot::StopAllRequest { extra: Vec::new() },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The readings of a sensor, movement sensor or power sensor. `service` is the
+    /// gRPC service of its kind, such as `viam.component.sensor.v1.SensorService`.
+    pub(crate) async fn readings(
+        &self,
+        service: &str,
+        name: &str,
+    ) -> Result<HashMap<String, prost_types::Value>, MachineError> {
+        let reply: common::GetReadingsResponse = self
+            .call_dynamic(
+                format!("/{service}/GetReadings"),
+                common::GetReadingsRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.readings)
+    }
+
+    /// How far a motor has turned from its home, in revolutions.
+    pub(crate) async fn motor_position(&self, name: &str) -> Result<f64, MachineError> {
+        let reply: motor::v1::GetPositionResponse = self
+            .call(
+                "/viam.component.motor.v1.MotorService/GetPosition",
+                motor::v1::GetPositionRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.position)
+    }
+
+    /// The share of power last asked of a motor, from -1 to 1.
+    pub(crate) async fn motor_power(&self, name: &str) -> Result<f64, MachineError> {
+        let reply: motor::v1::IsPoweredResponse = self
+            .call(
+                "/viam.component.motor.v1.MotorService/IsPowered",
+                motor::v1::IsPoweredRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.power_pct)
+    }
+
+    /// Runs a motor at `power`, from -1 to 1, until it is stopped.
+    pub async fn set_motor_power(&self, name: &str, power: f64) -> Result<(), MachineError> {
+        let _: motor::v1::SetPowerResponse = self
+            .call(
+                "/viam.component.motor.v1.MotorService/SetPower",
+                motor::v1::SetPowerRequest {
+                    name: name.to_owned(),
+                    power_pct: power,
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Whether a motor is running.
+    pub async fn motor_is_moving(&self, name: &str) -> Result<bool, MachineError> {
+        let reply: motor::v1::IsMovingResponse = self
+            .call(
+                "/viam.component.motor.v1.MotorService/IsMoving",
+                motor::v1::IsMovingRequest {
+                    name: name.to_owned(),
+                },
+            )
+            .await?;
+        Ok(reply.is_moving)
+    }
+
+    /// A servo's angle from neutral, in degrees.
+    pub(crate) async fn servo_position(&self, name: &str) -> Result<f64, MachineError> {
+        let reply: servo::v1::GetPositionResponse = self
+            .call(
+                "/viam.component.servo.v1.ServoService/GetPosition",
+                servo::v1::GetPositionRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(f64::from(reply.position_deg))
+    }
+
+    /// An encoder's count, and whether it counts ticks or degrees.
+    pub(crate) async fn encoder_position(
+        &self,
+        name: &str,
+    ) -> Result<encoder::v1::GetPositionResponse, MachineError> {
+        self.call(
+            "/viam.component.encoder.v1.EncoderService/GetPosition",
+            encoder::v1::GetPositionRequest {
+                name: name.to_owned(),
+                position_type: None,
+                extra: None,
+            },
+        )
+        .await
+    }
+
+    /// An arm's joint positions from its base outwards: degrees for joints that turn,
+    /// millimetres for joints that slide.
+    pub(crate) async fn arm_joints(&self, name: &str) -> Result<Vec<f64>, MachineError> {
+        let reply: arm::v1::GetJointPositionsResponse = self
+            .call(
+                "/viam.component.arm.v1.ArmService/GetJointPositions",
+                arm::v1::GetJointPositionsRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.positions.map(|p| p.values).unwrap_or_default())
+    }
+
+    async fn call<Req, Resp>(&self, path: &'static str, request: Req) -> Result<Resp, MachineError>
+    where
+        Req: prost::Message + 'static,
+        Resp: prost::Message + Default + 'static,
+    {
+        self.unary(http::uri::PathAndQuery::from_static(path), request)
+            .await
+    }
+
+    async fn call_dynamic<Req, Resp>(
+        &self,
+        path: String,
+        request: Req,
+    ) -> Result<Resp, MachineError>
+    where
+        Req: prost::Message + 'static,
+        Resp: prost::Message + Default + 'static,
+    {
+        let path = http::uri::PathAndQuery::try_from(path).map_err(|_| MachineError::Protocol {
+            what: "a service name that is not a valid path".to_owned(),
+        })?;
+        self.unary(path, request).await
+    }
+
+    async fn unary<Req, Resp>(
+        &self,
+        path: http::uri::PathAndQuery,
+        request: Req,
+    ) -> Result<Resp, MachineError>
+    where
+        Req: prost::Message + 'static,
+        Resp: prost::Message + Default + 'static,
+    {
+        let method = path
+            .path()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let mut request = tonic::Request::new(request);
+        if let Some(id) = &self.session {
+            request.metadata_mut().insert(SESSION_KEY, id.clone());
+        }
+        let call = async {
+            let mut grpc = tonic::client::Grpc::new(self.channel.clone());
+            grpc.ready().await.map_err(|error| MachineError::Call {
+                method: method.clone(),
+                reason: error.to_string(),
+            })?;
+            grpc.unary(request, path, tonic::codec::ProstCodec::default())
+                .await
+                .map(tonic::Response::into_inner)
+                .map_err(|status| match status.code() {
+                    tonic::Code::Unauthenticated => MachineError::NeedsKey {
+                        address: self.address.clone(),
+                    },
+                    _ => MachineError::Call {
+                        method: method.clone(),
+                        reason: if status.message().is_empty() {
+                            status.code().description().to_owned()
+                        } else {
+                            status.message().to_owned()
+                        },
+                    },
+                })
+        };
+        tokio::time::timeout(self.timeout, call)
+            .await
+            .map_err(|_| MachineError::TimedOut {
+                what: format!("waiting for {method} ({} ms)", self.timeout.as_millis()),
+            })?
+    }
+}
+
+/// Why a dial failed, in the terms a person can act on. The connection library only
+/// gives text, so a refused key is recognised by the status it reports.
+fn dial_error(address: &str, reason: &str, with_key: bool) -> MachineError {
+    if with_key && reason.contains("Unauthenticated") {
+        MachineError::KeyRefused {
+            address: address.to_owned(),
+        }
+    } else {
+        MachineError::Unreachable {
+            address: address.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dial_error_should_say_a_key_was_refused() {
+        let reason =
+            r#"without_mdns err: Some(status: Unauthenticated, message: "invalid credentials")"#;
+
+        assert_eq!(
+            dial_error("bench:8080", reason, true),
+            MachineError::KeyRefused {
+                address: "bench:8080".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn dial_error_should_say_unreachable_for_anything_else() {
+        assert!(matches!(
+            dial_error("bench:8080", "connection refused", true),
+            MachineError::Unreachable { .. }
+        ));
+    }
+
+    #[test]
+    fn api_key_should_never_print_its_secret() {
+        let key = ApiKey {
+            id: "key-id".to_owned(),
+            key: "s3cret".to_owned(),
+        };
+
+        assert!(!format!("{key:?}").contains("s3cret"));
+    }
+}

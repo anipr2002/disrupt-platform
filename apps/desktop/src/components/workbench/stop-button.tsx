@@ -1,0 +1,79 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isStopKey } from "@/lib/workbench/machine";
+import { PRESS } from "../ui/styles";
+
+interface Props {
+  onStop: () => Promise<void>;
+  /** Whether the shortcut is ⌘. (macOS) or Ctrl+. */
+  mac: boolean;
+}
+
+/** How long "Stopped" stays beside the button. */
+const SAID_FOR_MS = 2_000;
+
+/**
+ * Stops everything on the machine that can move. The one loud thing on screen, and
+ * never disabled: pressing it again sends another stop. Works from anywhere with
+ * ⌘. or Ctrl+., including while typing.
+ */
+export function StopButton({ onStop, mac }: Props) {
+  const [said, setSaid] = useState<{ text: string; failed: boolean } | null>(
+    null,
+  );
+  const clear = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const stop = useCallback(() => {
+    clearTimeout(clear.current);
+    onStop()
+      .then(() => {
+        setSaid({ text: "Stopped", failed: false });
+        clear.current = setTimeout(() => setSaid(null), SAID_FOR_MS);
+      })
+      .catch((error: unknown) =>
+        setSaid({
+          text: `Could not stop: ${error instanceof Error ? error.message : String(error)}`,
+          failed: true,
+        }),
+      );
+  }, [onStop]);
+
+  useEffect(() => () => clearTimeout(clear.current), []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isStopKey(event, mac)) return;
+      event.preventDefault();
+      stop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mac, stop]);
+
+  const shortcut = mac ? "⌘." : "Ctrl+.";
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-3">
+      <output
+        data-testid="stop-said"
+        className={
+          said?.failed
+            ? "text-[13px] text-red-600"
+            : "text-[13px] text-zinc-500"
+        }
+      >
+        {said?.text}
+      </output>
+      <button
+        type="button"
+        onClick={stop}
+        aria-keyshortcuts={mac ? "Meta+." : "Control+."}
+        title={`Stop everything that can move (${shortcut})`}
+        className={`relative flex h-7 items-center gap-2 rounded-full bg-red-600 px-3.5 text-[13px] font-medium text-white outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 hover:bg-red-700 focus-visible:ring-2 focus-visible:ring-red-300 ${PRESS}`}
+      >
+        Stop
+        <kbd className="font-sans text-red-200">{shortcut}</kbd>
+      </button>
+    </div>
+  );
+}

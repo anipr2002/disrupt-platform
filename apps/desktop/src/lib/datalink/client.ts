@@ -14,6 +14,50 @@ export interface SignalInfo {
   id: number;
   name: string;
   unit: string;
+  /** The address of the machine it was read from, or empty when made up by the app. */
+  source: string;
+}
+
+/** Where the connection to a machine stands. See `disrupt_machine::State`. */
+export type MachineState = "idle" | "connecting" | "connected" | "reconnecting";
+
+/** A component or service on the connected machine. */
+export interface MachineResource {
+  /** Its kind, as `namespace:type:subtype`: `rdk:component:motor`. */
+  api: string;
+  name: string;
+  /** Whether its numbers are read into signals. */
+  plotted: boolean;
+  /** Why reading it keeps failing, while it does. */
+  problem: string | null;
+}
+
+/**
+ * Why a machine would not let this app in, when an API key is the trouble: none was
+ * given, or the one given was wrong. See `disrupt_machine::KeyProblem`.
+ */
+export type KeyProblem = "needed" | "refused";
+
+/** What the machine connection is doing. See `disrupt_machine::Status`. */
+export interface MachineStatus {
+  state: MachineState;
+  /** The address being connected to, which is also its signals' source. */
+  address: string | null;
+  /** Why the last attempt failed or the connection was lost. */
+  problem: string | null;
+  /** Whether viam-server stops what this app set moving if the app goes quiet. */
+  session: boolean;
+  /** The id of the API key presented, if any. The key itself never comes back. */
+  keyId: string | null;
+  /** Set while the last attempt failed for want of a working API key. */
+  keyProblem: KeyProblem | null;
+  resources: MachineResource[];
+}
+
+/** An API key for a machine, as Viam's app shows it. */
+export interface ApiKey {
+  id: string;
+  key: string;
 }
 
 export interface Catalog {
@@ -85,6 +129,13 @@ type TextReply =
   | { type: "catalog"; signals: SignalInfo[]; latest_ns: string | null }
   | { type: "reading"; id: number; readings: WireReading[] }
   | { type: "profile"; id: number; root: FrameNode }
+  | ({
+      type: "machine";
+      id: number;
+      key_id: string | null;
+      key_problem: KeyProblem | null;
+    } & Omit<MachineStatus, "keyId" | "keyProblem">)
+  | { type: "stopped"; id: number }
   | { type: "error"; id: number | null; message: string };
 
 export class DataLink {
@@ -92,6 +143,8 @@ export class DataLink {
   private readonly frames = new Map<number, Pending<Frame>>();
   private readonly reads = new Map<number, Pending<Reading[]>>();
   private readonly profiles = new Map<number, Pending<FrameNode>>();
+  private readonly machines = new Map<number, Pending<MachineStatus>>();
+  private readonly stops = new Map<number, Pending<void>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
 
@@ -146,6 +199,8 @@ export class DataLink {
       this.frames.size +
       this.reads.size +
       this.profiles.size +
+      this.machines.size +
+      this.stops.size +
       this.catalogs.length
     );
   }
@@ -227,11 +282,57 @@ export class DataLink {
     });
   }
 
+  /**
+   * Starts connecting to the viam-server at `address` (`host:port`), dropping any
+   * machine connected now. Answers at once; ask for `machine()` to follow how it goes.
+   * Without `key`, the engine presents the key last given for this address, if any.
+   */
+  connectMachine(address: string, key?: ApiKey): Promise<MachineStatus> {
+    return this.ask(
+      key
+        ? { type: "connect", address, key_id: key.id, key: key.key }
+        : { type: "connect", address },
+    );
+  }
+
+  /** Drops the machine connected now, if any. */
+  disconnectMachine(): Promise<MachineStatus> {
+    return this.ask({ type: "disconnect" });
+  }
+
+  /** What the machine connection is doing. */
+  machine(): Promise<MachineStatus> {
+    return this.ask({ type: "machine" });
+  }
+
+  /** Stops everything on the connected machine that can move. */
+  stop(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const id = this.takeId();
+      this.stops.set(id, { resolve, reject });
+      this.send({ type: "stop", id }, (error) => {
+        this.stops.delete(id);
+        reject(error);
+      });
+    });
+  }
+
   close(): void {
     this.socket.close();
   }
 
-  /** Frames and reads share one run of ids, so an error reply names exactly one. */
+  private ask(message: Record<string, unknown>): Promise<MachineStatus> {
+    return new Promise((resolve, reject) => {
+      const id = this.takeId();
+      this.machines.set(id, { resolve, reject });
+      this.send({ ...message, id }, (error) => {
+        this.machines.delete(id);
+        reject(error);
+      });
+    });
+  }
+
+  /** Every request with an id shares one run of them, so an error names exactly one. */
   private takeId(): number {
     const id = this.nextId;
     this.nextId = (this.nextId % 0xffffffff) + 1;
@@ -286,6 +387,22 @@ export class DataLink {
       const pending = this.profiles.get(reply.id);
       this.profiles.delete(reply.id);
       pending?.resolve(reply.root);
+    } else if (reply.type === "machine") {
+      const pending = this.machines.get(reply.id);
+      this.machines.delete(reply.id);
+      pending?.resolve({
+        state: reply.state,
+        address: reply.address,
+        problem: reply.problem,
+        session: reply.session,
+        keyId: reply.key_id,
+        keyProblem: reply.key_problem,
+        resources: reply.resources,
+      });
+    } else if (reply.type === "stopped") {
+      const pending = this.stops.get(reply.id);
+      this.stops.delete(reply.id);
+      pending?.resolve();
     } else if (reply.type === "error") {
       const error = new Error(reply.message);
       if (reply.id !== null) {
@@ -295,6 +412,10 @@ export class DataLink {
         this.reads.delete(reply.id);
         this.profiles.get(reply.id)?.reject(error);
         this.profiles.delete(reply.id);
+        this.machines.get(reply.id)?.reject(error);
+        this.machines.delete(reply.id);
+        this.stops.get(reply.id)?.reject(error);
+        this.stops.delete(reply.id);
       } else {
         this.catalogs.shift()?.reject(error);
       }
@@ -308,6 +429,10 @@ export class DataLink {
     this.reads.clear();
     for (const pending of this.profiles.values()) pending.reject(error);
     this.profiles.clear();
+    for (const pending of this.machines.values()) pending.reject(error);
+    this.machines.clear();
+    for (const pending of this.stops.values()) pending.reject(error);
+    this.stops.clear();
     for (const pending of this.catalogs.splice(0)) pending.reject(error);
   }
 }

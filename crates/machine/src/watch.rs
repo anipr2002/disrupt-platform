@@ -1,0 +1,270 @@
+//! What can be plotted from each kind of component, and how it is read.
+
+use crate::client::{Client, ResourceName};
+use crate::proto::viam::component::encoder::v1 as encoder;
+use crate::{MachineError, readings};
+
+const SENSOR: &str = "viam.component.sensor.v1.SensorService";
+const MOVEMENT_SENSOR: &str = "viam.component.movementsensor.v1.MovementSensorService";
+const POWER_SENSOR: &str = "viam.component.powersensor.v1.PowerSensorService";
+
+/// A kind of component this app reads numbers from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Anything that reports a map of readings, through the gRPC service named.
+    Readings(&'static str),
+    Motor,
+    Servo,
+    Encoder,
+    Arm,
+}
+
+impl Kind {
+    /// The kind of `resource`, or `None` if it has nothing to plot.
+    pub(crate) fn of(resource: &ResourceName) -> Option<Self> {
+        Some(match resource.api.as_str() {
+            "rdk:component:sensor" => Self::Readings(SENSOR),
+            "rdk:component:movement_sensor" => Self::Readings(MOVEMENT_SENSOR),
+            "rdk:component:power_sensor" => Self::Readings(POWER_SENSOR),
+            "rdk:component:motor" => Self::Motor,
+            "rdk:component:servo" => Self::Servo,
+            "rdk:component:encoder" => Self::Encoder,
+            "rdk:component:arm" => Self::Arm,
+            _ => return None,
+        })
+    }
+}
+
+/// One number read from a component, named within it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Value {
+    pub(crate) name: String,
+    pub(crate) unit: &'static str,
+    pub(crate) value: f64,
+}
+
+fn value(name: impl Into<String>, unit: &'static str, value: f64) -> Value {
+    Value {
+        name: name.into(),
+        unit,
+        value,
+    }
+}
+
+/// Reads every number `kind` offers from the component called `name`.
+pub(crate) async fn read(
+    client: &Client,
+    kind: Kind,
+    name: &str,
+) -> Result<Vec<Value>, MachineError> {
+    Ok(match kind {
+        Kind::Readings(service) => readings::flatten(&client.readings(service, name).await?)
+            .into_iter()
+            .map(|(key, number)| {
+                let unit = unit_of(service, &key);
+                value(key, unit, number)
+            })
+            .collect(),
+        Kind::Motor => {
+            let (position, power) =
+                tokio::join!(client.motor_position(name), client.motor_power(name));
+            // A motor with no encoder cannot say where it is, but can still say how
+            // hard it is being driven.
+            motor_values(position.ok(), power?)
+        }
+        Kind::Servo => vec![value("position", "°", client.servo_position(name).await?)],
+        Kind::Encoder => encoder_values(&client.encoder_position(name).await?),
+        Kind::Arm => arm_values(&client.arm_joints(name).await?),
+    })
+}
+
+fn motor_values(position: Option<f64>, power: f64) -> Vec<Value> {
+    let mut values = Vec::with_capacity(2);
+    if let Some(position) = position {
+        values.push(value("position", "rev", position));
+    }
+    values.push(value("power", "", power));
+    values
+}
+
+/// The unit of a reading, for the kinds whose readings Viam documents with units.
+/// Anything else is left blank rather than guessed.
+fn unit_of(service: &str, path: &str) -> &'static str {
+    let top = path.split('/').next().unwrap_or_default();
+    match (service, top) {
+        (MOVEMENT_SENSOR, "linear_velocity") => "m/s",
+        (MOVEMENT_SENSOR, "angular_velocity") => "°/s",
+        (MOVEMENT_SENSOR, "linear_acceleration") => "m/s²",
+        (MOVEMENT_SENSOR, "compass") => "°",
+        (MOVEMENT_SENSOR, "altitude") => "m",
+        (MOVEMENT_SENSOR, "position") => "°",
+        (POWER_SENSOR, "volts") => "V",
+        (POWER_SENSOR, "amps") => "A",
+        (POWER_SENSOR, "watts") => "W",
+        _ => "",
+    }
+}
+
+fn encoder_values(reply: &encoder::GetPositionResponse) -> Vec<Value> {
+    let unit = match encoder::PositionType::from_i32(reply.position_type) {
+        Some(encoder::PositionType::AngleDegrees) => "°",
+        Some(encoder::PositionType::TicksCount) => "ticks",
+        _ => "",
+    };
+    vec![value("position", unit, f64::from(reply.value))]
+}
+
+fn arm_values(joints: &[f64]) -> Vec<Value> {
+    // A joint may turn (degrees) or slide (millimetres), and the reply does not say
+    // which, so the unit is left blank rather than guessed.
+    joints
+        .iter()
+        .enumerate()
+        .map(|(index, &position)| value(format!("joint{index}"), "", position))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resource(api: &str) -> ResourceName {
+        ResourceName {
+            api: api.to_owned(),
+            name: "x".to_owned(),
+        }
+    }
+
+    #[test]
+    fn of_should_read_a_sensor_through_the_sensor_service() {
+        assert_eq!(
+            Kind::of(&resource("rdk:component:sensor")),
+            Some(Kind::Readings(SENSOR))
+        );
+    }
+
+    #[test]
+    fn of_should_read_a_movement_sensor_through_its_own_service() {
+        assert_eq!(
+            Kind::of(&resource("rdk:component:movement_sensor")),
+            Some(Kind::Readings(MOVEMENT_SENSOR))
+        );
+    }
+
+    #[test]
+    fn of_should_read_a_power_sensor_through_its_own_service() {
+        assert_eq!(
+            Kind::of(&resource("rdk:component:power_sensor")),
+            Some(Kind::Readings(POWER_SENSOR))
+        );
+    }
+
+    #[test]
+    fn of_should_know_motors_servos_encoders_and_arms() {
+        let kinds: Vec<Option<Kind>> = ["motor", "servo", "encoder", "arm"]
+            .iter()
+            .map(|subtype| Kind::of(&resource(&format!("rdk:component:{subtype}"))))
+            .collect();
+
+        assert_eq!(
+            kinds,
+            [
+                Some(Kind::Motor),
+                Some(Kind::Servo),
+                Some(Kind::Encoder),
+                Some(Kind::Arm)
+            ]
+        );
+    }
+
+    #[test]
+    fn of_should_skip_what_has_nothing_to_plot() {
+        assert_eq!(Kind::of(&resource("rdk:component:camera")), None);
+    }
+
+    #[test]
+    fn of_should_skip_services() {
+        assert_eq!(Kind::of(&resource("rdk:service:motion")), None);
+    }
+
+    #[test]
+    fn motor_values_should_give_position_in_revolutions_and_power() {
+        assert_eq!(
+            motor_values(Some(2.5), -0.25),
+            [value("position", "rev", 2.5), value("power", "", -0.25)]
+        );
+    }
+
+    #[test]
+    fn motor_values_should_give_power_alone_for_a_motor_with_no_encoder() {
+        assert_eq!(motor_values(None, 0.5), [value("power", "", 0.5)]);
+    }
+
+    #[test]
+    fn unit_of_should_give_a_movement_sensors_velocity_in_metres_a_second() {
+        assert_eq!(unit_of(MOVEMENT_SENSOR, "linear_velocity/x"), "m/s");
+    }
+
+    #[test]
+    fn unit_of_should_give_a_movement_sensors_turn_rate_in_degrees_a_second() {
+        assert_eq!(unit_of(MOVEMENT_SENSOR, "angular_velocity/z"), "°/s");
+    }
+
+    #[test]
+    fn unit_of_should_give_a_power_sensors_volts_amps_and_watts() {
+        let units: Vec<&str> = ["volts", "amps", "watts"]
+            .iter()
+            .map(|key| unit_of(POWER_SENSOR, key))
+            .collect();
+
+        assert_eq!(units, ["V", "A", "W"]);
+    }
+
+    #[test]
+    fn unit_of_should_leave_a_plain_sensors_readings_blank() {
+        assert_eq!(unit_of(SENSOR, "volts"), "");
+    }
+
+    #[test]
+    fn unit_of_should_leave_an_undocumented_reading_blank() {
+        assert_eq!(unit_of(MOVEMENT_SENSOR, "orientation/i"), "");
+    }
+
+    #[test]
+    fn encoder_values_should_say_degrees_for_an_absolute_encoder() {
+        let reply = encoder::GetPositionResponse {
+            value: 90.0,
+            position_type: encoder::PositionType::AngleDegrees.into(),
+        };
+
+        assert_eq!(encoder_values(&reply), [value("position", "°", 90.0)]);
+    }
+
+    #[test]
+    fn encoder_values_should_say_ticks_for_a_relative_encoder() {
+        let reply = encoder::GetPositionResponse {
+            value: 1200.0,
+            position_type: encoder::PositionType::TicksCount.into(),
+        };
+
+        assert_eq!(encoder_values(&reply), [value("position", "ticks", 1200.0)]);
+    }
+
+    #[test]
+    fn encoder_values_should_leave_the_unit_blank_when_not_told() {
+        let reply = encoder::GetPositionResponse {
+            value: 3.0,
+            position_type: encoder::PositionType::Unspecified.into(),
+        };
+
+        assert_eq!(encoder_values(&reply), [value("position", "", 3.0)]);
+    }
+
+    #[test]
+    fn arm_values_should_number_joints_from_the_base() {
+        assert_eq!(
+            arm_values(&[10.0, -20.0]),
+            [value("joint0", "", 10.0), value("joint1", "", -20.0)]
+        );
+    }
+}

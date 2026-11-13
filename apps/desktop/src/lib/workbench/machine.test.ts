@@ -1,0 +1,296 @@
+import { describe, expect, it } from "vitest";
+import type { MachineResource, MachineStatus } from "@/lib/datalink/client";
+import {
+  canMove,
+  componentsOf,
+  DEMO_SOURCE,
+  describeMachine,
+  isStopKey,
+  keyProblemWords,
+  kindOf,
+  layoutKeyFor,
+  menuView,
+  normalizeAddress,
+  signalsFrom,
+  viewedSource,
+} from "./machine";
+
+const status = (change: Partial<MachineStatus>): MachineStatus => ({
+  state: "connected",
+  address: "bench:8080",
+  problem: null,
+  session: true,
+  keyId: null,
+  keyProblem: null,
+  resources: [],
+  ...change,
+});
+
+const resource = (api: string, name = "x"): MachineResource => ({
+  api,
+  name,
+  plotted: true,
+  problem: null,
+});
+
+describe("viewedSource", () => {
+  it("shows the demo before the engine has said anything", () => {
+    expect(viewedSource(null)).toBe(DEMO_SOURCE);
+  });
+
+  it("shows the demo when no machine is asked for", () => {
+    expect(viewedSource(status({ state: "idle", address: null }))).toBe(
+      DEMO_SOURCE,
+    );
+  });
+
+  it("shows the machine while it is still connecting", () => {
+    expect(viewedSource(status({ state: "connecting" }))).toBe("bench:8080");
+  });
+
+  it("keeps showing the machine while it reconnects", () => {
+    expect(viewedSource(status({ state: "reconnecting" }))).toBe("bench:8080");
+  });
+});
+
+describe("signalsFrom", () => {
+  it("keeps only the signals from that source", () => {
+    const signals = [
+      { id: 0, name: "arm/joint0", unit: "°", source: "" },
+      { id: 1, name: "sensor1/a", unit: "", source: "bench:8080" },
+    ];
+
+    expect(signalsFrom(signals, "bench:8080").map((s) => s.id)).toEqual([1]);
+  });
+});
+
+describe("layoutKeyFor", () => {
+  it("keeps the demo's arrangement where it was always kept", () => {
+    expect(layoutKeyFor(DEMO_SOURCE)).toBe("disrupt.layout.v1");
+  });
+
+  it("keeps each machine's arrangement apart", () => {
+    expect(layoutKeyFor("bench:8080")).toBe("disrupt.layout.v1:bench:8080");
+  });
+});
+
+describe("normalizeAddress", () => {
+  it("adds viam-server's usual port when none is given", () => {
+    expect(normalizeAddress("192.168.1.42")).toBe("192.168.1.42:8080");
+  });
+
+  it("keeps a port that is given", () => {
+    expect(normalizeAddress("bench.local:9090")).toBe("bench.local:9090");
+  });
+
+  it("trims spaces around a pasted address", () => {
+    expect(normalizeAddress("  bench.local:9090 \n")).toBe("bench.local:9090");
+  });
+
+  it("drops a scheme and a trailing slash pasted from a browser", () => {
+    expect(normalizeAddress("http://bench.local:9090/")).toBe(
+      "bench.local:9090",
+    );
+  });
+
+  it("adds the port after a bracketed IPv6 address", () => {
+    expect(normalizeAddress("[fe80::1]")).toBe("[fe80::1]:8080");
+  });
+
+  it("keeps the port of a bracketed IPv6 address", () => {
+    expect(normalizeAddress("[fe80::1]:9090")).toBe("[fe80::1]:9090");
+  });
+
+  it("leaves nothing as nothing", () => {
+    expect(normalizeAddress("   ")).toBe("");
+  });
+});
+
+describe("kindOf", () => {
+  it("says a component's kind in words", () => {
+    expect(kindOf("rdk:component:movement_sensor")).toBe("movement sensor");
+  });
+});
+
+describe("componentsOf", () => {
+  it("leaves out services", () => {
+    const resources = [
+      resource("rdk:component:motor", "left"),
+      resource("rdk:service:motion", "builtin"),
+    ];
+
+    expect(componentsOf(resources).map((r) => r.name)).toEqual(["left"]);
+  });
+});
+
+describe("canMove", () => {
+  it.each([
+    "arm",
+    "base",
+    "gantry",
+    "gripper",
+    "motor",
+    "servo",
+  ])("says a machine with a %s can move", (kind) => {
+    expect(canMove([resource(`rdk:component:${kind}`)])).toBe(true);
+  });
+
+  it("says a machine of sensors and cameras cannot move", () => {
+    const resources = [
+      resource("rdk:component:sensor"),
+      resource("rdk:component:camera"),
+      resource("rdk:component:movement_sensor"),
+    ];
+
+    expect(canMove(resources)).toBe(false);
+  });
+
+  it("does not count a service as something that moves", () => {
+    expect(canMove([resource("rdk:service:motor")])).toBe(false);
+  });
+});
+
+describe("describeMachine", () => {
+  it("names the demo when nothing is connected", () => {
+    expect(describeMachine(status({ state: "idle", address: null }))).toEqual({
+      title: "Demo signals",
+      detail: null,
+    });
+  });
+
+  it("names the machine by its address once connected", () => {
+    expect(describeMachine(status({}))).toEqual({
+      title: "bench:8080",
+      detail: null,
+    });
+  });
+
+  it("says it is connecting", () => {
+    expect(describeMachine(status({ state: "connecting" })).detail).toBe(
+      "Connecting…",
+    );
+  });
+
+  it("says the machine was lost and is being reconnected", () => {
+    expect(describeMachine(status({ state: "reconnecting" })).detail).toBe(
+      "Lost, reconnecting…",
+    );
+  });
+});
+
+describe("isStopKey", () => {
+  const press = (change: Partial<Parameters<typeof isStopKey>[0]>) => ({
+    key: ".",
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...change,
+  });
+
+  it("accepts Command-period on a Mac", () => {
+    expect(isStopKey(press({ metaKey: true }), true)).toBe(true);
+  });
+
+  it("accepts Control-period elsewhere", () => {
+    expect(isStopKey(press({ ctrlKey: true }), false)).toBe(true);
+  });
+
+  it("ignores Control-period on a Mac", () => {
+    expect(isStopKey(press({ ctrlKey: true }), true)).toBe(false);
+  });
+
+  it("ignores a plain period, which belongs to typing", () => {
+    expect(isStopKey(press({}), true)).toBe(false);
+  });
+
+  it("ignores the shortcut with Shift or Option held", () => {
+    expect([
+      isStopKey(press({ metaKey: true, shiftKey: true }), true),
+      isStopKey(press({ metaKey: true, altKey: true }), true),
+    ]).toEqual([false, false]);
+  });
+});
+
+describe("menuView", () => {
+  const calm = { switching: false, tryingKey: false };
+
+  it("offers to connect before the engine has said anything", () => {
+    expect(menuView(null, calm)).toBe("connect");
+  });
+
+  it("offers to connect when nothing is connected", () => {
+    expect(menuView(status({ state: "idle", address: null }), calm)).toBe(
+      "connect",
+    );
+  });
+
+  it("shows the machine once one is asked for", () => {
+    expect(menuView(status({ state: "connecting" }), calm)).toBe("machine");
+  });
+
+  it("asks for a key when the machine wants one", () => {
+    expect(
+      menuView(status({ state: "connecting", keyProblem: "needed" }), calm),
+    ).toBe("key");
+  });
+
+  it("asks for a key even while switching machines", () => {
+    expect(
+      menuView(status({ state: "connecting", keyProblem: "refused" }), {
+        switching: true,
+        tryingKey: false,
+      }),
+    ).toBe("key");
+  });
+
+  it("keeps the key fields while a key just given is tried", () => {
+    expect(
+      menuView(status({ state: "connecting" }), {
+        switching: false,
+        tryingKey: true,
+      }),
+    ).toBe("key");
+  });
+
+  it("lets the key fields go once the key worked", () => {
+    expect(
+      menuView(status({ state: "connected" }), {
+        switching: false,
+        tryingKey: true,
+      }),
+    ).toBe("machine");
+  });
+
+  it("lets the key fields go when something other than the key went wrong", () => {
+    expect(
+      menuView(status({ state: "connecting", problem: "could not reach" }), {
+        switching: false,
+        tryingKey: true,
+      }),
+    ).toBe("machine");
+  });
+
+  it("offers to connect elsewhere when switching machines", () => {
+    expect(
+      menuView(status({ state: "connected" }), {
+        switching: true,
+        tryingKey: false,
+      }),
+    ).toBe("connect");
+  });
+});
+
+describe("keyProblemWords", () => {
+  it("asks for a key when none was given", () => {
+    expect(keyProblemWords(status({ keyProblem: "needed" }))).toBe(
+      "Needs an API key to connect.",
+    );
+  });
+
+  it("says the key was refused when it was", () => {
+    expect(keyProblemWords(status({ keyProblem: "refused" }))).toMatch(
+      /^Refused that API key/,
+    );
+  });
+});

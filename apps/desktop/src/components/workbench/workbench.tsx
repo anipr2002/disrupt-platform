@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
+import type { SignalInfo } from "@/lib/datalink/client";
 import {
   defaultLayout,
   type Layout,
@@ -10,18 +11,27 @@ import {
   toggleSignal,
 } from "@/lib/workbench/layout";
 import {
+  canMove,
+  DEMO_SOURCE,
+  describeMachine,
+  layoutKeyFor,
+  signalsFrom,
+  viewedSource,
+} from "@/lib/workbench/machine";
+import {
   isToggleListKey,
   parseListShown,
   serializeListShown,
 } from "@/lib/workbench/signal-list-toggle";
 import { useEngine } from "@/lib/workbench/use-engine";
+import { useMachine } from "@/lib/workbench/use-machine";
 import { SquareListIcon } from "../icons/bulk.generated";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON } from "../ui/styles";
+import { MachineMenu } from "./machine-menu";
 import { SIGNAL_LIST_ID, SignalList } from "./signal-list";
+import { StopButton } from "./stop-button";
 
-/** Where the arrangement of plots is kept between runs. */
-const LAYOUT_KEY = "disrupt.layout.v1";
 /** Where the choice to hide the signal list is kept between runs. */
 const LIST_KEY = "disrupt.signal-list.v1";
 
@@ -31,39 +41,29 @@ const LIST_KEY = "disrupt.signal-list.v1";
  */
 export function Workbench() {
   const [engine, fail] = useEngine();
-  const [layout, setLayout] = useState<Layout | null>(null);
+  const live = engine.status === "live" ? engine : null;
+  const machine = useMachine(live?.link ?? null, live?.signals ?? null, fail);
 
-  // The saved arrangement is read once the engine has said what signals exist.
-  const signals = engine.status === "live" ? engine.signals : null;
-  useEffect(() => {
-    if (!signals) return;
-    setLayout(
-      (current) =>
-        current ??
-        parseLayout(localStorage.getItem(LAYOUT_KEY)) ??
-        defaultLayout(signals.map((signal) => signal.name)),
-    );
-  }, [signals]);
-
-  useEffect(() => {
-    if (layout) localStorage.setItem(LAYOUT_KEY, serializeLayout(layout));
-  }, [layout]);
-
-  const changeLayout = useCallback(
-    (change: (layout: Layout) => Layout) =>
-      setLayout((current) => (current ? change(current) : current)),
-    [],
+  // The machine asked for, once there is one; until then the demo.
+  const source = viewedSource(machine.status);
+  const signals = useMemo(
+    () => (live ? signalsFrom(machine.signals, source) : null),
+    [live, machine.signals, source],
   );
+  const [layout, changeLayout] = useLayout(source, signals);
+
+  const [mac, setMac] = useState(true);
+  useEffect(() => {
+    setMac(/Mac|iPhone|iPad/.test(navigator.userAgent));
+  }, []);
 
   // Hiding the signal list gives the plots the whole window.
   const [listShown, setListShown] = useState(true);
   // Nothing slides on the first paint, whatever was saved.
   const [listMotion, setListMotion] = useState<PanelMotion>("instant");
-  const [mac, setMac] = useState(true);
   const listToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     setListShown(parseListShown(localStorage.getItem(LIST_KEY)));
-    setMac(/Mac|iPhone|iPad/.test(navigator.userAgent));
   }, []);
 
   const toggleList = useCallback((motion: PanelMotion) => {
@@ -95,7 +95,7 @@ export function Workbench() {
       {/* The window already says "Disrupt". This line says what it is connected to. */}
       <header className="flex h-11 shrink-0 items-center gap-2 px-4">
         <h1 className="sr-only">Disrupt</h1>
-        {engine.status === "live" && layout && (
+        {live && layout && (
           <button
             ref={listToggle}
             type="button"
@@ -114,28 +114,40 @@ export function Workbench() {
             <SquareListIcon className="size-4" />
           </button>
         )}
-        <p
-          data-testid="status"
-          data-status={engine.status}
-          className="flex items-center gap-2 text-[13px] font-medium tracking-tighter text-zinc-900"
-        >
-          <span
-            aria-hidden
-            className={
-              engine.status === "live"
-                ? "size-1.5 rounded-full bg-emerald-500"
-                : engine.status === "error"
+        {live ? (
+          <MachineMenu
+            status={machine.status}
+            recent={machine.recent}
+            onConnect={machine.connect}
+            onDisconnect={machine.disconnect}
+            onForget={machine.forgetMachine}
+          />
+        ) : (
+          <p
+            data-testid="status"
+            data-status={engine.status}
+            className="flex items-center gap-2 text-[13px] font-medium tracking-tighter text-zinc-900"
+          >
+            <span
+              aria-hidden
+              className={
+                engine.status === "error"
                   ? "size-1.5 rounded-full bg-red-500"
                   : "size-1.5 rounded-full bg-zinc-300"
-            }
-          />
-          {engine.status === "connecting" && "Connecting…"}
-          {engine.status === "live" && "Demo signals"}
-          {engine.status === "error" && `Engine unavailable: ${engine.message}`}
-        </p>
+              }
+            />
+            {engine.status === "connecting" && "Connecting…"}
+            {engine.status === "error" &&
+              `Engine unavailable: ${engine.message}`}
+          </p>
+        )}
+        {machine.status?.state === "connected" &&
+          canMove(machine.status.resources) && (
+            <StopButton onStop={machine.stop} mac={mac} />
+          )}
       </header>
 
-      {engine.status === "live" && layout && (
+      {live && signals && layout && (
         <div className="flex min-h-0 flex-1">
           <SidePanel
             name="signals"
@@ -145,7 +157,7 @@ export function Workbench() {
             width="w-64"
           >
             <SignalList
-              signals={engine.signals}
+              signals={signals}
               layout={layout}
               onToggle={(name) =>
                 changeLayout((current) =>
@@ -154,15 +166,76 @@ export function Workbench() {
               }
             />
           </SidePanel>
+          {/* A fresh panel per machine: a place in time on one means nothing on another. */}
           <TracePanel
-            link={engine.link}
-            signals={engine.signals}
+            key={source}
+            link={live.link}
+            signals={signals}
             layout={layout}
             onLayout={changeLayout}
             onError={fail}
           />
         </div>
       )}
+      {live && source !== DEMO_SOURCE && !layout && (
+        <Waiting title={describeMachine(machine.status).title} />
+      )}
     </main>
+  );
+}
+
+/**
+ * The arrangement of plots for the signals of `source`, kept in local storage per
+ * source. Read when a source is first shown; until it has signals, a source with
+ * nothing saved has no arrangement.
+ */
+function useLayout(
+  source: string,
+  signals: SignalInfo[] | null,
+): [Layout | null, (change: (layout: Layout) => Layout) => void] {
+  const [shown, setShown] = useState<{ source: string; layout: Layout } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!signals) return;
+    setShown((current) => {
+      if (current?.source === source) return current;
+      const layout =
+        parseLayout(localStorage.getItem(layoutKeyFor(source))) ??
+        (signals.length > 0
+          ? defaultLayout(signals.map((signal) => signal.name))
+          : null);
+      return layout ? { source, layout } : null;
+    });
+  }, [source, signals]);
+
+  useEffect(() => {
+    if (shown) {
+      localStorage.setItem(
+        layoutKeyFor(shown.source),
+        serializeLayout(shown.layout),
+      );
+    }
+  }, [shown]);
+
+  const change = useCallback(
+    (edit: (layout: Layout) => Layout) =>
+      setShown((current) =>
+        current ? { ...current, layout: edit(current.layout) } : current,
+      ),
+    [],
+  );
+  return [shown?.source === source ? shown.layout : null, change];
+}
+
+/** Shown in place of the plots while a machine has given nothing to plot yet. */
+function Waiting({ title }: { title: string }) {
+  return (
+    <div className="grid flex-1 place-items-center">
+      <p className="text-[13px] text-zinc-500">
+        Waiting for numbers from <span className="text-zinc-900">{title}</span>…
+      </p>
+    </div>
   );
 }

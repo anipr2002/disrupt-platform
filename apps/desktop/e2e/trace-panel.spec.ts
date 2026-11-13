@@ -7,9 +7,10 @@ test("the plots draw live data from the engine", async ({ page }, info) => {
 
   await page.goto("/");
 
-  await expect(page.getByTestId("status")).toHaveAttribute(
-    "data-status",
-    "live",
+  // Connected to the engine, which shows the demo while no machine is asked for.
+  await expect(page.getByTestId("machine")).toHaveAttribute(
+    "data-state",
+    "idle",
   );
   await expect.poll(() => frameCount(page)).toBeGreaterThan(30);
 

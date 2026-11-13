@@ -1,0 +1,26 @@
+[package]
+name = "disrupt-machine"
+description = "Connects to a machine running viam-server and feeds what it reports into the engine."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+disrupt-engine.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+viam-rust-utils = "0.6.2"
+# These must match what viam-rust-utils 0.6.2 was built against: its channel is a tower
+# service over http 0.2 and hyper 0.14 bodies. Nothing outside this crate sees them.
+http = "0.2"
+prost = "0.11"
+prost-types = "0.11"
+tonic = "0.9"
+
+[build-dependencies]
+prost-build = "0.11"
+protox = "0.3"
+
+[lints]
+workspace = true

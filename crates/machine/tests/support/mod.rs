@@ -1,0 +1,142 @@
+//! A real viam-server with fake components, started for one test and stopped when the
+//! test ends.
+//!
+//! Needs `viam-server` on the `PATH`, or its path in `VIAM_SERVER`. On macOS:
+//! `brew tap viamrobotics/brews && brew install viam-server`.
+
+#![allow(dead_code, reason = "each test file uses a different part of this")]
+#![allow(
+    clippy::expect_used,
+    reason = "test setup should fail loudly; helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Every kind of component the connector reads, one of each.
+pub const COMPONENTS: &str = r#"[
+    { "name": "sensor1", "api": "rdk:component:sensor", "model": "rdk:builtin:fake" },
+    { "name": "motor1", "api": "rdk:component:motor", "model": "rdk:builtin:fake" },
+    { "name": "imu1", "api": "rdk:component:movement_sensor", "model": "rdk:builtin:fake" },
+    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake" },
+    { "name": "servo1", "api": "rdk:component:servo", "model": "rdk:builtin:fake" },
+    { "name": "encoder1", "api": "rdk:component:encoder", "model": "rdk:builtin:fake" },
+    { "name": "power1", "api": "rdk:component:power_sensor", "model": "rdk:builtin:fake" },
+    { "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake" }
+]"#;
+
+/// A running viam-server. Stopped when dropped.
+pub struct FakeMachine {
+    /// `localhost:<port>`.
+    pub address: String,
+    port: u16,
+    config: PathBuf,
+    /// The `auth` part of the configuration, if the machine wants an API key.
+    auth: Option<String>,
+    process: Option<Child>,
+}
+
+impl FakeMachine {
+    /// Starts viam-server with `components` (a JSON list) on a free port.
+    pub fn start(components: &str) -> Self {
+        Self::start_with(components, None)
+    }
+
+    /// Starts viam-server with `components`, refusing anyone without the API key
+    /// `key_id` / `key`.
+    pub fn start_with_key(components: &str, key_id: &str, key: &str) -> Self {
+        let auth = format!(
+            r#"{{ "handlers": [ {{ "type": "api-key", "config": {{ "keys": ["{key_id}"], "{key_id}": "{key}" }} }} ] }}"#
+        );
+        Self::start_with(components, Some(auth))
+    }
+
+    fn start_with(components: &str, auth: Option<String>) -> Self {
+        let port = free_port();
+        let config = std::env::temp_dir().join(format!("disrupt-fake-machine-{port}.json"));
+        let mut machine = Self {
+            address: format!("localhost:{port}"),
+            port,
+            config,
+            auth,
+            process: None,
+        };
+        machine.configure(components);
+        machine.resume();
+        machine
+    }
+
+    /// Replaces the machine's components. viam-server notices the file change itself.
+    pub fn configure(&self, components: &str) {
+        let auth = self
+            .auth
+            .as_ref()
+            .map(|auth| format!(r#""auth": {auth}, "#))
+            .unwrap_or_default();
+        let config = format!(
+            r#"{{ "network": {{ "bind_address": "localhost:{}" }}, {auth}"components": {components} }}"#,
+            self.port
+        );
+        std::fs::write(&self.config, config).expect("the temporary folder is writable");
+    }
+
+    /// Kills viam-server at once, as a crash or a pulled cable would.
+    pub fn kill(&mut self) {
+        if let Some(mut process) = self.process.take() {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+    }
+
+    /// Starts viam-server again on the same port and waits until it answers.
+    pub fn resume(&mut self) {
+        let program = std::env::var("VIAM_SERVER").unwrap_or_else(|_| "viam-server".to_owned());
+        let process = Command::new(&program)
+            .arg("-config")
+            .arg(&self.config)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "could not start {program} ({error}). These tests need viam-server: \
+                     see crates/machine/tests/support/mod.rs"
+                )
+            });
+        self.process = Some(process);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while TcpStream::connect(("127.0.0.1", self.port)).is_err() {
+            assert!(
+                Instant::now() < deadline,
+                "viam-server did not start listening"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for FakeMachine {
+    fn drop(&mut self) {
+        self.kill();
+        let _ = std::fs::remove_file(&self.config);
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    listener.local_addr().expect("a bound address").port()
+}
+
+/// Waits up to `limit` for `done` to say yes, checking every 20 ms.
+pub async fn eventually(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    done()
+}

@@ -64,6 +64,10 @@ pub struct SignalMeta {
     pub name: String,
     /// Unit of measurement, or empty if unknown.
     pub unit: String,
+    /// Where the samples come from: the machine they were read from, or empty for
+    /// signals made up inside this app. Two machines may each have an `arm`, so a
+    /// signal is named by its source and its name together.
+    pub source: String,
 }
 
 /// The time span a query covers. Timestamps are nanoseconds since the Unix epoch.
@@ -264,6 +268,29 @@ pub struct Engine {
 /// sampled a hundred times a second, with room to spare.
 const STACK_SAMPLES: usize = 1_000_000;
 
+/// Adds a signal to `series` and returns its id.
+fn push(
+    series: &mut Vec<Stored>,
+    source: &str,
+    name: &str,
+    unit: &str,
+    capacity: usize,
+) -> SignalId {
+    // Ids are u32 on the wire. Reaching four billion signals is not a real case, so
+    // saturate rather than make every caller handle an error that cannot happen.
+    let id = SignalId(u32::try_from(series.len()).unwrap_or(u32::MAX));
+    series.push(Stored {
+        meta: SignalMeta {
+            id,
+            name: name.to_owned(),
+            unit: unit.to_owned(),
+            source: source.to_owned(),
+        },
+        ring: Mutex::new(Ring::new(capacity.max(1))),
+    });
+    id
+}
+
 impl Engine {
     /// Creates an engine that keeps up to `capacity_per_signal` samples per signal.
     /// A capacity of zero is treated as one.
@@ -287,18 +314,22 @@ impl Engine {
     /// treated as one.
     pub fn register_with_capacity(&self, name: &str, unit: &str, capacity: usize) -> SignalId {
         let mut series = self.series.write().unwrap_or_else(PoisonError::into_inner);
-        // Ids are u32 on the wire. Reaching four billion signals is not a real case, so
-        // saturate rather than make every caller handle an error that cannot happen.
-        let id = SignalId(u32::try_from(series.len()).unwrap_or(u32::MAX));
-        series.push(Stored {
-            meta: SignalMeta {
-                id,
-                name: name.to_owned(),
-                unit: unit.to_owned(),
-            },
-            ring: Mutex::new(Ring::new(capacity.max(1))),
-        });
-        id
+        push(&mut series, "", name, unit, capacity)
+    }
+
+    /// The id of the signal `name` from `source`, which is added first, keeping its
+    /// newest `capacity` samples, if there is none yet.
+    ///
+    /// For signals read from a machine: after a reconnection the same names carry on
+    /// the same history instead of starting new signals. An existing signal keeps the
+    /// unit and capacity it was added with.
+    pub fn signal(&self, source: &str, name: &str, unit: &str, capacity: usize) -> SignalId {
+        let mut series = self.series.write().unwrap_or_else(PoisonError::into_inner);
+        series
+            .iter()
+            .find(|s| s.meta.source == source && s.meta.name == name)
+            .map(|s| s.meta.id)
+            .unwrap_or_else(|| push(&mut series, source, name, unit, capacity))
     }
 
     /// Stores one sample from a profiler: at `t_ns` a program was running `stack`,
@@ -742,6 +773,71 @@ mod tests {
                 assert!((summary.mean - mean).abs() < 1e-9, "mean in [{t0}, {t1}]");
             }
         }
+    }
+
+    #[test]
+    fn signal_should_add_a_signal_the_first_time_it_is_named() {
+        let engine = Engine::new(4);
+
+        let id = engine.signal("bench:8080", "motor/position", "rev", 4);
+
+        assert_eq!(
+            engine.catalog(),
+            vec![SignalMeta {
+                id,
+                name: "motor/position".to_owned(),
+                unit: "rev".to_owned(),
+                source: "bench:8080".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn signal_should_return_the_same_id_when_named_again() {
+        let engine = Engine::new(4);
+        let first = engine.signal("bench:8080", "motor/position", "rev", 4);
+
+        let again = engine.signal("bench:8080", "motor/position", "rev", 4);
+
+        assert_eq!((again, engine.catalog().len()), (first, 1));
+    }
+
+    #[test]
+    fn signal_should_keep_two_sources_with_the_same_name_apart() {
+        let engine = Engine::new(4);
+        let one = engine.signal("bench:8080", "arm/joint0", "°", 4);
+
+        let other = engine.signal("rover:8080", "arm/joint0", "°", 4);
+
+        assert_ne!(one, other);
+    }
+
+    #[test]
+    fn signal_should_not_find_a_signal_registered_without_a_source() {
+        let engine = Engine::new(4);
+        let made_up = engine.register("arm/joint0", "°");
+
+        let read = engine.signal("bench:8080", "arm/joint0", "°", 4);
+
+        assert_ne!(made_up, read);
+    }
+
+    #[test]
+    fn signal_should_keep_the_capacity_it_was_added_with() {
+        let engine = Engine::new(100);
+        let id = engine.signal("bench:8080", "a", "", 2);
+        engine.signal("bench:8080", "a", "", 100);
+
+        engine
+            .append(id, &[0, 1, 2], &[0.0, 1.0, 2.0])
+            .expect("in order");
+
+        assert_eq!(
+            engine.read(&[id], 0, 2).expect("known signal")[0]
+                .summary
+                .map(|s| s.count),
+            Some(2)
+        );
     }
 
     #[test]

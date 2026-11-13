@@ -27,8 +27,14 @@ async fn start_server(token: &str) -> u16 {
         .local_addr()
         .expect("listener has an address")
         .port();
+    let engine = Arc::new(engine);
+    let connector = Arc::new(disrupt_machine::Connector::new(
+        Arc::clone(&engine),
+        std::time::Duration::from_secs(1),
+    ));
     tokio::spawn(disrupt_datalink::serve(
-        Arc::new(engine),
+        engine,
+        connector,
         listener,
         token.into(),
     ));
@@ -139,7 +145,7 @@ async fn catalog_request_should_be_answered_as_text_over_the_socket() {
     assert_eq!(
         reply,
         Message::Text(
-            r#"{"type":"catalog","signals":[{"id":0,"name":"motor/current","unit":"A"}],"latest_ns":"30"}"#
+            r#"{"type":"catalog","signals":[{"id":0,"name":"motor/current","unit":"A","source":""}],"latest_ns":"30"}"#
                 .into()
         )
     );
