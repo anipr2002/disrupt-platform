@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+/*
+ * System fonts only. The app ships as a desktop binary and must build and run with no
+ * network, so nothing here may be fetched from a font service.
+ */
+@theme inline {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background: #0b0d10;
+  color: #e8eaed;
+  font-family: var(--font-sans);
+  /* A desktop app should not rubber-band or select its chrome like a web page. */
+  overscroll-behavior: none;
+}

@@ -1,0 +1,23 @@
+[package]
+name = "disrupt-datalink"
+description = "Serves engine queries to a renderer over a local WebSocket."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+disrupt-engine.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+
+# Only the headless binary needs these.
+anyhow.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

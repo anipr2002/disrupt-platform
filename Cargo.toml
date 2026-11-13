@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/desktop/src-tauri"]
+# Spikes are throwaway experiments with their own lockfiles and old dependency pins.
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+disrupt-engine = { path = "crates/engine" }
+disrupt-datalink = { path = "crates/datalink" }
+
+anyhow = "1"
+futures-util = "0.3"
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = "0.30"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+perf = { level = "deny", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.dev]
+# Full debug info for a Tauri app is several gigabytes; line tables keep backtraces useful.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+# The engine is exercised in dev builds too, and unoptimised dependencies make it crawl.
+opt-level = 2
+
+# These two sit on the per-frame hot path. Unoptimised, a single frame costs several
+# times more, which makes the UI feel slow in development for no real reason.
+[profile.dev.package.disrupt-engine]
+opt-level = 3
+
+[profile.dev.package.disrupt-datalink]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true
