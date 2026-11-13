@@ -18,10 +18,24 @@
 //! |---|---|
 //! | `{"type":"catalog"}` | text: `{"type":"catalog","signals":[{"id","name","unit"}],"latest_ns":"…"}` |
 //! | `{"type":"frame","id":1,"signals":[0,1],"span_ns":10000000000,"buckets":1200}` | binary frame, layout in [`disrupt_engine::wire`] |
+//! | `{"type":"read","id":2,"signals":[0],"t0_ns":"…","t1_ns":"…"}` | text: `{"type":"reading","id":2,"readings":[{"signal","at_start","at_end","summary"}]}` |
+//! | `{"type":"profile","id":3,"t0_ns":"…","t1_ns":"…"}` | text: `{"type":"profile","id":3,"root":{"name":"all","self":0,"children":[…]}}` |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! A `frame` request shows the most recent `span_ns` by default. Adding
 //! `"t1_ns":"1763000000000000000"` ends the window at that time instead.
+//!
+//! A `read` request is for reading numbers off a plot, at full precision rather than
+//! the `f32` a frame carries. For each signal, `at_start` and `at_end` are the newest
+//! samples taken at or before `t0_ns` and `t1_ns`, as `{"t_ns":"…","value":…}`, and
+//! `summary` is `{"count","min","max","mean"}` over the samples from one to the other,
+//! both included. Any of the three is `null` when it does not exist, and a sample's
+//! `value` is `null` where the signal has a gap. See `disrupt_engine::Reading`.
+//!
+//! A `profile` request sums the call-stack samples taken from `t0_ns` up to `t1_ns`
+//! into one call tree, for a flame graph. Each call has its `name`, the samples taken
+//! in the call itself (`self`) and what it called, the most sampled first. See
+//! `disrupt_engine::CallNode`.
 //!
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.

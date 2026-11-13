@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use disrupt_engine::Engine;
+use disrupt_engine::{Engine, wire};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -58,7 +58,8 @@ async fn frame_request_should_return_the_decimated_values_over_the_socket() {
     let Message::Binary(bytes) = reply else {
         panic!("expected a binary frame, got {reply:?}");
     };
-    let (chunks, _) = bytes[40..].as_chunks::<4>();
+    let pairs_at = wire::HEADER_LEN + wire::SERIES_HEADER_LEN;
+    let (chunks, _) = bytes[pairs_at..].as_chunks::<4>();
     let values: Vec<f32> = chunks.iter().map(|c| f32::from_le_bytes(*c)).collect();
     assert_eq!(values, vec![1.0, 5.0, -2.0, 3.0]);
 }
@@ -80,4 +81,155 @@ async fn connection_should_be_refused_when_the_token_is_missing() {
     let result = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/")).await;
 
     assert!(result.is_err());
+}
+
+/// Connects with `query` as the whole query string and reports whether it was let in.
+async fn connects_with(port: u16, query: &str) -> bool {
+    tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/?{query}"))
+        .await
+        .is_ok()
+}
+
+#[tokio::test]
+async fn connection_should_be_accepted_when_the_token_follows_other_parameters() {
+    let port = start_server("secret").await;
+
+    assert!(connects_with(port, "client=ui&token=secret").await);
+}
+
+#[tokio::test]
+async fn connection_should_be_refused_when_the_token_only_starts_with_the_right_value() {
+    let port = start_server("secret").await;
+
+    assert!(!connects_with(port, "token=secret-and-more").await);
+}
+
+#[tokio::test]
+async fn connection_should_be_refused_when_the_token_is_a_prefix_of_the_right_value() {
+    let port = start_server("secret").await;
+
+    assert!(!connects_with(port, "token=sec").await);
+}
+
+#[tokio::test]
+async fn connection_should_be_refused_when_another_parameter_merely_ends_in_token() {
+    let port = start_server("secret").await;
+
+    assert!(!connects_with(port, "mytoken=secret").await);
+}
+
+#[tokio::test]
+async fn catalog_request_should_be_answered_as_text_over_the_socket() {
+    let port = start_server("secret").await;
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/?token=secret"))
+            .await
+            .expect("the right token connects");
+
+    socket
+        .send(Message::Text(r#"{"type":"catalog"}"#.into()))
+        .await
+        .expect("request sends");
+    let reply = socket
+        .next()
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is a valid message");
+
+    assert_eq!(
+        reply,
+        Message::Text(
+            r#"{"type":"catalog","signals":[{"id":0,"name":"motor/current","unit":"A"}],"latest_ns":"30"}"#
+                .into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn binary_input_should_be_ignored_and_the_connection_kept_open() {
+    let port = start_server("secret").await;
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/?token=secret"))
+            .await
+            .expect("the right token connects");
+
+    socket
+        .send(Message::Binary(vec![1, 2, 3].into()))
+        .await
+        .expect("binary sends");
+    socket
+        .send(Message::Text(r#"{"type":"catalog"}"#.into()))
+        .await
+        .expect("request sends");
+    let reply = socket
+        .next()
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is a valid message");
+
+    // The first thing back answers the catalog request: nothing was sent for the binary.
+    assert!(matches!(reply, Message::Text(text) if text.as_str().contains(r#""type":"catalog""#)));
+}
+
+#[tokio::test]
+async fn a_bad_request_should_get_an_error_and_leave_the_connection_usable() {
+    let port = start_server("secret").await;
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/?token=secret"))
+            .await
+            .expect("the right token connects");
+
+    socket
+        .send(Message::Text("not json".into()))
+        .await
+        .expect("request sends");
+    let first = socket
+        .next()
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is a valid message");
+    socket
+        .send(Message::Text(r#"{"type":"catalog"}"#.into()))
+        .await
+        .expect("request sends");
+    let second = socket
+        .next()
+        .await
+        .expect("a reply arrives")
+        .expect("the reply is a valid message");
+
+    let kind = |message: &Message| match message {
+        Message::Text(text) if text.as_str().contains(r#""type":"error""#) => "error",
+        Message::Text(text) if text.as_str().contains(r#""type":"catalog""#) => "catalog",
+        _ => "other",
+    };
+    assert_eq!((kind(&first), kind(&second)), ("error", "catalog"));
+}
+
+#[tokio::test]
+async fn two_connections_should_each_get_their_own_replies() {
+    let port = start_server("secret").await;
+    let url = format!("ws://127.0.0.1:{port}/?token=secret");
+    let (mut one, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("the right token connects");
+    let (mut two, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("the right token connects");
+
+    one.send(Message::Text(
+        r#"{"type":"frame","id":1,"signals":[0],"t1_ns":"40","span_ns":40,"buckets":2}"#.into(),
+    ))
+    .await
+    .expect("request sends");
+    two.send(Message::Text(r#"{"type":"catalog"}"#.into()))
+        .await
+        .expect("request sends");
+    let from_one = one.next().await.expect("a reply arrives").expect("valid");
+    let from_two = two.next().await.expect("a reply arrives").expect("valid");
+
+    assert!(matches!(
+        (from_one, from_two),
+        (Message::Binary(_), Message::Text(_))
+    ));
 }

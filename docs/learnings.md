@@ -179,3 +179,697 @@ network access only to the app, Tauri's IPC and `ws://127.0.0.1:*` for the data 
 
 The data link logs one line per reply at trace level (`RUST_LOG=disrupt_datalink=trace`),
 which is how the checks above counted frames without looking at the window.
+
+---
+
+## 2026-11-13: what Viam's "harness for physical AI" actually is
+
+**Trust level.** Read from Viam's public site, documentation and one public GitHub
+repository on this date. Nothing here was tried hands-on: no Viam account was used and
+no agent was connected to their tool server. Where the home page and the documentation
+disagree, the documentation is the better guide to what ships.
+
+Sources: [viam.com](https://www.viam.com/),
+[docs overview](https://docs.viam.com/overview/),
+[Use Viam from an AI agent](https://docs.viam.com/build-apps/use-viam-from-an-agent/),
+[MCP server](https://docs.viam.com/reference/mcp/),
+[AI assistant](https://docs.viam.com/hardware/ai-assistant/),
+[Drive a machine from the CLI](https://docs.viam.com/cli/drive-a-machine/),
+[Session management](https://docs.viam.com/reference/apis/sessions/),
+[Simulate a machine](https://docs.viam.com/set-up-a-machine/simulate-a-machine/),
+[Control code](https://docs.viam.com/overview/control-code/),
+[Verify a plan](https://docs.viam.com/motion-planning/verify-a-plan/),
+[Custom metadata](https://docs.viam.com/fleet/metadata/),
+[viam-agentic-kit](https://github.com/viamrobotics/viam-agentic-kit),
+[pricing](https://www.viam.com/pricing). The documentation's full page tree is at
+`https://docs.viam.com/sitetree.json`.
+
+### 1. The pitch, and what stands behind each part
+
+Viam's home page is now titled "The harness for physical AI", with the line "Your agent
+writes the code. The harness covers the rest." It names five parts.
+
+| Part | Home page claim | What the documentation shows |
+|---|---|---|
+| Discover | The machine describes itself at run time | Real and specific: one call lists resources, others give health, the methods each resource supports, and the frame tree |
+| Control | Same API across vendors | Real: this is viam-server's component and service APIs, which we already planned to use |
+| Sandbox ("enforced limits") | Unsafe paths refused; the arm stops if the connection drops; enforced by viam-server | Real, with gaps listed below |
+| Remember | Goals, preferences and dead ends captured on every run; learnings carry across robots | Thin. The agent guide's "memory" is a free-form JSON note on each machine, location and organisation. A write replaces the whole note with no version check |
+| Compose | Skills published to the registry | Thin. The tool server has a `retrieve_skill` tool, and Viam's public kit contains one skill (setting up obstacles) |
+
+**What it means.** The first three parts are properties of viam-server, which we get
+for free by talking to it. Memory and skills are where Viam has the least, so matching
+them is cheap and beating them is possible.
+
+### 2. How an agent gets in
+
+Three doors, all of which need Viam's cloud:
+
+- **A hosted tool server** at `app.viam.com/mcp`. Sign-in is OAuth with a Viam account;
+  API keys are refused. It exposes 33 tools, each labelled by risk, and relies on the
+  agent's client to ask the user before risky ones:
+
+  | Label | Count | Examples |
+  |---|---|---|
+  | Read-only | 14 | `list_machines`, `read_machine_config`, `read_part_status`, `retrieve_skill`, `read_viam_docs` |
+  | Read, billed | 1 | `read_machine_logs` |
+  | Live machine, read-only | 2 | `get_world_state`, `read_machine_api` |
+  | Write | 6 | `create_machine`, `add_machine_config_item`, `start_simulation` |
+  | Write, destructive | 8 | `update_machine_config_item`, `set_machine_config`, `stop_simulation` |
+  | Live machine, destructive | 2 | `call_machine_api`, `run_docommand` |
+
+  Destructive tools act at once, with no draft and no undo.
+- **A built-in assistant** in the web app, on machine and fragment pages. It configures,
+  answers questions and troubleshoots from status and logs. Configuration changes are
+  staged and take effect only on Save. Shell commands on the machine need an approval
+  each time.
+- **The command line.** One generic command calls any method on any resource with JSON
+  in and out, which is what makes it usable by an agent.
+
+Around these: a code editor in the web app that runs short programs against the live
+machine (Python and Go programs stop after five minutes, nothing is saved), and cloud
+simulations that stand in for a real computer, billed by the minute.
+
+**What it means for us.** None of this works without an account and a connection to
+Viam. A tool server inside our desktop app, talking to viam-server on the local
+network, is something Viam does not offer. Their risk labels and their
+propose-then-approve pattern are worth copying as they are.
+
+### 3. What "enforced limits" covers, and where it does not
+
+From Viam's own guide for agents:
+
+- **Motion is planned against declared obstacles**, and a goal inside one is refused
+  with an error naming it. This only applies to moves made through the motion service.
+  Calling an arm directly skips the check.
+- **A plan can be produced without running it**, which is what a preview needs.
+- **A silent client's actuators are stopped.** The agent guide says within about two
+  seconds; the session reference says the default timeout is twenty. This depends on
+  the client keeping a session alive with heartbeats.
+- **A motion-service move keeps running after its client disconnects.** Viam lists this
+  as a known gap. Only a stop-all ends it.
+- **A key can be restricted per resource and method** by a `user_permissions` entry in
+  the machine's configuration. Keys are otherwise full-access.
+- **Success does not mean it worked.** The guide tells agents to check by observation:
+  a gripper's "grab" returning cleanly does not prove anything was picked up, and some
+  drivers report "moving" while standing still.
+
+**Decision.** These limits are necessary and not sufficient, so the plan gains two
+rules: an agent's limits are enforced outside the agent, and everything an agent does
+is recorded and visible.
+
+### 4. The rest of Viam's surface
+
+The documentation tree has fourteen areas beyond the harness: setup, hardware
+configuration, command line, data, model training, computer vision, modules, apps,
+motion planning, visualisation, fleet deployment, monitoring, administration and
+reference. `plan.md` now maps each to a milestone. Most of the data, training, fleet
+and administration areas exist only in Viam's cloud; cloud use is free up to five
+dollars a month and metered after that.
+
+### Still unknown
+
+- Whether Viam's Rust connection library keeps a session alive. If it does not,
+  viam-server will not stop actuators when our app dies.
+- The real stop delay for a silent client.
+- Whether an unmodified viam-server will take configuration from a cloud that is not
+  Viam's.
+- What Viam's memory and skills features do beyond what is documented. The home page
+  may describe things that are not public yet.
+
+---
+
+## 2026-11-13: can our app run on a user's existing AI subscription?
+
+**Trust level.** Policy pages read on this date. Anthropic's is quoted from its own
+documentation. OpenAI's comes from its developer guide; its help-centre page refused
+the fetch. Google's terms were read directly, but the detail about its command-line
+tool rests on a forum reply whose author is not marked as Google staff. None of this
+is legal advice, and all three providers changed these rules during 2026.
+
+Sources:
+[Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance),
+[Claude Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview),
+[Run Claude Code programmatically](https://code.claude.com/docs/en/headless),
+[Codex authentication](https://learn.chatgpt.com/docs/auth),
+[Sign in with ChatGPT (user docs)](https://learn.chatgpt.com/docs/sign-in-with-chatgpt),
+[Sign in with ChatGPT (developer guide)](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt),
+[Sign in with ChatGPT developer docs](https://developers.openai.com/siwc),
+[Antigravity terms](https://antigravity.google/terms),
+[Antigravity forum thread on the CLI](https://discuss.ai.google.dev/t/policy-clarification-private-monitoring-app-using-official-antigravity-cli-and-subscription-quota/190756),
+[Zed external agents](https://zed.dev/docs/ai/external-agents).
+
+### What each provider allows
+
+| | Our own assistant signs the user in to their subscription | Our app drives the provider's own agent program, signed in by the user | The user's agent app connects to our tool server |
+|---|---|---|---|
+| Anthropic (Claude Pro, Max) | Not permitted without prior approval | Permitted with conditions | Fine |
+| OpenAI (ChatGPT Go, Plus, Pro, Business) | Through an official programme we would have to be admitted to | Unclear; reports conflict | Fine |
+| Google (Antigravity, AI Pro, Ultra) | A breach of their terms | Not for a product | Fine |
+
+**Anthropic.** The clearest of the three. Developers building products, including on
+the Agent SDK, "should use API key authentication", and Anthropic "does not permit
+third-party developers to offer Claude.ai login into their own applications, or to
+route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their
+users". The same page says this does not stop "an end user from signing in to the
+unmodified Claude Code binary with their own Claude subscription", including inside
+another company's product. Offering Claude Code inside a product requires agreeing to
+Anthropic's Commercial Terms, not modifying the program, not removing any of its
+sign-in methods, and not paying for or passing along usage on the user's behalf. We may
+say our product "runs Claude Code"; we may not name a feature after it.
+
+One trap: Claude Code's scripted mode has a `--bare` option that never reads the
+subscription login and needs an API key. The documentation says it will become the
+default for scripted runs. Anything of ours that drives Claude Code on a subscription
+must not depend on today's default.
+
+**OpenAI.** Has an official route, "Sign in with ChatGPT", that lets an app spend a
+user's plan allowance. At launch it is open to "open-source projects, personal projects
+that run locally, and selected private apps"; a "paid or remotely hosted app" must
+"join the waitlist to request access before offering it to users". We are closed
+source and commercial, so we would have to apply. Whether a third-party app may simply
+drive the Codex command-line tool on a ChatGPT login is disputed in secondary sources,
+and I found no official statement either way.
+
+**Google.** The strictest. Clause 6 of the Antigravity terms: "Using third party
+software, tools, or services to access the Service (e.g. using OpenClaw with
+Antigravity OAuth) is a breach of this Agreement" and "may be grounds for suspension or
+termination of your Antigravity and/or Gemini CLI accounts". Paying subscribers were
+suspended for this in 2026. A forum reply says a person may call the unmodified
+command-line tool from their own local script by hand, that unattended runs "are not
+supported on consumer plans", and that plan quotas "can't be called directly as a
+backend API". Google's supported route for other software is an API key.
+
+### What it means for us
+
+- **The design we already chose needs no one's permission.** With agent access as a
+  tool server, the person's own agent app is the client. It signs in, it spends the
+  subscription, and we never see a token. All three agent apps accept a locally
+  configured tool server.
+- **We never build a provider sign-in into our app.** That is the one thing all three
+  forbid or gate.
+- **A built-in assistant on a subscription is possible for Claude, maybe for OpenAI, not
+  for Google.** For Claude it would mean running the unmodified Claude Code program
+  from our window under Anthropic's conditions. Zed does this today for several agents
+  through an open protocol in which the agent, not the editor, owns sign-in and
+  billing. Ask each provider before building it.
+- **An API key always works** and is the fallback for every provider.
+
+### Still unknown
+
+- Whether Anthropic would treat our app driving Claude Code as "running Claude Code in
+  your product" (permitted with conditions) or as a product built on the Agent SDK
+  (API keys only). Their page gives a contact for exactly this question.
+- Whether OpenAI would admit a closed-source desktop app to its programme.
+
+---
+
+## 2026-11-13: how another desktop app runs on users' subscriptions (Enclose)
+
+**Trust level.** Read from the source of
+[enclosedev/enclose](https://github.com/enclosedev/enclose) at commit `090c2a4`
+(version 0.0.24, 2026-11-12). I read the code and docs; I did not run the app. Enclose
+is a desktop app for CAD projects, built with Electron, that puts a coding agent beside
+a 3D view.
+
+**Licence warning.** Enclose is AGPL-3.0. Our app is closed source. Learn the approach
+from it; do not copy code, prompts or files out of it.
+
+### What it does
+
+Enclose has no sign-in for any model provider. Its install page says so directly:
+"Enclose has no login of its own: the conversation is with the agent on your machine."
+It requires one of four command-line agents to be "installed and signed in" already,
+finds that program on the user's machine, and starts it as a child process:
+
+| Agent | How Enclose starts it | How they talk |
+|---|---|---|
+| Claude Code | Anthropic's Agent SDK, pointed at the user's installed `claude` program | The SDK's own message stream |
+| Codex | `codex app-server` | JSON-RPC over the child's input and output |
+| Grok | `grok agent stdio` | The Agent Client Protocol (ACP), same transport |
+| opencode | `opencode acp` | ACP |
+
+Details worth knowing:
+
+- **It runs the user's copy, never its own.** The build deliberately leaves out the
+  copy of Claude Code that the Agent SDK ships with. Whatever account that installed
+  program is signed in to (a subscription, an API key, a cloud provider) is the one
+  that gets used and billed.
+- **It asks the agent who is signed in** instead of handling credentials: Claude Code
+  reports the subscription type, Codex reports the ChatGPT plan. The app only displays
+  it. If sign-in has lapsed, the user fixes it in the agent, not in Enclose.
+- **Its own tools reach the agents two ways.** Claude Code gets them in-process through
+  the SDK. The others are given the address of a tool server on 127.0.0.1, behind a
+  random key in the path, that lives only as long as one turn.
+- **Approvals come back to the app.** Each agent's request to run something is routed
+  to Enclose's own window, with access levels running from read-only to full access.
+- **Finding the programs is fiddly.** An app opened from the Dock gets a bare `PATH`,
+  so Enclose asks the user's login shell for the real one. It also strips variables a
+  parent Claude Code session would have set.
+- **No Gemini or Antigravity**, which fits what Google's terms say.
+
+### What it means for us
+
+- This is the "drive the user's installed agent program" route from the previous entry,
+  working in a shipping app for Claude and Codex. It confirms that the built-in
+  assistant can run on existing subscriptions without our app ever holding a login.
+- **It is not evidence of permission.** Nothing in the repository says Anthropic or
+  OpenAI approved it. Anthropic's Agent SDK page says products built on the SDK should
+  use API keys "unless previously approved"; Enclose uses that SDK with whatever the
+  user's Claude Code is signed in to. Enclose is also open source, which is the group
+  OpenAI's programme admits first; we are not.
+- **Our version would differ in one place.** The Agent SDK exists only for Python and
+  TypeScript. From Rust, Anthropic's documented route is to start the `claude` program
+  itself and exchange JSON lines with it. That is closer to "the unmodified Claude Code
+  binary", which is the case Anthropic's policy explicitly allows.
+- **Agent access needs no change.** A loopback tool server with a per-session secret is
+  what milestone 3 already plans, and it is what Enclose gives every agent except
+  Claude Code.
+- **ACP is worth supporting.** One client implementation covers every agent that
+  speaks it, and the agent keeps ownership of sign-in and billing.
+
+---
+
+## 2026-11-13: the first plot drew nothing when zoomed in
+
+**Trust level.** Same M1 Pro, on battery in Low Power Mode. The drawing results come
+from end-to-end tests in WebKit at two device pixels per CSS pixel, and from looking at
+their screenshots. The desktop window was checked by counting the frames it was served,
+not by looking at it.
+
+### 1. A pair per pixel column only works while columns hold several samples
+
+A new end-to-end test measures what share of a lane's pixel columns have anything drawn
+in them. Before this change, on a high-density display:
+
+| Window | Samples per pixel column | Columns with something drawn |
+|---|---|---|
+| 10 s | about 4 | all |
+| 1 s | about 0.4 | none |
+
+With fewer samples than columns, most buckets were empty, the renderer broke the line
+at every empty bucket, and each remaining piece was a single point with no length. The
+"1 s" button showed a blank plot. The earlier tests only checked that frames arrived.
+
+**Decision.** The engine now answers in one of two forms, chosen per signal:
+
+- more samples than buckets: a min/max pair per bucket, as before;
+- fewer: the samples themselves, plus one neighbour on each side of the window so the
+  line reaches the edges. That is still never more pairs than buckets, so the rule
+  that the UI gets no more data than pixels holds.
+
+After the change every window from 100 ms to 5 minutes draws edge to edge, and at
+100 ms each sample is visible as its own marker.
+
+### 2. What counts as a gap
+
+The first renderer treated every empty bucket as a break in the line. That is wrong in
+both directions: uneven sample timing leaves stray empty buckets in a healthy signal,
+and it gives a source no way to say "I stopped".
+
+**Decision.** A gap is something the source declares, by appending a `NaN` sample.
+Empty space with no `NaN` in it is drawn across. In the bucket form the engine marks
+the first empty bucket after an interruption with a pair no real data can produce
+(`+inf, -inf`); in the point form the `NaN` sample is simply in the list. Whatever
+connects to a robot later must append a `NaN` when it loses the connection.
+
+Deciding this needs two extra reads per bucket. Run alternately against the previous
+engine, three times each, the benchmark's medians moved by 3% or less in every case.
+
+### 3. Benchmarks on battery are too noisy to compare run against run
+
+The same benchmark binary gave 13.7 ms and 19.3 ms for the same case minutes apart, a
+40% swing. A first before-and-after comparison showed a 38% slowdown that was not real.
+To compare two versions here, build both and run them alternately; better, plug in and
+turn Low Power Mode off.
+
+### 4. Tests that pass on broken code
+
+Two checks came out of this:
+
+- **Ask what a test would catch.** The randomised engine test passed with four
+  different gap rules deliberately broken, because its data had no announced silences.
+  The data now has them, and each of the four breaks fails the test.
+- **Test at the display's real density.** The end-to-end tests now run at two device
+  pixels per CSS pixel. At one, the 1 s window looked mostly fine.
+
+The Playwright browser is not in the repository; `pnpm test:e2e` fails with "Executable
+doesn't exist" until `playwright install webkit` has been run on the machine.
+
+---
+
+## 2026-11-13: measuring what the tests cover
+
+**Trust level.** Coverage measured with `cargo llvm-cov` and Vitest's V8 coverage on
+this date. Coverage says which lines ran, not whether a wrong result would be noticed,
+so the second half of this entry matters more than the first.
+
+### 1. Where the gaps were
+
+Before this pass the Rust engine was well tested and almost nothing else was.
+
+| Part | Lines covered before | After |
+|---|---|---|
+| Engine (storage, queries, wire format) | 98 to 100% | 99 to 100% |
+| Test-signal generator | 78% | 99.6% |
+| Data link (socket server, protocol) | 91% | 94 to 96% |
+| UI: frame decoder, data link client, endpoint lookup | none | 98 to 100% |
+| UI: what the renderer draws and where | none | 100% |
+| Rust overall | 87% | 94% |
+
+Two things have no unit tests on purpose: the two program entry points, which only
+wire parts together, and the code that makes WebGL calls. The end-to-end tests cover
+both by running the real thing.
+
+### 2. Code that could not be tested had to change shape
+
+The rules for what the plot draws lived inside a class that needs a WebGL context, so
+nothing could test them without a browser. They moved into two files of plain
+arithmetic. The renderer went from holding every drawing rule to holding none.
+
+**Decision.** Keep logic out of files that need a canvas, React or a running app.
+
+### 3. Tests found two bugs and one blind spot
+
+- A catalog request that could not be sent stayed in the client's queue, so the next
+  catalog reply would have gone to the wrong caller.
+- Nothing checked that the Rust encoder and the TypeScript decoder agree on the frame
+  format. Each side had tests against its own idea of it. They are now both held to
+  one file of bytes written by the engine.
+- Of eighteen rules broken on purpose across both languages, the tests caught
+  seventeen. The miss was a leak in the client (answered requests never forgotten),
+  which no test could see from outside. The client now reports how many requests are
+  waiting, and a test checks it returns to zero.
+
+---
+
+## 2026-11-13: moving through time
+
+**Trust level.** Checked by end-to-end tests in WebKit that drag, scroll and press keys
+on the real plot against the real engine, each run four times with no failures, and by
+unit tests of the arithmetic. The desktop window was served frames without error but
+was not operated by hand. Nothing here has been tried on a real trackpad or on Linux.
+
+### 1. The engine now says how far its data reaches, in every frame
+
+To stop a view being dragged past the newest sample or off the old end of the history,
+the UI has to know where the stored data begins and ends. Polling for that separately
+would mean a second request whose answer could be out of step with the frame on
+screen.
+
+**Decision.** Every frame carries the oldest and newest stored timestamps for the
+signals it was asked about, read under the same lock as the data. The frame format
+became `DFR3` for this. The shared fixture file failed the encoder's test the moment
+the format changed and failed the decoder's test until the decoder caught up, which is
+what it is for.
+
+### 2. A paused plot asks for one frame, not sixty a second
+
+While following, the plot asks for a frame after every reply, because data keeps
+arriving. Once paused, the data in view cannot change, so it asks again only when the
+view or the plot's width changes. An end-to-end test confirms that frames stop
+arriving after a drag and start again on "Live".
+
+One consequence had to be handled: lane value ranges ease towards what is in view over
+many frames. With no new frames arriving they would freeze part-way, so a paused plot
+keeps redrawing the frame it has until every range reports it has stopped moving, and
+ranges now land exactly on their target instead of creeping towards it forever.
+
+### 3. Choices that may need revisiting
+
+- **Scrolling up and down zooms; sideways scrolling pans; a pinch zooms.** There is
+  nothing to scroll vertically yet. Once the list of lanes is long enough to scroll,
+  plain vertical scrolling will be wanted for that, and zoom will need a modifier key.
+- **Panning to the newest data does not resume following.** Only the Live button, the
+  End key or `l` does. Dragging towards the future from the live edge does nothing.
+- **A paused view is a snapshot.** If it stays paused longer than the history is kept,
+  the data it shows will have been overwritten, and the next gesture moves it back to
+  where data still exists.
+- **The axis shows local time of day, with no date.** Ticks fall on round times where
+  the viewer is: at five and a half hours ahead of UTC, hour ticks are on the viewer's
+  whole hours. A view spanning midnight gives no hint of which day is which.
+
+### 4. A test written after its code proved nothing until the code was broken
+
+The grid lines were drawn before any test looked at them. The test added afterwards
+passed first time, which showed only that it ran. Removing the grid, and then drawing
+it in the wrong place, made it fail both times; only then was it worth keeping. For
+everything else in this step the test came first.
+
+---
+
+## 2026-11-13: two things found by leaving the desktop app open
+
+**Trust level.** Both were seen on the running desktop app on macOS and confirmed
+after the fix: connections were counted with `lsof`, and the end-to-end tests were run
+while the app stayed open.
+
+### 1. The plot leaked a connection when it was unmounted while still connecting
+
+The window held two connections to the data link instead of one. In development React
+mounts each component twice; the first mount was thrown away before its connection
+had finished opening, so there was nothing yet to close, and the connection then
+opened and stayed open. The same thing would happen in a release build whenever a plot
+is removed while connecting.
+
+No test had caught it: the end-to-end tests only see one side of the socket, and the
+unit tests never abandoned a connection attempt.
+
+**Decision.** Connecting takes a signal the caller aborts when it stops wanting the
+link. Aborting closes the socket whether it is still connecting or already open. The
+plot aborts on unmount.
+
+### 2. Next allows one dev server per build folder
+
+With the desktop app open, the end-to-end tests could not start: Next refused a second
+dev server in the same folder. The tests now use their own build folder
+(`.next-e2e`), so the app can stay open while they run.
+
+The first run with a new build folder makes Next rewrite `tsconfig.json` to add that
+folder's generated types, which then fails the format check. The entries are now
+checked in so it does not happen again.
+
+---
+
+## 2026-11-13: plots as page elements over one canvas, and choosing UI libraries
+
+**Trust level.** The behaviour is covered by 49 end-to-end tests in WebKit and 258 unit
+tests. A production-mode build was started and served its window 60 frames a second
+under the content security policy, but I did not look at that window. The library
+comparisons come from other people's benchmarks, not ours.
+
+### 1. One canvas behind ordinary page elements
+
+Each plot is a normal element that the browser lays out and scrolls. A single WebGL
+canvas sits behind them all and draws each plot's signals into the part of the canvas
+behind that plot, clipped to it.
+
+- **Why one canvas.** A browser allows only a handful of WebGL contexts, and one
+  canvas means one request per frame for everything on screen.
+- **Why page elements.** Scrolling, focus, text and layout come from the browser for
+  free, and the plot's labels and buttons are real, accessible elements.
+- **Plots off screen cost nothing.** Only the signals of plots at least partly in
+  view are asked for. With ten plots and four in view, the frame asks for four.
+- **What it costs.** The loop measures every plot's position each frame, and redraws
+  a paused view whenever those positions change.
+
+### 2. Colours were computed, not picked by eye
+
+The eight signal colours and their order were run through a palette validator against
+a white surface. A first set chosen by eye failed: its green and orange sat next to
+each other and are hard to tell apart with the commonest colour blindness. The final
+order passes every check and each colour has at least 3:1 contrast on white.
+
+A signal keeps its colour for as long as it is in a plot, so removing one never
+repaints the rest, and a plot takes no ninth signal because there is no ninth colour.
+
+### 3. Libraries chosen
+
+| Need | Chosen | Why |
+|---|---|---|
+| Popovers, menus, dialogs | Base UI | Unstyled, so it adds no look of its own; from the team behind Radix; now the default under shadcn |
+| Long lists | TanStack Virtual | About 5 KB; within noise of the fastest in a published four-way benchmark |
+| Search | uFuzzy | Small, and searches tens of thousands of names per key press |
+| Icons | Lucide | Only the icons used are shipped |
+| Font | Inter, from Fontsource | Ships inside the app, so nothing is fetched and it works offline |
+| Animation | CSS transitions | No library needed for what the UI does |
+
+Drag-and-drop was left out: plots are reordered with buttons for now. When it is
+wanted, Pragmatic drag and drop is the lighter of the two serious options.
+
+**A trap with uFuzzy.** By default the letters of a typed word may not skip over a
+`/`, so `j0vel` did not find `arm/joint0/velocity`. Signal names are paths, so the
+separators have to be listed as characters that may be skipped.
+
+### 4. Scrolling now scrolls
+
+With a list of plots to scroll through, a plain up-or-down scroll goes to the list. A
+pinch, or scrolling with control or command held, zooms time; a sideways swipe pans.
+This settles the open choice recorded in the previous entry about moving through time.
+
+### 5. A test that passed on broken code
+
+The test that plots off screen are not asked for read a counter the page refreshes a
+few times a second. It could read a stale value and pass even with every plot being
+requested, which is exactly what a deliberate break showed. It now waits for fresh
+readings first. A test that polls until a condition is true proves little when the
+condition can be true for the wrong reason.
+
+---
+
+## 2026-11-13: one icon set, and a 200 KB lesson in bundling
+
+**Trust level.** Measured on a production build of the UI with a script that reads
+what the main screen's scripts contain.
+
+The owner chose the bulk style of Neaticons' free Essential set as the only icons. They
+are published as a Figma file, not as a package, so they were exported once through
+Figma's API (180 icons, one colour plus a lighter tone) and turned into components that
+draw in the colour of the text around them. How to repeat that, and the licence, are in
+`apps/desktop/src/icons/README.md`.
+
+**The trap.** The first build put all 180 icons into the main screen's scripts, 383 KB
+for a screen that uses six. Each icon is made by calling a function when the module
+loads, and a bundler cannot tell that such a call is safe to drop, so it keeps every
+one. Marking each call `/*#__PURE__*/` let it drop the unused ones: six of 180 ship,
+and that script fell to 183 KB.
+
+**Decision.** `pnpm --filter @disrupt/desktop check:bundle` runs after a build and fails
+if the main screen ships most of the icon set again. A unit test also checks that every
+generated icon carries the mark.
+
+## 2026-11-13: reading numbers off a plot
+
+**Trust level.** Timings measured with `query_bench` on an M1 Pro on mains power; the
+rest is design reasoning checked by tests.
+
+A frame carries values as `f32`, reduced to one pair per pixel. That is right for
+drawing and wrong for reading: an `f32` holds about seven significant figures, and a
+pixel can hide several samples. So the readout and measurements do not come from the
+frame. A separate `read` request asks the engine for the stored `f64` samples and their
+exact timestamps: the value at each end of a stretch (the newest sample at or before
+it) and the count, min, max and mean in between.
+
+| signals | stretch read at 1 kHz | samples | median read |
+|---|---|---|---|
+| 1 | 10 s | 10,000 | 0.01 ms |
+| 8 | 10 s | 80,000 | 0.11 ms |
+| 1 | 600 s | 600,000 | 0.75 ms |
+| 8 | 600 s | 4.8 M | 6.11 ms |
+
+The summary scans every sample in the stretch, because the levels of detail keep only
+`f32` min and max and no sums. That is fast enough for a measurement, which is read
+once. The hover readout reads one pixel's worth, which costs nothing. If measurements
+over hours of high-rate data become common, keeping sums and `f64` extremes in the
+levels would make them as cheap as a query.
+
+**What the readout says.** Under the pointer it gives the value of the one sample in
+that pixel, or the range where the pixel holds several different values, so a spike is
+never hidden behind a single number. With the pointer away it gives the newest value.
+It always has six significant figures, so a column of numbers keeps its width and says
+how precise it is.
+
+## 2026-11-13: holding the frame rate
+
+**Trust level.** One M1 Pro (6 performance and 2 efficiency cores), macOS 26.2, on
+mains power. Engine figures are medians of repeated runs, old and new builds run
+alternately. Frame figures come from headless WebKit driven by Playwright against the
+production build, not from the desktop window; WebKit rounds `performance.now()` to
+the millisecond, so per-frame work is only good to about a millisecond.
+
+### 1. One query, every core
+
+A query reduced its signals one after another on one thread. Each signal has its own
+lock and its own data, so they now run side by side on rayon's shared pool.
+
+| query | before | after |
+|---|---|---|
+| 24 signals, 10 min at 1 kHz | 13.5–15.5 ms | 2.8–3.1 ms |
+| 24 signals, 1 min at 10 kHz | 13.7–14.1 ms | 2.9 ms |
+| 24 signals, 10 s at 1 kHz | 1.25 ms | 0.3–0.4 ms |
+| reading 8 signals over 10 min | 6.1 ms | 1.6 ms |
+
+The cost is about 20 µs of overhead on tiny reads, which do not matter.
+
+### 2. Frames while someone works
+
+`pnpm --filter @disrupt/desktop bench:frames` opens six plots of eight signals at
+1600×1000 (3,200 device pixels wide) and works through a script: live, a wider window,
+the pointer reading values, panning through history, zooming.
+
+| workload | worst frame gap p99 | late frames | data frames/s | app work p95 | sample age p50 / p95 |
+|---|---|---|---|---|---|
+| 48 signals at 1 kHz, 10 min history | 21 ms | ≤ 0.2 % | 60 in every phase | ≤ 4 ms | 18 / 22 ms |
+| 48 signals at 10 kHz, 1 min history | 21 ms | ≤ 0.2 % | 59–61 | ≤ 3 ms | 18 / 22 ms |
+
+**A trap in the script.** Scrolling from the test, one Playwright call per event, only
+changed the view about 28 times a second, because each call waits on a round trip.
+The first run therefore showed 28 data frames a second while panning, which was the
+script's speed, not the app's. Scrolling from inside the page once per frame, as a
+trackpad does, showed the app keeping up at 60.
+
+**Sample age** is how old the newest sample is when its frame is drawn, measured in
+the app (diagnostics, "sample age") against the same clock the samples were stamped
+with. About 20 ms, against an aim of 50. Part of it is the synthetic generator, which
+appends every 5 ms; the screen adds one refresh after the draw.
+
+### 3. Ingest
+
+`ingest_bench` appends to 1,000 signals with full rings, so every sample also
+overwrites the oldest.
+
+| batch per signal | threads | 60 queries/s alongside | samples/s |
+|---|---|---|---|
+| 1 | 1 | no | 24–27 M |
+| 10 | 1 | no | 106–113 M |
+| 100 | 1 | no | 259–275 M |
+| 10 | 4 | no | 55–62 M |
+| 100 | 4 | no | 633–706 M |
+| 10 | 1 | yes | 99–106 M |
+
+The aim is 1 M a second. The engine is not what will limit ingest; whatever decodes
+data from the robot will be. Two things learned on the way: several threads appending
+small batches are slower than one, because every append takes a shared read lock whose
+counter moves between cores; and a query loop running flat out (1,500 a second on
+every core) cut ingest to 18 M a second, which is why the benchmark paces its queries
+like a real plot.
+
+## 2026-11-13: test signals that look like a robot
+
+**Trust level.** Design and tests; one benchmark run on the M1 Pro on mains power.
+
+Until now everything was checked against 24 sine waves at one rate. A simulated robot
+(`disrupt_engine::robot`) now gives 43 signals per robot: joints at 1 kHz that move
+between set points and draw current as they do, an IMU at 500 Hz, wheels and a
+gripper at 100 Hz that change in steps, a camera at 30 Hz, battery and temperatures at
+1 Hz, and a lidar and network link that drop out, sending a `NaN` and then nothing.
+The desktop app shows it; the end-to-end tests run it beside the sine waves.
+
+Two things it forced:
+
+- **Each signal keeps its own capacity** (`Engine::register_with_capacity`), sized from
+  its rate. With one capacity for all, a 1 Hz signal kept a thousand times more room
+  than it could fill.
+- **A test that found a signal by clicking its row failed** once the list was longer
+  than the screen: the list only holds the rows on screen. Tests now search first, as
+  a person does.
+
+The frame benchmark with five robots (215 signals at mixed rates, five minutes of
+history, 48 on screen) held 60 fps in every phase, with work per frame at most 3 ms and
+the newest sample about 18 ms old when drawn.
+
+## 2026-11-13: where the time goes
+
+**Trust level.** Design and tests only; no real profiler has been connected.
+
+The engine now keeps sampled call stacks beside signals (`Engine::append_stack`) and
+sums any stretch of them into a call tree (`Engine::profile`, the `profile` request).
+Names and whole stacks are stored once each, so a sample costs a time and a number.
+The simulated robot's profiler looks at three programs a hundred times a second; while
+the arm moves, viam-server is busier and most of its time goes to motion planning.
+
+The app's "Profile" panel draws the tree for the stretch of time on screen, so panning
+the plots moves the profile with them. A zoom is kept as a path of names rather than a
+node, so it survives the twice-a-second refresh while live; a block knows its path
+directly, because program names such as `robot1/camera` contain the slash that block
+ids are joined with.

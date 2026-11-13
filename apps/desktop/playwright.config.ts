@@ -16,7 +16,14 @@ export default defineConfig({
     baseURL: "http://localhost:3100",
     trace: "retain-on-failure",
   },
-  projects: [{ name: "webkit", use: { ...devices["Desktop Safari"] } }],
+  projects: [
+    {
+      name: "webkit",
+      // Two device pixels per CSS pixel, as on the high-density displays most people
+      // use. The plot asks for one bucket per device pixel, so this is the harder case.
+      use: { ...devices["Desktop Safari"], deviceScaleFactor: 2 },
+    },
+  ],
   webServer: [
     {
       // Fixed port 4780 and token "dev", matching the browser defaults in
@@ -27,7 +34,23 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
+      // A simulated robot, for the tests that need mixed rates, steps and dropouts.
+      // Pages reach it with `?port=4781&token=robot`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4781",
+        DISRUPT_TOKEN: "robot",
+        DISRUPT_PROFILE: "robot",
+        DISRUPT_HISTORY_S: "120",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
       command: "pnpm exec next dev --port 3100",
+      // Its own build folder, so it does not collide with a desktop app left open.
+      env: { DISRUPT_NEXT_DIST_DIR: ".next-e2e" },
       url: "http://localhost:3100",
       timeout: 120_000,
       reuseExistingServer: !process.env.CI,

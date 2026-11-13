@@ -6,6 +6,7 @@
  * never build up a backlog.
  */
 
+import type { FrameNode } from "../charts/flame";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
 
@@ -31,18 +32,66 @@ export interface FrameRequest {
   t1Ns?: bigint;
 }
 
+export interface ReadRequest {
+  signals: number[];
+  /** Both ends of the stretch to read, nanoseconds since the Unix epoch, included. */
+  t0Ns: bigint;
+  t1Ns: bigint;
+}
+
+/** One sample exactly as the engine stored it. */
+export interface Sample {
+  tNs: bigint;
+  /** `NaN` where the signal has a gap. */
+  value: number;
+}
+
+/**
+ * What one signal did over a stretch of time, at full precision. See
+ * `disrupt_engine::Reading` for what each part means.
+ */
+export interface Reading {
+  signalId: number;
+  /** The newest sample at or before the start, or null if none is stored. */
+  atStart: Sample | null;
+  /** The newest sample at or before the end, or null if none is stored. */
+  atEnd: Sample | null;
+  /** The samples from start to end, both included, or null when none is a number. */
+  summary: { count: number; min: number; max: number; mean: number } | null;
+}
+
 interface Pending<T> {
   resolve: (value: T) => void;
   reject: (reason: Error) => void;
 }
 
+interface WireSample {
+  t_ns: string;
+  /** JSON has no way to write `NaN`, so a gap arrives as null. */
+  value: number | null;
+}
+
+interface WireReading {
+  signal: number;
+  at_start: WireSample | null;
+  at_end: WireSample | null;
+  summary: Reading["summary"];
+}
+
+const sample = (wire: WireSample | null): Sample | null =>
+  wire && { tNs: BigInt(wire.t_ns), value: wire.value ?? Number.NaN };
+
 type TextReply =
   | { type: "catalog"; signals: SignalInfo[]; latest_ns: string | null }
+  | { type: "reading"; id: number; readings: WireReading[] }
+  | { type: "profile"; id: number; root: FrameNode }
   | { type: "error"; id: number | null; message: string };
 
 export class DataLink {
   private nextId = 1;
   private readonly frames = new Map<number, Pending<Frame>>();
+  private readonly reads = new Map<number, Pending<Reading[]>>();
+  private readonly profiles = new Map<number, Pending<FrameNode>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
 
@@ -52,28 +101,113 @@ export class DataLink {
     socket.onclose = () => this.failAll(new Error("data link closed"));
   }
 
-  static connect(endpoint: DataEndpoint): Promise<DataLink> {
+  /**
+   * Opens a link to the engine.
+   *
+   * Pass `signal` when the caller might stop wanting the link, such as a component
+   * that can be unmounted while still connecting. Aborting it closes the socket
+   * whether it is still connecting or already open, so a caller that gives up can
+   * never leave a connection behind.
+   */
+  static connect(
+    endpoint: DataEndpoint,
+    signal?: AbortSignal,
+  ): Promise<DataLink> {
     return new Promise((resolve, reject) => {
+      const abandoned = () => new Error("connection abandoned");
+      if (signal?.aborted) {
+        reject(abandoned());
+        return;
+      }
       const url = `${endpoint.url}/?token=${encodeURIComponent(endpoint.token)}`;
       const socket = new WebSocket(url);
-      socket.onopen = () => resolve(new DataLink(socket));
+      signal?.addEventListener(
+        "abort",
+        () => {
+          socket.close();
+          reject(abandoned());
+        },
+        { once: true },
+      );
+      socket.onopen = () => {
+        // Closing a socket that is still connecting does not always stop it opening.
+        if (signal?.aborted) socket.close();
+        else resolve(new DataLink(socket));
+      };
       // The browser hides the reason (refused, wrong token, …) from scripts.
       socket.onerror = () =>
         reject(new Error(`could not connect to the engine at ${endpoint.url}`));
     });
   }
 
+  /** How many requests have been sent and not yet answered. */
+  get waiting(): number {
+    return (
+      this.frames.size +
+      this.reads.size +
+      this.profiles.size +
+      this.catalogs.length
+    );
+  }
+
   catalog(): Promise<Catalog> {
     return new Promise((resolve, reject) => {
-      this.catalogs.push({ resolve, reject });
-      this.send({ type: "catalog" }, reject);
+      const pending = { resolve, reject };
+      this.catalogs.push(pending);
+      this.send({ type: "catalog" }, (error) => {
+        this.catalogs.splice(this.catalogs.indexOf(pending), 1);
+        reject(error);
+      });
+    });
+  }
+
+  /** Reads values off the engine's stored samples, at full precision. */
+  read(request: ReadRequest): Promise<Reading[]> {
+    return new Promise((resolve, reject) => {
+      const id = this.takeId();
+      this.reads.set(id, { resolve, reject });
+      this.send(
+        {
+          type: "read",
+          id,
+          signals: request.signals,
+          t0_ns: request.t0Ns.toString(),
+          t1_ns: request.t1Ns.toString(),
+        },
+        (error) => {
+          this.reads.delete(id);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  /**
+   * Where the robot's software spent its time from `t0Ns` up to `t1Ns`: every call
+   * stack sampled then, summed into one call tree under a root called `all`.
+   */
+  profile(request: { t0Ns: bigint; t1Ns: bigint }): Promise<FrameNode> {
+    return new Promise((resolve, reject) => {
+      const id = this.takeId();
+      this.profiles.set(id, { resolve, reject });
+      this.send(
+        {
+          type: "profile",
+          id,
+          t0_ns: request.t0Ns.toString(),
+          t1_ns: request.t1Ns.toString(),
+        },
+        (error) => {
+          this.profiles.delete(id);
+          reject(error);
+        },
+      );
     });
   }
 
   frame(request: FrameRequest): Promise<Frame> {
     return new Promise((resolve, reject) => {
-      const id = this.nextId;
-      this.nextId = (this.nextId % 0xffffffff) + 1;
+      const id = this.takeId();
       this.frames.set(id, { resolve, reject });
       this.send(
         {
@@ -95,6 +229,13 @@ export class DataLink {
 
   close(): void {
     this.socket.close();
+  }
+
+  /** Frames and reads share one run of ids, so an error reply names exactly one. */
+  private takeId(): number {
+    const id = this.nextId;
+    this.nextId = (this.nextId % 0xffffffff) + 1;
+    return id;
   }
 
   private send(message: object, onError: (error: Error) => void): void {
@@ -130,11 +271,30 @@ export class DataLink {
         signals: reply.signals,
         latestNs: reply.latest_ns === null ? null : BigInt(reply.latest_ns),
       });
+    } else if (reply.type === "reading") {
+      const pending = this.reads.get(reply.id);
+      this.reads.delete(reply.id);
+      pending?.resolve(
+        reply.readings.map((wire) => ({
+          signalId: wire.signal,
+          atStart: sample(wire.at_start),
+          atEnd: sample(wire.at_end),
+          summary: wire.summary,
+        })),
+      );
+    } else if (reply.type === "profile") {
+      const pending = this.profiles.get(reply.id);
+      this.profiles.delete(reply.id);
+      pending?.resolve(reply.root);
     } else if (reply.type === "error") {
       const error = new Error(reply.message);
       if (reply.id !== null) {
         this.frames.get(reply.id)?.reject(error);
         this.frames.delete(reply.id);
+        this.reads.get(reply.id)?.reject(error);
+        this.reads.delete(reply.id);
+        this.profiles.get(reply.id)?.reject(error);
+        this.profiles.delete(reply.id);
       } else {
         this.catalogs.shift()?.reject(error);
       }
@@ -144,6 +304,10 @@ export class DataLink {
   private failAll(error: Error): void {
     for (const pending of this.frames.values()) pending.reject(error);
     this.frames.clear();
+    for (const pending of this.reads.values()) pending.reject(error);
+    this.reads.clear();
+    for (const pending of this.profiles.values()) pending.reject(error);
+    this.profiles.clear();
     for (const pending of this.catalogs.splice(0)) pending.reject(error);
   }
 }

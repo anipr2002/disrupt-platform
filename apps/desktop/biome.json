@@ -11,11 +11,14 @@
       "**",
       "!node_modules",
       "!.next",
+      "!.next-e2e",
+      "!src/components/icons/bulk.generated.ts",
       "!out",
       "!src-tauri/gen",
       "!src-tauri/target",
       "!test-results",
-      "!playwright-report"
+      "!playwright-report",
+      "!bench-results"
     ]
   },
   "formatter": {

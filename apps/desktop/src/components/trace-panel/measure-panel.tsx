@@ -1,0 +1,200 @@
+"use client";
+
+import { SERIES_COLORS } from "@/lib/workbench/palette";
+import { ArrowDown1Icon, ArrowUp1Icon, XIcon } from "../icons/bulk.generated";
+import type { PanelMotion } from "../ui/side-panel";
+import { ICON_BUTTON, NUMBER } from "../ui/styles";
+import { type MeasuredRow, sharedCount } from "./readout";
+
+/** One signal in the measurement, with what it did or null while that is being read. */
+export interface MeasuredSignal {
+  name: string;
+  /** Which of the series colours it has in its plot. */
+  slot: number;
+  row: MeasuredRow | null;
+}
+
+interface Props {
+  /** Times of day of the two ends, already written out. */
+  start: string;
+  end: string;
+  duration: string;
+  signals: MeasuredSignal[];
+  /** Ends the measurement; the panel slides away unless it was the keyboard. */
+  onClose: (motion: PanelMotion) => void;
+}
+
+/** An arrow between two numbers. The mono face has none, so it is set in the text face. */
+const Arrow = () => (
+  <span aria-hidden className="px-1 font-sans text-zinc-300">
+    →
+  </span>
+);
+
+const BADGE = {
+  up: "bg-emerald-50 text-emerald-700",
+  down: "bg-red-50 text-red-700",
+  flat: "bg-zinc-100 text-zinc-600",
+};
+
+/**
+ * How much a signal changed, tinted by which way it went: green up, red down, grey
+ * unchanged. The arrow says the same as the colour, so nobody needs to tell red from
+ * green to read it.
+ */
+function ChangeBadge({
+  change,
+  direction,
+}: {
+  change: string;
+  direction: MeasuredRow["direction"];
+}) {
+  const Arrow =
+    direction === "up"
+      ? ArrowUp1Icon
+      : direction === "down"
+        ? ArrowDown1Icon
+        : null;
+  return (
+    <p
+      data-testid="change-badge"
+      data-direction={direction ?? ""}
+      className={`flex shrink-0 items-center gap-0.5 rounded-md py-0.5 pr-1.5 text-[13px] ${Arrow ? "pl-1" : "pl-1.5"} ${BADGE[direction ?? "flat"]}`}
+    >
+      <span className="sr-only">Change </span>
+      {Arrow && <Arrow className="size-3.5" />}
+      <span data-field="change" className={NUMBER}>
+        {change}
+      </span>
+    </p>
+  );
+}
+
+/**
+ * What happened between the two ends of a measurement.
+ *
+ * Ordered by what is read first: how long it lasted, then for each signal how much
+ * it changed, then where it started and ended, then its extremes and mean. Sizes and
+ * greys carry that order, so nothing needs a box or a rule around it.
+ */
+export function MeasurePanel({
+  start,
+  end,
+  duration,
+  signals,
+  onClose,
+}: Props) {
+  const shared = sharedCount(signals.map((signal) => signal.row));
+  // The unit is a word, not a digit, so it is set smaller in the text face.
+  const unitAt = duration.lastIndexOf(" ");
+  return (
+    <section
+      aria-label="Measurement"
+      className="flex h-full flex-col border-l border-zinc-100"
+    >
+      <header className="flex items-center justify-between pt-3 pr-3 pl-5">
+        <h2 className="text-[13px] font-semibold tracking-tighter text-zinc-900">
+          Measurement
+        </h2>
+        <button
+          type="button"
+          aria-label="End measurement"
+          title="End measurement (Esc)"
+          // A click with no detail came from Enter or Space, not the pointer.
+          onClick={(event) => onClose(event.detail === 0 ? "instant" : "slide")}
+          className={ICON_BUTTON}
+        >
+          <XIcon className="size-4" />
+        </button>
+      </header>
+
+      <div className="px-5 pt-2 pb-6">
+        <p
+          data-testid="measure-duration"
+          className={`text-2xl font-medium text-zinc-900 ${NUMBER}`}
+        >
+          {duration.slice(0, unitAt)}
+          <span className="font-sans text-base tracking-tight text-zinc-400">
+            {duration.slice(unitAt)}
+          </span>
+        </p>
+        <p className={`mt-1 text-xs text-zinc-500 ${NUMBER}`}>
+          {start}
+          <Arrow />
+          {end}
+        </p>
+        {shared && (
+          <p
+            data-testid="shared-count"
+            className={`text-xs text-zinc-400 ${NUMBER}`}
+          >
+            {shared} samples
+          </p>
+        )}
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 pb-6">
+        {signals.map((signal) => (
+          <article
+            key={signal.name}
+            data-testid="measured-signal"
+            data-signal={signal.name}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="flex min-w-0 items-center gap-1.5 text-[13px] tracking-tight text-zinc-600">
+                <span
+                  aria-hidden
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: SERIES_COLORS[signal.slot] }}
+                />
+                <span className="truncate">{signal.name}</span>
+              </h3>
+              {signal.row?.change && (
+                <ChangeBadge
+                  change={signal.row.change}
+                  direction={signal.row.direction}
+                />
+              )}
+            </div>
+
+            <p
+              className={`mt-0.5 flex justify-between pl-3.5 text-xs text-zinc-500 ${NUMBER}`}
+            >
+              <span>
+                <span className="sr-only">From </span>
+                <span data-field="start">{signal.row?.start}</span>
+                <Arrow />
+                <span data-field="end">{signal.row?.end}</span>
+              </span>
+              {!shared && signal.row && (
+                <span className="text-zinc-400">
+                  <span data-field="count">{signal.row.count}</span> samples
+                </span>
+              )}
+            </p>
+
+            <dl className="mt-3 grid grid-cols-3 gap-x-2 pl-3.5">
+              {(
+                [
+                  ["min", "Min"],
+                  ["max", "Max"],
+                  ["mean", "Mean"],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field} className="min-w-0">
+                  <dt className="text-[11px] text-zinc-400">{label}</dt>
+                  <dd
+                    data-field={field}
+                    className={`text-[11px] text-zinc-700 ${NUMBER}`}
+                  >
+                    {signal.row?.[field]}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}

@@ -10,26 +10,40 @@
 //! |---|---|---|
 //! | `DISRUPT_PORT` | `4780` | TCP port on 127.0.0.1 |
 //! | `DISRUPT_TOKEN` | `dev` | token clients must present |
-//! | `DISRUPT_SIGNALS` | `24` | number of synthetic signals |
-//! | `DISRUPT_RATE_HZ` | `1000` | samples per second per signal |
-//! | `DISRUPT_HISTORY_S` | `600` | seconds of history kept per signal |
+//! | `DISRUPT_PROFILE` | `uniform` | `uniform`: identical sine waves named `synthetic/<n>`, which the end-to-end tests rely on. `robot`: a simulated robot's telemetry at mixed rates, with steps and dropouts (see `disrupt_engine::robot`) |
+//! | `DISRUPT_SIGNALS` | `24` | number of signals, `uniform` only |
+//! | `DISRUPT_RATE_HZ` | `1000` | samples per second per signal, `uniform` only |
+//! | `DISRUPT_ROBOTS` | `1` | number of robots, `robot` only; each adds 43 signals |
+//! | `DISRUPT_HISTORY_S` | `600` | seconds of history kept per signal, already filled at startup |
 
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
-use disrupt_engine::{Engine, synthetic};
+use disrupt_engine::{Engine, robot, synthetic};
 use tokio::net::TcpListener;
 
+/// The value of the environment variable `name`, or `default` when it is not set.
 fn env_or<T: FromStr>(name: &str, default: T) -> Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
-    match std::env::var(name) {
-        Ok(raw) => raw
+    parse_or(name, std::env::var(name).ok(), default)
+}
+
+/// Parses `raw`, the text of the setting called `name`, or returns `default` when
+/// there is none. Kept apart from the environment so it can be tested without
+/// changing the process's variables, which other tests running alongside would see.
+fn parse_or<T: FromStr>(name: &str, raw: Option<String>, default: T) -> Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    match raw {
+        Some(raw) => raw
             .parse()
             .with_context(|| format!("{name}={raw:?} is not valid")),
-        Err(_) => Ok(default),
+        None => Ok(default),
     }
 }
 
@@ -47,15 +61,68 @@ async fn main() -> Result<()> {
     let rate_hz: f64 = env_or("DISRUPT_RATE_HZ", 1_000.0)?;
     let history_s: f64 = env_or("DISRUPT_HISTORY_S", 600.0)?;
 
-    let capacity = (rate_hz * history_s).ceil() as usize;
-    let engine = Arc::new(Engine::new(capacity));
-    let _generator = synthetic::spawn(Arc::clone(&engine), signals, rate_hz);
+    let profile: String = env_or("DISRUPT_PROFILE", "uniform".to_owned())?;
+    let robots: usize = env_or("DISRUPT_ROBOTS", 1)?;
+
+    // Start with the history already full, so wide windows have data from the first frame.
+    let backfill = Duration::try_from_secs_f64(history_s).unwrap_or_default();
+    let (engine, _generator) = match profile.as_str() {
+        "uniform" => {
+            let capacity = (rate_hz * history_s).ceil() as usize;
+            let engine = Arc::new(Engine::new(capacity));
+            let generator = synthetic::spawn(Arc::clone(&engine), signals, rate_hz, backfill);
+            (engine, generator)
+        }
+        "robot" => {
+            // Each signal sizes its own history from its rate.
+            let engine = Arc::new(Engine::new(1));
+            let generator = robot::spawn(Arc::clone(&engine), robots, backfill);
+            (engine, generator)
+        }
+        other => anyhow::bail!("DISRUPT_PROFILE={other:?} is not one of uniform, robot"),
+    };
+    let signals = engine.catalog().len();
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| format!("could not listen on 127.0.0.1:{port}"))?;
-    tracing::info!(port, signals, rate_hz, history_s, "data link listening");
+    tracing::info!(port, profile, signals, history_s, "data link listening");
 
     disrupt_datalink::serve(engine, listener, token.into()).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_or_should_return_the_default_when_nothing_is_set() {
+        let port: u16 = parse_or("DISRUPT_PORT", None, 4780).expect("a default always parses");
+
+        assert_eq!(port, 4780);
+    }
+
+    #[test]
+    fn parse_or_should_parse_the_value_when_one_is_set() {
+        let rate: f64 = parse_or("DISRUPT_RATE_HZ", Some("250.5".to_owned()), 1_000.0)
+            .expect("250.5 is a number");
+
+        assert_eq!(rate, 250.5);
+    }
+
+    #[test]
+    fn parse_or_should_name_the_setting_and_the_value_when_it_does_not_parse() {
+        let result: Result<u16> = parse_or("DISRUPT_PORT", Some("eighty".to_owned()), 4780);
+
+        let message = result.expect_err("eighty is not a port").to_string();
+        assert_eq!(message, r#"DISRUPT_PORT="eighty" is not valid"#);
+    }
+
+    #[test]
+    fn parse_or_should_reject_a_value_out_of_range_for_its_type() {
+        let result: Result<u16> = parse_or("DISRUPT_PORT", Some("70000".to_owned()), 4780);
+
+        assert!(result.is_err());
+    }
 }

@@ -1,21 +1,58 @@
 /**
- * Draws decimated signals with WebGL2, one horizontal lane per signal.
+ * Draws signals with WebGL2, into whichever parts of one canvas the caller says each
+ * plot occupies.
  *
- * Deliberately free of React: it owns a canvas and is told what to draw. Each bucket
- * contributes two vertices (its min and its max) at the same x, joined into a line
- * strip, so a bucket spanning thousands of samples still shows its full vertical
- * extent. Empty buckets break the strip instead of being bridged.
+ * Deliberately free of React: it owns a canvas and is told what to draw.
+ *
+ * Everything on screen is one kind of shape: a straight stroke with square ends, drawn
+ * as an instanced quad so it can be any width. That one shape covers both forms the
+ * engine sends:
+ *
+ * - **Buckets** (many samples per pixel column). Each bucket becomes a vertical stroke
+ *   from its min to its max, so a column spanning thousands of samples still shows its
+ *   full extent, and neighbouring strokes overlap into a solid band.
+ * - **Points** (fewer samples than pixel columns). Consecutive samples are joined by
+ *   strokes, and once samples are far enough apart to tell them apart each one also
+ *   gets a marker.
+ *
+ * A line is broken only where the engine says the signal was interrupted. A bucket
+ * that merely happens to be empty is drawn across. Those rules live in `strokes.ts`;
+ * this file only puts strokes on screen.
  */
 
-import type { Frame } from "@/lib/datalink/frame";
+import type { Frame, FrameSeries } from "@/lib/datalink/frame";
+import { rgb } from "@/lib/workbench/palette";
+import { valueTicks } from "@/lib/workbench/ticks";
+import { LaneRanges } from "./lanes";
+import { clip, LANE_FILL } from "./scene";
+import { bucketStrokes, Extent, pointStrokes, Strokes } from "./strokes";
 
 const VERTEX_SHADER = `#version 300 es
-in vec2 aPoint;        // x in clip space, y as the raw signal value
-uniform vec2 uValue;   // (centre of the value range, 1 / half the range)
-uniform vec2 uLane;    // (lane centre in clip space, lane half-height in clip space)
+in vec2 aCorner;          // which corner of the quad: x and y are each -1 or 1
+in vec4 aStroke;          // (x0, value0, x1, value1); x is a fraction of the plot width
+uniform vec2 uValue;      // (centre of the value range, 1 / half the range)
+uniform vec2 uLane;       // (lane centre in clip space, lane half-height in clip space)
+uniform vec2 uViewport;   // canvas size in device pixels
+uniform float uHalfWidth; // half the stroke width in device pixels
+
+vec2 toPixels(vec2 point) {
+  float y = uLane.x + (point.y - uValue.x) * uValue.y * uLane.y;
+  return vec2(point.x, y * 0.5 + 0.5) * uViewport;
+}
+
 void main() {
-  float normalised = (aPoint.y - uValue.x) * uValue.y;
-  gl_Position = vec4(aPoint.x, uLane.x + normalised * uLane.y, 0.0, 1.0);
+  vec2 from = toPixels(aStroke.xy);
+  vec2 to = toPixels(aStroke.zw);
+  vec2 delta = to - from;
+  float len = length(delta);
+  // A stroke with no length is a dot: give it a direction so it becomes a square.
+  vec2 along = len > 1e-4 ? delta / len : vec2(0.0, 1.0);
+  vec2 across = vec2(-along.y, along.x);
+  // Widen across the stroke, and lengthen it by the same amount at both ends so
+  // strokes that meet at an angle leave no notch.
+  vec2 pixel = mix(from, to, aCorner.x * 0.5 + 0.5)
+    + (along * aCorner.x + across * aCorner.y) * uHalfWidth;
+  gl_Position = vec4(pixel / uViewport * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
 const FRAGMENT_SHADER = `#version 300 es
@@ -24,24 +61,55 @@ uniform vec3 uColor;
 out vec4 outColor;
 void main() { outColor = vec4(uColor, 1.0); }`;
 
-/** Share of each lane's height the trace may occupy, leaving a gap between lanes. */
-const LANE_FILL = 0.84;
+/** The surface everything is drawn on. */
+const SURFACE = rgb("#ffffff");
 
-/** How quickly a lane's range shrinks back after a spike leaves the window, per frame. */
-const RANGE_RELAX = 0.02;
+/** Colour of the faint lines marking the ticks of both axes. */
+const GRID_COLOR = rgb("#eeeef1");
 
-const PALETTE: [number, number, number][] = [
-  [0.36, 0.72, 1.0],
-  [0.45, 0.87, 0.6],
-  [1.0, 0.72, 0.36],
-  [0.93, 0.5, 0.78],
-  [0.67, 0.6, 1.0],
-  [0.4, 0.86, 0.86],
-];
+/** Width of those lines in CSS pixels. */
+const GRID_WIDTH = 1;
+
+/** Width of a trace in CSS pixels. */
+const LINE_WIDTH = 1.5;
+
+/** Size of the marker drawn on an individual sample, in CSS pixels. */
+const MARKER_WIDTH = 5;
+
+/** One plot, and where on the canvas it is. */
+export interface LaneScene {
+  /** Identifies the plot from one frame to the next, so its range can ease. */
+  key: string;
+  /** Rows of the canvas the plot covers, in device pixels from the top. May be partly off the canvas. */
+  top: number;
+  rows: number;
+  /** A range fixed by hand, or null to fit what is in view. */
+  fixed: { lo: number; hi: number } | null;
+  /** The signals to draw, back to front, each in its colour. */
+  series: { signalId: number; color: readonly [number, number, number] }[];
+  /** How many value-axis ticks there is room for. */
+  maxTicks: number;
+}
+
+/** What was drawn for one plot, for whoever labels its value axis. */
+export interface LaneDrawn {
+  key: string;
+  lo: number;
+  hi: number;
+  /** The values that got a grid line. */
+  ticks: number[];
+}
 
 export interface DrawStats {
   vertices: number;
   drawCalls: number;
+  /**
+   * False while a plot's value range is still easing towards what is in view, in
+   * which case drawing the same frame again would give a different picture.
+   */
+  settled: boolean;
+  /** One entry per plot that is at least partly on the canvas. */
+  lanes: LaneDrawn[];
 }
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string) {
@@ -59,14 +127,21 @@ export class TraceRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly program: WebGLProgram;
   private readonly vao: WebGLVertexArrayObject;
-  private readonly buffer: WebGLBuffer;
+  private readonly corners: WebGLBuffer;
+  private readonly strokeBuffer: WebGLBuffer;
   private readonly uValue: WebGLUniformLocation | null;
   private readonly uLane: WebGLUniformLocation | null;
+  private readonly uViewport: WebGLUniformLocation | null;
+  private readonly uHalfWidth: WebGLUniformLocation | null;
   private readonly uColor: WebGLUniformLocation | null;
 
-  private vertices = new Float32Array(0);
-  /** Displayed value range per signal, eased so lanes do not jump every frame. */
-  private readonly ranges = new Map<number, { lo: number; hi: number }>();
+  /** Scratch strokes for grid lines. */
+  private readonly grid = new Strokes();
+  /** Strokes for each signal of the plot being drawn, reused from plot to plot. */
+  private readonly built: { lines: Strokes; markers: Strokes }[] = [];
+  /** Smallest and largest value in view across the plot being drawn. */
+  private readonly extent = new Extent();
+  private readonly ranges = new LaneRanges();
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
@@ -85,15 +160,32 @@ export class TraceRenderer {
     this.program = program;
     this.uValue = gl.getUniformLocation(program, "uValue");
     this.uLane = gl.getUniformLocation(program, "uLane");
+    this.uViewport = gl.getUniformLocation(program, "uViewport");
+    this.uHalfWidth = gl.getUniformLocation(program, "uHalfWidth");
     this.uColor = gl.getUniformLocation(program, "uColor");
 
     this.vao = gl.createVertexArray();
-    this.buffer = gl.createBuffer();
     gl.bindVertexArray(this.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    const aPoint = gl.getAttribLocation(program, "aPoint");
-    gl.enableVertexAttribArray(aPoint);
-    gl.vertexAttribPointer(aPoint, 2, gl.FLOAT, false, 0, 0);
+
+    // The four corners of one quad, shared by every stroke.
+    this.corners = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.corners);
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+      gl.STATIC_DRAW,
+    );
+    const aCorner = gl.getAttribLocation(program, "aCorner");
+    gl.enableVertexAttribArray(aCorner);
+    gl.vertexAttribPointer(aCorner, 2, gl.FLOAT, false, 0, 0);
+
+    // One entry per stroke.
+    this.strokeBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.strokeBuffer);
+    const aStroke = gl.getAttribLocation(program, "aStroke");
+    gl.enableVertexAttribArray(aStroke);
+    gl.vertexAttribPointer(aStroke, 4, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(aStroke, 1);
   }
 
   /** Matches the drawing buffer to the canvas's size on screen. Returns its width. */
@@ -108,96 +200,124 @@ export class TraceRenderer {
     return width;
   }
 
-  draw(frame: Frame): DrawStats {
+  /**
+   * Draws each plot in `lanes` from the data in `frame`, with a faint vertical line at
+   * each position in `timeTicks` (fractions of the plot's width).
+   *
+   * A signal the frame has no data for is simply not drawn: that happens for a moment
+   * whenever a plot is added or scrolled into view, until the next frame arrives.
+   */
+  draw(
+    frame: Frame | null,
+    lanes: readonly LaneScene[],
+    timeTicks: readonly number[] = [],
+  ): DrawStats {
     const gl = this.gl;
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.clearColor(0.043, 0.051, 0.063, 1);
+    const { width, height } = this.canvas;
+    const ratio = window.devicePixelRatio || 1;
+
+    gl.viewport(0, 0, width, height);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(SURFACE[0], SURFACE[1], SURFACE[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     // biome-ignore lint/correctness/useHookAtTopLevel: WebGL's useProgram is not a React hook
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.strokeBuffer);
+    gl.uniform2f(this.uViewport, width, height);
+    // Each plot clips its own drawing, so nothing spills into its neighbours.
+    gl.enable(gl.SCISSOR_TEST);
 
-    const needed = frame.buckets * 4; // two vertices per bucket, two floats each
-    if (this.vertices.length < needed) this.vertices = new Float32Array(needed);
-    const vertices = this.vertices;
-
-    const laneCount = Math.max(1, frame.series.length);
-    const laneHalfHeight = (1 / laneCount) * LANE_FILL;
-    const stats: DrawStats = { vertices: 0, drawCalls: 0 };
-
-    frame.series.forEach((series, lane) => {
-      // Build the strip, recording where each unbroken run starts and ends.
-      const runs: number[] = [];
-      let count = 0;
-      let runStart = -1;
-      let lo = Number.POSITIVE_INFINITY;
-      let hi = Number.NEGATIVE_INFINITY;
-
-      for (let b = 0; b < frame.buckets; b++) {
-        const min = series.minMax[b * 2];
-        const max = series.minMax[b * 2 + 1];
-        if (Number.isNaN(min)) {
-          if (runStart >= 0) runs.push(runStart, count - runStart);
-          runStart = -1;
-          continue;
-        }
-        if (runStart < 0) runStart = count;
-        const x = ((b + 0.5) / frame.buckets) * 2 - 1;
-        vertices[count * 2] = x;
-        vertices[count * 2 + 1] = min;
-        vertices[count * 2 + 2] = x;
-        vertices[count * 2 + 3] = max;
-        count += 2;
-        if (min < lo) lo = min;
-        if (max > hi) hi = max;
-      }
-      if (runStart >= 0) runs.push(runStart, count - runStart);
-      if (count === 0) return;
-
-      const range = this.easeRange(series.signalId, lo, hi);
-      const halfRange = Math.max((range.hi - range.lo) / 2, 1e-9);
-      const color = PALETTE[series.signalId % PALETTE.length];
-
+    const byId = new Map<number, FrameSeries>();
+    for (const series of frame?.series ?? []) byId.set(series.signalId, series);
+    const plotWidth = this.canvas.clientWidth;
+    const stats: DrawStats = {
+      vertices: 0,
+      drawCalls: 0,
+      settled: true,
+      lanes: [],
+    };
+    const paint = (
+      strokes: Strokes,
+      color: readonly [number, number, number],
+      widthCss: number,
+    ) => {
+      if (strokes.length === 0) return;
+      gl.uniform3f(this.uColor, color[0], color[1], color[2]);
+      gl.uniform1f(this.uHalfWidth, (widthCss * ratio) / 2);
       gl.bufferData(
         gl.ARRAY_BUFFER,
-        vertices.subarray(0, count * 2),
+        strokes.data.subarray(0, strokes.length),
         gl.DYNAMIC_DRAW,
       );
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, strokes.length / 4);
+      stats.vertices += strokes.length;
+      stats.drawCalls++;
+    };
+
+    this.ranges.startFrame();
+    for (const lane of lanes) {
+      const visible = clip(lane, height);
+      if (!visible) continue;
+
+      // First pass: build every signal's strokes, which also finds the range in view.
+      this.extent.reset();
+      lane.series.forEach((entry, i) => {
+        this.built[i] ??= { lines: new Strokes(), markers: new Strokes() };
+        const { lines, markers } = this.built[i];
+        const series = byId.get(entry.signalId);
+        if (!series) {
+          lines.reset(0);
+          markers.reset(0);
+        } else if (series.form === "buckets") {
+          markers.reset(0);
+          bucketStrokes(series.pairs, lines, this.extent);
+        } else {
+          pointStrokes(series.pairs, plotWidth, lines, markers, this.extent);
+        }
+      });
+
+      let range = lane.fixed;
+      if (range) this.ranges.forget(lane.key);
+      else range = this.ranges.ease(lane.key, this.extent);
+      const ticks = valueTicks(range.lo, range.hi, lane.maxTicks);
+      stats.lanes.push({ key: lane.key, lo: range.lo, hi: range.hi, ticks });
+
+      // Scissor rows count from the bottom of the canvas; ours count from the top.
+      gl.scissor(0, height - visible.top - visible.rows, width, visible.rows);
+      const centre = 1 - ((lane.top + lane.rows / 2) / height) * 2;
+      const halfHeight = lane.rows / height;
+
+      // Time ticks run the full height of the plot: with this range, a value of -1
+      // is its bottom edge and 1 its top.
+      this.grid.reset(timeTicks.length);
+      for (const x of timeTicks) this.grid.add(x, -1, x, 1);
+      gl.uniform2f(this.uValue, 0, 1);
+      gl.uniform2f(this.uLane, centre, halfHeight);
+      paint(this.grid, GRID_COLOR, GRID_WIDTH);
+
+      const halfRange = Math.max((range.hi - range.lo) / 2, 1e-9);
       gl.uniform2f(this.uValue, (range.hi + range.lo) / 2, 1 / halfRange);
-      // Lane 0 sits at the top of the canvas.
-      gl.uniform2f(
-        this.uLane,
-        1 - ((lane + 0.5) / laneCount) * 2,
-        laneHalfHeight,
-      );
-      gl.uniform3f(this.uColor, color[0], color[1], color[2]);
-      for (let r = 0; r < runs.length; r += 2) {
-        gl.drawArrays(gl.LINE_STRIP, runs[r], runs[r + 1]);
-        stats.drawCalls++;
-      }
-      stats.vertices += count;
-    });
+      gl.uniform2f(this.uLane, centre, halfHeight * LANE_FILL);
+      this.grid.reset(ticks.length);
+      for (const value of ticks) this.grid.add(-0.1, value, 1.1, value);
+      paint(this.grid, GRID_COLOR, GRID_WIDTH);
 
-    return stats;
-  }
-
-  /** Grows a lane's range immediately and shrinks it gradually. */
-  private easeRange(signalId: number, lo: number, hi: number) {
-    const range = this.ranges.get(signalId);
-    if (!range) {
-      const fresh = { lo, hi };
-      this.ranges.set(signalId, fresh);
-      return fresh;
+      lane.series.forEach((entry, i) => {
+        paint(this.built[i].lines, entry.color, LINE_WIDTH);
+        paint(this.built[i].markers, entry.color, MARKER_WIDTH);
+      });
     }
-    range.lo = lo < range.lo ? lo : range.lo + (lo - range.lo) * RANGE_RELAX;
-    range.hi = hi > range.hi ? hi : range.hi + (hi - range.hi) * RANGE_RELAX;
-    return range;
+
+    gl.disable(gl.SCISSOR_TEST);
+    stats.settled = this.ranges.settled;
+    return stats;
   }
 
   dispose(): void {
     const gl = this.gl;
-    gl.deleteBuffer(this.buffer);
+    gl.deleteBuffer(this.corners);
+    gl.deleteBuffer(this.strokeBuffer);
     gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.program);
   }

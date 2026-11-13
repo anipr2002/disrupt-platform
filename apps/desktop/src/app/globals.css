@@ -1,22 +1,43 @@
 @import "tailwindcss";
 
-/*
- * System fonts only. The app ships as a desktop binary and must build and run with no
- * network, so nothing here may be fetched from a font service.
- */
 @theme inline {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans:
+    "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono:
+    "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /*
+   * A stronger curve than the browser's own ease-out: it moves at once and settles
+   * gently, so a control feels like it answered the moment it was touched.
+   */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 body {
-  background: #0b0d10;
-  color: #e8eaed;
+  background: #ffffff;
+  color: #18181b;
   font-family: var(--font-sans);
   /* A desktop app should not rubber-band or select its chrome like a web page. */
   overscroll-behavior: none;
+}
+
+/*
+ * House type rules: text is set tight, titles tighter. Components also say so with
+ * `tracking-tight` and `tracking-tighter`; this is the fallback for any that forget.
+ */
+h1,
+h2,
+h3,
+h4 {
+  letter-spacing: var(--tracking-tighter);
+  /* Lines of even length, so a title never leaves one word on its own. */
+  text-wrap: balance;
+}
+
+p {
+  /* No single word stranded on a paragraph's last line. */
+  text-wrap: pretty;
 }

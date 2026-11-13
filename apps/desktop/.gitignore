@@ -12,9 +12,11 @@
 
 # testing
 /coverage
+/bench-results/
 
 # next.js
 /.next/
+/.next-e2e/
 /out/
 
 # production

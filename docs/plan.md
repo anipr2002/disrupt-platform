@@ -12,12 +12,17 @@ Evidence for the technical choices here is in [learnings.md](learnings.md).
 ## What this is
 
 Disrupt is a desktop workbench for robots that run Viam's open-source `viam-server`. It
-does what Viam's own app does (see what is on a machine, control it, configure it,
-look at its data) with a better interface and one thing Viam lacks: fast, detailed,
-live visualisation of high-rate data.
+aims to cover everything Viam's own product does (see what is on a machine, control it,
+configure it, look at its data, let AI agents work on it, run a fleet) with a better
+interface and two things Viam does not offer:
+
+- fast, detailed, live visualisation of high-rate data;
+- an agent harness that runs on your own computer with no account, and shows
+  everything an agent does next to the robot's data.
 
 The desktop app is free and works with no account and no internet. A paid cloud
-service will add what genuinely needs servers: remote access, sync, fleets, teams.
+service will add what genuinely needs servers: remote access, sync, fleets, teams,
+training.
 
 ## Rules that do not change
 
@@ -45,15 +50,22 @@ here first, with the reason.
    no WebGPU. Nothing may depend on a feature only one platform has.
 8. **Measure, then decide, then write it down.** Performance claims come from numbers.
    When a measurement changes a decision, record it in `learnings.md`.
+9. **An agent gets no more than its operator allowed, and the limit is not in the
+   prompt.** What an agent may read, change or move is enforced by code that sits
+   between the agent and the machine, and by viam-server itself. Instructions given to
+   the agent are advice, never the safeguard.
+10. **Everything an agent does is recorded and visible.** Each call an agent makes,
+    with its arguments, its result and its time, lands on the same timeline as the
+    robot's data. If we cannot show an action, the agent may not take it.
 
 ## Shape of the system
 
 ```
  robot                                  this computer
 ┌──────────────────────┐      ┌──────────────────────────────────────────────┐
-│ viam-server (stock)  │◄────►│ machine connection                           │
-│ our module (later)   │─────►│        │ samples                             │
-└──────────────────────┘      │        ▼                                     │
+│ viam-server (stock)  │◄────►│ machine connection ◄──── agent access ◄──────┼── AI agent
+│ our module (later)   │─────►│        │ samples          (limits, log)      │   (any)
+└──────────────────────┘      │        ▼                       │             │
                               │ engine ── stores samples, answers            │
                               │   ▲       "this window, this many pixels"    │
                               │   │ queries                                  │
@@ -73,10 +85,87 @@ here first, with the reason.
 - **Desktop shell.** A thin Tauri wrapper. It starts the engine and data link and
   handles things only a native app can do.
 - **Machine connection** (not built yet). Talks to viam-server and feeds the engine.
+- **Agent access** (not built yet). The door an AI agent comes through. It offers the
+  machine connection and the engine as tools, applies the operator's limits, asks for
+  approval where required, and records every call.
 - **Robot module** (not built yet). Our own code on the robot for what the stock API
   does poorly: source timestamps, batching, no dropped samples.
 - **Cloud** (not built yet). Accounts and shared state, plus a gateway that robots and
   desktops reach over the internet.
+
+## The agent harness
+
+Viam now describes its whole product as "the harness for physical AI": the agent
+writes the code, and the harness supplies everything else needed to run that code on
+real hardware safely. Their harness has five parts. We build all five, locally first.
+What Viam ships today, and how sure we are of it, is in `learnings.md`.
+
+| Part | What Viam offers | What we build |
+|---|---|---|
+| Discover | A machine reports its hardware, the methods each part supports, its frames and its health at run time | The same, read straight from viam-server on the local network, with no cloud in between |
+| Control | One API per kind of hardware, the same across vendors, callable by name | The same calls, reached through agent access on this computer |
+| Enforced limits | viam-server refuses motion planned into declared obstacles, stops actuators whose client goes silent, and can restrict a key to named resources and methods | We rely on those and add our own layer: tools grouped by risk, operator approval before anything that changes configuration or moves hardware, a preview of planned motion, and a stop control that always works |
+| Memory | Notes attached to a machine, location or organisation, kept in Viam's cloud | Notes kept on this computer per machine: goals, preferences, what was tried and failed. Synced through our cloud later |
+| Skills | Reusable instructions an agent can fetch, publishable to Viam's registry | A local library of skills in the open skill-file format agents already read. Shared through our cloud later |
+
+Around those five, Viam offers several ways in, and we plan each:
+
+- **A tool server for outside agents.** Viam's is hosted in their cloud and needs a
+  Viam account. Ours runs inside the desktop app and speaks the same open protocol
+  (MCP), so Claude Code, Codex or any other agent can use it offline.
+- **A built-in assistant.** In Viam's app it proposes configuration changes that take
+  effect only when a person saves them, and shell commands that run only when a person
+  approves each one. Ours follows the same propose-then-approve pattern.
+- **A place to write and run control code** against the live machine without setup.
+- **A simulated machine** to try things on before touching hardware.
+
+Where ours should be better: it works with no account; an agent can ask the engine
+about high-rate data (bounded, already reduced, never a raw dump); and a person can
+scrub back through a session and see what the agent did at the moment a trace changed.
+
+## Viam's feature areas and where they land
+
+"Everything Viam does" is large. This table is the whole surface, taken from Viam's
+documentation, with where each area runs for us. It is a map, not a schedule.
+
+| Area | What it covers | Runs in | Milestone |
+|---|---|---|---|
+| Set up a machine | Install viam-server, first connection, simulated machines | Desktop | 2, 7 |
+| Configure hardware | Edit configuration; the sixteen kinds of component; multi-part machines | Desktop | 2 |
+| Control and monitor | A control surface per kind of component, status, logs, operator workspaces, request tracing | Desktop | 2 |
+| Live data | High-rate traces (ours; Viam has no equal) | Desktop | 1, 5 |
+| Agents | The harness described above | Desktop, then cloud | 3, 7 |
+| Record and replay | Capture a session and play it back | Desktop | 4 |
+| Motion planning | Frames, obstacles, constraints, checking a plan before it runs | Desktop | 6 |
+| 3D scene | Watch, build, move and replay modes; point clouds | Desktop | 6 |
+| Computer vision | Show detections, classifications, tracking and 3D segments from viam-server's vision services | Desktop | 6 |
+| Modules | Write, run and update drivers and logic on a machine | Desktop, then cloud | 7, 9 |
+| Fleet | Reusable configuration, provisioning new devices, staged rollouts, scheduled jobs, alerts, a registry of modules and skills | Cloud | 9 |
+| Data | Capture and sync at scale, query, pipelines, export, triggers, dashboards | Cloud | 10 |
+| Machine learning | Datasets, annotation, training, evaluation, deploying models to machines | Cloud | 10 |
+| Customer apps | SDK access for other people's software, hosting their apps | Cloud | 11 |
+| Admin | Organisations, locations, roles, keys, billing, data region | Cloud | 8, 11 |
+| Command line | Everything above, scriptable | Both | Alongside each area |
+
+## Shape of the interface
+
+Proposed, and shown as mock-ups under `apps/desktop/src/app/design/`; not yet agreed
+by the owner. Who it is for and the principles behind it are in `AGENTS.md`.
+
+- **One workspace, no navigation.** There are no sections to move between. The app is
+  one screen about one machine.
+- **Left: what is on the machine.** Its components, and under each the signals it
+  produces. This is where things are picked from.
+- **Centre: one timeline.** Signals, the log and what agents did all share one time
+  axis and one cursor, so "what else happened at that moment" is always answered by
+  looking up or down.
+- **Right: whatever is selected.** A panel that appears only when something is
+  selected: a component with its controls, or an agent's step with what it wants to
+  do. Acting there shows its effect in the timeline beside it.
+- **Everything else is summoned.** Configuration, recordings and switching machine
+  are reached from the command palette and the machine's name, not from permanent
+  buttons.
+- **Stop is always in the same corner** whenever the machine can move.
 
 ## Decisions already made
 
@@ -93,6 +182,43 @@ here first, with the reason.
 | Cloud is reached from the desktop app, not a browser | One fast code path; the browser build exists only for development |
 | Convex for cloud state, Convex Auth for sign-in | Owner's decision. Convex cannot accept viam-server's gRPC and is not a time-series store, so robot traffic and sample data need a separate Rust gateway |
 | MCAP for recordings | The robotics standard; opens in existing tools |
+| Cover Viam's full feature surface, including the agent harness | Owner's decision |
+| Agent access is a local tool server in the desktop app, speaking MCP | Follows from offline first; lets people bring the agent they already use, on the subscription they already pay for |
+| A simulated machine starts as viam-server's fake hardware on the user's computer | Owner's decision. Free and offline; physics simulation is revisited once the 3D scene exists |
+| For fleet features, our cloud speaks the interface Viam's cloud does, so an unmodified viam-server takes its configuration from us | Owner's decision. One system for the user instead of two accounts. Unproven; see known gaps |
+| Modules and skills come from both Viam's registry and our own | Owner's decision |
+| Stay on Tauri and Next.js; do not move the UI to GPUI Kit | Owner's decision after it was looked into. It would not speed up the engine query, which is where the time goes, and it makes 3D and video harder |
+| The UI follows the references in `inspo/`: light, airy, Inter | Owner's decision |
+| The built-in assistant in the free app drives the user's installed agent program; our app has no provider sign-in | Owner's decision. People use the subscription they already pay for, and we never hold their credentials |
+| In the paid cloud we host the model and charge for it | Owner's decision |
+| The app profiles the robot's software and shows where its time goes as a flame graph, over the same stretch of time as the plots | Owner's decision. Slow control loops are a common reason a robot misbehaves, and seeing the planner run exactly while a joint moves answers "why" next to "what" |
+
+## How people pay for the model
+
+An agent needs a model, and someone pays for it. The three big providers each sell a
+subscription, and each restricts how other companies' software may use it. What we
+found, with sources, is in `learnings.md`. The rules below follow from it.
+
+- **Bring your own agent.** A person runs the agent app they already have (Claude Code,
+  Codex, Antigravity), signed in with their own subscription, and points it at our
+  tool server. This needs nobody's permission, costs us nothing, and is the first
+  thing we ship.
+- **We never handle a subscription login ourselves.** We do not sign people in to a
+  provider inside our app, store their provider tokens, or send requests on their
+  subscription. Every provider forbids some form of this and accounts have been
+  suspended for it.
+- **In the free app, the built-in assistant drives the agent program the user already
+  has.** Our window starts the installed program, unmodified and signed in by the
+  user, and talks to it. The program keeps ownership of sign-in and billing, and can
+  equally be signed in with an API key. Agents that speak the open Agent Client
+  Protocol are supported through it. Antigravity's subscription is never driven this
+  way, because Google's terms forbid it.
+- **In the paid cloud, we host the model and charge for it.** Nobody needs their own
+  agent or subscription there.
+
+This is the approach the Enclose desktop app takes (see `learnings.md`). We copy the
+approach only. Enclose is AGPL-licensed, so none of its code, prompts or files may
+come into this repository.
 
 ## Performance targets
 
@@ -101,8 +227,11 @@ here first, with the reason.
 - **Aim:** 1,000 signals at 1 kHz ingested continuously, 60 fps while panning and
   zooming over an hour of history, under 50 ms from sample to screen.
 
-Query cost has been measured (see `learnings.md`); ingest rate, frame rate under
-interaction and end-to-end latency have not.
+Measured on one Mac (see `learnings.md`): with 48 signals on screen the plots hold
+60 fps while live, panning and zooming; the newest sample is about 20 ms old when
+drawn; the engine takes in about 100 M samples a second beside an open plot. Not yet
+measured: Linux, the desktop window rather than a browser, and an hour of history at
+the full aim, which does not fit in memory (see known gaps).
 
 ## Milestones
 
@@ -112,29 +241,79 @@ may change. Whoever picks one up decides how to break it down.
 | | Outcome | State |
 |---|---|---|
 | 0 | A skeleton that runs end to end: synthetic signals flow through the engine and data link into a live plot, in the desktop window and in tests | Done |
-| 1 | A trace viewer worth using: pan, zoom, pick signals, read values, and hold frame rate over long histories | Next |
+| 1 | A trace viewer worth using: pan, zoom, pick signals, read values, and hold frame rate over long histories | In progress |
 | 2 | Connect to a real machine: find it, list what is on it, control each kind of component, edit its configuration, see its logs | |
-| 3 | Record a session and replay it later | |
-| 4 | The robot module: high-rate data with timestamps taken at the source | |
-| 5 | 3D scenes and video on the same timeline as the traces | |
-| 6 | Cloud: sign in, reach machines remotely, sync, share with a team | |
+| 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | |
+| 4 | Record a session and replay it later, including what agents did | |
+| 5 | The robot module: high-rate data with timestamps taken at the source | |
+| 6 | 3D scenes and video on the same timeline as the traces: frames, obstacles, point clouds, vision results, and a preview of planned motion before it runs | |
+| 7 | The rest of the harness: memory, skills, a built-in assistant, a place to write and run control code, a simulated machine | |
+| 8 | Cloud: sign in, reach machines remotely, sync, share with a team | |
+| 9 | Fleet: reusable configuration, provisioning, staged rollouts, scheduled jobs, alerts, a registry | |
+| 10 | Data and machine learning: capture and sync at scale, query, pipelines, datasets, training, deploying models | |
+| 11 | Customer apps and admin: other people's software on our platform, roles, keys, billing | |
 
 Milestone 2 can start before milestone 1 is finished; they touch different parts.
+Milestone 3 needs milestone 2. Milestones 9 to 11 need milestone 8.
 
 ## Known gaps
 
 Things that are true today and will bite if forgotten. Remove an item when it is fixed.
 
-- A query runs on one core. It no longer slows down with the number of samples, but a
-  full-width plot of 24 signals over ten minutes still takes about 15 ms, most of a
-  60 fps frame. Reducing the signals of one query in parallel is the obvious next step.
+- A full-width query of 24 signals over ten minutes takes about 3 ms across all
+  cores. The cost still grows with the number of signals on screen.
+- The frame benchmark runs in WebKit driven by Playwright, not in the desktop window,
+  and WebKit only times to the whole millisecond.
 - Nothing has been run on Linux. Linux performance needs a machine with a real GPU.
-- Traces are drawn as one-pixel lines, which look thin on high-density displays.
-- The desktop app shows synthetic signals because no machine connection exists yet.
+  The owner chose on 2026-11-13 to leave this until later; it is the one part of
+  milestone 1 still open.
+- A plot left to choose its own value range adjusts slowly, so a trace can look
+  nearly flat for a while after zooming in.
+- Measuring a stretch scans every sample in it: about 1.6 ms for eight signals over
+  ten minutes at 1 kHz. Fine for one measurement; not for hours of high-rate data.
+- A plot holds at most eight signals, one per colour. Plots are reordered with
+  buttons, not by dragging, and all have the same height.
+- The arrangement of plots is kept in the window's local storage: one arrangement,
+  on one computer.
+- There is only a light theme. The references in `inspo/` include dark views.
+- The time axis shows time of day only, so a view that crosses midnight does not say
+  which day is which.
+- A gap in a signal is only shown where its source appended a `NaN`. Nothing appends
+  one yet; whatever connects to a robot must do so when it loses the connection.
+- Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an
+  hour) would need 57.6 GB and cannot be held in memory at full detail.
+- The desktop app shows a simulated robot because no machine connection exists yet.
+- The flame graph comes from a simulated profiler. How to sample call stacks from a
+  real viam-server and its modules (Go's profiler, our robot module, or both) is not
+  designed or tried.
 - Viam's Rust connection library depends on old versions of the gRPC stack. Everything
   that uses it must sit behind one module so it can be replaced.
 - It is untested whether sign-in flows that need a browser redirect, or passkeys, work
   inside the Tauri webview.
+- viam-server stops a machine's actuators when the client that commanded them goes
+  silent, but only if that client keeps a session alive. It is unknown whether Viam's
+  Rust connection library does. Until that is tested, nothing of ours may move
+  hardware on an agent's behalf.
+- Viam's own pages disagree on how quickly a silent client's actuators stop (about two
+  seconds on one page, twenty on another). Measure it against a local viam-server.
+- Viam documents that a move started through the motion service keeps running after
+  its client disconnects. Our stop control has to stop everything on the machine, not
+  only close the connection.
+- It is unproven that an unmodified viam-server will take its configuration from a
+  cloud that is not Viam's. We have chosen that route for fleet features, so it needs
+  a small experiment well before the fleet milestone starts.
+- Providers change their subscription rules often; three changed theirs during 2026.
+  Re-read each provider's terms before building anything that touches a subscription.
+- Neither Anthropic nor OpenAI has been asked whether a closed-source commercial app
+  may drive their agent program on a user's subscription. Anthropic's published policy
+  allows the unmodified program and restricts products built on its SDK; ours must
+  stay on the allowed side, and the question should be put to both before the built-in
+  assistant ships.
+- Hosting a model in the cloud makes us the one paying the provider. Pricing, usage
+  limits and abuse controls for that are not designed.
+- What we know about Viam's harness comes from reading their site and documentation,
+  not from using it. Their home page describes memory and skills in more detail than
+  their documentation supports.
 
 ## Keeping this document useful
 

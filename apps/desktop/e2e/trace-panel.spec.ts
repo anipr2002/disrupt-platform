@@ -1,8 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { columnCoverage, frameCount, openPlot, plots } from "./helpers";
 
-test("the trace panel draws live data from the engine", async ({
-  page,
-}, info) => {
+test("the plots draw live data from the engine", async ({ page }, info) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
@@ -12,11 +11,7 @@ test("the trace panel draws live data from the engine", async ({
     "data-status",
     "live",
   );
-  await expect
-    .poll(async () =>
-      Number(await page.getByTestId("hud-frames").textContent()),
-    )
-    .toBeGreaterThan(30);
+  await expect.poll(() => frameCount(page)).toBeGreaterThan(30);
 
   const vertices = await page.getByTestId("hud-vertices").textContent();
   expect(Number(vertices?.replace(/\D/g, ""))).toBeGreaterThan(1_000);
@@ -26,15 +21,33 @@ test("the trace panel draws live data from the engine", async ({
 });
 
 test("changing the time window keeps frames flowing", async ({ page }) => {
-  const frames = async () =>
-    Number(await page.getByTestId("hud-frames").textContent());
+  await openPlot(page);
 
-  await page.goto("/");
-  // The readout shows a dash until the first frames arrive.
-  await expect.poll(frames).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "1 min" }).click();
+  const before = await frameCount(page);
 
-  await page.getByRole("button", { name: "60 s" }).click();
-  const before = await frames();
-
-  await expect.poll(frames).toBeGreaterThan(before + 20);
+  await expect.poll(() => frameCount(page)).toBeGreaterThan(before + 20);
 });
+
+// From a view with a hundred samples across it to one with hundreds per pixel.
+for (const span of ["100 ms", "1 s", "10 s", "1 min", "5 min"]) {
+  test(`a ${span} window draws an unbroken trace from edge to edge`, async ({
+    page,
+  }, info) => {
+    await openPlot(page);
+
+    await page.getByRole("button", { name: span }).click();
+    const before = await frameCount(page);
+    await expect.poll(() => frameCount(page)).toBeGreaterThan(before + 20);
+
+    await page.screenshot({
+      path: info.outputPath(`${span.replace(" ", "")}.png`),
+    });
+    expect(await columnCoverage(page, plots(page).first())).toBeGreaterThan(
+      0.97,
+    );
+    expect(await columnCoverage(page, plots(page).nth(2))).toBeGreaterThan(
+      0.97,
+    );
+  });
+}

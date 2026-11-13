@@ -1,0 +1,52 @@
+// Checks the built app for things that would slow its main screen down without
+// anyone noticing. Run after `next build`: `pnpm --filter @disrupt/desktop check:bundle`.
+//
+// Today it checks one thing: the main screen ships only the icons it uses. The icon
+// module holds all 180, and if the bundler stops dropping the unused ones they all
+// land in the main screen's scripts.
+
+import { readFileSync } from "node:fs";
+
+const OUT = new URL("../out/", import.meta.url);
+const ICON_NAMES = new Set(
+  readFileSync(
+    new URL("../src/components/icons/bulk.generated.ts", import.meta.url),
+    "utf8",
+  )
+    .matchAll(/createIcon\("([^"]+)"/g)
+    .map((match) => match[1]),
+);
+/** More than any screen needs; far fewer than the whole set. */
+const MOST_ICONS_ON_ONE_SCREEN = 40;
+
+const html = readFileSync(new URL("index.html", OUT), "utf8");
+const scripts = [
+  ...new Set(html.match(/_next\/static\/chunks\/[^"]+\.js/g) ?? []),
+];
+const shipped = new Set();
+for (const script of scripts) {
+  const code = readFileSync(new URL(script, OUT), "utf8");
+  // Each icon reaches the bundle as its name followed by its shapes.
+  for (const [, name] of code.matchAll(
+    /"([a-z0-9-]+)",\s*\[\s*\{\s*"?kind"?:/g,
+  )) {
+    if (ICON_NAMES.has(name)) shipped.add(name);
+  }
+}
+
+console.log(
+  `The main screen ships ${shipped.size} of ${ICON_NAMES.size} icons.`,
+);
+if (shipped.size > MOST_ICONS_ON_ONE_SCREEN) {
+  console.error(
+    "That is the whole set or close to it: unused icons are not being dropped. " +
+      "Check that each icon in bulk.generated.ts is marked /*#__PURE__*/.",
+  );
+  process.exit(1);
+}
+if (shipped.size === 0) {
+  console.error(
+    "No icons were found at all, so this check can no longer see them.",
+  );
+  process.exit(1);
+}

@@ -20,6 +20,7 @@ with a Rust core and a Next.js UI.
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
+| `inspo/` | The owner's design references. Look at them before designing anything |
 | `spikes/` | Throwaway experiments, outside both workspaces. Do not build on them |
 
 Each crate's top-level doc comment explains its job and its interface. Start there.
@@ -34,12 +35,17 @@ Run from the repository root. `cargo` and `pnpm` must be on your `PATH`.
 | Run the desktop app | `pnpm dev` |
 | Run the UI in a browser | `pnpm --filter @disrupt/desktop engine`, then in another terminal `pnpm --filter @disrupt/desktop dev:web` |
 | Rust tests | `cargo test --workspace` |
+| Rust test coverage | `cargo llvm-cov --workspace --summary-only` (first time: `cargo install cargo-llvm-cov`) |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Rust format check | `cargo fmt --all --check` |
 | JS lint and format check | `pnpm lint` |
 | Type check | `pnpm typecheck` |
+| UI unit tests | `pnpm test` (with coverage: `pnpm --filter @disrupt/desktop test:coverage`) |
 | Build the UI | `pnpm build` |
+| Check what the built UI ships | `pnpm --filter @disrupt/desktop check:bundle` (after `pnpm build`) |
 | Query benchmark | `cargo run --release -p disrupt-engine --example query_bench` |
+| Ingest benchmark | `cargo run --release -p disrupt-engine --example ingest_bench` |
+| Frame benchmark (production build, own engine; workload settings in `apps/desktop/playwright.bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:frames` |
 | Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
 | End-to-end tests | `pnpm test:e2e` (first time: `pnpm --filter @disrupt/desktop exec playwright install webkit`) |
 
@@ -48,6 +54,9 @@ real UI in WebKit, and need no Tauri window.
 
 ## Before you call something done
 
+- **Every change comes with tests.** No code is finished until a test exists that
+  would fail if that code were wrong, and you have seen it pass. This applies to UI
+  and glue code as much as to the engine. See "Testing" below for where tests go.
 - Run the checks above that cover what you touched. All of them pass on a clean tree.
 - For anything visible, run it and look. The end-to-end tests save a screenshot under
   `apps/desktop/test-results/`.
@@ -76,11 +85,104 @@ real UI in WebKit, and need no Tauri window.
 - The app is a static export. Server components that need a request, route handlers,
   middleware and server actions will not work.
 
+**Design**
+
+Design every screen for one person, and ask what they would want before adding
+anything:
+
+> A robotics software engineer on a small team, standing at a bench beside a powered
+> robot that is doing something wrong. A terminal, an editor and probably a coding
+> agent are already open. They know control loops and need nothing explained. They want
+> an answer in seconds, trust exact numbers and timestamps, and distrust dashboards
+> that hide the raw data. When something is moving their robot, their own code or
+> someone's agent, they need to see exactly what it is doing and be able to stop it
+> at once.
+
+What follows from that. The owner's brief is "extremely minimal and very intentional":
+
+- **The robot's data is the interface.** Everything else is quiet: grey on white, no
+  boxes around things, no decoration.
+- **Every element must change what this person does next.** If it does not, remove
+  it. Things used rarely are summoned, not shown.
+- **Colour means something.** Indigo marks what is live or selected. Red is for
+  stopping and danger, with one exception the owner asked for: a change badge is
+  tinted green when a value rose and red when it fell, always with an arrow saying
+  the same. Signal colours appear only on data, never on text.
+- **Stop is one action away** whenever the app is connected to something that can
+  move, and it is the only loud thing on screen.
+- **Keyboard first.** Nothing animates in response to a key press.
+- **Motion is feedback, not decoration.** A press gives slightly, a popover grows from
+  its button, a side panel slides open and shut (`src/components/ui/side-panel.tsx`),
+  and nothing takes longer than 200 ms. The same panel opened from the keyboard, or on
+  the first paint, or for someone who asks for less motion, appears at once.
+- **Numbers are exact**, in tabular figures, with their unit. A number that changes
+  as you watch keeps a fixed width, so nothing beside it moves; equal-width digits are
+  not enough when the count of characters changes (see `placeReading`).
+- **Words say what happens**, in plain verbs and sentence case.
+
+The references and house style:
+
+- `inspo/analytics-dashboard-light-area-chart.png` is the look to aim for: white and
+  airy, plots with no boxes around them, grey labels with dark values, pill-shaped
+  controls, hairline borders, colour kept for the data. The other images in `inspo/`
+  are references for specific views (agent timelines, flame graphs).
+- The font is Inter, bundled with the app. Titles use `tracking-tighter`; everything
+  else uses `tracking-tight`.
+- Numbers people read off the screen (readings, measurements, the time under the
+  pointer) are set in Geist Mono, also bundled, through `NUMBER` in
+  `src/components/ui/styles.ts`, which also undoes the tight tracking. Units and words
+  between numbers stay in Inter. Axis labels are scale, not readings, and stay in Inter.
+- Signal colours come from `src/lib/workbench/palette.ts`. That set and its order
+  were checked for contrast and colour-blind safety; rerun the check before changing
+  either.
+- Shared looks (press feedback, focus ring, hairlines, button shapes) live in
+  `src/components/ui/styles.ts`. Use them instead of restyling each control.
+- Before UI work, load the `make-interfaces-feel-better` and `emil-design-eng` skills
+  and review against them.
+- Icons come only from the Neaticons Essential set, bulk style, in
+  `src/components/icons/bulk.generated.ts`. Open `/design/icons` to see them all. A
+  test fails if another icon library is installed or imported. How to update the set,
+  and its licence, are in `apps/desktop/src/icons/README.md`.
+- UI libraries, each chosen for being small and fast: Base UI for popovers and other
+  primitives, TanStack Virtual for long lists, uFuzzy for search. Use what is
+  installed before adding another. Motion is CSS transitions only; there is no
+  animation library, and one should be added only for what CSS cannot do, such as
+  animating an element out after it is removed, or drag with momentum.
+- `src/app/design/` holds mock-ups of screens that are not built yet, with made-up
+  data. They show intent; they are not product code. Delete a mock-up when its screen
+  is built for real.
+
+**Testing**
+
+- Write the test first when you can, and watch it fail before you make it pass.
+- Rust: unit tests sit in a `tests` module in the file they test; tests that go
+  through a real socket sit in the crate's `tests/` folder.
+- UI logic: Vitest files named `*.test.ts` beside the file they test. They run in Node
+  with no browser, so keep logic out of files that need a canvas or React. The trace
+  panel shows the pattern: `strokes.ts` and `lanes.ts` hold the rules and are unit
+  tested; `renderer.ts` only draws.
+- Anything that needs a real browser or a real engine: Playwright specs in
+  `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
+- The end-to-end tests run two engines: identical sine waves named `synthetic/<n>` on
+  the usual port, which most specs rely on, and a simulated robot (mixed rates, steps,
+  dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`.
+  Test against the robot when something depends on what real data looks like.
+- Check that a test can fail. Break the code it covers on purpose once, see the test
+  fail, and restore it. Coverage numbers do not tell you this.
+- The two program entry points (`run` in the desktop shell and `main` in
+  `disrupt-headless`) have no unit tests. They are exercised by running the app and
+  by the end-to-end tests, so keep logic out of them.
+
 **Across the boundary**
 
 - The binary frame layout is defined in `crates/engine/src/wire.rs` and decoded in
   `apps/desktop/src/lib/datalink/frame.ts`. Change both together, and change the magic
   number when the layout changes.
+- `crates/engine/fixtures/frame.bin` is a frame written by the engine's encoder. A
+  Rust test proves the encoder still produces it and a Vitest test proves the decoder
+  still reads it, which is the only automatic check that the two languages agree.
+  After a deliberate format change, regenerate it with
+  `UPDATE_FIXTURES=1 cargo test -p disrupt-engine fixture`.
 - The request protocol is documented at the top of `crates/datalink/src/lib.rs`.
 
 ## When you learn something

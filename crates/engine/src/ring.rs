@@ -15,8 +15,16 @@
 //! blocks and finally raw samples at the two ragged ends. That takes a few dozen reads
 //! per bucket however many samples the bucket spans, and the answer is identical to
 //! scanning every sample.
+//!
+//! # When there are fewer samples than buckets
+//!
+//! Min/max pairs only make sense when buckets hold several samples each. Zoomed in far
+//! enough, most buckets are empty and a pair per bucket describes the signal badly. In
+//! that case the ring hands back the samples themselves, plus one neighbour on each
+//! side so a line can be drawn to the edges of the window. That is still no more data
+//! than one pair per bucket.
 
-use crate::EngineError;
+use crate::{EngineError, GAP, Sample, SeriesData, Summary};
 
 /// How many items of one level are summarised by one block of the next.
 ///
@@ -123,6 +131,11 @@ impl Ring {
 
     pub(crate) fn newest(&self) -> Option<i64> {
         (self.total > 0).then(|| self.timestamp(self.total - 1))
+    }
+
+    /// Timestamp of the oldest sample that has not been overwritten yet.
+    pub(crate) fn oldest(&self) -> Option<i64> {
+        (self.total > 0).then(|| self.timestamp(self.first_seq()))
     }
 
     pub(crate) fn append(
@@ -254,39 +267,151 @@ impl Ring {
         acc
     }
 
-    /// Folds every sample in `[t0_ns, t1_ns)` into `out`, which holds `[min, max]` pairs
-    /// for equal-width buckets and must arrive filled with `NaN`.
+    fn sample(&self, seq: u64) -> Sample {
+        let slot = self.physical(seq);
+        Sample {
+            t_ns: self.timestamps[slot],
+            value: self.values[slot],
+        }
+    }
+
+    /// The newest stored sample taken at or before `t_ns`, if one is stored.
+    fn value_at(&self, t_ns: i64) -> Option<Sample> {
+        // The first sample taken after `t_ns`; the one before it is the answer.
+        let after = match t_ns.checked_add(1) {
+            Some(next) => self.seek(self.first_seq(), self.total, next),
+            None => self.total,
+        };
+        (after > self.first_seq()).then(|| self.sample(after - 1))
+    }
+
+    /// The values at `t0_ns` and `t1_ns`, and a summary of the samples taken from one
+    /// to the other, both included, all at full precision.
     ///
-    /// The caller guarantees `t1_ns > t0_ns` and that `out.len()` is even and non-zero.
-    pub(crate) fn decimate(&self, t0_ns: i64, t1_ns: i64, out: &mut [f32]) {
-        let buckets = (out.len() / 2) as i128;
+    /// The caller guarantees `t1_ns >= t0_ns`.
+    pub(crate) fn read(
+        &self,
+        t0_ns: i64,
+        t1_ns: i64,
+    ) -> (Option<Sample>, Option<Sample>, Option<Summary>) {
+        let from = self.seek(self.first_seq(), self.total, t0_ns);
+        let end = match t1_ns.checked_add(1) {
+            Some(next) => self.seek(from, self.total, next),
+            None => self.total,
+        };
+
+        let (mut count, mut sum) = (0u64, 0.0);
+        let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for seq in from..end {
+            let value = self.values[self.physical(seq)];
+            if value.is_nan() {
+                continue;
+            }
+            count += 1;
+            sum += value;
+            min = min.min(value);
+            max = max.max(value);
+        }
+        let summary = (count > 0).then(|| Summary {
+            count,
+            min,
+            max,
+            mean: sum / count as f64,
+        });
+        (self.value_at(t0_ns), self.value_at(t1_ns), summary)
+    }
+
+    /// Reduces the window `[t0_ns, t1_ns)` to at most one pair of numbers per bucket.
+    ///
+    /// The caller guarantees `t1_ns > t0_ns` and `buckets > 0`.
+    pub(crate) fn reduce(&self, t0_ns: i64, t1_ns: i64, buckets: usize) -> SeriesData {
+        let end = self.seek(self.first_seq(), self.total, t1_ns);
+        let from = self.seek(self.first_seq(), end, t0_ns);
+
+        // Two spare places for the neighbours on either side of the window.
+        if end - from + 2 <= buckets as u64 {
+            SeriesData::Points(self.points(from, end, t0_ns, t1_ns))
+        } else {
+            SeriesData::Buckets(self.buckets(from, end, t0_ns, t1_ns, buckets))
+        }
+    }
+
+    /// The samples with sequence numbers in `[from, end)` as `[x, value]` pairs, with
+    /// the stored sample just before and just after them when those exist. `x` is the
+    /// sample's position in the window: 0 at `t0_ns`, 1 at `t1_ns`.
+    fn points(&self, from: u64, end: u64, t0_ns: i64, t1_ns: i64) -> Vec<f32> {
+        let first = if from > self.first_seq() {
+            from - 1
+        } else {
+            from
+        };
+        let last = if end < self.total { end + 1 } else { end };
+        // f64 keeps nanosecond differences exact up to about 104 days, far beyond any
+        // window in which a signal is sparse enough to be returned as points.
+        let span = (i128::from(t1_ns) - i128::from(t0_ns)) as f64;
+
+        let mut out = Vec::with_capacity((last - first) as usize * 2);
+        for seq in first..last {
+            let slot = self.physical(seq);
+            let offset = (i128::from(self.timestamps[slot]) - i128::from(t0_ns)) as f64;
+            out.push((offset / span) as f32);
+            out.push(self.values[slot] as f32);
+        }
+        out
+    }
+
+    /// One `[min, max]` pair per equal-width bucket for the samples with sequence
+    /// numbers in `[from, end)`, which are the ones inside `[t0_ns, t1_ns)`.
+    ///
+    /// A bucket with no comparable sample holds `NaN` twice, except where it has to say
+    /// that the signal was interrupted: see [`GAP`].
+    fn buckets(&self, mut from: u64, end: u64, t0_ns: i64, t1_ns: i64, buckets: usize) -> Vec<f32> {
+        let mut out = vec![f32::NAN; buckets * 2];
+        let count = buckets as i128;
         // i128 because a span of hours in nanoseconds times a bucket count overflows i64.
         let span = i128::from(t1_ns) - i128::from(t0_ns);
 
-        let end = self.seek(self.first_seq(), self.total, t1_ns);
-        let mut from = self.seek(self.first_seq(), end, t0_ns);
+        // The last bucket that held a real value, and whether a `NaN` sample has been
+        // seen since that value. A `NaN` is how a source says "nothing was measured
+        // here", so a line must not be drawn across it.
+        let mut last_filled: Option<usize> = None;
+        let mut interrupted = false;
 
-        let (pairs, _) = out.as_chunks_mut::<2>();
-        for (bucket, pair) in pairs.iter_mut().enumerate() {
+        for bucket in 0..buckets {
             if from >= end {
                 break;
             }
             // A sample at time t belongs to bucket floor((t - t0) * buckets / span).
             // The first timestamp of the next bucket is therefore t0 plus the ceiling
             // of (bucket + 1) * span / buckets.
-            let offset = ((bucket as i128 + 1) * span + buckets - 1) / buckets;
+            let offset = ((bucket as i128 + 1) * span + count - 1) / count;
             let boundary_ns = (i128::from(t0_ns) + offset) as i64;
 
             let to = self.seek(from, end, boundary_ns);
-            if to > from {
-                let [min, max] = self.min_max(from, to);
-                // A range of only NaN samples leaves min above max; keep the bucket empty.
-                if min <= max {
-                    pair[0] = min;
-                    pair[1] = max;
-                }
-                from = to;
+            if to == from {
+                continue;
             }
+            let [min, max] = self.min_max(from, to);
+            if min <= max {
+                // Only an interruption wider than a bucket can be seen, and it is
+                // marked in the first empty bucket after the value it follows.
+                let starts_with_nan = self.values[self.physical(from)].is_nan();
+                if let Some(before) = last_filled
+                    && (interrupted || starts_with_nan)
+                    && bucket > before + 1
+                {
+                    out[(before + 1) * 2..(before + 2) * 2].copy_from_slice(&GAP);
+                }
+                out[bucket * 2] = min;
+                out[bucket * 2 + 1] = max;
+                last_filled = Some(bucket);
+                interrupted = self.values[self.physical(to - 1)].is_nan();
+            } else {
+                // Every sample here was NaN.
+                interrupted = true;
+            }
+            from = to;
         }
+        out
     }
 }

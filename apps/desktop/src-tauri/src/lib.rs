@@ -6,14 +6,13 @@
 //! Tauri commands here are for control only.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use disrupt_engine::{Engine, synthetic};
+use disrupt_engine::{Engine, robot};
 use tauri::Manager;
 
-/// Synthetic signals shown until a real machine connection exists.
-const DEMO_SIGNALS: usize = 24;
-const DEMO_RATE_HZ: f64 = 1_000.0;
-/// Seconds of history kept per signal.
+/// Seconds of history kept per signal of the simulated robot, which is shown until a
+/// real machine connection exists.
 const HISTORY_S: f64 = 600.0;
 
 /// Where the UI should open its WebSocket, and the secret it must present.
@@ -49,9 +48,10 @@ pub fn run() -> tauri::Result<()> {
 
     tauri::Builder::default()
         .setup(|app| {
-            let capacity = (DEMO_RATE_HZ * HISTORY_S) as usize;
-            let engine = Arc::new(Engine::new(capacity));
-            let generator = synthetic::spawn(Arc::clone(&engine), DEMO_SIGNALS, DEMO_RATE_HZ);
+            // Each signal sizes its own history from its rate.
+            let engine = Arc::new(Engine::new(1));
+            let generator =
+                robot::spawn(Arc::clone(&engine), 1, Duration::from_secs_f64(HISTORY_S));
             // Held in app state so the generator thread lives exactly as long as the app.
             app.manage(generator);
 
@@ -79,4 +79,40 @@ pub fn run() -> tauri::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![data_endpoint])
         .run(tauri::generate_context!())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_token_should_be_32_lowercase_hex_digits() {
+        let token = random_token().expect("the system has a random source");
+
+        assert!(
+            token.len() == 32 && token.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+            "unexpected token {token:?}"
+        );
+    }
+
+    #[test]
+    fn random_token_should_differ_every_time() {
+        let tokens: std::collections::HashSet<String> = (0..100)
+            .map(|_| random_token().expect("the system has a random source"))
+            .collect();
+
+        assert_eq!(tokens.len(), 100);
+    }
+
+    #[test]
+    fn data_endpoint_should_serialise_with_the_field_names_the_ui_reads() {
+        let endpoint = DataEndpoint {
+            url: "ws://127.0.0.1:1234".to_owned(),
+            token: "abc".to_owned(),
+        };
+
+        let json = serde_json::to_string(&endpoint).expect("plain strings serialise");
+
+        assert_eq!(json, r#"{"url":"ws://127.0.0.1:1234","token":"abc"}"#);
+    }
 }

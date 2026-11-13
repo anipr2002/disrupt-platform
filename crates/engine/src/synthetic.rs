@@ -32,7 +32,7 @@ pub fn sample(signal_index: usize, n: u64, rate_hz: f64) -> f64 {
 }
 
 /// A repeatable pseudo-random number in `[0, 1)` (SplitMix64 over the two inputs).
-fn unit_noise(a: u64, b: u64) -> f64 {
+pub(crate) fn unit_noise(a: u64, b: u64) -> f64 {
     let mut z = a
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(b)
@@ -41,6 +41,20 @@ fn unit_noise(a: u64, b: u64) -> f64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
     (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Something that writes samples into an engine as time advances, such as
+/// [`Synthetic`] or [`crate::robot::Robot`]. [`drive`] runs one from the wall clock.
+pub trait Source: Send + 'static {
+    /// Writes every sample due before `now_ns` that has not been written yet, and
+    /// returns how many it wrote.
+    fn advance_to(&mut self, engine: &Engine, now_ns: i64) -> Result<u64, EngineError>;
+}
+
+impl Source for Synthetic {
+    fn advance_to(&mut self, engine: &Engine, now_ns: i64) -> Result<u64, EngineError> {
+        Synthetic::advance_to(self, engine, now_ns)
+    }
 }
 
 /// Writes synthetic samples into an engine as time advances.
@@ -145,9 +159,33 @@ pub fn wall_clock_ns() -> i64 {
 
 /// Starts a background thread that feeds `signals` synthetic signals into `engine` at
 /// `rate_hz`, timestamped from the system clock.
-pub fn spawn(engine: Arc<Engine>, signals: usize, rate_hz: f64) -> SyntheticHandle {
+///
+/// The signals start `backfill` in the past, and that much history is written before
+/// this returns, so there is something to scroll back through straight away. Writing it
+/// takes a moment: about a third of a second for ten minutes of 24 signals at 1 kHz.
+pub fn spawn(
+    engine: Arc<Engine>,
+    signals: usize,
+    rate_hz: f64,
+    backfill: Duration,
+) -> SyntheticHandle {
+    let generator = Synthetic::register(&engine, signals, rate_hz, start_for(backfill));
+    drive(engine, generator)
+}
+
+/// The wall-clock time a source should start at so that `backfill` of history exists
+/// as soon as it has caught up to now.
+pub fn start_for(backfill: Duration) -> i64 {
+    let backfill_ns = i64::try_from(backfill.as_nanos()).unwrap_or(i64::MAX);
+    wall_clock_ns().saturating_sub(backfill_ns)
+}
+
+/// Brings `source` up to the present, then keeps it there from a background thread
+/// until the returned handle is dropped.
+pub fn drive(engine: Arc<Engine>, mut generator: impl Source) -> SyntheticHandle {
     let stop = Arc::new(AtomicBool::new(false));
-    let mut generator = Synthetic::register(&engine, signals, rate_hz, wall_clock_ns());
+    // As in the loop below, a failure only means the clock moved; the loop catches up.
+    let _ = generator.advance_to(&engine, wall_clock_ns());
 
     let thread = std::thread::spawn({
         let stop = Arc::clone(&stop);
@@ -183,6 +221,118 @@ mod tests {
         let produced = generator.advance_to(&engine, SECOND_NS);
 
         assert_eq!(produced, Ok(1_000));
+    }
+
+    #[test]
+    fn advance_to_should_write_nothing_before_the_start_time() {
+        let engine = Engine::new(10_000);
+        let mut generator = Synthetic::register(&engine, 1, 1_000.0, 5 * SECOND_NS);
+
+        let produced = generator.advance_to(&engine, 4 * SECOND_NS);
+
+        assert_eq!(produced, Ok(0));
+    }
+
+    #[test]
+    fn register_should_fall_back_to_one_sample_a_second_when_the_rate_is_not_usable() {
+        let produced: Vec<Result<u64, EngineError>> = [0.0, -5.0, f64::NAN, f64::INFINITY]
+            .into_iter()
+            .map(|rate_hz| {
+                let engine = Engine::new(100);
+                let mut generator = Synthetic::register(&engine, 1, rate_hz, 0);
+                generator.advance_to(&engine, 3 * SECOND_NS)
+            })
+            .collect();
+
+        assert_eq!(produced, [Ok(3), Ok(3), Ok(3), Ok(3)]);
+    }
+
+    #[test]
+    fn register_should_name_signals_by_their_index() {
+        let engine = Engine::new(10);
+
+        Synthetic::register(&engine, 2, 1_000.0, 0);
+
+        let names: Vec<String> = engine.catalog().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["synthetic/0", "synthetic/1"]);
+    }
+
+    #[test]
+    fn sample_should_spike_once_every_spike_interval() {
+        let spikes = (0..3 * SPIKE_EVERY)
+            .filter(|&n| sample(0, n, 1_000.0) > 3.0)
+            .count();
+
+        assert_eq!(spikes, 3);
+    }
+
+    #[test]
+    fn wall_clock_ns_should_agree_with_the_system_clock() {
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the clock is past 1970")
+            .as_nanos() as i64;
+
+        let now = wall_clock_ns();
+
+        // Read just after `before`, so it cannot be earlier, and not a minute later.
+        assert!((before..before + 60 * SECOND_NS).contains(&now));
+    }
+
+    #[test]
+    fn spawn_should_have_written_the_backfill_by_the_time_it_returns() {
+        let engine = Arc::new(Engine::new(10_000));
+
+        let _generator = spawn(Arc::clone(&engine), 2, 1_000.0, Duration::from_secs(2));
+
+        // Two seconds at 1 kHz is 2,000 samples, far more than 100 buckets.
+        let frame = engine
+            .query(&Query {
+                signals: vec![SignalId(1)],
+                window: Window::Latest {
+                    span_ns: 2 * SECOND_NS,
+                },
+                buckets: 100,
+            })
+            .expect("query is valid");
+        let filled = frame.series[0]
+            .data
+            .buckets()
+            .expect("the window holds more samples than buckets")
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|pair| !pair[0].is_nan())
+            .count();
+        assert_eq!(filled, 100);
+    }
+
+    #[test]
+    fn spawn_should_keep_writing_while_its_handle_is_alive() {
+        let engine = Arc::new(Engine::new(10_000));
+        let _generator = spawn(Arc::clone(&engine), 1, 1_000.0, Duration::ZERO);
+        let at_start = engine.latest_ns();
+
+        // Wait for progress rather than for a fixed time; give up after five seconds.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while engine.latest_ns() == at_start && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+
+        assert!(engine.latest_ns() > at_start);
+    }
+
+    #[test]
+    fn dropping_the_handle_should_stop_the_writing() {
+        let engine = Arc::new(Engine::new(10_000));
+        let generator = spawn(Arc::clone(&engine), 1, 1_000.0, Duration::from_secs(1));
+
+        // Dropping waits for the thread to exit, so nothing can be written after it.
+        drop(generator);
+        let after_drop = engine.latest_ns();
+        std::thread::sleep(Duration::from_millis(30));
+
+        assert_eq!(engine.latest_ns(), after_drop);
     }
 
     #[test]
@@ -254,7 +404,9 @@ mod tests {
             })
             .expect("query is valid");
         let decimated_max = frame.series[0]
-            .min_max
+            .data
+            .buckets()
+            .expect("the window holds more samples than buckets")
             .iter()
             .copied()
             .fold(f32::MIN, f32::max);
