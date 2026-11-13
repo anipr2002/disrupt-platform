@@ -1,0 +1,26 @@
+[package]
+name = "ipc-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone on purpose: spikes are throwaway and must not join the real workspace.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# custom-protocol = production mode: assets embedded and served from tauri://localhost,
+# which is the origin the shipped app will run its IPC from.
+tauri = { version = "2", features = ["custom-protocol"] }
+tokio = { version = "1", features = ["net", "time", "rt-multi-thread", "macros"] }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+debug = false
+strip = true
