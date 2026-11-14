@@ -7,8 +7,40 @@
       "model": "rdk:builtin:fake"
     },
     {
+      "name": "encoder1",
+      "api": "rdk:component:encoder",
+      "model": "rdk:builtin:fake",
+      "attributes": { "update_rate_msec": 10 }
+    },
+    {
       "name": "motor1",
       "api": "rdk:component:motor",
+      "model": "rdk:builtin:fake",
+      "attributes": {
+        "encoder": "encoder1",
+        "ticks_per_rotation": 1,
+        "max_rpm": 1000
+      },
+      "depends_on": ["encoder1"]
+    },
+    {
+      "name": "servo1",
+      "api": "rdk:component:servo",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "base1",
+      "api": "rdk:component:base",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "gripper1",
+      "api": "rdk:component:gripper",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "arm1",
+      "api": "rdk:component:arm",
       "model": "rdk:builtin:fake"
     },
     {

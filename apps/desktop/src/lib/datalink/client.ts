@@ -52,12 +52,85 @@ export interface MachineStatus {
   /** Set while the last attempt failed for want of a working API key. */
   keyProblem: KeyProblem | null;
   resources: MachineResource[];
+  /** Set when this app started the machine's viam-server itself. */
+  run: MachineRun | null;
+}
+
+/** A viam-server this app started from a configuration file. */
+export interface MachineRun {
+  /** The configuration file. */
+  config: string;
+  /** False once it has stopped by itself. */
+  running: boolean;
+  /** How it ended, once it has: `exit status: 1`. */
+  exit: string | null;
+}
+
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+/** One entry of a machine's log. See `disrupt_machine::LogEntry`. */
+export interface LogEntry {
+  tNs: bigint;
+  level: LogLevel;
+  /** The part of viam-server that wrote it, such as `rdk.resource_manager`. */
+  logger: string;
+  /** The source file and line that wrote it. */
+  caller: string;
+  message: string;
+  /** viam-server's structured fields, as JSON, or null. */
+  fields: string | null;
+}
+
+/** The newest entries of a stretch of the log, oldest first. */
+export interface LogPage {
+  entries: LogEntry[];
+  /** How many entries the stretch holds in all. */
+  total: number;
+}
+
+/** A machine's configuration file and what it says. */
+export interface MachineConfig {
+  path: string;
+  text: string;
 }
 
 /** An API key for a machine, as Viam's app shows it. */
 export interface ApiKey {
   id: string;
   key: string;
+}
+
+/**
+ * Something to tell one component to do, in viam-server's units. See
+ * `disrupt_machine::Command` for what each does.
+ */
+export type Command =
+  | { do: "stop" }
+  /** From -1 (full backwards) to 1. */
+  | { do: "motor_power"; power: number }
+  | { do: "motor_go_for"; rpm: number; revolutions: number }
+  /** `position` in revolutions from the motor's zero. */
+  | { do: "motor_go_to"; rpm: number; position: number }
+  | { do: "motor_rpm"; rpm: number }
+  /** Whole degrees. */
+  | { do: "servo_move"; angle: number }
+  /** Millimetres a second forwards; degrees a second, positive turning left. */
+  | { do: "base_velocity"; linear: number; angular: number }
+  /** Each from -1 to 1. */
+  | { do: "base_power"; linear: number; angular: number }
+  /** Whole millimetres, back if negative; millimetres a second. */
+  | { do: "base_straight"; distance: number; speed: number }
+  /** Degrees, positive turning left; degrees a second. */
+  | { do: "base_spin"; angle: number; speed: number }
+  | { do: "gripper_open" }
+  | { do: "gripper_grab" }
+  /** One per joint from the base out: degrees, or millimetres for a sliding joint. */
+  | { do: "arm_joints"; positions: number[] };
+
+/** What a component said once it had done what it was told. */
+export interface Controlled {
+  /** After a grab: whether the gripper is holding something. Null otherwise. */
+  holding: boolean | null;
 }
 
 export interface Catalog {
@@ -136,7 +209,23 @@ type TextReply =
       key_problem: KeyProblem | null;
     } & Omit<MachineStatus, "keyId" | "keyProblem">)
   | { type: "stopped"; id: number }
+  | { type: "controlled"; id: number; holding: boolean | null }
+  | {
+      type: "logs";
+      id: number;
+      entries: (Omit<LogEntry, "tNs"> & { t_ns: string })[];
+      total: number;
+    }
+  | { type: "config"; id: number; path: string; text: string }
+  | { type: "config_saved"; id: number }
   | { type: "error"; id: number | null; message: string };
+
+/** Gives a reply to the request waiting for it, if one is. */
+function settle<T>(waiting: Map<number, Pending<T>>, id: number, value: T) {
+  const pending = waiting.get(id);
+  waiting.delete(id);
+  pending?.resolve(value);
+}
 
 export class DataLink {
   private nextId = 1;
@@ -145,6 +234,10 @@ export class DataLink {
   private readonly profiles = new Map<number, Pending<FrameNode>>();
   private readonly machines = new Map<number, Pending<MachineStatus>>();
   private readonly stops = new Map<number, Pending<void>>();
+  private readonly controls = new Map<number, Pending<Controlled>>();
+  private readonly logPages = new Map<number, Pending<LogPage>>();
+  private readonly configs = new Map<number, Pending<MachineConfig>>();
+  private readonly saves = new Map<number, Pending<void>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
 
@@ -201,6 +294,10 @@ export class DataLink {
       this.profiles.size +
       this.machines.size +
       this.stops.size +
+      this.controls.size +
+      this.logPages.size +
+      this.configs.size +
+      this.saves.size +
       this.catalogs.length
     );
   }
@@ -317,8 +414,73 @@ export class DataLink {
     });
   }
 
+  /**
+   * Tells the component called `component` to do `command`, and finishes once it has.
+   * A move over a distance finishes when the move does, which can take minutes; other
+   * requests, a stop above all, are answered meanwhile.
+   */
+  control(component: string, command: Command): Promise<Controlled> {
+    return new Promise((resolve, reject) => {
+      const id = this.takeId();
+      this.controls.set(id, { resolve, reject });
+      this.send({ type: "control", id, component, command }, (error) => {
+        this.controls.delete(id);
+        reject(error);
+      });
+    });
+  }
+
+  /**
+   * Starts viam-server from the configuration file `config` on this computer and
+   * connects to it. `~/` stands for the home folder. Answers once it has started.
+   */
+  runMachine(config: string): Promise<MachineStatus> {
+    return this.ask({ type: "run", config });
+  }
+
+  /**
+   * The newest `limit` entries the machine this app started wrote from `t0Ns` to
+   * `t1Ns`, oldest first. Empty for a machine this app did not start.
+   */
+  logs(request: {
+    t0Ns: bigint;
+    t1Ns: bigint;
+    limit?: number;
+  }): Promise<LogPage> {
+    return this.request(this.logPages, {
+      type: "logs",
+      t0_ns: request.t0Ns.toString(),
+      t1_ns: request.t1Ns.toString(),
+      limit: request.limit,
+    });
+  }
+
+  /** The configuration file of the machine this app started, and what it says. */
+  config(): Promise<MachineConfig> {
+    return this.request(this.configs, { type: "config" });
+  }
+
+  /** Writes the configuration of the machine this app started; viam-server applies it. */
+  saveConfig(text: string): Promise<void> {
+    return this.request(this.saves, { type: "save_config", text });
+  }
+
   close(): void {
     this.socket.close();
+  }
+
+  private request<T>(
+    waiting: Map<number, Pending<T>>,
+    message: Record<string, unknown>,
+  ): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const id = this.takeId();
+      waiting.set(id, { resolve, reject });
+      this.send({ ...message, id }, (error) => {
+        waiting.delete(id);
+        reject(error);
+      });
+    });
   }
 
   private ask(message: Record<string, unknown>): Promise<MachineStatus> {
@@ -398,11 +560,28 @@ export class DataLink {
         keyId: reply.key_id,
         keyProblem: reply.key_problem,
         resources: reply.resources,
+        run: reply.run,
       });
     } else if (reply.type === "stopped") {
       const pending = this.stops.get(reply.id);
       this.stops.delete(reply.id);
       pending?.resolve();
+    } else if (reply.type === "logs") {
+      settle(this.logPages, reply.id, {
+        total: reply.total,
+        entries: reply.entries.map(({ t_ns, ...entry }) => ({
+          ...entry,
+          tNs: BigInt(t_ns),
+        })),
+      });
+    } else if (reply.type === "config") {
+      settle(this.configs, reply.id, { path: reply.path, text: reply.text });
+    } else if (reply.type === "config_saved") {
+      settle(this.saves, reply.id, undefined);
+    } else if (reply.type === "controlled") {
+      const pending = this.controls.get(reply.id);
+      this.controls.delete(reply.id);
+      pending?.resolve({ holding: reply.holding });
     } else if (reply.type === "error") {
       const error = new Error(reply.message);
       if (reply.id !== null) {
@@ -416,6 +595,14 @@ export class DataLink {
         this.machines.delete(reply.id);
         this.stops.get(reply.id)?.reject(error);
         this.stops.delete(reply.id);
+        this.controls.get(reply.id)?.reject(error);
+        this.controls.delete(reply.id);
+        for (const waiting of [this.logPages, this.configs, this.saves]) {
+          (waiting as Map<number, Pending<unknown>>)
+            .get(reply.id)
+            ?.reject(error);
+          waiting.delete(reply.id);
+        }
       } else {
         this.catalogs.shift()?.reject(error);
       }
@@ -433,6 +620,12 @@ export class DataLink {
     this.machines.clear();
     for (const pending of this.stops.values()) pending.reject(error);
     this.stops.clear();
+    for (const pending of this.controls.values()) pending.reject(error);
+    this.controls.clear();
+    for (const waiting of [this.logPages, this.configs, this.saves]) {
+      for (const pending of waiting.values()) pending.reject(error);
+      waiting.clear();
+    }
     for (const pending of this.catalogs.splice(0)) pending.reject(error);
   }
 }

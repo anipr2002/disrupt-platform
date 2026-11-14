@@ -1,6 +1,6 @@
 /**
  * The machines connected to before, newest first, so one can be reached again with a
- * click. Each keeps what is needed to recognise it: its address, the names of its
+ * click; a machine this app ran from a configuration file is run again. Each keeps what is needed to recognise it: its address, the names of its
  * components when last seen, and when that was. A key's id is kept so the list can say
  * a key is involved and fill it in again; a key itself never is.
  */
@@ -13,6 +13,16 @@ export interface RecentMachine {
   components: string[];
   /** When it was last connected, in milliseconds since 1970; 0 when not known. */
   seenAt: number;
+  /** The configuration file this app ran it from, for a machine it started itself. */
+  config: string | null;
+}
+
+/**
+ * What tells one recent machine from another: the file a machine this app ran was
+ * started from, else its address.
+ */
+export function recentId(machine: RecentMachine): string {
+  return machine.config ?? machine.address;
 }
 
 /** Where the list is kept between runs. */
@@ -21,23 +31,23 @@ export const RECENT_KEY = "disrupt.machines.v1";
 /** How many machines are remembered. */
 export const MOST_RECENT = 6;
 
-/** Puts `machine` first, dropping an older entry for the same address and the oldest beyond the limit. */
+/** Puts `machine` first, dropping an older entry for the same machine and the oldest beyond the limit. */
 export function remember(
   list: readonly RecentMachine[],
   machine: RecentMachine,
 ): RecentMachine[] {
   return [
     machine,
-    ...list.filter((other) => other.address !== machine.address),
+    ...list.filter((other) => recentId(other) !== recentId(machine)),
   ].slice(0, MOST_RECENT);
 }
 
-/** Takes a machine off the list. */
+/** Takes the machine `id` (see `recentId`) off the list. */
 export function forget(
   list: readonly RecentMachine[],
-  address: string,
+  id: string,
 ): RecentMachine[] {
-  return list.filter((machine) => machine.address !== address);
+  return list.filter((machine) => recentId(machine) !== id);
 }
 
 const isNames = (value: unknown): value is string[] =>
@@ -74,6 +84,10 @@ export function parseRecent(saved: string | null): RecentMachine[] {
         typeof entry.seenAt === "number" && Number.isFinite(entry.seenAt)
           ? entry.seenAt
           : 0,
+      config:
+        typeof entry.config === "string" && entry.config !== ""
+          ? entry.config
+          : null,
     }))
     .slice(0, MOST_RECENT);
 }
@@ -95,6 +109,7 @@ export function matchRecent(
   return list.filter(
     (machine) =>
       machine.address.toLowerCase().includes(wanted) ||
+      (machine.config?.toLowerCase().includes(wanted) ?? false) ||
       machine.components.some((name) => name.toLowerCase().includes(wanted)),
   );
 }

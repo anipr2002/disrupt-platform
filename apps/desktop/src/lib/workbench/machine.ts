@@ -62,6 +62,24 @@ export function normalizeAddress(typed: string): string {
   return hasPort ? address : `${address}:${DEFAULT_PORT}`;
 }
 
+/**
+ * Whether what was typed where an address goes is a configuration file for this app
+ * to run instead: a path, or a name ending in `.json`.
+ */
+export function isConfigPath(typed: string): boolean {
+  const text = typed.trim();
+  return /^(\/|~\/|\.{1,2}\/)/.test(text) || /\.json$/i.test(text);
+}
+
+/** What the machine popover says about a machine this app ran, when it says anything. */
+export function runWords(status: MachineStatus | null): string | null {
+  const run = status?.run;
+  if (!run) return null;
+  return run.running
+    ? `Run by Disrupt from ${run.config}`
+    : `viam-server stopped (${run.exit ?? "no reason given"}). Its log says why.`;
+}
+
 /** The kind of a resource in words: `rdk:component:movement_sensor` → `movement sensor`. */
 export function kindOf(api: string): string {
   return (api.split(":").at(-1) ?? api).replaceAll("_", " ");

@@ -7,6 +7,16 @@
 //! reconnecting if the machine goes away. Each number becomes an engine signal named
 //! `<component>/<reading>` whose source is the machine's address.
 //!
+//! Through the connector, a [`Command`] tells one component what to do: run a motor,
+//! drive a base, close a gripper. Commands travel in the connector's session, so
+//! viam-server stops whatever they started if this app goes quiet.
+//!
+//! The connector can also start viam-server itself from a configuration file
+//! ([`Connector::run`]). Only then is the machine's log available, because
+//! viam-server's API has no way to read it, and only then can its configuration be
+//! edited ([`Connector::save_config`]). A viam-server started this way stops when the
+//! app does, even if the app dies without warning.
+//!
 //! [`Client`] is one plain connection, for calls the connector does not make itself.
 //!
 //! # What is read
@@ -29,13 +39,17 @@
 //! on the network this computer is on. TLS is used when the machine offers it.
 
 mod client;
+mod command;
 mod connector;
+mod local;
 mod proto;
 mod readings;
 mod watch;
 
 pub use client::{ApiKey, Client, ResourceName};
-pub use connector::{Connector, KeyProblem, READS_PER_SECOND, Resource, State, Status};
+pub use command::{Command, Outcome};
+pub use connector::{Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, State, Status};
+pub use local::{LOG_CAPACITY, Level, LogEntry, address_of, find_viam_server};
 
 /// Why talking to a machine failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -83,4 +97,33 @@ pub enum MachineError {
     /// The request needs a connected machine and there is none.
     #[error("not connected to a machine")]
     NotConnected,
+    /// A command that does not fit the component it was sent to, or that this app
+    /// will not send at all.
+    #[error("{reason}")]
+    InvalidCommand {
+        /// What is wrong with it, in words a person can act on.
+        reason: String,
+    },
+    /// A configuration file that cannot be read or is not a configuration.
+    #[error("{reason}")]
+    BadConfig {
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// viam-server could not be started.
+    #[error("{reason}")]
+    CannotRun {
+        /// Why not.
+        reason: String,
+    },
+    /// The request is only for a machine this app started itself.
+    #[error("this machine was not started by this app")]
+    NotRun,
+    /// The connection to the machine was lost or dropped while a command was running,
+    /// so whether it finished is not known.
+    #[error("lost the machine before {method} finished")]
+    Lost {
+        /// The command's method, such as `GoFor`.
+        method: String,
+    },
 }

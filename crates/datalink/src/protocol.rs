@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
-use disrupt_machine::{ApiKey, Connector, KeyProblem, State, Status};
+use disrupt_machine::{
+    ApiKey, Command, Connector, KeyProblem, Level, LogEntry, Outcome, State, Status,
+};
 use serde::{Deserialize, Serialize};
 
 /// What to send back for one request.
@@ -15,9 +17,10 @@ pub(crate) enum Reply {
     Binary(Vec<u8>),
 }
 
+/// One request from a renderer.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum Request {
+pub(crate) enum Request {
     Catalog,
     Frame {
         id: u32,
@@ -58,6 +61,96 @@ enum Request {
     Stop {
         id: u32,
     },
+    Control {
+        id: u32,
+        /// The component's name in the machine's configuration.
+        component: String,
+        command: WireCommand,
+    },
+    Run {
+        id: u32,
+        /// A configuration file; `~/` stands for the home folder.
+        config: String,
+    },
+    Logs {
+        id: u32,
+        t0_ns: String,
+        t1_ns: String,
+        #[serde(default = "default_log_limit")]
+        limit: usize,
+    },
+    Config {
+        id: u32,
+    },
+    SaveConfig {
+        id: u32,
+        text: String,
+    },
+}
+
+fn default_log_limit() -> usize {
+    500
+}
+
+/// `path` with a leading `~/` read as the home folder, as a person types it.
+fn expand_home(path: &str) -> std::path::PathBuf {
+    let path = path.trim();
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
+        _ => std::path::PathBuf::from(path),
+    }
+}
+
+impl Request {
+    /// Whether answering may take as long as a move does. Such a request must not hold
+    /// up the ones after it, least of all a stop.
+    pub(crate) fn runs_long(&self) -> bool {
+        // Starting a machine waits for the one before to let go of its port, and saving
+        // a configuration may start it again.
+        matches!(
+            self,
+            Self::Control { .. } | Self::Run { .. } | Self::SaveConfig { .. }
+        )
+    }
+}
+
+/// A [`Command`] as it travels, named by `do`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub(crate) enum WireCommand {
+    Stop,
+    MotorPower { power: f64 },
+    MotorGoFor { rpm: f64, revolutions: f64 },
+    MotorGoTo { rpm: f64, position: f64 },
+    MotorRpm { rpm: f64 },
+    ServoMove { angle: u32 },
+    BaseVelocity { linear: f64, angular: f64 },
+    BasePower { linear: f64, angular: f64 },
+    BaseStraight { distance: i64, speed: f64 },
+    BaseSpin { angle: f64, speed: f64 },
+    GripperOpen,
+    GripperGrab,
+    ArmJoints { positions: Vec<f64> },
+}
+
+impl From<WireCommand> for Command {
+    fn from(wire: WireCommand) -> Self {
+        match wire {
+            WireCommand::Stop => Self::Stop,
+            WireCommand::MotorPower { power } => Self::MotorPower { power },
+            WireCommand::MotorGoFor { rpm, revolutions } => Self::MotorGoFor { rpm, revolutions },
+            WireCommand::MotorGoTo { rpm, position } => Self::MotorGoTo { rpm, position },
+            WireCommand::MotorRpm { rpm } => Self::MotorRpm { rpm },
+            WireCommand::ServoMove { angle } => Self::ServoMove { angle },
+            WireCommand::BaseVelocity { linear, angular } => Self::BaseVelocity { linear, angular },
+            WireCommand::BasePower { linear, angular } => Self::BasePower { linear, angular },
+            WireCommand::BaseStraight { distance, speed } => Self::BaseStraight { distance, speed },
+            WireCommand::BaseSpin { angle, speed } => Self::BaseSpin { angle, speed },
+            WireCommand::GripperOpen => Self::GripperOpen,
+            WireCommand::GripperGrab => Self::GripperGrab,
+            WireCommand::ArmJoints { positions } => Self::ArmJoints { positions },
+        }
+    }
 }
 
 /// One call of a profile's call tree. `self` is the samples taken in the call itself.
@@ -111,6 +204,52 @@ struct WireResource {
     problem: Option<String>,
 }
 
+/// A viam-server this app started. See `disrupt_machine::RunStatus`.
+#[derive(Serialize)]
+struct WireRun {
+    config: String,
+    running: bool,
+    exit: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// One log entry, its time as a decimal string. See `disrupt_machine::LogEntry`.
+#[derive(Serialize)]
+struct WireLogEntry {
+    t_ns: String,
+    level: WireLevel,
+    logger: String,
+    caller: String,
+    message: String,
+    fields: Option<String>,
+}
+
+impl From<LogEntry> for WireLogEntry {
+    fn from(entry: LogEntry) -> Self {
+        Self {
+            t_ns: entry.t_ns.to_string(),
+            level: match entry.level {
+                Level::Debug => WireLevel::Debug,
+                Level::Info => WireLevel::Info,
+                Level::Warn => WireLevel::Warn,
+                Level::Error => WireLevel::Error,
+            },
+            logger: entry.logger,
+            caller: entry.caller,
+            message: entry.message,
+            fields: entry.fields,
+        }
+    }
+}
+
 fn machine(id: u32, status: Status) -> TextReply {
     TextReply::Machine {
         id,
@@ -138,6 +277,11 @@ fn machine(id: u32, status: Status) -> TextReply {
                 problem: r.problem,
             })
             .collect(),
+        run: status.run.map(|run| WireRun {
+            config: run.config.display().to_string(),
+            running: run.running,
+            exit: run.exit,
+        }),
     }
 }
 
@@ -215,9 +359,29 @@ enum TextReply {
         key_id: Option<String>,
         key_problem: Option<WireKeyProblem>,
         resources: Vec<WireResource>,
+        run: Option<WireRun>,
+    },
+    Logs {
+        id: u32,
+        entries: Vec<WireLogEntry>,
+        /// How many entries the window holds in all, of which the newest were sent.
+        total: usize,
+    },
+    Config {
+        id: u32,
+        path: String,
+        text: String,
+    },
+    ConfigSaved {
+        id: u32,
     },
     Stopped {
         id: u32,
+    },
+    Controlled {
+        id: u32,
+        /// After a grab: whether the gripper is holding something. Null otherwise.
+        holding: Option<bool>,
     },
     Error {
         /// The request id, when the request got far enough to have one.
@@ -241,17 +405,28 @@ fn error(id: Option<u32>, message: impl Into<String>) -> Reply {
     })
 }
 
+/// Reads one request, or says why it cannot be read.
+pub(crate) fn parse(request_json: &str) -> Result<Request, Reply> {
+    serde_json::from_str::<Request>(request_json)
+        .map_err(|e| error(None, format!("malformed request: {e}")))
+}
+
 /// Answers one request. Never fails: problems come back as an error reply.
+#[cfg(test)]
 pub(crate) async fn handle(
     engine: &Arc<Engine>,
     connector: &Connector,
     request_json: &str,
 ) -> Reply {
-    let request = match serde_json::from_str::<Request>(request_json) {
-        Ok(request) => request,
-        Err(e) => return error(None, format!("malformed request: {e}")),
-    };
+    match parse(request_json) {
+        Ok(request) => answer(engine, connector, request).await,
+        Err(reply) => reply,
+    }
+}
 
+/// Answers one request that has been read. Never fails: problems come back as an
+/// error reply.
+pub(crate) async fn answer(engine: &Arc<Engine>, connector: &Connector, request: Request) -> Reply {
     match request {
         Request::Catalog => text(&TextReply::Catalog {
             signals: engine
@@ -372,6 +547,60 @@ pub(crate) async fn handle(
 
         Request::Stop { id } => match connector.stop_all().await {
             Ok(()) => text(&TextReply::Stopped { id }),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+
+        Request::Control {
+            id,
+            component,
+            command,
+        } => match connector.command(&component, &command.into()).await {
+            Ok(Outcome::Done) => text(&TextReply::Controlled { id, holding: None }),
+            Ok(Outcome::Grabbed { holding }) => text(&TextReply::Controlled {
+                id,
+                holding: Some(holding),
+            }),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+
+        Request::Run { id, config } => {
+            if config.trim().is_empty() {
+                return error(Some(id), "a configuration file is needed");
+            }
+            match connector.run(&expand_home(&config)).await {
+                Ok(()) => text(&machine(id, connector.status())),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+
+        Request::Logs {
+            id,
+            t0_ns,
+            t1_ns,
+            limit,
+        } => {
+            let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
+                return error(Some(id), "t0_ns and t1_ns must be integers in strings");
+            };
+            let (entries, total) = connector.logs(t0_ns, t1_ns, limit);
+            text(&TextReply::Logs {
+                id,
+                entries: entries.into_iter().map(WireLogEntry::from).collect(),
+                total,
+            })
+        }
+
+        Request::Config { id } => match connector.config().await {
+            Ok((path, config)) => text(&TextReply::Config {
+                id,
+                path: path.display().to_string(),
+                text: config,
+            }),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+
+        Request::SaveConfig { id, text: config } => match connector.save_config(&config).await {
+            Ok(()) => text(&TextReply::ConfigSaved { id }),
             Err(e) => error(Some(id), e.to_string()),
         },
     }
@@ -689,7 +918,7 @@ mod tests {
         assert_eq!(
             reply,
             Reply::Text(
-                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[]}"#
+                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null}"#
                     .to_owned()
             )
         );
@@ -705,11 +934,39 @@ mod tests {
             session: false,
             key_id: Some("key-1".to_owned()),
             key_problem: Some(KeyProblem::Refused),
+            run: None,
         };
 
         let reply = text(&machine(7, status));
 
         assert!(matches!(reply, Reply::Text(json) if json.contains(r#""key_problem":"refused""#)));
+    }
+
+    #[test]
+    fn machine_should_say_which_file_a_machine_this_app_started_runs_from() {
+        let status = Status {
+            state: State::Connected,
+            address: Some("localhost:8080".to_owned()),
+            resources: Vec::new(),
+            problem: None,
+            session: true,
+            key_id: None,
+            key_problem: None,
+            run: Some(disrupt_machine::RunStatus {
+                config: "/robot/machine.json".into(),
+                running: false,
+                exit: Some("exit status: 1".to_owned()),
+            }),
+        };
+
+        let reply = text(&machine(7, status));
+
+        assert!(
+            matches!(&reply, Reply::Text(json) if json.contains(
+                r#""run":{"config":"/robot/machine.json","running":false,"exit":"exit status: 1"}"#
+            )),
+            "{reply:?}"
+        );
     }
 
     #[tokio::test]
@@ -752,6 +1009,250 @@ mod tests {
         let reply = handle(&engine, &connector, r#"{"type":"disconnect","id":3}"#).await;
 
         assert!(matches!(reply, Reply::Text(json) if json.contains(r#""state":"idle""#)));
+    }
+
+    #[tokio::test]
+    async fn logs_should_be_empty_for_a_machine_this_app_did_not_start() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"logs","id":3,"t0_ns":"0","t1_ns":"100"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"logs","id":3,"entries":[],"total":0}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn logs_should_reject_a_time_that_is_not_an_integer_in_a_string() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"logs","id":3,"t0_ns":"soon","t1_ns":"100"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":3,"message":"t0_ns and t1_ns must be integers in strings"}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn log_entry_should_travel_with_its_time_as_a_string() {
+        let entry = WireLogEntry::from(LogEntry {
+            t_ns: 1_794_588_801_586_000_000,
+            level: Level::Warn,
+            logger: "rdk".to_owned(),
+            caller: "a.go:1".to_owned(),
+            message: "careful".to_owned(),
+            fields: None,
+        });
+
+        assert_eq!(
+            serde_json::to_string(&entry).expect("serialises"),
+            r#"{"t_ns":"1794588801586000000","level":"warn","logger":"rdk","caller":"a.go:1","message":"careful","fields":null}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn run_should_say_why_a_file_cannot_be_run() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"run","id":4,"config":"/nowhere/machine.json"}"#,
+        )
+        .await;
+
+        let Reply::Text(json) = reply else {
+            panic!("expected text")
+        };
+        assert!(
+            json.contains(r#""id":4"#) && json.contains("cannot read /nowhere/machine.json"),
+            "{json}"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_should_ask_for_a_file() {
+        let reply = ask(&engine(), r#"{"type":"run","id":4,"config":"  "}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":4,"message":"a configuration file is needed"}"#.to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn config_should_refuse_a_machine_this_app_did_not_start() {
+        let reply = ask(&engine(), r#"{"type":"config","id":5}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":5,"message":"this machine was not started by this app"}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn run_and_save_config_should_run_long() {
+        let run = parse(r#"{"type":"run","id":1,"config":"/a.json"}"#);
+        let save = parse(r#"{"type":"save_config","id":2,"text":"{}"}"#);
+        let logs = parse(r#"{"type":"logs","id":3,"t0_ns":"0","t1_ns":"1"}"#);
+
+        assert!(run.is_ok_and(|r| r.runs_long()));
+        assert!(save.is_ok_and(|r| r.runs_long()));
+        assert!(logs.is_ok_and(|r| !r.runs_long()));
+    }
+
+    #[test]
+    fn expand_home_should_read_a_tilde_as_the_home_folder() {
+        let home = std::env::var("HOME").expect("tests run with a home folder");
+
+        assert_eq!(
+            (
+                expand_home("~/robot/machine.json"),
+                expand_home("/etc/machine.json")
+            ),
+            (
+                std::path::Path::new(&home).join("robot/machine.json"),
+                std::path::PathBuf::from("/etc/machine.json")
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn control_should_report_that_nothing_is_connected() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"control","id":9,"component":"motor1","command":{"do":"motor_power","power":0.5}}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":9,"message":"not connected to a machine"}"#.to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn control_should_reject_a_command_it_does_not_know() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"control","id":9,"component":"motor1","command":{"do":"fly"}}"#,
+        )
+        .await;
+
+        let Reply::Text(json) = reply else {
+            panic!("expected text")
+        };
+        assert!(json.contains("malformed request"), "{json}");
+    }
+
+    #[test]
+    fn control_should_run_long_and_nothing_else_should() {
+        let control = parse(r#"{"type":"control","id":1,"component":"m","command":{"do":"stop"}}"#);
+        let stop = parse(r#"{"type":"stop","id":2}"#);
+
+        assert!(control.is_ok_and(|r| r.runs_long()));
+        assert!(stop.is_ok_and(|r| !r.runs_long()));
+    }
+
+    #[test]
+    fn controlled_should_say_what_a_grab_found() {
+        let reply = text(&TextReply::Controlled {
+            id: 4,
+            holding: Some(true),
+        });
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"controlled","id":4,"holding":true}"#.to_owned())
+        );
+    }
+
+    #[test]
+    fn every_wire_command_should_read_into_a_command() {
+        let cases = [
+            (r#"{"do":"stop"}"#, Command::Stop),
+            (
+                r#"{"do":"motor_power","power":0.5}"#,
+                Command::MotorPower { power: 0.5 },
+            ),
+            (
+                r#"{"do":"motor_go_for","rpm":60,"revolutions":2}"#,
+                Command::MotorGoFor {
+                    rpm: 60.0,
+                    revolutions: 2.0,
+                },
+            ),
+            (
+                r#"{"do":"motor_go_to","rpm":60,"position":-1.5}"#,
+                Command::MotorGoTo {
+                    rpm: 60.0,
+                    position: -1.5,
+                },
+            ),
+            (
+                r#"{"do":"motor_rpm","rpm":-30}"#,
+                Command::MotorRpm { rpm: -30.0 },
+            ),
+            (
+                r#"{"do":"servo_move","angle":90}"#,
+                Command::ServoMove { angle: 90 },
+            ),
+            (
+                r#"{"do":"base_velocity","linear":200,"angular":15}"#,
+                Command::BaseVelocity {
+                    linear: 200.0,
+                    angular: 15.0,
+                },
+            ),
+            (
+                r#"{"do":"base_power","linear":0.2,"angular":-0.1}"#,
+                Command::BasePower {
+                    linear: 0.2,
+                    angular: -0.1,
+                },
+            ),
+            (
+                r#"{"do":"base_straight","distance":-300,"speed":100}"#,
+                Command::BaseStraight {
+                    distance: -300,
+                    speed: 100.0,
+                },
+            ),
+            (
+                r#"{"do":"base_spin","angle":90,"speed":45}"#,
+                Command::BaseSpin {
+                    angle: 90.0,
+                    speed: 45.0,
+                },
+            ),
+            (r#"{"do":"gripper_open"}"#, Command::GripperOpen),
+            (r#"{"do":"gripper_grab"}"#, Command::GripperGrab),
+            (
+                r#"{"do":"arm_joints","positions":[0,45.5,-90]}"#,
+                Command::ArmJoints {
+                    positions: vec![0.0, 45.5, -90.0],
+                },
+            ),
+        ];
+
+        for (json, expected) in cases {
+            let wire: WireCommand = serde_json::from_str(json).expect(json);
+
+            assert_eq!(Command::from(wire), expected, "{json}");
+        }
     }
 
     #[tokio::test]

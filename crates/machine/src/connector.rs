@@ -2,6 +2,7 @@
 //! engine, reconnecting by itself when the machine goes away and comes back.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,6 +12,8 @@ use tokio::time::MissedTickBehavior;
 
 use crate::MachineError;
 use crate::client::{ApiKey, Client, ResourceName};
+use crate::command::{self, Command, Outcome};
+use crate::local::{self, LogBook, LogEntry};
 use crate::watch::{self, Kind};
 
 /// How often each component is read, at most.
@@ -25,6 +28,11 @@ const MOST_PATIENCE: Duration = Duration::from_secs(5);
 const RECHECK: Duration = Duration::from_secs(2);
 /// How long a component that failed to answer is left alone before it is asked again.
 const AFTER_A_FAILURE: Duration = Duration::from_secs(1);
+/// How long a viam-server told to stop is waited for before another is started.
+const STOP_PATIENCE: Duration = Duration::from_secs(10);
+/// How long a command may run. Moves can take minutes; a machine that goes quiet is
+/// noticed by its heartbeats long before this, and the command is given up then.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Where the connection stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +100,19 @@ pub struct Status {
     /// Set while the last attempt failed for want of a working API key, so a person
     /// can be asked for one.
     pub key_problem: Option<KeyProblem>,
+    /// Set when this app started the machine's viam-server itself.
+    pub run: Option<RunStatus>,
+}
+
+/// A viam-server this app started from a configuration file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunStatus {
+    /// The configuration file it was started from.
+    pub config: PathBuf,
+    /// False once it has stopped by itself.
+    pub running: bool,
+    /// How it ended, once it has: `exit status: 1`.
+    pub exit: Option<String>,
 }
 
 impl Status {
@@ -104,6 +125,7 @@ impl Status {
             session: false,
             key_id: None,
             key_problem: None,
+            run: None,
         }
     }
 }
@@ -119,6 +141,12 @@ struct Inner {
     /// The last key given for each address, kept for as long as the app runs, so a
     /// machine connected to before can be connected to again by its address alone.
     keys: HashMap<String, ApiKey>,
+    /// Bumped by every run started and stopped, like `generation` for connections.
+    run_id: u64,
+    /// Closing this stops the viam-server this app started.
+    stopper: Option<tokio::process::ChildStdin>,
+    /// Says when that viam-server has exited.
+    exited: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 struct Shared {
@@ -126,6 +154,13 @@ struct Shared {
     /// Samples kept per signal read from a machine.
     capacity: usize,
     inner: Mutex<Inner>,
+    /// Bumped whenever the client is set or dropped, so a running command learns that
+    /// the connection it was sent on is gone.
+    connection: tokio::sync::watch::Sender<u64>,
+    /// The log of the viam-server this app started, if any. Apart from `inner`, as it is
+    /// written to far more often, and shared with the tasks reading viam-server's
+    /// output, which must not keep the rest alive.
+    log: Arc<Mutex<LogBook>>,
 }
 
 impl Shared {
@@ -142,6 +177,13 @@ impl Shared {
         }
         change(&mut inner);
         true
+    }
+
+    /// Sets or drops the client commands are sent through. Commands running on the
+    /// old one are given up.
+    fn set_client(&self, inner: &mut Inner, client: Option<Client>) {
+        inner.client = client;
+        self.connection.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Ends every signal of the current connection with a gap at `t_ns`.
@@ -185,7 +227,12 @@ impl Connector {
                     client: None,
                     signals: HashSet::new(),
                     keys: HashMap::new(),
+                    run_id: 0,
+                    stopper: None,
+                    exited: None,
                 }),
+                connection: tokio::sync::watch::Sender::new(0),
+                log: Arc::new(Mutex::new(LogBook::default())),
             }),
             task: Mutex::new(None),
         }
@@ -196,8 +243,13 @@ impl Connector {
     /// given for this address. Returns at once; [`Connector::status`] says how it goes.
     /// Must be called from inside a Tokio runtime.
     pub fn connect(&self, address: &str, key: Option<ApiKey>) {
+        drop(self.stop_run());
+        self.start_connection(address, key);
+    }
+
+    fn start_connection(&self, address: &str, key: Option<ApiKey>) {
         let address = address.trim().to_owned();
-        self.disconnect();
+        self.drop_connection();
         let (generation, key) = {
             let mut inner = self.shared.lock();
             if let Some(key) = key {
@@ -209,11 +261,17 @@ impl Connector {
                 state: State::Connecting,
                 address: Some(address.clone()),
                 key_id: key.as_ref().map(|k| k.id.clone()),
+                run: inner.status.run.take(),
                 ..Status::idle()
             };
             (inner.generation, key)
         };
-        let task = tokio::spawn(run(Arc::clone(&self.shared), generation, address, key));
+        let task = tokio::spawn(keep_connected(
+            Arc::clone(&self.shared),
+            generation,
+            address,
+            key,
+        ));
         let old = self
             .task
             .lock()
@@ -224,8 +282,14 @@ impl Connector {
         }
     }
 
-    /// Drops the current connection, if any, and ends its signals with a gap.
+    /// Drops the current connection, if any, and ends its signals with a gap. Stops the
+    /// machine's viam-server if this app started it.
     pub fn disconnect(&self) {
+        drop(self.stop_run());
+        self.drop_connection();
+    }
+
+    fn drop_connection(&self) {
         if let Some(task) = self
             .task
             .lock()
@@ -238,8 +302,154 @@ impl Connector {
         inner.generation += 1;
         self.shared.gap(&mut inner, now_ns());
         inner.signals.clear();
-        inner.client = None;
+        self.shared.set_client(&mut inner, None);
+        let run = inner.status.run.take();
         inner.status = Status::idle();
+        inner.status.run = run;
+    }
+
+    /// Tells the viam-server this app started, if any, to stop, and returns what says
+    /// when it has.
+    fn stop_run(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        let mut inner = self.shared.lock();
+        inner.run_id += 1;
+        inner.status.run = None;
+        // Closing its input is the signal to stop; see `local::start`.
+        inner.stopper = None;
+        inner.exited.take()
+    }
+
+    /// Starts viam-server with the configuration file `config` and connects to it,
+    /// dropping any machine connected now, and stopping the viam-server this app
+    /// started before, if any. Its log can then be read with [`Connector::logs`] and its
+    /// configuration changed with [`Connector::save_config`].
+    ///
+    /// viam-server is found by [`local::find_viam_server`]. It stops when it is
+    /// disconnected from, and when this app ends, even without warning.
+    pub async fn run(&self, config: &Path) -> Result<(), MachineError> {
+        let program = local::find_viam_server().ok_or_else(|| MachineError::CannotRun {
+            reason: "viam-server was not found. Install it, or set VIAM_SERVER to where it is"
+                .to_owned(),
+        })?;
+        self.run_with(&program, config).await
+    }
+
+    /// [`Connector::run`] with the viam-server at `program`.
+    pub async fn run_with(&self, program: &Path, config: &Path) -> Result<(), MachineError> {
+        let text =
+            tokio::fs::read_to_string(config)
+                .await
+                .map_err(|error| MachineError::BadConfig {
+                    reason: format!("cannot read {}: {error}", config.display()),
+                })?;
+        let address = local::address_of(&text)?;
+
+        // The one before must have let go of its port before the next can have it.
+        if let Some(mut exited) = self.stop_run() {
+            let _ = tokio::time::timeout(STOP_PATIENCE, exited.wait_for(|done| *done)).await;
+        }
+        self.drop_connection();
+        self.shared
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+
+        let log = Arc::clone(&self.shared.log);
+        let started = local::start(program, config, move |line| {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .add(local::parse_line(line));
+        })?;
+        let (exited_tx, exited) = tokio::sync::watch::channel(false);
+        let run_id = {
+            let mut inner = self.shared.lock();
+            inner.run_id += 1;
+            inner.stopper = Some(started.stop);
+            inner.exited = Some(exited);
+            inner.status.run = Some(RunStatus {
+                config: config.to_owned(),
+                running: true,
+                exit: None,
+            });
+            inner.run_id
+        };
+        let shared = Arc::clone(&self.shared);
+        let mut child = started.child;
+        tokio::spawn(async move {
+            let ended = child.wait().await;
+            let _ = exited_tx.send(true);
+            let mut inner = shared.lock();
+            if inner.run_id != run_id {
+                return;
+            }
+            if let Some(run) = inner.status.run.as_mut() {
+                run.running = false;
+                run.exit = Some(match ended {
+                    Ok(status) => status.to_string(),
+                    Err(error) => error.to_string(),
+                });
+            }
+        });
+        self.start_connection(&address, None);
+        Ok(())
+    }
+
+    /// The newest `limit` entries the viam-server this app started wrote from `t0_ns`
+    /// to `t1_ns`, oldest first, and how many it wrote then in all. Empty for a
+    /// machine this app did not start.
+    pub fn logs(&self, t0_ns: i64, t1_ns: i64, limit: usize) -> (Vec<LogEntry>, usize) {
+        self.shared
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .window(t0_ns, t1_ns, limit)
+    }
+
+    /// The configuration file of the viam-server this app started, and what it says.
+    pub async fn config(&self) -> Result<(PathBuf, String), MachineError> {
+        let path = self.run_config()?;
+        let text =
+            tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|error| MachineError::BadConfig {
+                    reason: format!("cannot read {}: {error}", path.display()),
+                })?;
+        Ok((path, text))
+    }
+
+    /// Replaces the configuration of the viam-server this app started with `text`.
+    /// viam-server notices the file change and applies it itself. A change of the
+    /// address it serves on needs a new viam-server, so then it is started again.
+    pub async fn save_config(&self, text: &str) -> Result<(), MachineError> {
+        let path = self.run_config()?;
+        let address = local::address_of(text)?;
+        tokio::fs::write(&path, text)
+            .await
+            .map_err(|error| MachineError::BadConfig {
+                reason: format!("cannot write {}: {error}", path.display()),
+            })?;
+        let (before, running) = {
+            let inner = self.shared.lock();
+            (
+                inner.status.address.clone(),
+                inner.status.run.as_ref().is_some_and(|r| r.running),
+            )
+        };
+        if before.as_deref() != Some(address.as_str()) || !running {
+            self.run(&path).await?;
+        }
+        Ok(())
+    }
+
+    fn run_config(&self) -> Result<PathBuf, MachineError> {
+        self.shared
+            .lock()
+            .status
+            .run
+            .as_ref()
+            .map(|run| run.config.clone())
+            .ok_or(MachineError::NotRun)
     }
 
     /// What the connection is doing now.
@@ -257,10 +467,50 @@ impl Connector {
             .ok_or(MachineError::NotConnected)?;
         client.stop_all().await
     }
+
+    /// Tells the component called `component` on the connected machine to do
+    /// `command`, and waits until it has. A command that moves something over a
+    /// distance, such as [`Command::MotorGoFor`], finishes when the move does.
+    ///
+    /// Runs in the connector's session, so viam-server stops what it started if this
+    /// app goes quiet. Gives up with [`MachineError::Lost`] if the connection is lost or
+    /// dropped first.
+    pub async fn command(
+        &self,
+        component: &str,
+        command: &Command,
+    ) -> Result<Outcome, MachineError> {
+        let (client, api, mut connection) = {
+            let inner = self.shared.lock();
+            let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
+            let api = inner
+                .status
+                .resources
+                .iter()
+                .find(|r| r.name == component && r.api.contains(":component:"))
+                .map(|r| r.api.clone())
+                .ok_or_else(|| MachineError::InvalidCommand {
+                    reason: format!("{component} is not on the machine"),
+                })?;
+            // Subscribed under the lock, so a loss after this point cannot be missed.
+            (client, api, self.shared.connection.subscribe())
+        };
+        command.check(component, &api)?;
+        let client = client.with_timeout(COMMAND_TIMEOUT);
+        tokio::select! {
+            outcome = command::send(&client, &api, component, command) => outcome,
+            _ = connection.changed() => Err(MachineError::Lost {
+                method: command.method().to_owned(),
+            }),
+        }
+    }
 }
 
 impl Drop for Connector {
     fn drop(&mut self) {
+        // The tasks still running hold the shared state, so the viam-server this app
+        // started is told to stop here rather than when that state goes.
+        drop(self.stop_run());
         if let Some(task) = self
             .task
             .get_mut()
@@ -274,7 +524,12 @@ impl Drop for Connector {
 
 /// Connects, reads until the connection is lost, and tries again, for as long as
 /// `generation` is the current connection.
-async fn run(shared: Arc<Shared>, generation: u64, address: String, key: Option<ApiKey>) {
+async fn keep_connected(
+    shared: Arc<Shared>,
+    generation: u64,
+    address: String,
+    key: Option<ApiKey>,
+) {
     let mut wait = Duration::from_millis(250);
     let mut session = String::new();
     loop {
@@ -282,7 +537,7 @@ async fn run(shared: Arc<Shared>, generation: u64, address: String, key: Option<
             connected(&shared, generation, &address, key.as_ref(), &mut session).await;
         let still_wanted = shared.update(generation, |inner| {
             shared.gap(inner, now_ns());
-            inner.client = None;
+            shared.set_client(inner, None);
             inner.status.problem = Some(problem.to_string());
             inner.status.key_problem = KeyProblem::of(&problem);
             if was_connected || inner.status.state == State::Reconnecting {
@@ -327,7 +582,7 @@ async fn connected(
         Err(error) => return (error, false),
     };
     let wanted = shared.update(generation, |inner| {
-        inner.client = Some(client.clone());
+        shared.set_client(inner, Some(client.clone()));
         inner.status.state = State::Connected;
         inner.status.problem = None;
         inner.status.key_problem = None;

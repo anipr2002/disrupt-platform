@@ -1,3 +1,7 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
 import { frameCount, plotSignals, signalOption } from "./helpers";
@@ -42,9 +46,11 @@ const machineButton = (page: Page) => page.getByTestId("machine");
 
 /** Opens the machine popover, unless it is already open. */
 async function openMenu(page: Page) {
-  if (!(await page.locator("[data-view]").isVisible())) {
+  // Asked of the button: a popover fading out still counts as visible.
+  if ((await machineButton(page).getAttribute("data-popup-open")) === null) {
     await machineButton(page).click();
   }
+  await expect(machineButton(page)).toHaveAttribute("data-popup-open");
 }
 
 async function connect(page: Page, address: string) {
@@ -75,10 +81,15 @@ test("lists what is on the machine, cameras included", async ({ page }) => {
   const components = page.getByRole("list", { name: "Components" });
 
   await expect(components.getByRole("listitem")).toHaveText([
+    /arm1\s*arm/,
+    /base1\s*base/,
     /cam1\s*camera/,
+    /encoder1\s*encoder/,
+    /gripper1\s*gripper/,
     /motor1\s*motor/,
     /imu1\s*movement sensor/,
     /sensor1\s*sensor/,
+    /servo1\s*servo/,
   ]);
 });
 
@@ -97,9 +108,11 @@ test("plots the machine's numbers as they arrive", async ({ page }) => {
   // With nothing saved, the first signals found each get a plot, as for the demo.
   await expect.poll(() => plotSignals(page)).not.toEqual([]);
   const shown = (await plotSignals(page)).flat();
-  expect(shown.every((name) => /^(imu1|motor1|sensor1)\//.test(name))).toBe(
-    true,
-  );
+  expect(
+    shown.every((name) =>
+      /^(arm1|encoder1|imu1|motor1|sensor1|servo1)\//.test(name),
+    ),
+  ).toBe(true);
   await expect(page.getByTestId("plot-readout").first()).not.toHaveText("");
 });
 
@@ -364,7 +377,9 @@ test("shows what was on a recent machine and when it was used", async ({
     .getByRole("list", { name: "Recent machines" })
     .getByRole("listitem")
     .filter({ hasText: MACHINE });
-  await expect(row).toContainText("cam1, motor1, imu1, sensor1");
+  await expect(row).toContainText(
+    "arm1, base1, cam1, encoder1, gripper1, motor1, imu1, sensor1, servo1",
+  );
   await expect(row).toContainText("just now");
 });
 
@@ -473,5 +488,477 @@ test("draws a gap where the machine was disconnected", async () => {
       t1Ns: latestNs ?? 0n,
     });
     expect(reading.atEnd?.value).toBeNaN();
+  });
+});
+
+/** The newest value the engine holds for the machine's signal `name`. */
+async function newest(name: string): Promise<number | null> {
+  return engine(async (link) => {
+    const { signals } = await link.catalog();
+    const signal = signals.find((s) => s.source === MACHINE && s.name === name);
+    if (!signal) return null;
+    const now = BigInt(Date.now()) * 1_000_000n;
+    const [reading] = await link.read({
+      signals: [signal.id],
+      t0Ns: now,
+      t1Ns: now,
+    });
+    return reading.atEnd?.value ?? null;
+  });
+}
+
+const controls = (page: Page) => page.getByTestId("controls");
+const said = (page: Page) => page.getByTestId("control-said");
+/** Picks what to ask of the component, as a person does: by pressing its name. */
+async function mode(page: Page, name: string) {
+  await controls(page)
+    .getByRole("group", { name: "What to do" })
+    .getByText(name, { exact: true })
+    .click();
+  await expect(page.getByRole("radio", { name })).toBeChecked();
+}
+/** A number field in the controls, by its label. */
+const field = (page: Page, name: string) =>
+  controls(page).getByRole("textbox", { name, exact: true });
+
+/** Connects to the fake machine and opens the controls for `component`. */
+async function control(page: Page, component: string) {
+  await connect(page, MACHINE);
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await page.getByRole("button", { name: `Control ${component}` }).click();
+  await expect(controls(page)).toHaveAttribute("data-component", component);
+}
+
+/** Waits for the control panel to finish sliding open, for a screenshot. */
+async function settled(page: Page) {
+  const panel = page.locator('[data-panel="control"]');
+  await expect.poll(async () => (await panel.boundingBox())?.width).toBe(320);
+  await expect(page.locator("[data-view]")).toHaveCount(0);
+}
+
+test.describe("controls", () => {
+  test.afterEach(async () => {
+    // Nothing a test started may still be moving when the next one begins.
+    await engine(async (link) => {
+      if ((await link.machine()).state === "connected") await link.stop();
+    });
+  });
+
+  test("are offered only for a machine with something to drive", async ({
+    page,
+  }) => {
+    const toggle = page.getByRole("button", { name: "Show controls" });
+    await expect(toggle).toHaveCount(0);
+
+    await connect(page, MACHINE);
+    await expect(toggle).toBeVisible();
+
+    // A machine with only a sensor on it.
+    await engine((link) =>
+      link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
+    );
+    await page.reload();
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+    await expect(toggle).toHaveCount(0);
+  });
+
+  test("open from a component in the machine popover", async ({ page }) => {
+    await control(page, "motor1");
+
+    await expect(controls(page).getByRole("heading")).toHaveText("motor1");
+    await expect(page.locator("[data-view]")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "motor1 motor", pressed: true }),
+    ).toBeVisible();
+  });
+
+  test("open and shut from the header", async ({ page }) => {
+    await connect(page, MACHINE);
+    await page.keyboard.press("Escape");
+    const toggle = page.getByRole("button", { name: "Show controls" });
+
+    await toggle.click();
+    await expect(controls(page)).toBeVisible();
+    await page.getByRole("button", { name: "Hide controls" }).click();
+
+    await expect(controls(page)).toBeHidden();
+  });
+
+  test("run a motor at the power typed, from the keyboard", async ({
+    page,
+  }) => {
+    await control(page, "motor1");
+
+    await field(page, "Power").fill("35");
+    await field(page, "Power").press("Enter");
+
+    await expect(said(page)).toContainText("SetPower finished after");
+    await expect.poll(() => newest("motor1/power")).toBe(0.35);
+  });
+
+  test("turn a motor and say when it is done", async ({ page }) => {
+    await control(page, "motor1");
+    await mode(page, "Turn");
+
+    await field(page, "Turns").fill("2");
+    await field(page, "Speed").fill("600");
+    await page.getByRole("button", { name: "Turn", exact: true }).click();
+
+    await expect(said(page)).toContainText("GoFor finished after");
+  });
+
+  test("say a long move is running until the component's own Stop", async ({
+    page,
+  }) => {
+    await control(page, "motor1");
+    await mode(page, "Turn");
+    await field(page, "Turns").fill("100");
+    await field(page, "Speed").fill("1");
+
+    await page.getByRole("button", { name: "Turn", exact: true }).click();
+    await expect(said(page)).toHaveText("Running GoFor…");
+    await expect(said(page)).toHaveAttribute("data-tone", "live");
+    await page.getByRole("button", { name: "Stop motor" }).click();
+
+    await expect(said(page)).toHaveText("Stopped");
+    await expect.poll(() => newest("motor1/power")).toBe(0);
+  });
+
+  test("say a long move ended when everything is stopped", async ({ page }) => {
+    await control(page, "motor1");
+    await mode(page, "Turn");
+    await field(page, "Turns").fill("100");
+    await field(page, "Speed").fill("1");
+    await page.getByRole("button", { name: "Turn", exact: true }).click();
+    await expect(said(page)).toHaveText("Running GoFor…");
+
+    await page.keyboard.press("Meta+Period");
+
+    await expect(said(page)).toHaveText("Stopped");
+  });
+
+  test("keep what was typed for each component", async ({ page }) => {
+    await control(page, "motor1");
+    await field(page, "Power").fill("12");
+
+    await page.getByRole("button", { name: "servo1 servo" }).click();
+    await page.getByRole("button", { name: "motor1 motor" }).click();
+
+    await expect(field(page, "Power")).toHaveValue("12");
+  });
+
+  test("explain a number they cannot send, and send nothing", async ({
+    page,
+  }) => {
+    await control(page, "servo1");
+    const before = await newest("servo1/position");
+
+    await field(page, "Angle").fill("45.5");
+    await page.getByRole("button", { name: "Move", exact: true }).click();
+
+    await expect(said(page)).toHaveText(
+      "Angle must be whole degrees, 0 or more",
+    );
+    await expect(said(page)).toHaveAttribute("data-tone", "trouble");
+    expect(await newest("servo1/position")).toBe(before);
+  });
+
+  test("move a servo", async ({ page }) => {
+    await control(page, "servo1");
+
+    await field(page, "Angle").fill("42");
+    await page.getByRole("button", { name: "Move", exact: true }).click();
+
+    await expect(said(page)).toContainText("Move finished after");
+    await expect.poll(() => newest("servo1/position")).toBe(42);
+  });
+
+  test("say whether a gripper closed on something", async ({ page }) => {
+    await control(page, "gripper1");
+
+    await page.getByRole("button", { name: "Grab", exact: true }).click();
+
+    await expect(said(page)).toHaveText(
+      /^Grab finished after [\d.]+ s, holding (something|nothing)$/,
+    );
+  });
+
+  test("spin a base", async ({ page }) => {
+    await control(page, "base1");
+    await mode(page, "Spin");
+
+    await page.getByRole("button", { name: "Spin", exact: true }).click();
+
+    await expect(said(page)).toContainText("Spin finished after");
+  });
+
+  test("start an arm where it is, and move its joints", async ({ page }) => {
+    await control(page, "arm1");
+    const joint0 = field(page, "Joint 0");
+    await expect(joint0).not.toHaveValue("");
+    await expect(controls(page)).toContainText(
+      "Degrees for a joint that turns, millimetres for one that slides.",
+    );
+    const here = Number(await joint0.inputValue());
+    expect(here).toBeCloseTo((await newest("arm1/joint0")) ?? Number.NaN, 2);
+
+    await joint0.fill(String(here + 5));
+    await page.getByRole("button", { name: "Move joints" }).click();
+
+    await expect(said(page)).toContainText(
+      "MoveToJointPositions finished after",
+    );
+    await expect
+      .poll(async () => (await newest("arm1/joint0")) ?? Number.NaN)
+      .toBeCloseTo(here + 5, 2);
+    await settled(page);
+    await page.screenshot({ path: "test-results/control-arm.png" });
+  });
+
+  test("say anything started stops if the app loses the machine", async ({
+    page,
+  }) => {
+    await control(page, "motor1");
+
+    await expect(page.locator("#control-panel")).toContainText(
+      "Anything started here stops by itself if this app loses the machine.",
+    );
+    await settled(page);
+    await page.screenshot({ path: "test-results/control-motor.png" });
+  });
+});
+
+/** A configuration file in a folder of its own, for the engine to run. */
+function machineFile(port: number, components = SENSOR_ONLY): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-"));
+  const file = path.join(dir, "machine.json");
+  writeFileSync(file, configText(port, components));
+  return file;
+}
+
+const SENSOR_ONLY = [
+  { name: "sensor1", api: "rdk:component:sensor", model: "rdk:builtin:fake" },
+];
+
+const configText = (port: number, components: object[]) =>
+  JSON.stringify(
+    { network: { bind_address: `localhost:${port}` }, components },
+    null,
+    2,
+  );
+
+/** Whether anything answers on `port` on this computer. */
+function listening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
+async function run(page: Page, file: string) {
+  await openMenu(page);
+  await page.getByLabel("Machine address").fill(file);
+  await expect(
+    page.getByRole("button", { name: "Run", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected", {
+    timeout: 20_000,
+  });
+}
+
+test.describe("machines Disrupt runs", () => {
+  test("run from a config file typed where the address goes", async ({
+    page,
+  }) => {
+    const file = machineFile(18085);
+
+    await run(page, file);
+
+    await expect(machineButton(page)).toHaveText("localhost:18085");
+    await expect(page.getByTestId("machine-run")).toHaveText(
+      `Run by Disrupt from ${file}`,
+    );
+    await expect(
+      page.getByRole("list", { name: "Components" }).getByRole("listitem"),
+    ).toHaveText([/sensor1\s*sensor/]);
+  });
+
+  test("show what the machine logged, under the plots", async ({ page }) => {
+    await run(page, machineFile(18085));
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "Log", exact: true }).click();
+
+    const entries = page.getByRole("list", { name: "Log entries" });
+    await expect(
+      entries.getByText("viam-server", { exact: false }).first(),
+    ).toBeVisible();
+    await expect(page.getByTestId("log-count")).toHaveText(/^\d[\d,]* entr/);
+    await expect(
+      page.getByTestId("log-marks").locator("span").first(),
+    ).toBeAttached();
+    await page.screenshot({ path: "test-results/machine-log.png" });
+  });
+
+  test("show all of an entry when it is pressed", async ({ page }) => {
+    await run(page, machineFile(18085));
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Log", exact: true }).click();
+
+    const first = page
+      .getByRole("list", { name: "Log entries" })
+      .getByRole("button")
+      .first();
+    await first.click();
+
+    await expect(first).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      page.getByRole("list", { name: "Log entries" }).locator("pre").first(),
+    ).toBeVisible();
+  });
+
+  test("offer no log for a machine Disrupt did not start", async ({ page }) => {
+    await connect(page, MACHINE);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+
+    await expect(
+      page.getByRole("button", { name: "Log", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Edit configuration" }),
+    ).toHaveCount(0);
+  });
+
+  test("edit the configuration, and viam-server applies it", async ({
+    page,
+  }) => {
+    const file = machineFile(18085);
+    await run(page, file);
+    await page.getByRole("button", { name: "Edit configuration" }).click();
+    const editor = page.getByRole("textbox", { name: "Configuration file" });
+    await expect(editor).toHaveValue(configText(18085, SENSOR_ONLY));
+    await expect(page.getByTestId("config-path")).toHaveText(file);
+
+    await editor.fill(
+      configText(18085, [
+        ...SENSOR_ONLY,
+        {
+          name: "sensor2",
+          api: "rdk:component:sensor",
+          model: "rdk:builtin:fake",
+        },
+      ]),
+    );
+    await editor.press("Meta+s");
+
+    await expect(page.getByTestId("config-said")).toHaveText(
+      "Saved. viam-server applies it by itself; its log says how.",
+    );
+    expect(readFileSync(file, "utf8")).toContain("sensor2");
+    await openMenu(page);
+    await expect(
+      page.getByRole("list", { name: "Components" }).getByRole("listitem"),
+    ).toHaveText([/sensor1\s*sensor/, /sensor2\s*sensor/], { timeout: 15_000 });
+  });
+
+  test("refuse to save what is not JSON, and change nothing", async ({
+    page,
+  }) => {
+    const file = machineFile(18085);
+    await run(page, file);
+    await page.getByRole("button", { name: "Edit configuration" }).click();
+    const editor = page.getByRole("textbox", { name: "Configuration file" });
+    await expect(editor).not.toHaveValue("");
+
+    await editor.fill('{ "components": [ }');
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await expect(page.getByTestId("config-said")).toHaveText(/^Not JSON: /);
+    await expect(page.getByTestId("config-said")).not.toHaveText(
+      /^Not JSON: JSON/,
+    );
+    await expect(page.getByTestId("config-said")).toHaveAttribute(
+      "data-trouble",
+      "true",
+    );
+    expect(readFileSync(file, "utf8")).toBe(configText(18085, SENSOR_ONLY));
+    await page.screenshot({ path: "test-results/machine-config.png" });
+  });
+
+  test("shut the machine down when it is let go", async ({ page }) => {
+    await run(page, machineFile(18085));
+    expect(await listening(18085)).toBe(true);
+
+    await page.getByRole("button", { name: "Shut down" }).click();
+
+    await expect(machineButton(page)).toHaveText("Demo signals");
+    await expect.poll(() => listening(18085), { timeout: 15_000 }).toBe(false);
+  });
+
+  test("run a recent file again with one click", async ({ page }) => {
+    const file = machineFile(18085);
+    await run(page, file);
+    await page.getByRole("button", { name: "Shut down" }).click();
+    await expect(machineButton(page)).toHaveText("Demo signals");
+
+    await openMenu(page);
+    await page
+      .getByRole("list", { name: "Recent machines" })
+      .getByRole("button", {
+        name: new RegExp(`^${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+      })
+      .click();
+
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      {
+        timeout: 20_000,
+      },
+    );
+    await expect(page.getByTestId("machine-run")).toContainText(file);
+  });
+
+  test("say when viam-server stops by itself, and run it again", async ({
+    page,
+  }) => {
+    // The port is taken, so viam-server cannot serve and gives up.
+    const taken = createServer().listen(18086, "127.0.0.1");
+    try {
+      await openMenu(page);
+      await page.getByLabel("Machine address").fill(machineFile(18086));
+      await page.getByRole("button", { name: "Run", exact: true }).click();
+
+      await expect(page.getByTestId("machine-run")).toHaveText(
+        /^viam-server stopped \(exit status: \d+\)\. Its log says why\.$/,
+        { timeout: 30_000 },
+      );
+      await expect(
+        page.getByRole("button", { name: "Run again" }),
+      ).toBeVisible();
+    } finally {
+      taken.close();
+    }
+
+    await page.getByRole("button", { name: "Run again" }).click();
+
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      {
+        timeout: 20_000,
+      },
+    );
   });
 });

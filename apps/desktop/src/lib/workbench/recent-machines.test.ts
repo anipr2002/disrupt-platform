@@ -15,6 +15,12 @@ const machine = (address: string, keyId: string | null = null) => ({
   keyId,
   components: [] as string[],
   seenAt: 0,
+  config: null as string | null,
+});
+
+const ran = (config: string, address = "localhost:8080") => ({
+  ...machine(address),
+  config,
 });
 
 describe("remember", () => {
@@ -39,6 +45,40 @@ describe("remember", () => {
 
     expect(list.length).toBe(MOST_RECENT);
     expect(list.some((m) => m.address === "first:1")).toBe(false);
+  });
+});
+
+describe("remember, for machines this app ran", () => {
+  it("keeps two files that serve on the same address apart", () => {
+    expect(
+      remember([ran("/robots/a.json")], ran("/robots/b.json")).map(
+        (m) => m.config,
+      ),
+    ).toEqual(["/robots/b.json", "/robots/a.json"]);
+  });
+
+  it("keeps one entry per file", () => {
+    expect(
+      remember(
+        [ran("/robots/a.json", "localhost:8080")],
+        ran("/robots/a.json", "localhost:9090"),
+      ),
+    ).toEqual([ran("/robots/a.json", "localhost:9090")]);
+  });
+
+  it("forgets a file it ran by its path", () => {
+    expect(
+      forget(
+        [ran("/robots/a.json"), machine("localhost:8080")],
+        "/robots/a.json",
+      ),
+    ).toEqual([machine("localhost:8080")]);
+  });
+
+  it("matches part of the file's path", () => {
+    expect(
+      matchRecent([ran("/robots/arm-bench.json"), machine("b:1")], "bench"),
+    ).toEqual([ran("/robots/arm-bench.json")]);
   });
 });
 
@@ -103,6 +143,12 @@ describe("parseRecent", () => {
         '[{"address":"a:1","keyId":null,"components":[1],"seenAt":"today"}]',
       ),
     ).toEqual([machine("a:1")]);
+  });
+
+  it("reads back the file a machine was run from", () => {
+    const list = [ran("/robots/a.json")];
+
+    expect(parseRecent(serializeRecent(list))).toEqual(list);
   });
 
   it("never keeps a key that was somehow saved", () => {

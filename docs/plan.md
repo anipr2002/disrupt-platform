@@ -294,6 +294,14 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - Times of samples read from a machine are taken on this computer, halfway between
   asking and hearing back, because viam-server's API does not say when a value was
   measured. Each component is read at most 50 times a second.
+- A machine's log and editing its configuration exist only for a machine this app
+  runs itself from a configuration file on this computer, because viam-server's API
+  offers neither (see `learnings.md`). For a machine started elsewhere, both would
+  need Viam's cloud or our robot module; neither is built.
+- The control panel drives motors, servos, bases, grippers and arm joints. Gantries,
+  boards, switches, an arm's end position, `DoCommand` and cameras are not built.
+- A stop sent within milliseconds of a move can reach the machine before the move
+  does, and the move then runs (see `learnings.md`). Nothing guards against this yet.
 - The demo robot keeps generating while a machine is connected, and its signals stay
   in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an

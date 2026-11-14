@@ -27,6 +27,21 @@ pub const COMPONENTS: &str = r#"[
     { "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake" }
 ]"#;
 
+/// One of each kind of component that can be told to move. The motor has an encoder,
+/// so it knows where it is.
+pub const MOVERS: &str = r#"[
+    { "name": "encoder1", "api": "rdk:component:encoder", "model": "rdk:builtin:fake",
+      "attributes": { "update_rate_msec": 10 } },
+    { "name": "motor1", "api": "rdk:component:motor", "model": "rdk:builtin:fake",
+      "attributes": { "encoder": "encoder1", "ticks_per_rotation": 1, "max_rpm": 1000 },
+      "depends_on": ["encoder1"] },
+    { "name": "servo1", "api": "rdk:component:servo", "model": "rdk:builtin:fake" },
+    { "name": "base1", "api": "rdk:component:base", "model": "rdk:builtin:fake" },
+    { "name": "gripper1", "api": "rdk:component:gripper", "model": "rdk:builtin:fake" },
+    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake" },
+    { "name": "sensor1", "api": "rdk:component:sensor", "model": "rdk:builtin:fake" }
+]"#;
+
 /// A running viam-server. Stopped when dropped.
 pub struct FakeMachine {
     /// `localhost:<port>`.

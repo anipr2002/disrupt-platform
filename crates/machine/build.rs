@@ -6,7 +6,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let files = [
         "viam/robot/v1/robot.proto",
         "viam/component/arm/v1/arm.proto",
+        "viam/component/base/v1/base.proto",
         "viam/component/encoder/v1/encoder.proto",
+        "viam/component/gripper/v1/gripper.proto",
         "viam/component/motor/v1/motor.proto",
         "viam/component/movementsensor/v1/movementsensor.proto",
         "viam/component/powersensor/v1/powersensor.proto",

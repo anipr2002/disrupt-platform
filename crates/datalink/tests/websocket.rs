@@ -239,3 +239,85 @@ async fn two_connections_should_each_get_their_own_replies() {
         (Message::Binary(_), Message::Text(_))
     ));
 }
+
+#[path = "../../machine/tests/support/mod.rs"]
+mod support;
+
+/// Sends `request` and returns the next text reply.
+async fn exchange(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    request: &str,
+) -> serde_json::Value {
+    socket
+        .send(Message::Text(request.into()))
+        .await
+        .expect("request sends");
+    next_text(socket).await
+}
+
+async fn next_text(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> serde_json::Value {
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+        .await
+        .expect("a reply arrives in time")
+        .expect("the socket is open")
+        .expect("the reply is a valid message");
+    let Message::Text(text) = reply else {
+        panic!("expected text, got {reply:?}");
+    };
+    serde_json::from_str(text.as_str()).expect("the reply is JSON")
+}
+
+/// A move that takes minutes must not hold up anything asked after it, least of all a
+/// stop, which is what ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_move_should_not_hold_up_a_stop() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let port = start_server("secret").await;
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/?token=secret"))
+            .await
+            .expect("connects");
+    exchange(
+        &mut socket,
+        &format!(
+            r#"{{"type":"connect","id":1,"address":"{}"}}"#,
+            machine.address
+        ),
+    )
+    .await;
+    let mut state = String::new();
+    for _ in 0..200 {
+        let reply = exchange(&mut socket, r#"{"type":"machine","id":2}"#).await;
+        state = reply["state"].as_str().unwrap_or_default().to_owned();
+        if state == "connected" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(state, "connected");
+
+    // At 1 rpm, 100 revolutions take well over an hour.
+    socket
+        .send(Message::Text(
+            r#"{"type":"control","id":3,"component":"motor1","command":{"do":"motor_go_for","rpm":1,"revolutions":100}}"#.into(),
+        ))
+        .await
+        .expect("request sends");
+    // Long enough for the move to have begun on the machine: a stop that overtakes it
+    // on the way would leave it to run.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let stopped = exchange(&mut socket, r#"{"type":"stop","id":4}"#).await;
+    let after = next_text(&mut socket).await;
+
+    assert_eq!(stopped["type"], "stopped", "{stopped}");
+    assert_eq!(
+        after["id"], 3,
+        "the move's own reply comes once it is stopped: {after}"
+    );
+}

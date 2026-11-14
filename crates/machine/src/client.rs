@@ -332,7 +332,11 @@ impl Client {
         Ok(reply.positions.map(|p| p.values).unwrap_or_default())
     }
 
-    async fn call<Req, Resp>(&self, path: &'static str, request: Req) -> Result<Resp, MachineError>
+    pub(crate) async fn call<Req, Resp>(
+        &self,
+        path: &'static str,
+        request: Req,
+    ) -> Result<Resp, MachineError>
     where
         Req: prost::Message + 'static,
         Resp: prost::Message + Default + 'static,

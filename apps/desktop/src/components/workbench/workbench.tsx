@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
 import type { SignalInfo } from "@/lib/datalink/client";
+import { moversOf } from "@/lib/workbench/controls";
 import {
   defaultLayout,
   type Layout,
@@ -25,9 +26,11 @@ import {
 } from "@/lib/workbench/signal-list-toggle";
 import { useEngine } from "@/lib/workbench/use-engine";
 import { useMachine } from "@/lib/workbench/use-machine";
-import { SquareListIcon } from "../icons/bulk.generated";
+import { GamingControllerIcon, SquareListIcon } from "../icons/bulk.generated";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON } from "../ui/styles";
+import { ConfigPanel } from "./config-panel";
+import { CONTROL_PANEL_ID, ControlPanel } from "./control-panel";
 import { MachineMenu } from "./machine-menu";
 import { SIGNAL_LIST_ID, SignalList } from "./signal-list";
 import { StopButton } from "./stop-button";
@@ -90,6 +93,38 @@ export function Workbench() {
 
   const listLabel = listShown ? "Hide signal list" : "Show signal list";
 
+  // The control panel, for a machine with something on it that can be driven.
+  const status = machine.status;
+  const drivable =
+    status?.state === "connected" && moversOf(status.resources).length > 0;
+  const [controlShown, setControlShown] = useState(false);
+  const [controlMotion, setControlMotion] = useState<PanelMotion>("instant");
+  const [controlled, setControlled] = useState<string | null>(null);
+  const controlToggle = useRef<HTMLButtonElement>(null);
+  const toggleControl = (motion: PanelMotion) => {
+    setControlMotion(motion);
+    setControlShown((shown) => !shown);
+    if (document.activeElement?.closest(`#${CONTROL_PANEL_ID}`)) {
+      controlToggle.current?.focus();
+    }
+  };
+  const control = (name: string) => {
+    setControlled(name);
+    setControlMotion("slide");
+    setControlShown(true);
+  };
+  // Counts presses of Stop, so the panel stops calling an ended move running.
+  const [stops, setStops] = useState(0);
+  const stopAll = useCallback(() => {
+    setStops((n) => n + 1);
+    return machine.stop();
+  }, [machine.stop]);
+  const controlLabel = controlShown ? "Hide controls" : "Show controls";
+
+  // The configuration of a machine this app ran, opened from the machine popover.
+  const ran = status?.run ?? null;
+  const [configShown, setConfigShown] = useState(false);
+
   return (
     <main className="flex h-dvh flex-col bg-white tracking-tight text-zinc-900">
       {/* The window already says "Disrupt". This line says what it is connected to. */}
@@ -119,8 +154,11 @@ export function Workbench() {
             status={machine.status}
             recent={machine.recent}
             onConnect={machine.connect}
+            onRun={machine.run}
             onDisconnect={machine.disconnect}
+            onEditConfig={() => setConfigShown(true)}
             onForget={machine.forgetMachine}
+            onControl={drivable ? control : undefined}
           />
         ) : (
           <p
@@ -141,10 +179,27 @@ export function Workbench() {
               `Engine unavailable: ${engine.message}`}
           </p>
         )}
-        {machine.status?.state === "connected" &&
-          canMove(machine.status.resources) && (
-            <StopButton onStop={machine.stop} mac={mac} />
+        <div className="ml-auto flex shrink-0 items-center gap-3">
+          {drivable && (
+            <button
+              ref={controlToggle}
+              type="button"
+              aria-label={controlLabel}
+              aria-expanded={controlShown}
+              aria-controls={CONTROL_PANEL_ID}
+              title={controlLabel}
+              onClick={(event) =>
+                toggleControl(event.detail === 0 ? "instant" : "slide")
+              }
+              className={ICON_BUTTON}
+            >
+              <GamingControllerIcon className="size-4" />
+            </button>
           )}
+          {status?.state === "connected" && canMove(status.resources) && (
+            <StopButton onStop={stopAll} mac={mac} />
+          )}
+        </div>
       </header>
 
       {live && signals && layout && (
@@ -174,7 +229,42 @@ export function Workbench() {
             layout={layout}
             onLayout={changeLayout}
             onError={fail}
+            log={ran !== null}
           />
+          <SidePanel
+            name="config"
+            open={configShown && ran !== null}
+            motion="slide"
+            side="right"
+            width="w-96"
+          >
+            {ran && (
+              <ConfigPanel
+                link={live.link}
+                open={configShown}
+                mac={mac}
+                onClose={() => setConfigShown(false)}
+              />
+            )}
+          </SidePanel>
+          <SidePanel
+            name="control"
+            open={controlShown && drivable}
+            motion={controlMotion}
+            side="right"
+            width="w-80"
+          >
+            {status && drivable && (
+              <ControlPanel
+                link={live.link}
+                status={status}
+                signals={signals}
+                selected={controlled}
+                onSelect={setControlled}
+                stops={stops}
+              />
+            )}
+          </SidePanel>
         </div>
       )}
       {live && source !== DEMO_SOURCE && !layout && (

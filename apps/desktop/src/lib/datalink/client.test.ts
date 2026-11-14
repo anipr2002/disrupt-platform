@@ -474,6 +474,7 @@ describe("DataLink, machine requests", () => {
         problem: null,
       },
     ],
+    run: null,
   };
   const { key_id: keyId, key_problem: keyProblem, ...rest } = wire;
   const status = { ...rest, keyId, keyProblem };
@@ -604,6 +605,219 @@ describe("DataLink, machine requests", () => {
     await Promise.all([asking, stopping]);
 
     expect([waiting, link.waiting]).toEqual([2, 0]);
+  });
+});
+
+describe("DataLink.control", () => {
+  it("sends the component and the command", async () => {
+    const { link, socket } = await connected();
+    void link.control("motor1", { do: "motor_power", power: 0.3 });
+
+    expect(socket.sent).toEqual([
+      {
+        type: "control",
+        id: 1,
+        component: "motor1",
+        command: { do: "motor_power", power: 0.3 },
+      },
+    ]);
+  });
+
+  it("finishes when the engine says the component has done it", async () => {
+    const { link, socket } = await connected();
+    const grabbing = link.control("gripper1", { do: "gripper_grab" });
+
+    socket.reply(JSON.stringify({ type: "controlled", id: 1, holding: true }));
+
+    await expect(grabbing).resolves.toEqual({ holding: true });
+  });
+
+  it("lets a stop finish while a long move is still running", async () => {
+    const { link, socket } = await connected();
+    let moved = false;
+    const moving = link
+      .control("motor1", { do: "motor_go_for", rpm: 1, revolutions: 100 })
+      .then(() => {
+        moved = true;
+      });
+    const stopping = link.stop();
+
+    socket.reply(JSON.stringify({ type: "stopped", id: 2 }));
+    await stopping;
+    const movedWhenStopped = moved;
+    socket.reply(JSON.stringify({ type: "controlled", id: 1, holding: null }));
+    await moving;
+
+    expect([movedWhenStopped, moved]).toEqual([false, true]);
+  });
+
+  it("fails a command the engine could not carry out", async () => {
+    const { link, socket } = await connected();
+    const opening = link.control("cam1", { do: "gripper_open" });
+
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: 1,
+        message: "Open is for a gripper, and cam1 is a camera",
+      }),
+    );
+
+    await expect(opening).rejects.toThrow("Open is for a gripper");
+  });
+
+  it("fails a command when the socket closes", async () => {
+    const { link, socket } = await connected();
+    const moving = link.control("motor1", { do: "stop" });
+
+    socket.close();
+
+    await expect(moving).rejects.toThrow("data link closed");
+  });
+
+  it("is counted while it waits for its answer", async () => {
+    const { link, socket } = await connected();
+    const moving = link.control("motor1", { do: "stop" });
+    const waiting = link.waiting;
+
+    socket.reply(JSON.stringify({ type: "controlled", id: 1, holding: null }));
+    await moving;
+
+    expect([waiting, link.waiting]).toEqual([1, 0]);
+  });
+});
+
+describe("DataLink, machines this app runs", () => {
+  it("asks to run a configuration file, and gives back the machine", async () => {
+    const { link, socket } = await connected();
+    const running = link.runMachine("~/robot/machine.json");
+
+    socket.reply(
+      JSON.stringify({
+        type: "machine",
+        id: 1,
+        state: "connecting",
+        address: "localhost:8080",
+        problem: null,
+        session: false,
+        key_id: null,
+        key_problem: null,
+        resources: [],
+        run: {
+          config: "/home/me/robot/machine.json",
+          running: true,
+          exit: null,
+        },
+      }),
+    );
+
+    expect(socket.sent).toEqual([
+      { type: "run", id: 1, config: "~/robot/machine.json" },
+    ]);
+    await expect(running).resolves.toMatchObject({
+      run: { config: "/home/me/robot/machine.json", running: true, exit: null },
+    });
+  });
+
+  it("asks for a stretch of the log with its times as strings", async () => {
+    const { link, socket } = await connected();
+    void link.logs({ t0Ns: 1_794_588_801_586_000_001n, t1Ns: 2n, limit: 50 });
+
+    expect(socket.sent).toEqual([
+      {
+        type: "logs",
+        id: 1,
+        t0_ns: "1794588801586000001",
+        t1_ns: "2",
+        limit: 50,
+      },
+    ]);
+  });
+
+  it("reads log times as bigints, digit for digit", async () => {
+    const { link, socket } = await connected();
+    const reading = link.logs({ t0Ns: 0n, t1Ns: 1n });
+
+    socket.reply(
+      JSON.stringify({
+        type: "logs",
+        id: 1,
+        total: 7,
+        entries: [
+          {
+            t_ns: "1794588801586000001",
+            level: "warn",
+            logger: "rdk",
+            caller: "a.go:1",
+            message: "careful",
+            fields: null,
+          },
+        ],
+      }),
+    );
+
+    await expect(reading).resolves.toEqual({
+      total: 7,
+      entries: [
+        {
+          tNs: 1_794_588_801_586_000_001n,
+          level: "warn",
+          logger: "rdk",
+          caller: "a.go:1",
+          message: "careful",
+          fields: null,
+        },
+      ],
+    });
+  });
+
+  it("reads and saves a configuration", async () => {
+    const { link, socket } = await connected();
+    const reading = link.config();
+    const saving = link.saveConfig('{"components":[]}');
+
+    socket.reply(
+      JSON.stringify({ type: "config", id: 1, path: "/a.json", text: "{}" }),
+    );
+    socket.reply(JSON.stringify({ type: "config_saved", id: 2 }));
+
+    expect(socket.sent[1]).toEqual({
+      type: "save_config",
+      id: 2,
+      text: '{"components":[]}',
+    });
+    await expect(reading).resolves.toEqual({ path: "/a.json", text: "{}" });
+    await expect(saving).resolves.toBeUndefined();
+  });
+
+  it("fails only the request an error names", async () => {
+    const { link, socket } = await connected();
+    const reading = link.config();
+    const saving = link.saveConfig("{");
+
+    socket.reply(JSON.stringify({ type: "error", id: 2, message: "not JSON" }));
+    socket.reply(
+      JSON.stringify({ type: "config", id: 1, path: "/a.json", text: "{}" }),
+    );
+
+    await expect(saving).rejects.toThrow("not JSON");
+    await expect(reading).resolves.toEqual({ path: "/a.json", text: "{}" });
+  });
+
+  it("fails them all when the socket closes", async () => {
+    const { link, socket } = await connected();
+    const asked = [
+      link.logs({ t0Ns: 0n, t1Ns: 1n }),
+      link.config(),
+      link.saveConfig("{}"),
+    ];
+
+    socket.close();
+
+    for (const request of asked) {
+      await expect(request).rejects.toThrow("data link closed");
+    }
+    expect(link.waiting).toBe(0);
   });
 });
 

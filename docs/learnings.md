@@ -953,3 +953,83 @@ instead of the library's full error text. Trying TLS first and falling back to p
 gRPC (`allow_downgrade`) costs nothing noticeable: a dial to a local plain-gRPC machine
 takes about 0.2 s either way, most of it the mDNS lookup.
 
+
+## 2026-11-13: telling components what to do
+
+Tried against viam-server v1.16.0's fake components on this Mac.
+
+### 1. A move holds its call open until it ends
+
+`GoFor`, `GoTo`, `MoveStraight`, `Spin` and `MoveToJointPositions` reply only when
+the move is over, which can be minutes. The data link used to answer one request at a
+time, so a move would have held up every frame after it, and the Stop sent to end it.
+Commands now run on their own task and their reply goes out when they finish, out of
+order with the rest; everything else is still answered in order. A test on a real
+socket proves a Stop is answered while a 100-minute move is still running, and fails
+when commands are answered in line again.
+
+The connector gives a command an hour, not the two seconds a read gets, and gives it up
+as soon as the connection it was sent on is lost or dropped. Its heartbeats notice a
+silent machine within a second or two, so a lost machine does not leave a command
+waiting the full hour.
+
+### 2. A stop can overtake the move it was meant to end
+
+A motor's `Stop` and the machine's `StopAll` both end a running `GoFor`, and its call
+returns. But a `StopAll` sent a few milliseconds after a `GoFor`, before the move has
+begun on the machine, reaches the motor first; the move then starts and runs to the
+end. Nobody presses Stop that fast by hand, but an agent sending commands could.
+Noted in the plan's known gaps.
+
+### 3. The fake motor needs an encoder to know where it is
+
+Without one, `GetPosition` fails and the motor has no `position` signal, although
+`GoFor` still works by running for the time the turns should take. The test machines
+give `motor1` a fake encoder so `GoTo` and positions can be tested. The fake arm has
+one joint and moves at once; the fake gripper's `Grab` reports whether it holds
+something.
+
+## 2026-11-13: a machine's log, and running viam-server ourselves
+
+Checked against viamrobotics/api as of 2026-11-12 and viam-server v1.16.0.
+
+### 1. viam-server's API cannot give its log away
+
+`RobotService` has a `Log` call, but it goes the other way: modules send their logs to
+viam-server with it. Nothing reads them back. Viam shows logs in its cloud app and its
+CLI, both through Viam's cloud (`TailRobotPartLogs`), or in viam-server's own output.
+There is no call to change a running machine's configuration either; a local
+viam-server reads it from a file it watches, and a cloud one gets it from Viam's cloud.
+
+The owner chose to start with machines this app runs itself: it starts viam-server from
+a configuration file, reads the log from its output and edits that file. A machine
+started anywhere else has neither a log nor a configuration in this app until Viam's
+cloud or our robot module is used for them.
+
+### 2. Its console output is easy to read reliably
+
+Each entry is one line of tab-separated parts: UTC time to the millisecond, level,
+logger, caller, message, then the structured fields as JSON when there are any. Lines
+in any other form, such as a stack trace, carry on the entry before. There is no flag
+for JSON output, and none is needed. Times are on the computer's own clock, the same as
+the samples this app takes, so log and plots line up.
+
+### 3. A viam-server started here never outlives the app, even after a crash
+
+viam-server cannot be told to stop when its parent dies, and macOS has no
+parent-death signal. So it is started under `sh`, which waits on a pipe from the app
+and sends viam-server SIGTERM the moment that pipe closes. The pipe closes when the app
+lets go of the machine and also when the app dies, because the operating system
+closes it. Checked by hand: the headless engine killed with `kill -9` while running a
+machine, and viam-server's port was closed by the next check, half a second later. SIGTERM lets viam-server stop
+its modules, which SIGKILL would orphan.
+
+The first version still leaked one: the tasks reading viam-server's output held the
+connector's state, which held the pipe, so dropping the connector did not close it. A
+test caught it.
+
+### 4. viam-server applies a saved file by itself
+
+Writing the file in place is enough; viam-server notices and reconfigures, and its log
+says so. The tests give it 15 seconds and it takes far less, but it was not timed. A new `bind_address` is the exception: the app then
+starts viam-server again, since it serves on the address it started with.

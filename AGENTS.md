@@ -18,7 +18,7 @@ with a Rust core and a Next.js UI.
 |---|---|
 | `crates/engine` | Sample storage and viewport queries. No I/O, no async, no UI |
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
-| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, stop. The only code that touches Viam's Rust library and its old gRPC stack |
+| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
 | `inspo/` | The owner's design references. Look at them before designing anything |
@@ -175,9 +175,11 @@ The references and house style:
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   and one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
   to a machine changes the whole engine. They also run two real viam-servers with fake
-  components from `e2e/fixtures/`: one on port 18080, and one on 18081 that wants an
-  API key. Test against the
-  robot when something depends on what real data looks like.
+  components from `e2e/fixtures/`: one on port 18080, with one of each kind of
+  component the control panel drives, and one on 18081 that wants an API key. The
+  tests of machines the app runs itself have the engine start viam-server on 18085
+  and 18086 from copies of a configuration in a temporary folder. Test
+  against the robot when something depends on what real data looks like.
 - Rust tests that need a machine start their own viam-server with fake components
   (`crates/machine/tests/support/`), on a free port, and stop it when they end.
 - Check that a test can fail. Break the code it covers on purpose once, see the test

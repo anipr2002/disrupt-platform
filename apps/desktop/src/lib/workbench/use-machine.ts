@@ -26,10 +26,12 @@ export interface MachineView {
   /** Machines connected to before, newest first. */
   recent: RecentMachine[];
   connect: (address: string, key?: ApiKey) => Promise<void>;
+  /** Starts viam-server from a configuration file on this computer and connects. */
+  run: (config: string) => Promise<void>;
   disconnect: () => Promise<void>;
   stop: () => Promise<void>;
-  /** Takes a machine off the recent list. */
-  forgetMachine: (address: string) => void;
+  /** Takes a machine off the list, by its `recentId`. */
+  forgetMachine: (id: string) => void;
 }
 
 /**
@@ -130,23 +132,40 @@ export function useMachine(
           status.address,
           status.keyId,
           componentsOf(status.resources).map((component) => component.name),
+          status.run?.config ?? null,
         ])
       : null;
   useEffect(() => {
     if (!reached) return;
-    const [address, keyId, components] = JSON.parse(reached) as [
+    const [address, keyId, components, config] = JSON.parse(reached) as [
       string,
       string | null,
       string[],
+      string | null,
     ];
     keep((list) =>
-      remember(list, { address, keyId, components, seenAt: Date.now() }),
+      remember(list, {
+        address,
+        keyId,
+        components,
+        seenAt: Date.now(),
+        config,
+      }),
     );
   }, [reached, keep]);
 
   const forgetMachine = useCallback(
-    (address: string) => keep((list) => forget(list, address)),
+    (id: string) => keep((list) => forget(list, id)),
     [keep],
+  );
+
+  const run = useCallback(
+    async (config: string) => {
+      if (!link) return;
+      setStatus(await link.runMachine(config));
+      asked.current();
+    },
+    [link],
   );
 
   const connect = useCallback(
@@ -168,5 +187,14 @@ export function useMachine(
     if (link) await link.stop();
   }, [link]);
 
-  return { status, signals, recent, connect, disconnect, stop, forgetMachine };
+  return {
+    status,
+    signals,
+    recent,
+    connect,
+    run,
+    disconnect,
+    stop,
+    forgetMachine,
+  };
 }

@@ -76,9 +76,19 @@ pub mod viam {
                 include!(concat!(env!("OUT_DIR"), "/viam.component.arm.v1.rs"));
             }
         }
+        pub mod base {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/viam.component.base.v1.rs"));
+            }
+        }
         pub mod encoder {
             pub mod v1 {
                 include!(concat!(env!("OUT_DIR"), "/viam.component.encoder.v1.rs"));
+            }
+        }
+        pub mod gripper {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/viam.component.gripper.v1.rs"));
             }
         }
         pub mod motor {

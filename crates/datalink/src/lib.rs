@@ -24,6 +24,11 @@
 //! | `{"type":"disconnect","id":5}` | text: a `machine` reply |
 //! | `{"type":"machine","id":6}` | text: `{"type":"machine","id":6,"state","address","problem","session","key_id","key_problem","resources":[{"api","name","plotted","problem"}]}` |
 //! | `{"type":"stop","id":7}` | text: `{"type":"stopped","id":7}` once everything that can move was told to stop |
+//! | `{"type":"control","id":8,"component":"motor1","command":{"do":"motor_power","power":0.3}}` | text: `{"type":"controlled","id":8,"holding":null}` once the component has done it |
+//! | `{"type":"run","id":9,"config":"~/robot/machine.json"}` | text: a `machine` reply, once viam-server has been started from that file |
+//! | `{"type":"logs","id":10,"t0_ns":"…","t1_ns":"…","limit":500}` | text: `{"type":"logs","id":10,"entries":[{"t_ns","level","logger","caller","message","fields"}],"total":n}` |
+//! | `{"type":"config","id":11}` | text: `{"type":"config","id":11,"path":"…","text":"…"}` |
+//! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! A `frame` request shows the most recent `span_ns` by default. Adding
@@ -56,6 +61,44 @@
 //! control request carried here, not by a Tauri command, so the same UI drives it in
 //! the desktop window and in a browser under test.
 //!
+//! `control` tells one component what to do. The reply comes when it is done, which
+//! for a move over a distance is when the move ends, so it may come after replies to
+//! later requests; match replies by `id`. Every other request is answered in order.
+//! `command` is named by `do`, with the numbers it needs, in viam-server's units:
+//!
+//! | `do` | Numbers |
+//! |---|---|
+//! | `stop` | none; stops any component that moves |
+//! | `motor_power` | `power`, -1 to 1 |
+//! | `motor_go_for` | `rpm`, `revolutions` |
+//! | `motor_go_to` | `rpm`, `position` in revolutions |
+//! | `motor_rpm` | `rpm` |
+//! | `servo_move` | `angle` in whole degrees |
+//! | `base_velocity` | `linear` mm/s, `angular` °/s |
+//! | `base_power` | `linear`, `angular`, each -1 to 1 |
+//! | `base_straight` | `distance` in whole mm, `speed` mm/s |
+//! | `base_spin` | `angle` °, `speed` °/s |
+//! | `gripper_open`, `gripper_grab` | none; after a grab, `holding` says whether it holds something |
+//! | `arm_joints` | `positions`, one per joint from the base out |
+//!
+//! Commands run in the machine connection's session, so viam-server stops what they
+//! started if the app goes quiet. See `disrupt_machine::Command`.
+//!
+//! `run` starts viam-server from a configuration file on this computer and connects
+//! to the address it serves on, dropping any machine connected before. The `machine`
+//! reply then carries `"run":{"config","running","exit"}`: the file, whether it is
+//! still running, and how it ended if it stopped by itself; `run` is null for a machine
+//! this app did not start. Disconnecting stops it, and so does the app ending.
+//!
+//! Only a machine started by `run` has a log and a configuration to edit, because
+//! viam-server's API offers neither. `logs` gives the newest `limit` entries (500 when
+//! left out) written from `t0_ns` to `t1_ns`, oldest first, with `total` saying how
+//! many the stretch holds. `level` is `debug`, `info`, `warn` or `error`; `fields` is
+//! viam-server's own JSON for the entry, or null. `save_config` writes the file, which
+//! viam-server notices and applies itself, or starts viam-server again when the address
+//! it serves on changed. `run` and `save_config` may take seconds, and are answered
+//! like `control`, out of order. See `disrupt_machine::Connector::run`.
+//!
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
@@ -68,6 +111,7 @@ use disrupt_engine::Engine;
 use disrupt_machine::Connector;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
@@ -135,12 +179,37 @@ async fn handle_connection(
     let mut socket = tokio_tungstenite::accept_hdr_async(stream, authorise).await?;
     tracing::debug!(?peer, "renderer connected");
 
-    while let Some(message) = socket.next().await {
-        let Message::Text(text) = message? else {
-            // Pings are answered by the library; binary input is not part of the protocol.
-            continue;
+    // Replies to requests that run long, such as a motor turning ten revolutions, come
+    // back through here when they finish, so they never hold up a frame or a stop.
+    let (finished, mut later) = mpsc::unbounded_channel::<Reply>();
+    loop {
+        let reply = tokio::select! {
+            message = socket.next() => {
+                let Some(message) = message else { break };
+                let Message::Text(text) = message? else {
+                    // Pings are answered by the library; binary input is not part of the
+                    // protocol.
+                    continue;
+                };
+                match protocol::parse(text.as_str()) {
+                    Err(reply) => reply,
+                    Ok(request) if request.runs_long() => {
+                        let engine = Arc::clone(&engine);
+                        let connector = Arc::clone(&connector);
+                        let finished = finished.clone();
+                        tokio::spawn(async move {
+                            let reply = protocol::answer(&engine, &connector, request).await;
+                            // Fails only once the renderer has gone, which leaves no one
+                            // to tell.
+                            let _ = finished.send(reply);
+                        });
+                        continue;
+                    }
+                    Ok(request) => protocol::answer(&engine, &connector, request).await,
+                }
+            }
+            Some(reply) = later.recv() => reply,
         };
-        let reply = protocol::handle(&engine, &connector, text.as_str()).await;
         let outgoing = match reply {
             Reply::Text(json) => Message::Text(json.into()),
             Reply::Binary(bytes) => Message::Binary(bytes.into()),

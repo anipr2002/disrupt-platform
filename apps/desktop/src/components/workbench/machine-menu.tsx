@@ -13,18 +13,22 @@ import {
 } from "react";
 import type { ApiKey, MachineStatus } from "@/lib/datalink/client";
 import { readConnectCode } from "@/lib/workbench/connect-code";
+import { moverKind } from "@/lib/workbench/controls";
 import {
   componentsOf,
   describeMachine,
+  isConfigPath,
   keyProblemWords,
   kindOf,
   menuView,
   normalizeAddress,
+  runWords,
 } from "@/lib/workbench/machine";
 import {
   knownKeyId,
   matchRecent,
   type RecentMachine,
+  recentId,
   seenWhen,
 } from "@/lib/workbench/recent-machines";
 import { KeyIcon, XIcon } from "../icons/bulk.generated";
@@ -34,8 +38,14 @@ interface Props {
   status: MachineStatus | null;
   recent: RecentMachine[];
   onConnect: (address: string, key?: ApiKey) => Promise<void>;
+  /** Starts viam-server from a configuration file on this computer. */
+  onRun: (config: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
+  /** Opens the configuration of a machine this app ran. */
+  onEditConfig: () => void;
   onForget: (address: string) => void;
+  /** Opens the controls for a component; absent while nothing can be driven. */
+  onControl?: (component: string) => void;
 }
 
 const FIELD =
@@ -65,8 +75,11 @@ export function MachineMenu({
   status,
   recent,
   onConnect,
+  onRun,
   onDisconnect,
+  onEditConfig,
   onForget,
+  onControl,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -93,13 +106,14 @@ export function MachineMenu({
   }, [open, view, status?.keyProblem]);
 
   const connect = async (to: string, key?: ApiKey) => {
-    const normalized = normalizeAddress(to);
+    const config = isConfigPath(to) ? to.trim() : null;
+    const normalized = config ?? normalizeAddress(to);
     if (normalized === "") {
       setProblem("Type the machine's address, like 192.168.1.42:8080");
       return false;
     }
     try {
-      await onConnect(normalized, key);
+      await (config ? onRun(config) : onConnect(normalized, key));
       setSwitching(false);
       setProblem(null);
       return true;
@@ -176,7 +190,9 @@ export function MachineMenu({
                   <ConnectView
                     first={first}
                     recent={recent.filter(
-                      (machine) => machine.address !== status?.address,
+                      (machine) =>
+                        recentId(machine) !==
+                        (status?.run?.config ?? status?.address),
                     )}
                     now={now}
                     switching={switching}
@@ -205,6 +221,18 @@ export function MachineMenu({
                     status={status}
                     onSwitch={() => setSwitching(true)}
                     onDisconnect={() => void onDisconnect()}
+                    onRunAgain={(config) => void connect(config)}
+                    onEditConfig={() => {
+                      setOpen(false);
+                      onEditConfig();
+                    }}
+                    onControl={
+                      onControl &&
+                      ((component) => {
+                        setOpen(false);
+                        onControl(component);
+                      })
+                    }
                   />
                 )}
                 {problem && (
@@ -286,8 +314,8 @@ function ConnectView({
         )}
       </div>
       <Popover.Description className="mt-0.5 text-pretty text-zinc-500">
-        A viam-server on your computer or network. Code pasted from the Viam app
-        brings its key too.
+        A viam-server on your computer or network, or a config file for Disrupt
+        to run. Code pasted from the Viam app brings its key too.
       </Popover.Description>
 
       <form
@@ -306,7 +334,7 @@ function ConnectView({
           ref={first as RefObject<HTMLInputElement>}
           data-address
           aria-label="Machine address"
-          placeholder="Address, or code from Viam"
+          placeholder="Address, code from Viam, or config file"
           autoComplete="off"
           spellCheck={false}
           value={address}
@@ -321,7 +349,7 @@ function ConnectView({
           className={FIELD}
         />
         <button type="submit" className={PRIMARY}>
-          Connect
+          {isConfigPath(address) ? "Run" : "Connect"}
         </button>
       </form>
 
@@ -348,11 +376,11 @@ function ConnectView({
           <ul aria-label="Recent machines" className="-mx-1 mt-1">
             {shown.map((machine) => (
               <RecentRow
-                key={machine.address}
+                key={recentId(machine)}
                 machine={machine}
                 when={seenWhen(machine.seenAt, now)}
-                onConnect={() => void onConnect(machine.address)}
-                onForget={() => onForget(machine.address)}
+                onConnect={() => void onConnect(recentId(machine))}
+                onForget={() => onForget(recentId(machine))}
               />
             ))}
           </ul>
@@ -382,7 +410,9 @@ function RecentRow({
         className={`grid w-full gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-zinc-100 focus-visible:bg-zinc-100 ${FOCUS}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate font-medium">{machine.address}</span>
+          <span className="truncate font-medium">
+            {machine.config ?? machine.address}
+          </span>
           {machine.keyId && (
             <>
               <KeyIcon className="size-3 shrink-0 text-zinc-400" />
@@ -403,7 +433,7 @@ function RecentRow({
       </button>
       <button
         type="button"
-        aria-label={`Forget ${machine.address}`}
+        aria-label={`Forget ${recentId(machine)}`}
         onClick={onForget}
         className={`absolute top-1 right-1 grid size-6 place-items-center rounded text-zinc-400 opacity-0 transition-opacity duration-150 hover:bg-zinc-200 hover:text-zinc-700 group-focus-within/recent:opacity-100 group-hover/recent:opacity-100 motion-reduce:transition-none ${FOCUS}`}
       >
@@ -508,14 +538,22 @@ function MachineView({
   status,
   onSwitch,
   onDisconnect,
+  onRunAgain,
+  onEditConfig,
+  onControl,
 }: {
   first: FirstRef;
   status: MachineStatus | null;
   onSwitch: () => void;
   onDisconnect: () => void;
+  onRunAgain: (config: string) => void;
+  onEditConfig: () => void;
+  onControl?: (component: string) => void;
 }) {
   const state = status?.state ?? "idle";
   const components = componentsOf(status?.resources ?? []);
+  const run = status?.run ?? null;
+  const ran = runWords(status);
   return (
     <>
       <Popover.Title className="truncate font-semibold tracking-tighter">
@@ -530,7 +568,18 @@ function MachineView({
       >
         {STATE_WORDS[state]}
       </p>
-      {status?.problem && state !== "connected" && (
+      {ran && (
+        <p
+          data-testid="machine-run"
+          className={clsx(
+            "mt-1 break-all",
+            run?.running ? "text-zinc-500" : "text-zinc-700",
+          )}
+        >
+          {ran}
+        </p>
+      )}
+      {status?.problem && state !== "connected" && run?.running !== false && (
         <p className="mt-1 break-words text-zinc-500">{status.problem}</p>
       )}
       {state === "connected" && !status?.session && (
@@ -544,27 +593,59 @@ function MachineView({
           aria-label="Components"
           className="-mx-1 mt-3 max-h-64 overflow-y-auto"
         >
-          {components.map((component) => (
-            <li
-              key={`${component.api}/${component.name}`}
-              className="rounded-lg px-1 py-1"
-            >
-              <div className="flex items-baseline gap-2">
+          {components.map((component) => {
+            const row = (
+              <span className="flex items-baseline gap-2">
                 <span className="truncate">{component.name}</span>
                 <span className="ml-auto shrink-0 text-zinc-400">
                   {kindOf(component.api)}
                 </span>
-              </div>
-              {component.problem && (
-                <p className="break-words text-xs text-zinc-500">
-                  Not answering: {component.problem}
-                </p>
-              )}
-            </li>
-          ))}
+              </span>
+            );
+            return (
+              <li key={`${component.api}/${component.name}`}>
+                {/* A component that can be driven opens its controls. */}
+                {onControl && moverKind(component) ? (
+                  <button
+                    type="button"
+                    aria-label={`Control ${component.name}`}
+                    onClick={() => onControl(component.name)}
+                    className={`block w-full rounded-lg px-1 py-1 text-left hover:bg-zinc-50 ${FOCUS}`}
+                  >
+                    {row}
+                  </button>
+                ) : (
+                  <div className="px-1 py-1">{row}</div>
+                )}
+                {component.problem && (
+                  <p className="break-words px-1 text-xs text-zinc-500">
+                    Not answering: {component.problem}
+                  </p>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       <div className="mt-3 grid grid-cols-2 gap-2">
+        {run && !run.running && (
+          <button
+            type="button"
+            onClick={() => onRunAgain(run.config)}
+            className={`col-span-2 ${PRIMARY}`}
+          >
+            Run again
+          </button>
+        )}
+        {run && (
+          <button
+            type="button"
+            onClick={onEditConfig}
+            className={`col-span-2 ${SECONDARY}`}
+          >
+            Edit configuration
+          </button>
+        )}
         <button
           ref={first as RefObject<HTMLButtonElement>}
           type="button"
@@ -573,8 +654,9 @@ function MachineView({
         >
           Switch machine
         </button>
+        {/* Letting go of a machine this app started stops it. */}
         <button type="button" onClick={onDisconnect} className={SECONDARY}>
-          Disconnect
+          {run ? "Shut down" : "Disconnect"}
         </button>
       </div>
     </>

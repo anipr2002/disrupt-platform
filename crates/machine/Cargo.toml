@@ -7,8 +7,9 @@ publish.workspace = true
 
 [dependencies]
 disrupt-engine.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "process"] }
 tracing.workspace = true
 viam-rust-utils = "0.6.2"
 # These must match what viam-rust-utils 0.6.2 was built against: its channel is a tower

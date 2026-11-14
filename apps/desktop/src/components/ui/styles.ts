@@ -39,4 +39,4 @@ export const FLOATING =
 export const ICON_BUTTON = `relative grid size-7 place-items-center rounded-lg text-zinc-400 after:absolute after:-inset-x-0.5 after:-inset-y-1.5 hover:bg-zinc-100 hover:text-zinc-700 disabled:pointer-events-none disabled:opacity-30 ${PRESS} ${FOCUS}`;
 
 /** A pill-shaped button with words on it, 28 pixels tall with a 40 pixel press area. */
-export const PILL_BUTTON = `relative flex h-7 items-center rounded-full text-[13px] after:absolute after:inset-x-0 after:-inset-y-1.5 ${PRESS} ${FOCUS}`;
+export const PILL_BUTTON = `relative flex h-7 shrink-0 items-center rounded-full text-[13px] whitespace-nowrap after:absolute after:inset-x-0 after:-inset-y-1.5 ${PRESS} ${FOCUS}`;

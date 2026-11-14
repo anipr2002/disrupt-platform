@@ -5,12 +5,14 @@ import {
   componentsOf,
   DEMO_SOURCE,
   describeMachine,
+  isConfigPath,
   isStopKey,
   keyProblemWords,
   kindOf,
   layoutKeyFor,
   menuView,
   normalizeAddress,
+  runWords,
   signalsFrom,
   viewedSource,
 } from "./machine";
@@ -23,6 +25,7 @@ const status = (change: Partial<MachineStatus>): MachineStatus => ({
   keyId: null,
   keyProblem: null,
   resources: [],
+  run: null,
   ...change,
 });
 
@@ -292,5 +295,52 @@ describe("keyProblemWords", () => {
     expect(keyProblemWords(status({ keyProblem: "refused" }))).toMatch(
       /^Refused that API key/,
     );
+  });
+});
+
+describe("isConfigPath", () => {
+  it.each([
+    "/home/me/robot.json",
+    "~/robots/arm",
+    "./machine.json",
+    "../machine.json",
+    "machine.JSON",
+  ])("takes %j for a file to run", (typed) => {
+    expect(isConfigPath(typed)).toBe(true);
+  });
+
+  it.each([
+    "192.168.1.42:8080",
+    "rover-main.abc123.viam.cloud",
+    "localhost",
+    "",
+  ])("takes %j for an address", (typed) => {
+    expect(isConfigPath(typed)).toBe(false);
+  });
+});
+
+describe("runWords", () => {
+  it("says nothing for a machine this app did not start", () => {
+    expect(runWords(status({}))).toBeNull();
+  });
+
+  it("names the file a running machine was started from", () => {
+    expect(
+      runWords(
+        status({
+          run: { config: "/robots/a.json", running: true, exit: null },
+        }),
+      ),
+    ).toBe("Run by Disrupt from /robots/a.json");
+  });
+
+  it("says how a machine that stopped by itself ended", () => {
+    expect(
+      runWords(
+        status({
+          run: { config: "/a.json", running: false, exit: "exit status: 1" },
+        }),
+      ),
+    ).toBe("viam-server stopped (exit status: 1). Its log says why.");
   });
 });

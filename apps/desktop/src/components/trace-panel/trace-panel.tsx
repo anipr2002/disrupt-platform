@@ -19,6 +19,7 @@ import { PlusIcon } from "../icons/bulk.generated";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { FOCUS, HAIRLINE, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 import { clockTime, type Tick, timeTicks } from "./axis";
+import { LogPanel } from "./log-panel";
 import { MeasurePanel } from "./measure-panel";
 import { PlotCard } from "./plot-card";
 import { ProfilePanel, type ShownWindow } from "./profile-panel";
@@ -180,6 +181,8 @@ interface Props {
   onLayout: (change: (layout: Layout) => Layout) => void;
   /** Called when the link to the engine stops working. */
   onError: (message: string) => void;
+  /** Whether the machine has a log to show, which only one this app ran has. */
+  log?: boolean;
 }
 
 /**
@@ -197,6 +200,7 @@ export function TracePanel({
   layout,
   onLayout,
   onError,
+  log = false,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
@@ -213,6 +217,7 @@ export function TracePanel({
   const [presetNs, setPresetNs] = useState<number | null>(DEFAULT_SPAN_NS);
   const [diagnostics, setDiagnostics] = useState(false);
   const [profiling, setProfiling] = useState(false);
+  const [logging, setLogging] = useState(false);
   /** The stretch of time on screen, for the profile, which follows it. */
   const windowRef = useRef<ShownWindow | null>(null);
 
@@ -723,7 +728,8 @@ export function TracePanel({
   return (
     <div className="flex min-w-0 flex-1">
       <section className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-11 shrink-0 items-center gap-3 px-6">
+        {/* Never wraps: with side panels open it scrolls sideways instead. */}
+        <div className="flex h-11 shrink-0 items-center gap-3 overflow-x-auto px-6 [scrollbar-width:none]">
           <button
             type="button"
             aria-pressed={following}
@@ -746,7 +752,7 @@ export function TracePanel({
             Live
           </button>
 
-          <fieldset className="flex h-7 items-center rounded-full bg-zinc-100 p-0.5">
+          <fieldset className="flex h-7 shrink-0 items-center rounded-full bg-zinc-100 p-0.5">
             <legend className="sr-only">Time window</legend>
             {SPANS.map((span) => (
               <button
@@ -754,7 +760,7 @@ export function TracePanel({
                 type="button"
                 aria-pressed={span.ns === presetNs}
                 onClick={() => setView(withSpan(viewRef.current, span.ns))}
-                className={`relative h-6 rounded-full px-2.5 text-[13px] text-zinc-500 after:absolute after:inset-x-0 after:-inset-y-2 hover:text-zinc-900 aria-pressed:bg-white aria-pressed:text-zinc-900 aria-pressed:shadow-[0_0_0_1px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.08)] ${PRESS} ${FOCUS}`}
+                className={`relative h-6 rounded-full px-2.5 text-[13px] whitespace-nowrap text-zinc-500 after:absolute after:inset-x-0 after:-inset-y-2 hover:text-zinc-900 aria-pressed:bg-white aria-pressed:text-zinc-900 aria-pressed:shadow-[0_0_0_1px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.08)] ${PRESS} ${FOCUS}`}
               >
                 {span.label}
               </button>
@@ -770,6 +776,24 @@ export function TracePanel({
             className="text-[13px] tabular-nums text-zinc-500"
           />
 
+          {log && (
+            <button
+              type="button"
+              aria-pressed={logging}
+              title="What the machine logged, over the stretch on screen"
+              onClick={() => setLogging((shown) => !shown)}
+              className={clsx(
+                PILL_BUTTON,
+                "ml-auto px-3",
+                logging
+                  ? "bg-indigo-50 text-indigo-600"
+                  : `text-zinc-700 hover:bg-zinc-50 ${HAIRLINE}`,
+              )}
+            >
+              Log
+            </button>
+          )}
+
           <button
             type="button"
             aria-pressed={profiling}
@@ -777,7 +801,8 @@ export function TracePanel({
             onClick={() => setProfiling((shown) => !shown)}
             className={clsx(
               PILL_BUTTON,
-              "ml-auto px-3",
+              "px-3",
+              !log && "ml-auto",
               profiling
                 ? "bg-indigo-50 text-indigo-600"
                 : `text-zinc-700 hover:bg-zinc-50 ${HAIRLINE}`,
@@ -879,6 +904,9 @@ export function TracePanel({
           />
         </div>
 
+        {log && logging && (
+          <LogPanel link={link} windowRef={windowRef} onError={onError} />
+        )}
         {profiling && (
           <ProfilePanel link={link} windowRef={windowRef} onError={onError} />
         )}
