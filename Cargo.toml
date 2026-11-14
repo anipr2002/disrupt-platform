@@ -10,6 +10,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+disrupt-agent = { path = "crates/agent" }
 disrupt-engine = { path = "crates/engine" }
 disrupt-datalink = { path = "crates/datalink" }
 disrupt-machine = { path = "crates/machine" }

@@ -3,11 +3,34 @@
 use std::pin::Pin;
 use std::sync::Arc;
 
+use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
     ApiKey, Command, Connector, KeyProblem, Level, LogEntry, MachineError, Outcome, State, Status,
 };
 use serde::{Deserialize, Serialize};
+
+/// Everything the data link answers from.
+pub struct Link {
+    /// The samples.
+    pub engine: Arc<Engine>,
+    /// The machine connection.
+    pub connector: Arc<Connector>,
+    /// Agent access, as the operator sees it.
+    pub agents: Agents,
+}
+
+/// Agent access, as the operator sees it: the desk that holds the rules, the questions
+/// and the record of calls, and how an agent reaches this app.
+pub struct Agents {
+    /// Shared with the tool server agents talk to.
+    pub desk: Arc<Desk>,
+    /// The command an agent runs to reach this app, ready to paste into a shell, or
+    /// `None` when agents cannot reach it.
+    pub command: Option<String>,
+    /// Why agents cannot reach this app, when they cannot.
+    pub problem: Option<String>,
+}
 
 /// What to send back for one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +109,27 @@ pub(crate) enum Request {
     SaveConfig {
         id: u32,
         text: String,
+    },
+    Agents {
+        id: u32,
+    },
+    Calls {
+        id: u32,
+        t0_ns: String,
+        t1_ns: String,
+        #[serde(default = "default_log_limit")]
+        limit: usize,
+    },
+    Decide {
+        id: u32,
+        /// The call the operator was asked about.
+        call: u64,
+        allow: bool,
+    },
+    Rule {
+        id: u32,
+        group: Group,
+        rule: Rule,
     },
 }
 
@@ -169,6 +213,40 @@ impl From<CallNode> for WireCall {
             name: node.name,
             self_samples: node.self_samples,
             children: node.children.into_iter().map(WireCall::from).collect(),
+        }
+    }
+}
+
+/// One call an agent made, with its times as decimal strings.
+#[derive(Serialize)]
+struct WireAgentCall {
+    call: u64,
+    agent: String,
+    tool: String,
+    words: String,
+    arguments: serde_json::Value,
+    group: Option<Group>,
+    t_start_ns: String,
+    t_end_ns: Option<String>,
+    state: disrupt_agent::CallState,
+    decided_by: disrupt_agent::Decider,
+    outcome: String,
+}
+
+impl From<Call> for WireAgentCall {
+    fn from(call: Call) -> Self {
+        Self {
+            call: call.id,
+            agent: call.agent,
+            tool: call.tool,
+            words: call.words,
+            arguments: call.arguments,
+            group: call.group,
+            t_start_ns: call.t_start_ns.to_string(),
+            t_end_ns: call.t_end_ns.map(|t| t.to_string()),
+            state: call.state,
+            decided_by: call.decided_by,
+            outcome: call.outcome,
         }
     }
 }
@@ -384,6 +462,28 @@ enum TextReply {
         /// After a grab: whether the gripper is holding something. Null otherwise.
         holding: Option<bool>,
     },
+    Agents {
+        id: u32,
+        /// How many agents are connected now.
+        connected: usize,
+        policy: disrupt_agent::Policy,
+        /// Calls waiting for the operator, oldest first.
+        asking: Vec<WireAgentCall>,
+        command: Option<String>,
+        problem: Option<String>,
+    },
+    Calls {
+        id: u32,
+        calls: Vec<WireAgentCall>,
+        /// How many calls the window holds in all, of which the newest were sent.
+        total: usize,
+    },
+    Decided {
+        id: u32,
+        /// False when nothing was waiting: the call had already been answered, or had
+        /// given up.
+        found: bool,
+    },
     Error {
         /// The request id, when the request got far enough to have one.
         id: Option<u32>,
@@ -414,13 +514,9 @@ pub(crate) fn parse(request_json: &str) -> Result<Request, Reply> {
 
 /// Answers one request. Never fails: problems come back as an error reply.
 #[cfg(test)]
-pub(crate) async fn handle(
-    engine: &Arc<Engine>,
-    connector: &Connector,
-    request_json: &str,
-) -> Reply {
+pub(crate) async fn handle(link: &Link, request_json: &str) -> Reply {
     match parse(request_json) {
-        Ok(request) => answer(engine, connector, request).await,
+        Ok(request) => answer(link, request).await,
         Err(reply) => reply,
     }
 }
@@ -430,8 +526,7 @@ pub(crate) async fn handle(
 /// order requests arrived, rather than whenever its task first runs: a stop asked for
 /// after it must end it.
 pub(crate) fn start(
-    engine: &Arc<Engine>,
-    connector: &Arc<Connector>,
+    link: &Arc<Link>,
     request: Request,
 ) -> Pin<Box<dyn Future<Output = Reply> + Send>> {
     match request {
@@ -440,15 +535,30 @@ pub(crate) fn start(
             component,
             command,
         } => {
-            let running = connector.command(&component, &command.into());
+            let running = link.connector.command(&component, &command.into());
             Box::pin(async move { controlled(id, running.await) })
         }
         request => {
-            let engine = Arc::clone(engine);
-            let connector = Arc::clone(connector);
-            Box::pin(async move { answer(&engine, &connector, request).await })
+            let link = Arc::clone(link);
+            Box::pin(async move { answer(&link, request).await })
         }
     }
+}
+
+fn agents_reply(id: u32, agents: &Agents) -> Reply {
+    text(&TextReply::Agents {
+        id,
+        connected: agents.desk.connected(),
+        policy: agents.desk.policy(),
+        asking: agents
+            .desk
+            .asking()
+            .into_iter()
+            .map(WireAgentCall::from)
+            .collect(),
+        command: agents.command.clone(),
+        problem: agents.problem.clone(),
+    })
 }
 
 fn controlled(id: u32, outcome: Result<Outcome, MachineError>) -> Reply {
@@ -464,7 +574,12 @@ fn controlled(id: u32, outcome: Result<Outcome, MachineError>) -> Reply {
 
 /// Answers one request that has been read. Never fails: problems come back as an
 /// error reply.
-pub(crate) async fn answer(engine: &Arc<Engine>, connector: &Connector, request: Request) -> Reply {
+pub(crate) async fn answer(link: &Link, request: Request) -> Reply {
+    let Link {
+        engine,
+        connector,
+        agents,
+    } = link;
     match request {
         Request::Catalog => text(&TextReply::Catalog {
             signals: engine
@@ -583,10 +698,14 @@ pub(crate) async fn answer(engine: &Arc<Engine>, connector: &Connector, request:
 
         Request::Machine { id } => text(&machine(id, connector.status())),
 
-        Request::Stop { id } => match connector.stop_all().await {
-            Ok(()) => text(&TextReply::Stopped { id }),
-            Err(e) => error(Some(id), e.to_string()),
-        },
+        Request::Stop { id } => {
+            // Stop wins over moves still waiting for the operator, too.
+            agents.desk.refuse_all();
+            match connector.stop_all().await {
+                Ok(()) => text(&TextReply::Stopped { id }),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
 
         Request::Control {
             id,
@@ -621,6 +740,35 @@ pub(crate) async fn answer(engine: &Arc<Engine>, connector: &Connector, request:
             })
         }
 
+        Request::Agents { id } => agents_reply(id, agents),
+
+        Request::Calls {
+            id,
+            t0_ns,
+            t1_ns,
+            limit,
+        } => {
+            let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
+                return error(Some(id), "t0_ns and t1_ns must be integers in strings");
+            };
+            let (calls, total) = agents.desk.calls(t0_ns, t1_ns, limit);
+            text(&TextReply::Calls {
+                id,
+                calls: calls.into_iter().map(WireAgentCall::from).collect(),
+                total,
+            })
+        }
+
+        Request::Decide { id, call, allow } => text(&TextReply::Decided {
+            id,
+            found: agents.desk.decide(call, allow),
+        }),
+
+        Request::Rule { id, group, rule } => {
+            agents.desk.set_rule(group, rule);
+            agents_reply(id, agents)
+        }
+
         Request::Config { id } => match connector.config().await {
             Ok((path, config)) => text(&TextReply::Config {
                 id,
@@ -641,10 +789,25 @@ pub(crate) async fn answer(engine: &Arc<Engine>, connector: &Connector, request:
 mod tests {
     use super::*;
 
+    /// A link to `engine` with no machine connected and no agent able to reach it.
+    fn link(engine: &Arc<Engine>) -> Link {
+        Link {
+            engine: Arc::clone(engine),
+            connector: Arc::new(Connector::new(
+                Arc::clone(engine),
+                std::time::Duration::from_secs(1),
+            )),
+            agents: Agents {
+                desk: Arc::new(Desk::default()),
+                command: None,
+                problem: Some("not served".to_owned()),
+            },
+        }
+    }
+
     /// Answers `request` with no machine connected.
     async fn ask(engine: &Arc<Engine>, request: &str) -> Reply {
-        let connector = Connector::new(Arc::clone(engine), std::time::Duration::from_secs(1));
-        handle(engine, &connector, request).await
+        handle(&link(engine), request).await
     }
 
     fn engine() -> Arc<Engine> {
@@ -1002,12 +1165,10 @@ mod tests {
 
     #[tokio::test]
     async fn connect_should_reply_at_once_with_the_machine_connecting() {
-        let engine = engine();
-        let connector = Connector::new(Arc::clone(&engine), std::time::Duration::from_secs(1));
+        let link = link(&engine());
 
         let reply = handle(
-            &engine,
-            &connector,
+            &link,
             r#"{"type":"connect","id":2,"address":"localhost:1"}"#,
         )
         .await;
@@ -1033,11 +1194,10 @@ mod tests {
 
     #[tokio::test]
     async fn disconnect_should_leave_the_machine_idle() {
-        let engine = engine();
-        let connector = Connector::new(Arc::clone(&engine), std::time::Duration::from_secs(1));
-        connector.connect("localhost:1", None);
+        let link = link(&engine());
+        link.connector.connect("localhost:1", None);
 
-        let reply = handle(&engine, &connector, r#"{"type":"disconnect","id":3}"#).await;
+        let reply = handle(&link, r#"{"type":"disconnect","id":3}"#).await;
 
         assert!(matches!(reply, Reply::Text(json) if json.contains(r#""state":"idle""#)));
     }
@@ -1300,12 +1460,10 @@ mod tests {
 
     #[tokio::test]
     async fn connect_should_say_which_key_it_presents_and_never_the_key() {
-        let engine = engine();
-        let connector = Connector::new(Arc::clone(&engine), std::time::Duration::from_secs(1));
+        let link = link(&engine());
 
         let reply = handle(
-            &engine,
-            &connector,
+            &link,
             r#"{"type":"connect","id":2,"address":"localhost:1","key_id":"key-1","key":"s3cret"}"#,
         )
         .await;
@@ -1334,5 +1492,199 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    fn json(reply: Reply) -> serde_json::Value {
+        let Reply::Text(text) = reply else {
+            panic!("expected text, got {reply:?}");
+        };
+        serde_json::from_str(&text).expect("the reply is JSON")
+    }
+
+    #[tokio::test]
+    async fn agents_should_say_the_rules_and_how_an_agent_reaches_this_app() {
+        let mut link = link(&engine());
+        link.agents.command = Some("/opt/disrupt mcp".to_owned());
+        link.agents.problem = None;
+
+        let reply = json(handle(&link, r#"{"type":"agents","id":4}"#).await);
+
+        assert_eq!(
+            reply,
+            serde_json::json!({
+                "type": "agents",
+                "id": 4,
+                "connected": 0,
+                "policy": { "read": "allow", "move": "ask" },
+                "asking": [],
+                "command": "/opt/disrupt mcp",
+                "problem": null,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn rule_should_change_the_policy_and_say_so() {
+        let link = link(&engine());
+
+        let reply = json(
+            handle(
+                &link,
+                r#"{"type":"rule","id":5,"group":"move","rule":"allow"}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(reply["policy"]["move"], "allow");
+        assert_eq!(link.agents.desk.policy().moves, Rule::Allow);
+    }
+
+    #[tokio::test]
+    async fn rule_should_refuse_a_group_it_does_not_know() {
+        let link = link(&engine());
+
+        let reply = json(
+            handle(
+                &link,
+                r#"{"type":"rule","id":5,"group":"fly","rule":"allow"}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(reply["type"], "error");
+    }
+
+    /// A move put to the operator by an agent, waiting on `link`'s desk.
+    async fn waiting_move(
+        link: &Link,
+    ) -> (
+        u64,
+        tokio::task::JoinHandle<Result<(), disrupt_agent::Refusal>>,
+    ) {
+        let desk = Arc::clone(&link.agents.desk);
+        let id = desk.begin(
+            "Claude Code",
+            "control",
+            "Turn motor1 1 revolution at 60 rpm".into(),
+            serde_json::json!({ "component": "motor1" }),
+            Some(Group::Move),
+        );
+        let waiting = {
+            let desk = Arc::clone(&desk);
+            tokio::spawn(async move { desk.permit(id, Group::Move).await })
+        };
+        while desk.asking().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        (id, waiting)
+    }
+
+    #[tokio::test]
+    async fn agents_should_list_the_moves_waiting_for_the_operator() {
+        let link = link(&engine());
+        let (id, _waiting) = waiting_move(&link).await;
+
+        let reply = json(handle(&link, r#"{"type":"agents","id":4}"#).await);
+
+        let asking = &reply["asking"][0];
+        assert_eq!(asking["call"], id);
+        assert_eq!(asking["agent"], "Claude Code");
+        assert_eq!(asking["words"], "Turn motor1 1 revolution at 60 rpm");
+        assert_eq!(asking["state"], "asking");
+        assert!(asking["t_start_ns"].is_string(), "{asking}");
+    }
+
+    #[tokio::test]
+    async fn decide_should_answer_the_question_asked() {
+        let link = link(&engine());
+        let (id, waiting) = waiting_move(&link).await;
+
+        let reply = json(
+            handle(
+                &link,
+                &format!(r#"{{"type":"decide","id":6,"call":{id},"allow":true}}"#),
+            )
+            .await,
+        );
+
+        assert_eq!(
+            reply,
+            serde_json::json!({ "type": "decided", "id": 6, "found": true })
+        );
+        assert_eq!(waiting.await.expect("ran"), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn decide_should_say_when_nothing_was_waiting() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"decide","id":6,"call":99,"allow":true}"#,
+        )
+        .await;
+
+        assert_eq!(json(reply)["found"], false);
+    }
+
+    #[tokio::test]
+    async fn stop_should_refuse_the_moves_waiting_for_the_operator() {
+        let link = link(&engine());
+        let (_, waiting) = waiting_move(&link).await;
+
+        handle(&link, r#"{"type":"stop","id":7}"#).await;
+
+        assert_eq!(
+            waiting.await.expect("ran"),
+            Err(disrupt_agent::Refusal::Stopped)
+        );
+    }
+
+    #[tokio::test]
+    async fn calls_should_give_the_calls_in_the_window() {
+        let link = link(&engine());
+        let id = link.agents.desk.begin(
+            "Codex",
+            "read",
+            "Read motor1/position".into(),
+            serde_json::json!({}),
+            Some(Group::Read),
+        );
+        link.agents.desk.finish(id, Ok("1 signal over 10 s".into()));
+
+        let reply = json(
+            handle(
+                &link,
+                r#"{"type":"calls","id":8,"t0_ns":"0","t1_ns":"9223372036854775807","limit":10}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(reply["total"], 1);
+        let call = &reply["calls"][0];
+        assert_eq!(
+            (
+                &call["agent"],
+                &call["tool"],
+                &call["state"],
+                &call["outcome"]
+            ),
+            (
+                &serde_json::json!("Codex"),
+                &serde_json::json!("read"),
+                &serde_json::json!("done"),
+                &serde_json::json!("1 signal over 10 s")
+            )
+        );
+        assert!(call["t_end_ns"].is_string(), "{call}");
+    }
+
+    #[tokio::test]
+    async fn calls_should_refuse_times_that_are_not_numbers() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"calls","id":8,"t0_ns":"soon","t1_ns":"later"}"#,
+        )
+        .await;
+
+        assert_eq!(json(reply)["type"], "error");
     }
 }

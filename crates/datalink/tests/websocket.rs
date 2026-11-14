@@ -32,12 +32,16 @@ async fn start_server(token: &str) -> u16 {
         Arc::clone(&engine),
         std::time::Duration::from_secs(1),
     ));
-    tokio::spawn(disrupt_datalink::serve(
+    let link = Arc::new(disrupt_datalink::Link {
         engine,
         connector,
-        listener,
-        token.into(),
-    ));
+        agents: disrupt_datalink::Agents {
+            desk: Arc::new(disrupt_agent::Desk::default()),
+            command: None,
+            problem: None,
+        },
+    });
+    tokio::spawn(disrupt_datalink::serve(link, listener, token.into()));
     port
 }
 

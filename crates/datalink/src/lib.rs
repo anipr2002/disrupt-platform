@@ -109,8 +109,6 @@ mod protocol;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use disrupt_engine::Engine;
-use disrupt_machine::Connector;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -119,25 +117,20 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
 use protocol::Reply;
+pub use protocol::{Agents, Link};
 
-/// Accepts renderer connections on `listener` forever, answering from `engine` and
-/// driving the machine connection through `connector`.
+/// Accepts renderer connections on `listener` forever, answering from `link`: its
+/// engine, its machine connection and its agent desk.
 ///
 /// Returns only if the listener itself fails. A failure on one connection is logged
 /// and ends that connection alone.
-pub async fn serve(
-    engine: Arc<Engine>,
-    connector: Arc<Connector>,
-    listener: TcpListener,
-    token: Arc<str>,
-) -> std::io::Result<()> {
+pub async fn serve(link: Arc<Link>, listener: TcpListener, token: Arc<str>) -> std::io::Result<()> {
     loop {
         let (stream, peer) = listener.accept().await?;
-        let engine = Arc::clone(&engine);
-        let connector = Arc::clone(&connector);
+        let link = Arc::clone(&link);
         let token = Arc::clone(&token);
         tokio::spawn(async move {
-            if let Err(error) = handle_connection(engine, connector, stream, &token).await {
+            if let Err(error) = handle_connection(link, stream, &token).await {
                 tracing::debug!(%peer, %error, "connection ended");
             }
         });
@@ -155,8 +148,7 @@ fn has_valid_token(request: &Request, expected: &str) -> bool {
 }
 
 async fn handle_connection(
-    engine: Arc<Engine>,
-    connector: Arc<Connector>,
+    link: Arc<Link>,
     stream: TcpStream,
     token: &str,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
@@ -196,7 +188,7 @@ async fn handle_connection(
                 match protocol::parse(text.as_str()) {
                     Err(reply) => reply,
                     Ok(request) if request.runs_long() => {
-                        let answering = protocol::start(&engine, &connector, request);
+                        let answering = protocol::start(&link, request);
                         let finished = finished.clone();
                         tokio::spawn(async move {
                             let reply = answering.await;
@@ -206,7 +198,7 @@ async fn handle_connection(
                         });
                         continue;
                     }
-                    Ok(request) => protocol::answer(&engine, &connector, request).await,
+                    Ok(request) => protocol::answer(&link, request).await,
                 }
             }
             Some(reply) = later.recv() => reply,

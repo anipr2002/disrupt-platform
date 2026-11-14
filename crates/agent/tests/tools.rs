@@ -1,0 +1,431 @@
+//! An agent using the tools through the socket, as Claude Code or Codex would, against a
+//! real viam-server with fake components.
+
+#![expect(
+    clippy::expect_used,
+    reason = "test setup should fail loudly; helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
+#[path = "../../machine/tests/support/mod.rs"]
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use disrupt_agent::{CallState, Decider, Desk, Group, Rule, Tools};
+use disrupt_engine::Engine;
+use disrupt_machine::{Client, Connector, State};
+use rmcp::ServiceExt;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
+};
+use rmcp::service::{RoleClient, RunningService};
+use serde_json::{Value, json};
+use support::{FakeMachine, MOVERS, eventually};
+
+const SOON: Duration = Duration::from_secs(10);
+
+type Agent = RunningService<RoleClient, ClientConfig>;
+
+struct Bench {
+    machine: FakeMachine,
+    engine: Arc<Engine>,
+    desk: Arc<Desk>,
+    socket: std::path::PathBuf,
+    _folder: tempfile::TempDir,
+}
+
+/// A machine with one of each mover, connected, with tools served on a socket.
+async fn bench() -> Bench {
+    let machine = FakeMachine::start(MOVERS);
+    let engine = Arc::new(Engine::new(1));
+    let connector = Arc::new(Connector::new(Arc::clone(&engine), Duration::from_secs(60)));
+    connector.connect(&machine.address, None);
+    assert!(
+        eventually(SOON, || connector.status().state == State::Connected).await,
+        "status is {:?}",
+        connector.status()
+    );
+    let desk = Arc::new(Desk::default());
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let socket = folder.path().join("disrupt").join("agent.sock");
+    let listener = disrupt_agent::listen(&socket).await.expect("listens");
+    let tools = Tools::new(
+        Arc::clone(&engine),
+        Arc::clone(&connector),
+        Arc::clone(&desk),
+    );
+    tokio::spawn(disrupt_agent::serve(listener, tools, Arc::clone(&desk)));
+    Bench {
+        machine,
+        engine,
+        desk,
+        socket,
+        _folder: folder,
+    }
+}
+
+impl Bench {
+    /// An agent connected to the socket, calling itself "Test agent".
+    async fn agent(&self) -> Agent {
+        let stream = tokio::net::UnixStream::connect(&self.socket)
+            .await
+            .expect("connects to the socket");
+        ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("test-agent", "1").with_title("Test agent"),
+        )
+        .serve(stream)
+        .await
+        .expect("starts a session")
+    }
+
+    async fn watcher(&self) -> Client {
+        Client::dial(&self.machine.address, Duration::from_secs(5))
+            .await
+            .expect("dials")
+    }
+
+    /// Waits until a call is put to the operator, and returns its id.
+    async fn asked(&self) -> u64 {
+        assert!(
+            eventually(SOON, || !self.desk.asking().is_empty()).await,
+            "nothing was put to the operator"
+        );
+        self.desk.asking()[0].id
+    }
+}
+
+async fn call(agent: &Agent, tool: &'static str, arguments: Value) -> CallToolResult {
+    let Value::Object(arguments) = arguments else {
+        panic!("arguments must be an object")
+    };
+    agent
+        .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments))
+        .await
+        .expect("the call is answered")
+}
+
+fn text(result: &CallToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+        .collect()
+}
+
+fn failed(result: &CallToolResult) -> bool {
+    result.is_error == Some(true)
+}
+
+fn turn() -> Value {
+    json!({ "component": "motor1", "command": { "do": "motor_go_for", "rpm": 600, "revolutions": 1 } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_should_see_every_tool() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let tools = agent.list_all_tools().await.expect("lists");
+
+    assert_eq!(
+        tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
+        ["machine", "signals", "read", "log", "control", "stop"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_should_list_what_is_on_the_machine() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "machine", json!({})).await;
+
+    let found = result.structured_content.expect("a structured result");
+    assert_eq!(found["state"], "connected");
+    assert!(
+        found["components"]
+            .as_array()
+            .expect("a list")
+            .contains(&json!({ "name": "motor1", "kind": "motor", "api": "rdk:component:motor" })),
+        "{found}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_should_give_a_signals_latest_value_summary_and_shape() {
+    let bench = bench().await;
+    assert!(
+        eventually(SOON, || bench
+            .engine
+            .catalog()
+            .iter()
+            .any(|s| s.name == "motor1/position"))
+        .await
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let agent = bench.agent().await;
+
+    let result = call(
+        &agent,
+        "read",
+        json!({ "signals": ["motor1/position"], "seconds": 5, "points": 10 }),
+    )
+    .await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    let signal = &result.structured_content.expect("a structured result")["signals"][0];
+    assert_eq!(signal["latest"]["value"], 0.0, "{signal}");
+    assert!(
+        signal["summary"]["count"].as_u64().is_some_and(|n| n > 0),
+        "{signal}"
+    );
+    let points = signal["points"].as_array().expect("points");
+    assert!(!points.is_empty() && points.len() <= 10, "{signal}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_should_say_which_signals_do_not_exist() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "read", json!({ "signals": ["nope/nothing"] })).await;
+
+    assert!(failed(&result));
+    assert_eq!(
+        text(&result),
+        "no signal called nope/nothing; `signals` lists them"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_should_wait_for_the_operator_and_run_once_allowed() {
+    let bench = bench().await;
+    let agent = Arc::new(bench.agent().await);
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move { call(&agent, "control", turn()).await })
+    };
+
+    let id = bench.asked().await;
+    let asking = bench.desk.asking().remove(0);
+    assert_eq!(
+        (asking.agent.as_str(), asking.words.as_str()),
+        ("Test agent", "Turn motor1 1 revolution at 600 rpm")
+    );
+    assert!(bench.desk.decide(id, true));
+    let result = moving.await.expect("the call ran");
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert_eq!(result.structured_content, Some(json!({ "done": true })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_move_should_not_move_anything() {
+    let bench = bench().await;
+    let agent = Arc::new(bench.agent().await);
+    let watcher = bench.watcher().await;
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "control",
+                json!({ "component": "motor1", "command": { "do": "motor_power", "power": 0.5 } }),
+            )
+            .await
+        })
+    };
+
+    let id = bench.asked().await;
+    bench.desk.decide(id, false);
+    let result = moving.await.expect("the call ran");
+
+    assert!(failed(&result));
+    assert_eq!(text(&result), "Not done: the operator refused.");
+    assert!(!watcher.motor_is_moving("motor1").await.expect("asks"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_should_go_ahead_without_asking_once_allowed_outright() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = bench.agent().await;
+    let watcher = bench.watcher().await;
+
+    let result = call(
+        &agent,
+        "control",
+        json!({ "component": "motor1", "command": { "do": "motor_power", "power": 0.5 } }),
+    )
+    .await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert!(watcher.motor_is_moving("motor1").await.expect("asks"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_should_stop_what_an_agent_set_moving() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = bench.agent().await;
+    let watcher = bench.watcher().await;
+    call(
+        &agent,
+        "control",
+        json!({ "component": "motor1", "command": { "do": "motor_power", "power": 0.5 } }),
+    )
+    .await;
+
+    let result = call(&agent, "stop", json!({})).await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert!(!watcher.motor_is_moving("motor1").await.expect("asks"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_should_never_be_asked_about_even_when_moves_are_refused() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Refuse);
+    bench.desk.set_rule(Group::Read, Rule::Refuse);
+    let agent = bench.agent().await;
+
+    let stopped = call(&agent, "stop", json!({})).await;
+    let one = call(
+        &agent,
+        "control",
+        json!({ "component": "motor1", "command": { "do": "stop" } }),
+    )
+    .await;
+
+    assert!(!failed(&stopped), "{}", text(&stopped));
+    assert!(!failed(&one), "{}", text(&one));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_should_refuse_moves_waiting_for_the_operator() {
+    let bench = bench().await;
+    let agent = Arc::new(bench.agent().await);
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move { call(&agent, "control", turn()).await })
+    };
+    bench.asked().await;
+
+    call(&agent, "stop", json!({})).await;
+    let result = moving.await.expect("the call ran");
+
+    assert_eq!(text(&result), "Not done: the operator pressed Stop.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_group_should_be_refused_without_asking() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Read, Rule::Refuse);
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "machine", json!({})).await;
+
+    assert!(failed(&result));
+    assert_eq!(
+        text(&result),
+        "Not done: the operator does not allow agents to read the machine."
+    );
+    assert!(bench.desk.asking().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_call_should_be_recorded_with_who_made_it_and_how_it_ended() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+    call(&agent, "machine", json!({})).await;
+    call(&agent, "read", json!({ "signals": ["nope"] })).await;
+    call(
+        &agent,
+        "control",
+        json!({ "component": "motor1", "command": { "do": "fly" } }),
+    )
+    .await;
+
+    let (calls, _) = bench.desk.calls(i64::MIN, i64::MAX, 100);
+
+    let seen: Vec<_> = calls
+        .iter()
+        .map(|c| (c.agent.as_str(), c.tool.as_str(), c.state, c.decided_by))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("Test agent", "machine", CallState::Done, Decider::Rule),
+            ("Test agent", "read", CallState::Failed, Decider::Rule),
+            ("Test agent", "control", CallState::Failed, Decider::Rule),
+        ]
+    );
+    assert!(calls.iter().all(|c| c.t_end_ns.is_some()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn log_should_say_when_disrupt_did_not_start_the_machine() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "log", json!({})).await;
+
+    assert!(failed(&result));
+    assert!(
+        text(&result).starts_with("the log is only available"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_should_count_as_connected_until_it_leaves() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+    assert!(eventually(SOON, || bench.desk.connected() == 1).await);
+
+    agent.cancel().await.expect("leaves");
+
+    assert!(eventually(SOON, || bench.desk.connected() == 0).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_socket_and_its_folder_should_be_private_to_this_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let bench = bench().await;
+
+    let mode =
+        |p: &std::path::Path| std::fs::metadata(p).expect("exists").permissions().mode() & 0o777;
+
+    assert_eq!(mode(&bench.socket), 0o600);
+    assert_eq!(mode(bench.socket.parent().expect("a folder")), 0o700);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listen_should_leave_a_socket_another_copy_is_serving() {
+    let bench = bench().await;
+
+    let second = disrupt_agent::listen(&bench.socket).await;
+
+    assert!(
+        matches!(second, Err(disrupt_agent::AgentError::InUse(_))),
+        "{second:?}"
+    );
+    // The first copy still serves.
+    let agent = bench.agent().await;
+    assert!(!failed(&call(&agent, "machine", json!({})).await));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listen_should_replace_a_socket_left_by_a_copy_that_has_gone() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("agent.sock");
+    drop(std::os::unix::net::UnixListener::bind(&path).expect("binds"));
+    assert!(path.exists(), "the old socket file is left behind");
+
+    let listener = disrupt_agent::listen(&path).await;
+
+    assert!(listener.is_ok(), "{listener:?}");
+}

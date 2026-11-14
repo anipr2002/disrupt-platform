@@ -4,10 +4,16 @@
 //! starts the data link on a private loopback port, and tells the UI where to find it. Sample data never passes
 //! through Tauri's IPC (see `docs/learnings.md` for the measurements behind that), so
 //! Tauri commands here are for control only.
+//!
+//! It also serves AI agents on this computer, on a socket in the app's data folder
+//! (see `disrupt_agent`). Run as `disrupt-desktop mcp`, it opens no window and only
+//! bridges an agent to the running app.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use disrupt_agent::{Desk, Tools};
+use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot};
 use disrupt_machine::Connector;
 use tauri::Manager;
@@ -40,7 +46,16 @@ fn random_token() -> Result<String, getrandom::Error> {
 }
 
 /// Builds and runs the app. Returns when the last window closes.
+///
+/// With the argument `mcp`, opens no window: bridges an agent to the running app and
+/// ends the process when the app closes the connection.
 pub fn run() -> tauri::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("mcp") {
+        // Ends the process at once: the bridge leaves a thread reading standard input.
+        std::process::exit(disrupt_agent::run_bridge(&args[2..]));
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -70,11 +85,38 @@ pub fn run() -> tauri::Result<()> {
                 Arc::clone(&engine),
                 Duration::from_secs_f64(HISTORY_S),
             ));
+            let program = std::env::current_exe()?;
             tauri::async_runtime::spawn(async move {
-                let result = match tokio::net::TcpListener::from_std(listener) {
-                    Ok(listener) => {
-                        disrupt_datalink::serve(engine, connector, listener, token.into()).await
+                let desk = Arc::new(Desk::default());
+                let tools = Tools::new(
+                    Arc::clone(&engine),
+                    Arc::clone(&connector),
+                    Arc::clone(&desk),
+                );
+                let opened = match disrupt_agent::default_socket() {
+                    Ok(socket) => {
+                        disrupt_agent::open(tools, Arc::clone(&desk), &socket, &program).await
                     }
+                    Err(error) => Err(error),
+                };
+                let (command, problem) = match opened {
+                    Ok(command) => (Some(command), None),
+                    Err(error) => {
+                        tracing::warn!(%error, "agents cannot reach this app");
+                        (None, Some(error.to_string()))
+                    }
+                };
+                let link = Arc::new(Link {
+                    engine,
+                    connector,
+                    agents: Agents {
+                        desk,
+                        command,
+                        problem,
+                    },
+                });
+                let result = match tokio::net::TcpListener::from_std(listener) {
+                    Ok(listener) => disrupt_datalink::serve(link, listener, token.into()).await,
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {

@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+disrupt-agent.workspace = true
 disrupt-engine.workspace = true
 disrupt-machine.workspace = true
 futures-util.workspace = true
@@ -19,6 +20,9 @@ tracing.workspace = true
 # Only the headless binary needs these.
 anyhow.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

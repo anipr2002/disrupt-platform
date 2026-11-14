@@ -1,0 +1,712 @@
+//! The tools an agent can call, served over MCP.
+//!
+//! Every call is recorded on the [`Desk`] before anything else happens, checked against
+//! the operator's rules (asking them when the rule says so), and only then run. What an
+//! agent may do is decided here, in code, not by anything it is told.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use disrupt_engine::{Engine, GAP, Query, SeriesData, SignalMeta, Window};
+use disrupt_machine::{Connector, Level, LogEntry, Outcome, State};
+use rmcp::handler::server::common::schema_for_type;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    ToolAnnotations,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::desk::{Desk, Group, now_ns};
+use crate::moves::{Move, words};
+
+/// The most signals one `read` may ask for.
+pub const MAX_SIGNALS_PER_READ: usize = 16;
+/// The most points one signal may be reduced to in a `read`.
+pub const MAX_POINTS: u32 = 200;
+/// The longest stretch `read` and `log` look back over, in seconds.
+pub const MAX_SECONDS: f64 = 3_600.0;
+
+/// What an agent is told about this server when it connects.
+const INSTRUCTIONS: &str = "Disrupt is a workbench beside a real robot running viam-server. \
+These tools look at the machine Disrupt is connected to and tell its components what to do. \
+Call `machine` first to see what is on it, and `signals` to see what Disrupt records from it. \
+`read` gives the recent values of signals, already reduced; it never returns every sample. \
+Every call you make is shown to the operator on a timeline beside the robot's data. \
+The operator decides what you may do without asking: by default every move is put to them, \
+and `control` waits until they allow or refuse it, for up to two minutes. \
+`stop` is always allowed and never asked about. Use it whenever something is not going as intended.";
+
+/// The tools, for one connected agent.
+#[derive(Clone)]
+pub struct Tools {
+    engine: Arc<Engine>,
+    connector: Arc<Connector>,
+    desk: Arc<Desk>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NoArguments {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SignalsArguments {
+    /// Only signals whose name contains this, ignoring case.
+    matching: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReadArguments {
+    /// Signal names, as `signals` lists them, such as `motor1/position`. At most 16.
+    signals: Vec<String>,
+    /// How far back to look, in seconds, ending now. 10 if left out; at most 3600.
+    seconds: Option<f64>,
+    /// How many points to reduce each signal to over that stretch, each the lowest and
+    /// highest value in its slice of time. 0 or left out gives only the summary and the
+    /// latest value; at most 200.
+    points: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LogArguments {
+    /// How far back to look, in seconds, ending now. 60 if left out; at most 3600.
+    seconds: Option<f64>,
+    /// The least serious level to include. `info` if left out.
+    level: Option<LogLevel>,
+    /// The most entries to return, the newest. 100 if left out; at most 500.
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ControlArguments {
+    /// The component's name, as `machine` lists it, such as `motor1`.
+    component: String,
+    /// What to tell it to do.
+    command: Move,
+}
+
+/// A failed call: what to tell the agent and record for the operator.
+type Failure = String;
+
+/// A tool's result for the agent, and a few words of it for the operator.
+type Done = (Value, String);
+
+fn tool<T: JsonSchema + 'static>(
+    name: &'static str,
+    title: &str,
+    description: &'static str,
+) -> Tool {
+    Tool::new(name, description, schema_for_type::<T>()).with_title(title)
+}
+
+/// Every tool, in the order an agent would want them.
+pub fn list() -> Vec<Tool> {
+    let reading = ToolAnnotations::new()
+        .read_only(true)
+        .destructive(false)
+        .open_world(false);
+    vec![
+        tool::<NoArguments>(
+            "machine",
+            "Machine",
+            "What Disrupt is connected to: the machine's address, whether it is connected, \
+             whether viam-server will stop what was moved if Disrupt goes quiet, and its \
+             components and services by name and kind. Call this first.",
+        )
+        .annotate(reading.clone()),
+        tool::<SignalsArguments>(
+            "signals",
+            "Signals",
+            "The numbers Disrupt records, by name and unit. A component's readings are named \
+             `<component>/<reading>`, such as `motor1/position`. Signals whose source is \
+             `demo` are made up by Disrupt and are not the robot's. Use the names with `read`.",
+        )
+        .annotate(reading.clone()),
+        tool::<ReadArguments>(
+            "read",
+            "Read signals",
+            "Recent values of signals: each one's latest value and how old it is, and the \
+             count, lowest, highest and mean of its samples over the last few seconds, at \
+             full precision. Ask for points to see its shape over time, reduced to that many \
+             slices. Times are Unix seconds on this computer's clock, the clock the log uses.",
+        )
+        .annotate(reading.clone()),
+        tool::<LogArguments>(
+            "log",
+            "Machine log",
+            "Recent entries of viam-server's log, newest last. Only for a machine Disrupt \
+             started itself from a configuration file.",
+        )
+        .annotate(reading),
+        tool::<ControlArguments>(
+            "control",
+            "Control a component",
+            "Tell one component to move, and wait until it has. A move over a distance, such \
+             as turning a motor a number of revolutions, finishes when the move does. Unless \
+             the operator allows moves outright, they are asked first and may refuse; the \
+             call waits for their answer for up to two minutes. A stop sent while a move runs \
+             ends it, and the move then says it was stopped.",
+        )
+        .annotate(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(false),
+        ),
+        tool::<NoArguments>(
+            "stop",
+            "Stop everything",
+            "Stop every component on the machine that can move, at once, including moves on \
+             their way, and refuse every move still waiting for the operator. Always allowed, \
+             never asked about.",
+        )
+        .annotate(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        ),
+    ]
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(arguments: &JsonObject) -> Result<T, Failure> {
+    serde_json::from_value(Value::Object(arguments.clone()))
+        .map_err(|e| format!("the arguments were not understood: {e}"))
+}
+
+/// Nanoseconds since 1970 as Unix seconds, to the microsecond.
+fn seconds(t_ns: i64) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "microseconds survive in an f64 for millennia"
+    )]
+    let micros = (t_ns / 1_000) as f64;
+    micros / 1e6
+}
+
+/// `seconds` from an agent, kept to what makes sense, as nanoseconds.
+fn span_ns(seconds: Option<f64>, default: f64) -> Result<i64, Failure> {
+    let seconds = seconds.unwrap_or(default);
+    if !(seconds > 0.0 && seconds.is_finite()) {
+        return Err("seconds must be more than 0".to_owned());
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "at most an hour of nanoseconds"
+    )]
+    Ok((seconds.min(MAX_SECONDS) * 1e9) as i64)
+}
+
+fn kind_of(api: &str) -> &str {
+    api.rsplit(':').next().unwrap_or(api)
+}
+
+impl Tools {
+    /// Tools that look at `engine` and drive the machine through `connector`, within the
+    /// rules on `desk`.
+    pub fn new(engine: Arc<Engine>, connector: Arc<Connector>, desk: Arc<Desk>) -> Self {
+        Self {
+            engine,
+            connector,
+            desk,
+        }
+    }
+
+    /// Runs the tool `name` for `agent`, recording it on the desk. Never fails as a
+    /// call: problems come back as an error result the agent can read.
+    pub async fn call(&self, agent: &str, name: &str, arguments: JsonObject) -> CallToolResult {
+        let shown = Value::Object(arguments.clone());
+        match name {
+            "machine" => {
+                let work = async { parse::<NoArguments>(&arguments).map(|_| self.machine()) };
+                self.record(
+                    agent,
+                    name,
+                    "Look at the machine".into(),
+                    shown,
+                    Some(Group::Read),
+                    work,
+                )
+                .await
+            }
+            "signals" => {
+                let work = async { parse::<SignalsArguments>(&arguments).map(|a| self.signals(a)) };
+                self.record(
+                    agent,
+                    name,
+                    "List the signals".into(),
+                    shown,
+                    Some(Group::Read),
+                    work,
+                )
+                .await
+            }
+            "read" => {
+                let words = match parse::<ReadArguments>(&arguments) {
+                    Ok(a) => format!("Read {}", a.signals.join(", ")),
+                    Err(_) => "Read signals".to_owned(),
+                };
+                let work = async { self.read(parse(&arguments)?).await };
+                self.record(agent, name, words, shown, Some(Group::Read), work)
+                    .await
+            }
+            "log" => {
+                let work = async { self.log(parse(&arguments)?) };
+                self.record(
+                    agent,
+                    name,
+                    "Read the log".into(),
+                    shown,
+                    Some(Group::Read),
+                    work,
+                )
+                .await
+            }
+            "control" => match parse::<ControlArguments>(&arguments) {
+                Ok(ControlArguments { component, command }) => {
+                    let words = words(&component, &command);
+                    // Stopping one component is never asked about, like stopping them all.
+                    let group = (command != Move::Stop).then_some(Group::Move);
+                    let work = async { self.control(&component, command).await };
+                    self.record(agent, name, words, shown, group, work).await
+                }
+                Err(failure) => {
+                    let work = async { Err(failure) };
+                    self.record(agent, name, "Control a component".into(), shown, None, work)
+                        .await
+                }
+            },
+            "stop" => {
+                let work = async {
+                    parse::<NoArguments>(&arguments)?;
+                    self.desk.refuse_all();
+                    self.connector
+                        .stop_all()
+                        .await
+                        .map(|()| (json!({ "stopped": true }), "Stopped".to_owned()))
+                        .map_err(|e| e.to_string())
+                };
+                self.record(agent, name, "Stop everything".into(), shown, None, work)
+                    .await
+            }
+            other => {
+                let failure = format!("there is no tool called {other}");
+                let work = async { Err(failure) };
+                self.record(agent, name, format!("Call {other}"), shown, None, work)
+                    .await
+            }
+        }
+    }
+
+    /// Records a call, asks whether it may go ahead, runs `work` if so, and records how
+    /// it ended.
+    async fn record(
+        &self,
+        agent: &str,
+        tool: &str,
+        words: String,
+        arguments: Value,
+        group: Option<Group>,
+        work: impl Future<Output = Result<Done, Failure>>,
+    ) -> CallToolResult {
+        let id = self.desk.begin(agent, tool, words, arguments, group);
+        if let Some(group) = group
+            && let Err(refusal) = self.desk.permit(id, group).await
+        {
+            return CallToolResult::error(vec![ContentBlock::text(format!(
+                "Not done: {refusal}."
+            ))]);
+        }
+        match work.await {
+            Ok((value, summary)) => {
+                self.desk.finish(id, Ok(summary));
+                CallToolResult::structured(value)
+            }
+            Err(failure) => {
+                self.desk.finish(id, Err(failure.clone()));
+                CallToolResult::error(vec![ContentBlock::text(failure)])
+            }
+        }
+    }
+
+    fn machine(&self) -> Done {
+        let status = self.connector.status();
+        let entry = |r: &disrupt_machine::Resource| json!({ "name": r.name, "kind": kind_of(&r.api), "api": r.api });
+        let state = match status.state {
+            State::Idle => "not connected",
+            State::Connecting => "connecting",
+            State::Connected => "connected",
+            State::Reconnecting => "reconnecting",
+        };
+        let value = json!({
+            "state": state,
+            "address": status.address,
+            "problem": status.problem,
+            "session": status.session,
+            "run_by_disrupt": status.run.as_ref().map(|run| json!({
+                "config": run.config,
+                "running": run.running,
+            })),
+            "components": status.resources.iter()
+                .filter(|r| r.api.contains(":component:")).map(entry).collect::<Vec<_>>(),
+            "services": status.resources.iter()
+                .filter(|r| r.api.contains(":service:")).map(entry).collect::<Vec<_>>(),
+        });
+        let summary = match &status.address {
+            Some(address) => format!("{address}, {state}"),
+            None => state.to_owned(),
+        };
+        (value, summary)
+    }
+
+    fn source(meta: &SignalMeta) -> &str {
+        if meta.source.is_empty() {
+            "demo"
+        } else {
+            &meta.source
+        }
+    }
+
+    fn signals(&self, arguments: SignalsArguments) -> Done {
+        let wanted = arguments.matching.map(|m| m.to_lowercase());
+        let signals: Vec<Value> = self
+            .engine
+            .catalog()
+            .iter()
+            .filter(|s| {
+                wanted
+                    .as_ref()
+                    .is_none_or(|w| s.name.to_lowercase().contains(w))
+            })
+            .map(|s| json!({ "name": s.name, "unit": s.unit, "source": Self::source(s) }))
+            .collect();
+        let summary = format!("{} signals", signals.len());
+        (json!({ "signals": signals }), summary)
+    }
+
+    /// The signal called `name`, preferring the connected machine's over made-up ones of
+    /// the same name.
+    fn find(&self, catalog: &[SignalMeta], name: &str) -> Option<SignalMeta> {
+        let address = self.connector.status().address;
+        let named = catalog.iter().filter(|s| s.name == name);
+        named
+            .clone()
+            .find(|s| address.as_deref() == Some(s.source.as_str()))
+            .or_else(|| named.clone().next())
+            .cloned()
+    }
+
+    async fn read(&self, arguments: ReadArguments) -> Result<Done, Failure> {
+        if arguments.signals.is_empty() {
+            return Err("name at least one signal".to_owned());
+        }
+        if arguments.signals.len() > MAX_SIGNALS_PER_READ {
+            return Err(format!("at most {MAX_SIGNALS_PER_READ} signals at a time"));
+        }
+        let points = arguments.points.unwrap_or(0).min(MAX_POINTS);
+        let span = span_ns(arguments.seconds, 10.0)?;
+        let catalog = self.engine.catalog();
+        let mut metas = Vec::new();
+        let mut unknown = Vec::new();
+        for name in &arguments.signals {
+            match self.find(&catalog, name) {
+                Some(meta) => metas.push(meta),
+                None => unknown.push(name.as_str()),
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(format!(
+                "no signal called {}; `signals` lists them",
+                unknown.join(", ")
+            ));
+        }
+        let t1 = now_ns();
+        let t0 = t1 - span;
+        let ids: Vec<_> = metas.iter().map(|m| m.id).collect();
+
+        // Reading scans every sample in the stretch: off the async threads.
+        let engine = Arc::clone(&self.engine);
+        let query_ids = ids.clone();
+        let (readings, frame) = tokio::task::spawn_blocking(move || {
+            let readings = engine.read(&query_ids, t0, t1);
+            let frame = (points > 0).then(|| {
+                engine.query(&Query {
+                    signals: query_ids,
+                    window: Window::Range {
+                        t0_ns: t0,
+                        t1_ns: t1,
+                    },
+                    buckets: points,
+                })
+            });
+            (readings, frame)
+        })
+        .await
+        .map_err(|e| format!("reading failed: {e}"))?;
+        let readings = readings.map_err(|e| e.to_string())?;
+        let frame = frame.transpose().map_err(|e| e.to_string())?;
+
+        let signals: Vec<Value> = metas
+            .iter()
+            .zip(&readings)
+            .enumerate()
+            .map(|(i, (meta, reading))| {
+                let mut signal = json!({
+                    "name": meta.name,
+                    "unit": meta.unit,
+                    "source": Self::source(meta),
+                    "latest": reading.at_end.filter(|s| !s.value.is_nan()).map(|s| json!({
+                        "value": s.value,
+                        "at": seconds(s.t_ns),
+                        "seconds_ago": seconds(t1 - s.t_ns),
+                    })),
+                    "summary": reading.summary.map(|s| json!({
+                        "count": s.count, "min": s.min, "max": s.max, "mean": s.mean,
+                    })),
+                });
+                if let Some(frame) = &frame
+                    && let Some(series) = frame.series.get(i)
+                {
+                    signal["points"] = Value::Array(shape(&series.data, frame.t0_ns, frame.t1_ns));
+                }
+                signal
+            })
+            .collect();
+        let summary = format!(
+            "{} signal{} over {} s",
+            signals.len(),
+            if signals.len() == 1 { "" } else { "s" },
+            seconds(span)
+        );
+        Ok((
+            json!({ "from": seconds(t0), "to": seconds(t1), "signals": signals }),
+            summary,
+        ))
+    }
+
+    fn log(&self, arguments: LogArguments) -> Result<Done, Failure> {
+        if self.connector.status().run.is_none() {
+            return Err(
+                "the log is only available for a machine Disrupt started itself \
+                        from a configuration file"
+                    .to_owned(),
+            );
+        }
+        let span = span_ns(arguments.seconds, 60.0)?;
+        let least = match arguments.level.unwrap_or(LogLevel::Info) {
+            LogLevel::Debug => Level::Debug,
+            LogLevel::Info => Level::Info,
+            LogLevel::Warn => Level::Warn,
+            LogLevel::Error => Level::Error,
+        };
+        let limit = arguments.limit.unwrap_or(100).min(500) as usize;
+        let t1 = now_ns();
+        let (entries, _) = self
+            .connector
+            .logs(t1 - span, t1, disrupt_machine::LOG_CAPACITY);
+        let kept: Vec<&LogEntry> = entries.iter().filter(|e| e.level >= least).collect();
+        let shown: Vec<Value> = kept
+            .iter()
+            .skip(kept.len().saturating_sub(limit))
+            .map(|e| {
+                json!({
+                    "at": seconds(e.t_ns),
+                    "level": match e.level {
+                        Level::Debug => "debug",
+                        Level::Info => "info",
+                        Level::Warn => "warn",
+                        Level::Error => "error",
+                    },
+                    "logger": e.logger,
+                    "message": e.message,
+                    "fields": e.fields.as_deref().and_then(|f| serde_json::from_str::<Value>(f).ok()),
+                })
+            })
+            .collect();
+        let summary = format!("{} of {} entries", shown.len(), kept.len());
+        Ok((json!({ "entries": shown, "total": kept.len() }), summary))
+    }
+
+    async fn control(&self, component: &str, command: Move) -> Result<Done, Failure> {
+        match self.connector.command(component, &command.into()).await {
+            Ok(Outcome::Done) => Ok((json!({ "done": true }), "Done".to_owned())),
+            Ok(Outcome::Grabbed { holding }) => Ok((
+                json!({ "done": true, "holding": holding }),
+                if holding {
+                    "Done, holding something"
+                } else {
+                    "Done, holding nothing"
+                }
+                .to_owned(),
+            )),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// A reduced series as points an agent can read: each slice's time and its lowest and
+/// highest values, or each sample's time and value when there are fewer samples than
+/// slices. Empty slices are left out, and a break in the signal is marked.
+fn shape(data: &SeriesData, t0_ns: i64, t1_ns: i64) -> Vec<Value> {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a window's length in nanoseconds"
+    )]
+    let width = (t1_ns - t0_ns) as f64;
+    #[expect(clippy::cast_possible_truncation, reason = "a time inside the window")]
+    let at = |x: f64| seconds(t0_ns + (x * width) as i64);
+    match data {
+        SeriesData::Buckets(pairs) => {
+            let n = pairs.len() / 2;
+            #[expect(clippy::cast_precision_loss, reason = "at most 200 buckets")]
+            let slice = |i: usize| i as f64 / n as f64;
+            pairs
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(i, pair)| {
+                    if *pair == GAP {
+                        Some(json!({ "at": at(slice(i)), "gap": true }))
+                    } else if pair[0].is_nan() {
+                        None
+                    } else {
+                        Some(json!({ "at": at(slice(i)), "min": pair[0], "max": pair[1] }))
+                    }
+                })
+                .collect()
+        }
+        SeriesData::Points(pairs) => pairs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|p| (0.0..=1.0).contains(&p[0]))
+            .map(|p| {
+                if p[1].is_nan() {
+                    json!({ "at": at(f64::from(p[0])), "gap": true })
+                } else {
+                    json!({ "at": at(f64::from(p[0])), "value": p[1] })
+                }
+            })
+            .collect(),
+    }
+}
+
+impl ServerHandler for Tools {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(
+                Implementation::new("disrupt", env!("CARGO_PKG_VERSION")).with_title("Disrupt"),
+            )
+            .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(list()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let agent = context.client_info().map_or_else(
+            || "An agent".to_owned(),
+            |info| info.title.unwrap_or(info.name),
+        );
+        let arguments = request.arguments.unwrap_or_default();
+        Ok(self.call(&agent, &request.name, arguments).await.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_should_have_an_object_schema() {
+        for tool in list() {
+            assert_eq!(
+                tool.input_schema.get("type"),
+                Some(&json!("object")),
+                "{}",
+                tool.name
+            );
+        }
+    }
+
+    /// As MCP reads the hints: a tool may harm unless it is read-only or says it is not
+    /// destructive, and a hint left out counts as the worse case.
+    #[test]
+    fn only_control_should_be_marked_as_able_to_harm() {
+        let harmful: Vec<_> = list()
+            .into_iter()
+            .filter(|t| {
+                let hints = t.annotations.clone().unwrap_or_default();
+                !hints.read_only_hint.unwrap_or(false) && hints.destructive_hint.unwrap_or(true)
+            })
+            .map(|t| t.name)
+            .collect();
+
+        assert_eq!(harmful, ["control"]);
+    }
+
+    #[test]
+    fn shape_should_give_slices_and_mark_gaps() {
+        let data =
+            SeriesData::Buckets(vec![1.0, 2.0, f32::NAN, f32::NAN, GAP[0], GAP[1], 3.0, 4.0]);
+
+        let points = shape(&data, 0, 4_000_000_000);
+
+        assert_eq!(
+            points,
+            [
+                json!({ "at": 0.0, "min": 1.0, "max": 2.0 }),
+                json!({ "at": 2.0, "gap": true }),
+                json!({ "at": 3.0, "min": 3.0, "max": 4.0 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn shape_should_leave_out_samples_outside_the_window() {
+        let data = SeriesData::Points(vec![-0.5, 9.0, 0.5, 1.5, 1.5, 9.0]);
+
+        let points = shape(&data, 0, 2_000_000_000);
+
+        assert_eq!(points, [json!({ "at": 1.0, "value": 1.5 })]);
+    }
+
+    #[test]
+    fn span_should_refuse_a_stretch_of_no_time() {
+        assert!(span_ns(Some(0.0), 10.0).is_err());
+        assert!(span_ns(Some(f64::NAN), 10.0).is_err());
+    }
+
+    #[test]
+    fn span_should_keep_to_an_hour() {
+        assert_eq!(span_ns(Some(1e9), 10.0).unwrap(), 3_600_000_000_000);
+    }
+}

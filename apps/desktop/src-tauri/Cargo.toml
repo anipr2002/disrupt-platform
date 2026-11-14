@@ -9,6 +9,7 @@ publish.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+disrupt-agent.workspace = true
 disrupt-datalink.workspace = true
 disrupt-engine.workspace = true
 disrupt-machine.workspace = true

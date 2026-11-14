@@ -16,14 +16,22 @@
 //! | `DISRUPT_RATE_HZ` | `1000` | samples per second per signal, `uniform` only |
 //! | `DISRUPT_ROBOTS` | `1` | number of robots, `robot` only; each adds 43 signals |
 //! | `DISRUPT_HISTORY_S` | `600` | seconds of history kept per signal, already filled at startup |
+//! | `DISRUPT_AGENT_SOCKET` | none | where to serve AI agents; left unset, agents cannot reach this engine, so that several engines (as in the end-to-end tests) never take the desktop app's socket |
+//!
+//! `disrupt-headless mcp [--socket <path>]` does not start an engine: it is what an
+//! agent runs to reach one, and bridges its standard input and output to the socket
+//! (see `disrupt_agent::socket`).
 
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use disrupt_agent::{Desk, Tools};
+use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot, synthetic};
 use disrupt_machine::Connector;
+use std::path::Path;
 use tokio::net::TcpListener;
 
 /// The value of the environment variable `name`, or `default` when it is not set.
@@ -49,8 +57,17 @@ where
     }
 }
 
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("mcp") {
+        // Ends the process at once: the bridge leaves a thread reading standard input.
+        std::process::exit(disrupt_agent::run_bridge(&args[2..]));
+    }
+    engine()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn engine() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -95,7 +112,37 @@ async fn main() -> Result<()> {
         Arc::clone(&engine),
         Duration::try_from_secs_f64(history_s).unwrap_or_default(),
     ));
-    disrupt_datalink::serve(engine, connector, listener, token.into()).await?;
+    let desk = Arc::new(Desk::default());
+    let (command, problem) = match std::env::var_os("DISRUPT_AGENT_SOCKET") {
+        Some(socket) => {
+            let tools = Tools::new(
+                Arc::clone(&engine),
+                Arc::clone(&connector),
+                Arc::clone(&desk),
+            );
+            let program =
+                std::env::current_exe().context("could not tell where this program is")?;
+            match disrupt_agent::open(tools, Arc::clone(&desk), Path::new(&socket), &program).await
+            {
+                Ok(command) => (Some(command), None),
+                Err(error) => (None, Some(error.to_string())),
+            }
+        }
+        None => (
+            None,
+            Some("this engine was started without DISRUPT_AGENT_SOCKET".to_owned()),
+        ),
+    };
+    let link = Arc::new(Link {
+        engine,
+        connector,
+        agents: Agents {
+            desk,
+            command,
+            problem,
+        },
+    });
+    disrupt_datalink::serve(link, listener, token.into()).await?;
     Ok(())
 }
 

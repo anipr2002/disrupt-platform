@@ -22,7 +22,7 @@ interface and two things Viam does not offer:
 
 The desktop app is free and works with no account and no internet. A paid cloud
 service will add what genuinely needs servers: remote access, sync, fleets, teams,
-training.
+training on hardware a person does not have.
 
 ## Rules that do not change
 
@@ -144,7 +144,7 @@ documentation, with where each area runs for us. It is a map, not a schedule.
 | Modules | Write, run and update drivers and logic on a machine | Desktop, then cloud | 7, 9 |
 | Fleet | Reusable configuration, provisioning new devices, staged rollouts, scheduled jobs, alerts, a registry of modules and skills | Cloud | 9 |
 | Data | Capture and sync at scale, query, pipelines, export, triggers, dashboards | Cloud | 10 |
-| Machine learning | Datasets, annotation, training, evaluation, deploying models to machines | Cloud | 10 |
+| Machine learning | Datasets, annotation, training, evaluation, deploying models to machines | Desktop, then cloud | 10 |
 | Customer apps | SDK access for other people's software, hosting their apps | Cloud | 11 |
 | Admin | Organisations, locations, roles, keys, billing, data region | Cloud | 8, 11 |
 | Command line | Everything above, scriptable | Both | Alongside each area |
@@ -195,6 +195,7 @@ by the owner. Who it is for and the principles behind it are in `AGENTS.md`.
 | The built-in assistant in the free app drives the user's installed agent program; our app has no provider sign-in | Owner's decision. People use the subscription they already pay for, and we never hold their credentials |
 | In the paid cloud we host the model and charge for it | Owner's decision |
 | The app profiles the robot's software and shows where its time goes as a flame graph, over the same stretch of time as the plots | Owner's decision. Slow control loops are a common reason a robot misbehaves, and seeing the planner run exactly while a joint moves answers "why" next to "what" |
+| Models train on this computer when it is capable; when it is not, the app recommends training in our cloud | Owner's decision. Follows from offline first. Before a run, the app reads this computer's GPU, memory and free disk, estimates what the job needs, and shows both as numbers. When the computer falls short, it says which number decided that and points to cloud training. The person can still start a local run, and can always export the dataset to train with their own tools, so a weak computer with no account is never stuck |
 
 ## How people pay for the model
 
@@ -253,11 +254,12 @@ may change. Whoever picks one up decides how to break it down.
 | 7 | The rest of the harness: memory, skills, a built-in assistant, a place to write and run control code, a simulated machine | |
 | 8 | Cloud: sign in, reach machines remotely, sync, share with a team | |
 | 9 | Fleet: reusable configuration, provisioning, staged rollouts, scheduled jobs, alerts, a registry | |
-| 10 | Data and machine learning: capture and sync at scale, query, pipelines, datasets, training, deploying models | |
+| 10 | Data and machine learning. On this computer: datasets made from recordings, annotation, training when the computer can, evaluation, deploying a model to a machine. In the cloud: capture and sync at scale, query, pipelines, training for computers that cannot, deploying to a fleet | |
 | 11 | Customer apps and admin: other people's software on our platform, roles, keys, billing | |
 
 Milestone 2 can start before milestone 1 is finished; they touch different parts.
-Milestone 3 needs milestone 2. Milestones 9 to 11 need milestone 8.
+Milestone 3 needs milestone 2. Milestone 10 needs milestone 4 for its recordings.
+Milestones 9 and 11, and the cloud half of milestone 10, need milestone 8.
 
 ## Known gaps
 
@@ -331,6 +333,15 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   assistant ships.
 - Hosting a model in the cloud makes us the one paying the provider. Pricing, usage
   limits and abuse controls for that are not designed.
+- Local training has no design yet. How to tell whether a computer is capable
+  (Apple GPUs share memory with the system; NVIDIA cards on Linux depend on the
+  installed driver) has not been tried, and neither has estimating a job's needs
+  from the model and the dataset. A training runtime such as PyTorch is hundreds of
+  megabytes and differs by platform; whether it ships with the app or is fetched on
+  first use is undecided, and fetching it would need the internet once.
+- Nothing has been tried with viam-server's ML model and vision services: which
+  model formats a stock viam-server runs without extra modules, and what its vision
+  service returns.
 - What we know about Viam's harness comes from reading their site and documentation,
   not from using it. Their home page describes memory and skills in more detail than
   their documentation supports.
