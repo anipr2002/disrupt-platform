@@ -273,11 +273,11 @@ async fn next_text(
     serde_json::from_str(text.as_str()).expect("the reply is JSON")
 }
 
-/// A move that takes minutes must not hold up anything asked after it, least of all a
-/// stop, which is what ends it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_long_move_should_not_hold_up_a_stop() {
-    let machine = support::FakeMachine::start(support::MOVERS);
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A socket to a data link that is connected to `machine`.
+async fn connected_to(machine: &support::FakeMachine) -> Socket {
     let port = start_server("secret").await;
     let (mut socket, _) =
         tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/?token=secret"))
@@ -301,17 +301,28 @@ async fn a_long_move_should_not_hold_up_a_stop() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(state, "connected");
-
-    // At 1 rpm, 100 revolutions take well over an hour.
     socket
-        .send(Message::Text(
-            r#"{"type":"control","id":3,"component":"motor1","command":{"do":"motor_go_for","rpm":1,"revolutions":100}}"#.into(),
-        ))
+}
+
+/// At 1 rpm, 100 revolutions take well over an hour.
+fn long_turn(id: u32) -> String {
+    format!(
+        r#"{{"type":"control","id":{id},"component":"motor1","command":{{"do":"motor_go_for","rpm":1,"revolutions":100}}}}"#
+    )
+}
+
+/// A move that takes minutes must not hold up anything asked after it, least of all a
+/// stop, which is what ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_move_should_not_hold_up_a_stop() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let mut socket = connected_to(&machine).await;
+    socket
+        .send(Message::Text(long_turn(3).into()))
         .await
         .expect("request sends");
-    // Long enough for the move to have begun on the machine: a stop that overtakes it
-    // on the way would leave it to run.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
     let stopped = exchange(&mut socket, r#"{"type":"stop","id":4}"#).await;
     let after = next_text(&mut socket).await;
 
@@ -320,4 +331,43 @@ async fn a_long_move_should_not_hold_up_a_stop() {
         after["id"], 3,
         "the move's own reply comes once it is stopped: {after}"
     );
+}
+
+/// The data link runs each move on a task of its own, and viam-server may handle a
+/// stop before a move sent just ahead of it. Neither may leave the move running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_sent_right_behind_a_move_should_end_it() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let mut socket = connected_to(&machine).await;
+
+    for round in 0..10_u32 {
+        let (move_id, stop_id) = (10 + 2 * round, 11 + 2 * round);
+        let began = std::time::Instant::now();
+        socket
+            .send(Message::Text(long_turn(move_id).into()))
+            .await
+            .expect("request sends");
+        socket
+            .send(Message::Text(
+                format!(r#"{{"type":"stop","id":{stop_id}}}"#).into(),
+            ))
+            .await
+            .expect("request sends");
+        let replies = [next_text(&mut socket).await, next_text(&mut socket).await];
+
+        let moved = replies
+            .iter()
+            .find(|r| r["id"] == move_id)
+            .unwrap_or_else(|| panic!("round {round}: no reply to the move in {replies:?}"));
+        assert_eq!(
+            moved["message"], "GoFor was stopped",
+            "round {round}: {moved}"
+        );
+        // A move left running would only end when the connector gave up on it.
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(1),
+            "round {round} took {:?}",
+            began.elapsed()
+        );
+    }
 }

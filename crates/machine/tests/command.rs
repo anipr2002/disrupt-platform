@@ -8,6 +8,7 @@
 mod support;
 
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use disrupt_engine::Engine;
@@ -315,4 +316,163 @@ async fn a_motor_started_by_a_command_should_stop_once_the_connector_is_gone() {
     }
 
     assert!(stopped, "the motor was still running");
+}
+
+/// At 1 rpm, 100 revolutions take well over an hour.
+fn long_turn() -> Command {
+    Command::MotorGoFor {
+        rpm: 1.0,
+        revolutions: 100.0,
+    }
+}
+
+/// Runs `command` on `motor1` and, `delay` after it is on its way, `stop`. Gives the
+/// command's outcome, which must come soon.
+async fn overtaken<F: Future<Output = Result<(), MachineError>>>(
+    connector: &Connector,
+    command: &Command,
+    delay: Duration,
+    stop: F,
+) -> Result<Outcome, MachineError> {
+    let mut running = std::pin::pin!(connector.command("motor1", command));
+    // Exactly one poll: it sends the request, so the stop below is sent after it.
+    let first = std::future::poll_fn(|cx| Poll::Ready(running.as_mut().poll(cx))).await;
+    let stop = async {
+        tokio::time::sleep(delay).await;
+        stop.await
+    };
+    let (outcome, stopped) = match first {
+        Poll::Ready(outcome) => (outcome, stop.await),
+        Poll::Pending => {
+            let (outcome, stopped) = tokio::join!(tokio::time::timeout(SOON, running), stop);
+            (
+                outcome.expect("the command ends soon after the stop"),
+                stopped,
+            )
+        }
+    };
+    stopped.expect("the stop is accepted");
+    outcome
+}
+
+/// Close enough behind a move that the stop can reach the machine first.
+const RACES: [Duration; 5] = [
+    Duration::ZERO,
+    Duration::from_millis(1),
+    Duration::from_millis(2),
+    Duration::from_millis(5),
+    Duration::from_millis(10),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_all_should_end_a_move_sent_just_before_it() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+    let watcher = watcher(&machine).await;
+
+    for delay in RACES {
+        let outcome = overtaken(&connector, &long_turn(), delay, connector.stop_all()).await;
+
+        assert_eq!(
+            outcome,
+            Err(MachineError::Stopped {
+                method: "GoFor".to_owned()
+            }),
+            "stopped {delay:?} after the move"
+        );
+        assert!(
+            !watcher.motor_is_moving("motor1").await.expect("asks"),
+            "still moving after a stop {delay:?} behind the move"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_component_should_end_a_move_sent_to_it_just_before() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+    let watcher = watcher(&machine).await;
+
+    for delay in RACES {
+        let stop = async {
+            connector
+                .command("motor1", &Command::Stop)
+                .await
+                .map(|_| ())
+        };
+        let outcome = overtaken(&connector, &long_turn(), delay, stop).await;
+
+        assert_eq!(
+            outcome,
+            Err(MachineError::Stopped {
+                method: "GoFor".to_owned()
+            }),
+            "stopped {delay:?} after the move"
+        );
+        assert!(
+            !watcher.motor_is_moving("motor1").await.expect("asks"),
+            "still moving after a stop {delay:?} behind the move"
+        );
+    }
+}
+
+/// Power is set at once and nothing waits on it, so a stop that overtakes it would
+/// leave the motor running for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_all_should_leave_no_power_set_just_before_it() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+    let watcher = watcher(&machine).await;
+    let power = Command::MotorPower { power: 0.5 };
+
+    for delay in RACES {
+        // Whether the power was set before the stop or not, it must not be set after.
+        let _ = overtaken(&connector, &power, delay, connector.stop_all()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert!(
+            !watcher.motor_is_moving("motor1").await.expect("asks"),
+            "still moving after a stop {delay:?} behind setting power"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_sent_after_a_stop_should_run() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+    connector.stop_all().await.expect("stops");
+
+    let outcome = connector
+        .command(
+            "motor1",
+            &Command::MotorGoFor {
+                rpm: 600.0,
+                revolutions: 1.0,
+            },
+        )
+        .await;
+
+    assert_eq!(outcome, Ok(Outcome::Done));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_should_say_it_was_stopped_when_stopped_part_way() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+
+    let outcome = overtaken(
+        &connector,
+        &long_turn(),
+        Duration::from_millis(300),
+        connector.stop_all(),
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        Err(MachineError::Stopped {
+            method: "GoFor".to_owned()
+        })
+    );
 }

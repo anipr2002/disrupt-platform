@@ -126,4 +126,11 @@ pub enum MachineError {
         /// The command's method, such as `GoFor`.
         method: String,
     },
+    /// A stop was asked for while the command was on its way or running, so the
+    /// component was stopped, and stopped again once the command had ended.
+    #[error("{method} was stopped")]
+    Stopped {
+        /// The command's method, such as `GoFor`.
+        method: String,
+    },
 }

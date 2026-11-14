@@ -979,7 +979,23 @@ A motor's `Stop` and the machine's `StopAll` both end a running `GoFor`, and its
 returns. But a `StopAll` sent a few milliseconds after a `GoFor`, before the move has
 begun on the machine, reaches the motor first; the move then starts and runs to the
 end. Nobody presses Stop that fast by hand, but an agent sending commands could.
-Noted in the plan's known gaps.
+
+Fixed on 2026-11-14. The request has already left, so it cannot be held back; the
+component has to be stopped again on the machine. The connector counts stops (of
+the machine, and of each component), and a command notes the count when it is asked
+for. If the count moves before the command ends, the component is stopped every 50 ms
+until the command's call returns, once more after, and the command ends with
+"GoFor was stopped". Two things the tests showed:
+
+- The overtaken move only happened through the data link, never when a test called
+  the connector directly. The data link runs each move on a task of its own, so a stop
+  arriving right behind a move could reach the connector before that task had even
+  started, and the move then counted as sent after the stop. A command now takes its
+  place among stops when the request is read, before its task is spawned. With that
+  undone, a socket test that sends a move and a stop back to back fails every run.
+- A power setting has no call to wait on: `SetPower` returns at once. A stop that
+  overtakes it would leave the motor running for good, so the stop after the call
+  returns is what saves it. A test with the stop 0 to 10 ms behind fails without it.
 
 ### 3. The fake motor needs an encoder to know where it is
 

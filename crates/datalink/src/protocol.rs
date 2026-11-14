@@ -1,10 +1,11 @@
 //! Request parsing and reply building, kept free of sockets so it can be tested directly.
 
+use std::pin::Pin;
 use std::sync::Arc;
 
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
-    ApiKey, Command, Connector, KeyProblem, Level, LogEntry, Outcome, State, Status,
+    ApiKey, Command, Connector, KeyProblem, Level, LogEntry, MachineError, Outcome, State, Status,
 };
 use serde::{Deserialize, Serialize};
 
@@ -424,6 +425,43 @@ pub(crate) async fn handle(
     }
 }
 
+/// Starts answering a request that [runs long](Request::runs_long), for running on a
+/// task of its own. A command to a component takes its place among stops here, in the
+/// order requests arrived, rather than whenever its task first runs: a stop asked for
+/// after it must end it.
+pub(crate) fn start(
+    engine: &Arc<Engine>,
+    connector: &Arc<Connector>,
+    request: Request,
+) -> Pin<Box<dyn Future<Output = Reply> + Send>> {
+    match request {
+        Request::Control {
+            id,
+            component,
+            command,
+        } => {
+            let running = connector.command(&component, &command.into());
+            Box::pin(async move { controlled(id, running.await) })
+        }
+        request => {
+            let engine = Arc::clone(engine);
+            let connector = Arc::clone(connector);
+            Box::pin(async move { answer(&engine, &connector, request).await })
+        }
+    }
+}
+
+fn controlled(id: u32, outcome: Result<Outcome, MachineError>) -> Reply {
+    match outcome {
+        Ok(Outcome::Done) => text(&TextReply::Controlled { id, holding: None }),
+        Ok(Outcome::Grabbed { holding }) => text(&TextReply::Controlled {
+            id,
+            holding: Some(holding),
+        }),
+        Err(e) => error(Some(id), e.to_string()),
+    }
+}
+
 /// Answers one request that has been read. Never fails: problems come back as an
 /// error reply.
 pub(crate) async fn answer(engine: &Arc<Engine>, connector: &Connector, request: Request) -> Reply {
@@ -554,14 +592,7 @@ pub(crate) async fn answer(engine: &Arc<Engine>, connector: &Connector, request:
             id,
             component,
             command,
-        } => match connector.command(&component, &command.into()).await {
-            Ok(Outcome::Done) => text(&TextReply::Controlled { id, holding: None }),
-            Ok(Outcome::Grabbed { holding }) => text(&TextReply::Controlled {
-                id,
-                holding: Some(holding),
-            }),
-            Err(e) => error(Some(id), e.to_string()),
-        },
+        } => controlled(id, connector.command(&component, &command.into()).await),
 
         Request::Run { id, config } => {
             if config.trim().is_empty() {

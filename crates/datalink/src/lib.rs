@@ -64,6 +64,8 @@
 //! `control` tells one component what to do. The reply comes when it is done, which
 //! for a move over a distance is when the move ends, so it may come after replies to
 //! later requests; match replies by `id`. Every other request is answered in order.
+//! A stop wins over any move asked for before it, even one that has not reached the
+//! machine yet: the move's reply is then an error, `GoFor was stopped`.
 //! `command` is named by `do`, with the numbers it needs, in viam-server's units:
 //!
 //! | `do` | Numbers |
@@ -194,11 +196,10 @@ async fn handle_connection(
                 match protocol::parse(text.as_str()) {
                     Err(reply) => reply,
                     Ok(request) if request.runs_long() => {
-                        let engine = Arc::clone(&engine);
-                        let connector = Arc::clone(&connector);
+                        let answering = protocol::start(&engine, &connector, request);
                         let finished = finished.clone();
                         tokio::spawn(async move {
-                            let reply = protocol::answer(&engine, &connector, request).await;
+                            let reply = answering.await;
                             // Fails only once the renderer has gone, which leaves no one
                             // to tell.
                             let _ = finished.send(reply);

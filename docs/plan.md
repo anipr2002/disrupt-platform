@@ -300,8 +300,6 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   need Viam's cloud or our robot module; neither is built.
 - The control panel drives motors, servos, bases, grippers and arm joints. Gantries,
   boards, switches, an arm's end position, `DoCommand` and cameras are not built.
-- A stop sent within milliseconds of a move can reach the machine before the move
-  does, and the move then runs (see `learnings.md`). Nothing guards against this yet.
 - The demo robot keeps generating while a machine is connected, and its signals stay
   in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an

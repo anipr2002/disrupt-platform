@@ -33,6 +33,11 @@ const STOP_PATIENCE: Duration = Duration::from_secs(10);
 /// How long a command may run. Moves can take minutes; a machine that goes quiet is
 /// noticed by its heartbeats long before this, and the command is given up then.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// How often a component is stopped again while a command a stop overtook is still
+/// running on it.
+const RESTOP_EVERY: Duration = Duration::from_millis(50);
+/// How long such a command is waited for before it is given up as stopped.
+const STOPPED_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Where the connection stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +166,23 @@ struct Shared {
     /// written to far more often, and shared with the tasks reading viam-server's
     /// output, which must not keep the rest alive.
     log: Arc<Mutex<LogBook>>,
+    /// Counts the stops asked for, so a command can tell whether one came after it
+    /// was sent.
+    stops: tokio::sync::watch::Sender<Stops>,
+}
+
+/// How many stops have been asked for: of the whole machine, and of each component.
+#[derive(Default)]
+struct Stops {
+    all: u64,
+    each: HashMap<String, u64>,
+}
+
+impl Stops {
+    /// The stops that apply to `component` so far. A change means it was told to stop.
+    fn of(&self, component: &str) -> (u64, u64) {
+        (self.all, self.each.get(component).copied().unwrap_or(0))
+    }
 }
 
 impl Shared {
@@ -233,6 +255,7 @@ impl Connector {
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
+                stops: tokio::sync::watch::Sender::new(Stops::default()),
             }),
             task: Mutex::new(None),
         }
@@ -457,7 +480,8 @@ impl Connector {
         self.shared.lock().status.clone()
     }
 
-    /// Stops every component on the connected machine that can move.
+    /// Stops every component on the connected machine that can move, including what
+    /// commands already on their way would start (see [`Connector::command`]).
     pub async fn stop_all(&self) -> Result<(), MachineError> {
         let client = self
             .shared
@@ -465,22 +489,38 @@ impl Connector {
             .client
             .clone()
             .ok_or(MachineError::NotConnected)?;
+        self.shared.stops.send_modify(|stops| stops.all += 1);
         client.stop_all().await
     }
 
     /// Tells the component called `component` on the connected machine to do
-    /// `command`, and waits until it has. A command that moves something over a
-    /// distance, such as [`Command::MotorGoFor`], finishes when the move does.
+    /// `command`. The future finishes once it has: a command that moves something over
+    /// a distance, such as [`Command::MotorGoFor`], finishes when the move does.
     ///
     /// Runs in the connector's session, so viam-server stops what it started if this
     /// app goes quiet. Gives up with [`MachineError::Lost`] if the connection is lost or
     /// dropped first.
-    pub async fn command(
+    ///
+    /// A stop always wins. viam-server may handle a stop sent a moment after a command
+    /// before the command itself, which would then start once the stop is done. So
+    /// when [`Connector::stop_all`], or [`Command::Stop`] for this component, is asked
+    /// for after this call and before the command ends, the component is stopped again
+    /// until the command ends and once more after, and the command ends with
+    /// [`MachineError::Stopped`]. Which stops count as later is settled by when this
+    /// is called, not when the future is first polled, so a caller that runs the
+    /// future on a task of its own keeps the order in which it was asked.
+    pub fn command(
         &self,
         component: &str,
         command: &Command,
-    ) -> Result<Outcome, MachineError> {
-        let (client, api, mut connection) = {
+    ) -> impl Future<Output = Result<Outcome, MachineError>> + Send + 'static {
+        let prepared = self.prepare(component, command);
+        async move { prepared?.run().await }
+    }
+
+    /// Everything a command needs, taken now, so its place among stops is now.
+    fn prepare(&self, component: &str, command: &Command) -> Result<Prepared, MachineError> {
+        let (client, api, connection) = {
             let inner = self.shared.lock();
             let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
             let api = inner
@@ -496,13 +536,98 @@ impl Connector {
             (client, api, self.shared.connection.subscribe())
         };
         command.check(component, &api)?;
-        let client = client.with_timeout(COMMAND_TIMEOUT);
-        tokio::select! {
-            outcome = command::send(&client, &api, component, command) => outcome,
-            _ = connection.changed() => Err(MachineError::Lost {
-                method: command.method().to_owned(),
-            }),
+        if *command == Command::Stop {
+            self.shared.stops.send_modify(|stops| {
+                *stops.each.entry(component.to_owned()).or_default() += 1;
+            });
         }
+        let mut stops = self.shared.stops.subscribe();
+        let sent = stops.borrow_and_update().of(component);
+        Ok(Prepared {
+            client,
+            api,
+            component: component.to_owned(),
+            command: command.clone(),
+            connection,
+            stops,
+            sent,
+        })
+    }
+}
+
+/// A command checked and placed among stops, ready to send.
+struct Prepared {
+    client: Client,
+    api: String,
+    component: String,
+    command: Command,
+    connection: tokio::sync::watch::Receiver<u64>,
+    stops: tokio::sync::watch::Receiver<Stops>,
+    /// The stops that applied to the component when the command was asked for.
+    sent: (u64, u64),
+}
+
+impl Prepared {
+    async fn run(self) -> Result<Outcome, MachineError> {
+        let Self {
+            client,
+            api,
+            component,
+            command,
+            mut connection,
+            mut stops,
+            sent,
+        } = self;
+        let stopped = || MachineError::Stopped {
+            method: command.method().to_owned(),
+        };
+        let long = client.clone().with_timeout(COMMAND_TIMEOUT);
+        let call = command::send(&long, &api, &component, &command);
+        tokio::pin!(call);
+        // Set once a stop has overtaken this command: when to stop waiting for it.
+        let mut give_up: Option<tokio::time::Instant> = None;
+        let mut listening = true;
+        let mut restop = tokio::time::interval(RESTOP_EVERY);
+        restop.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                outcome = &mut call => {
+                    if give_up.is_none() && stops.borrow().of(&component) == sent {
+                        return outcome;
+                    }
+                    // The command may have reached the machine after the stop did.
+                    stop_one(&client, &api, &component).await;
+                    return Err(stopped());
+                }
+                _ = connection.changed() => {
+                    return Err(MachineError::Lost {
+                        method: command.method().to_owned(),
+                    });
+                }
+                changed = stops.changed(), if listening && give_up.is_none() => {
+                    if changed.is_err() {
+                        listening = false;
+                    } else if stops.borrow_and_update().of(&component) != sent {
+                        give_up = Some(tokio::time::Instant::now() + STOPPED_PATIENCE);
+                        restop.reset();
+                    }
+                }
+                _ = restop.tick(), if give_up.is_some() => {
+                    stop_one(&client, &api, &component).await;
+                    if give_up.is_some_and(|at| tokio::time::Instant::now() >= at) {
+                        return Err(stopped());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Stops `component` once, for a command a stop overtook. A failure is only logged:
+/// the stop that was asked for has already been sent, and this is the second try.
+async fn stop_one(client: &Client, api: &str, component: &str) {
+    if let Err(error) = command::send(client, api, component, &Command::Stop).await {
+        tracing::warn!(component, %error, "could not stop again after a stop overtook a command");
     }
 }
 
