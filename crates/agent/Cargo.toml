@@ -11,7 +11,8 @@ disrupt-machine.workspace = true
 rmcp = { version = "3.10", default-features = false, features = ["server"] }
 schemars = "1"
 serde.workspace = true
-serde_json.workspace = true
+# Keeps an agent's arguments in the order it wrote them, so the record is faithful.
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-std", "io-util"] }
 tracing.workspace = true

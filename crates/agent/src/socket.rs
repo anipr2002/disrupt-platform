@@ -74,18 +74,27 @@ pub fn default_socket() -> Result<PathBuf, AgentError> {
     Ok(data.join(APP_ID).join(SOCKET))
 }
 
-/// Opens the socket at `path` for agents, after making its folder private to this user.
+/// Opens the socket at `path` for agents. The socket itself is made private to this
+/// user. Its folder is too when this made it or it is the app's own data folder; a
+/// folder that was already there, such as the system's temporary folder, is left as it
+/// was.
 ///
 /// A socket file left by a copy of the app that has gone is replaced. One that still
 /// answers belongs to a copy that is running, and is left alone.
 pub async fn listen(path: &Path) -> Result<UnixListener, AgentError> {
     if let Some(folder) = path.parent() {
-        tokio::fs::create_dir_all(folder)
-            .await
-            .map_err(io(format!("could not make {}", folder.display())))?;
-        tokio::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
-            .await
-            .map_err(io(format!("could not make {} private", folder.display())))?;
+        let made = !tokio::fs::try_exists(folder).await.unwrap_or(false);
+        if made {
+            tokio::fs::create_dir_all(folder)
+                .await
+                .map_err(io(format!("could not make {}", folder.display())))?;
+        }
+        let own = default_socket().ok().as_deref().and_then(Path::parent) == Some(folder);
+        if made || own {
+            tokio::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+                .await
+                .map_err(io(format!("could not make {} private", folder.display())))?;
+        }
     }
     if UnixStream::connect(path).await.is_ok() {
         return Err(AgentError::InUse(path.to_owned()));

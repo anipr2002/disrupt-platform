@@ -18,6 +18,7 @@ import { formatValue } from "@/lib/workbench/ticks";
 import { PlusIcon } from "../icons/bulk.generated";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { FOCUS, HAIRLINE, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
+import { AgentPanel } from "./agent-panel";
 import { clockTime, type Tick, timeTicks } from "./axis";
 import { LogPanel } from "./log-panel";
 import { MeasurePanel } from "./measure-panel";
@@ -218,6 +219,7 @@ export function TracePanel({
   const [diagnostics, setDiagnostics] = useState(false);
   const [profiling, setProfiling] = useState(false);
   const [logging, setLogging] = useState(false);
+  const [watchingAgents, setWatchingAgents] = useState(false);
   /** The stretch of time on screen, for the profile, which follows it. */
   const windowRef = useRef<ShownWindow | null>(null);
 
@@ -776,6 +778,22 @@ export function TracePanel({
             className="text-[13px] tabular-nums text-zinc-500"
           />
 
+          <button
+            type="button"
+            aria-pressed={watchingAgents}
+            title="What agents did, over the stretch on screen"
+            onClick={() => setWatchingAgents((shown) => !shown)}
+            className={clsx(
+              PILL_BUTTON,
+              "ml-auto px-3",
+              watchingAgents
+                ? "bg-indigo-50 text-indigo-600"
+                : `text-zinc-700 hover:bg-zinc-50 ${HAIRLINE}`,
+            )}
+          >
+            Agents
+          </button>
+
           {log && (
             <button
               type="button"
@@ -784,7 +802,7 @@ export function TracePanel({
               onClick={() => setLogging((shown) => !shown)}
               className={clsx(
                 PILL_BUTTON,
-                "ml-auto px-3",
+                "px-3",
                 logging
                   ? "bg-indigo-50 text-indigo-600"
                   : `text-zinc-700 hover:bg-zinc-50 ${HAIRLINE}`,
@@ -802,7 +820,6 @@ export function TracePanel({
             className={clsx(
               PILL_BUTTON,
               "px-3",
-              !log && "ml-auto",
               profiling
                 ? "bg-indigo-50 text-indigo-600"
                 : `text-zinc-700 hover:bg-zinc-50 ${HAIRLINE}`,
@@ -904,6 +921,9 @@ export function TracePanel({
           />
         </div>
 
+        {watchingAgents && (
+          <AgentPanel link={link} windowRef={windowRef} onError={onError} />
+        )}
         {log && logging && (
           <LogPanel link={link} windowRef={windowRef} onError={onError} />
         )}

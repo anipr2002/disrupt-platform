@@ -29,7 +29,20 @@
 //! | `{"type":"logs","id":10,"t0_ns":"…","t1_ns":"…","limit":500}` | text: `{"type":"logs","id":10,"entries":[{"t_ns","level","logger","caller","message","fields"}],"total":n}` |
 //! | `{"type":"config","id":11}` | text: `{"type":"config","id":11,"path":"…","text":"…"}` |
 //! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
+//! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer |
+//! | `{"type":"agents","id":13}` | text: `{"type":"agents","id":13,"connected":n,"policy":{"read","move"},"asking":[call…],"command","problem"}` |
+//! | `{"type":"rule","id":14,"group":"move","rule":"allow"}` | text: an `agents` reply. Groups `read`, `move`; rules `allow`, `ask`, `refuse` |
+//! | `{"type":"decide","id":15,"call":3,"allow":true}` | text: `{"type":"decided","id":15,"found":true}`; `found` is false when nothing was waiting |
+//! | `{"type":"calls","id":16,"t0_ns":"…","t1_ns":"…","limit":500}` | text: `{"type":"calls","id":16,"calls":[call…],"total":n}` |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
+//!
+//! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
+//! A call is `{"call","agent","tool","words","arguments","group","t_start_ns","t_end_ns",
+//! "state","decided_by","outcome"}`: `state` is `asking`, `running`, `done`, `failed` or
+//! `refused`, and `decided_by` is `rule`, `operator`, `timeout`, `stop` or `agent`.
+//! `asking` lists the calls waiting for the operator's answer. `command` is what an
+//! agent runs to reach this app, ready for a shell, or null with `problem` saying why
+//! none can. A `stop` also refuses every call still asking.
 //!
 //! A `frame` request shows the most recent `span_ns` by default. Adding
 //! `"t1_ns":"1763000000000000000"` ends the window at that time instead.
@@ -82,6 +95,19 @@
 //! | `base_spin` | `angle` °, `speed` °/s |
 //! | `gripper_open`, `gripper_grab` | none; after a grab, `holding` says whether it holds something |
 //! | `arm_joints` | `positions`, one per joint from the base out |
+//! | `arm_pose` | `x`, `y`, `z` in mm; `o_x`, `o_y`, `o_z`, the direction the end points; `theta` ° about it |
+//! | `gantry_move` | `positions` in mm and `speeds` in mm/s, one of each per axis |
+//! | `gantry_home` | none |
+//! | `switch_set` | `position`, counted from 0 |
+//! | `button_push` | none |
+//! | `board_gpio` | `pin`, `high` true or false |
+//! | `board_pwm` | `pin`, `duty` 0 to 1 |
+//! | `board_pwm_frequency` | `pin`, `hz` |
+//! | `board_analog_write` | `pin`, `value` as the board's converter takes it |
+//!
+//! A stop does not overtake a command to something that cannot move (a switch, a
+//! button, a board's pin); it finishes. `do_command` is placed among stops like
+//! `control`, since a driver may move something in answer.
 //!
 //! Commands run in the machine connection's session, so viam-server stops what they
 //! started if the app goes quiet. See `disrupt_machine::Command`.

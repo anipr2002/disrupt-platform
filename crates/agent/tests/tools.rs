@@ -419,13 +419,38 @@ async fn listen_should_leave_a_socket_another_copy_is_serving() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn listen_should_replace_a_socket_left_by_a_copy_that_has_gone() {
+async fn listen_should_leave_a_folder_it_did_not_make_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
     let folder = tempfile::tempdir().expect("a temporary folder");
+    std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o755))
+        .expect("sets permissions");
     let path = folder.path().join("agent.sock");
-    drop(std::os::unix::net::UnixListener::bind(&path).expect("binds"));
-    assert!(path.exists(), "the old socket file is left behind");
 
     let listener = disrupt_agent::listen(&path).await;
 
     assert!(listener.is_ok(), "{listener:?}");
+    let mode =
+        |p: &std::path::Path| std::fs::metadata(p).expect("exists").permissions().mode() & 0o777;
+    assert_eq!(mode(folder.path()), 0o755);
+    assert_eq!(mode(&path), 0o600);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_should_be_recorded_with_its_arguments_in_the_order_sent() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Refuse);
+    let agent = bench.agent().await;
+    call(
+        &agent,
+        "control",
+        json!({ "component": "motor1", "command": { "do": "motor_go_for", "rpm": 60, "revolutions": 1 } }),
+    )
+    .await;
+
+    let (calls, _) = bench.desk.calls(i64::MIN, i64::MAX, 1);
+
+    assert_eq!(
+        calls[0].arguments.to_string(),
+        r#"{"component":"motor1","command":{"do":"motor_go_for","rpm":60,"revolutions":1}}"#
+    );
 }

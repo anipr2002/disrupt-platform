@@ -18,6 +18,7 @@ with a Rust core and a Next.js UI.
 |---|---|
 | `crates/engine` | Sample storage and viewport queries. No I/O, no async, no UI |
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
+| `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
@@ -170,11 +171,14 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run three engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run four engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
-  and one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
-  to a machine changes the whole engine. They also run two real viam-servers with fake
+  one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
+  to a machine changes the whole engine; and one for `agents.spec.ts` alone
+  (`?port=4783&token=agents`), which serves agents on a socket in the temporary folder
+  (`e2e/agent-socket.ts`) and runs its own fake machine on 18087, so the rules it
+  changes and the moves it leaves waiting reach no other test. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of
   component the control panel drives, and one on 18081 that wants an API key. The
   tests of machines the app runs itself have the engine start viam-server on 18085

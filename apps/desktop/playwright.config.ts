@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { AGENT_SOCKET } from "./e2e/agent-socket";
 
 /**
  * End-to-end tests run the real UI in a browser against the real engine, with no
@@ -72,6 +73,22 @@ export default defineConfig({
         DISRUPT_TOKEN: "machine",
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of their own for the agent tests, serving agents on a socket, so
+      // the rules they change and the moves they leave waiting reach no other test.
+      // Pages reach it with `?port=4783&token=agents`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4783",
+        DISRUPT_TOKEN: "agents",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_AGENT_SOCKET: AGENT_SOCKET,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

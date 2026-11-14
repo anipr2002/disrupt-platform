@@ -24,11 +24,14 @@ import {
   parseListShown,
   serializeListShown,
 } from "@/lib/workbench/signal-list-toggle";
+import { useAgents } from "@/lib/workbench/use-agents";
 import { useEngine } from "@/lib/workbench/use-engine";
 import { useMachine } from "@/lib/workbench/use-machine";
 import { GamingControllerIcon, SquareListIcon } from "../icons/bulk.generated";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON } from "../ui/styles";
+import { AgentMenu } from "./agent-menu";
+import { AgentRequests } from "./agent-requests";
 import { ConfigPanel } from "./config-panel";
 import { CONTROL_PANEL_ID, ControlPanel } from "./control-panel";
 import { MachineMenu } from "./machine-menu";
@@ -46,6 +49,7 @@ export function Workbench() {
   const [engine, fail] = useEngine();
   const live = engine.status === "live" ? engine : null;
   const machine = useMachine(live?.link ?? null, live?.signals ?? null, fail);
+  const agents = useAgents(live?.link ?? null, fail);
 
   // The machine asked for, once there is one; until then the demo.
   const source = viewedSource(machine.status);
@@ -126,7 +130,7 @@ export function Workbench() {
   const [configShown, setConfigShown] = useState(false);
 
   return (
-    <main className="flex h-dvh flex-col bg-white tracking-tight text-zinc-900">
+    <main className="relative flex h-dvh flex-col bg-white tracking-tight text-zinc-900">
       {/* The window already says "Disrupt". This line says what it is connected to. */}
       <header className="flex h-11 shrink-0 items-center gap-2 px-4">
         <h1 className="sr-only">Disrupt</h1>
@@ -180,6 +184,7 @@ export function Workbench() {
           </p>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-3">
+          {live && <AgentMenu status={agents.status} onRule={agents.setRule} />}
           {drivable && (
             <button
               ref={controlToggle}
@@ -269,6 +274,9 @@ export function Workbench() {
       )}
       {live && source !== DEMO_SOURCE && !layout && (
         <Waiting title={describeMachine(machine.status).title} />
+      )}
+      {agents.status && agents.status.asking.length > 0 && (
+        <AgentRequests asking={agents.status.asking} onDecide={agents.decide} />
       )}
     </main>
   );

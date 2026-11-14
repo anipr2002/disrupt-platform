@@ -821,6 +821,134 @@ describe("DataLink, machines this app runs", () => {
   });
 });
 
+describe("DataLink, agents", () => {
+  const wireCall = {
+    call: 3,
+    agent: "Claude Code",
+    tool: "control",
+    words: "Turn motor1 1 revolution at 60 rpm",
+    arguments: { component: "motor1" },
+    group: "move",
+    t_start_ns: "1794588801586000001",
+    t_end_ns: null,
+    state: "asking",
+    decided_by: "rule",
+    outcome: "",
+  };
+  const call = {
+    call: 3,
+    agent: "Claude Code",
+    tool: "control",
+    words: "Turn motor1 1 revolution at 60 rpm",
+    arguments: { component: "motor1" },
+    group: "move",
+    tStartNs: 1_794_588_801_586_000_001n,
+    tEndNs: null,
+    state: "asking",
+    decidedBy: "rule",
+    outcome: "",
+  };
+
+  it("reads what agents are waiting on, with times as bigints", async () => {
+    const { link, socket } = await connected();
+    const reading = link.agents();
+
+    socket.reply(
+      JSON.stringify({
+        type: "agents",
+        id: 1,
+        connected: 1,
+        policy: { read: "allow", move: "ask" },
+        asking: [wireCall],
+        command: "/opt/disrupt mcp",
+        problem: null,
+      }),
+    );
+
+    expect(socket.sent).toEqual([{ type: "agents", id: 1 }]);
+    await expect(reading).resolves.toEqual({
+      connected: 1,
+      policy: { read: "allow", move: "ask" },
+      asking: [call],
+      command: "/opt/disrupt mcp",
+      problem: null,
+    });
+  });
+
+  it("sets a rule and reads back the rules in force", async () => {
+    const { link, socket } = await connected();
+    const setting = link.setRule("move", "allow");
+
+    socket.reply(
+      JSON.stringify({
+        type: "agents",
+        id: 1,
+        connected: 0,
+        policy: { read: "allow", move: "allow" },
+        asking: [],
+        command: null,
+        problem: "not served",
+      }),
+    );
+
+    expect(socket.sent).toEqual([
+      { type: "rule", id: 1, group: "move", rule: "allow" },
+    ]);
+    await expect(setting).resolves.toMatchObject({
+      policy: { move: "allow" },
+    });
+  });
+
+  it("answers a question and says whether it was still waiting", async () => {
+    const { link, socket } = await connected();
+    const deciding = link.decide(3, false);
+
+    socket.reply(JSON.stringify({ type: "decided", id: 1, found: false }));
+
+    expect(socket.sent).toEqual([
+      { type: "decide", id: 1, call: 3, allow: false },
+    ]);
+    await expect(deciding).resolves.toBe(false);
+  });
+
+  it("asks for the calls of a stretch of time, with an end time when they ended", async () => {
+    const { link, socket } = await connected();
+    const reading = link.calls({ t0Ns: 1n, t1Ns: 2n, limit: 20 });
+
+    socket.reply(
+      JSON.stringify({
+        type: "calls",
+        id: 1,
+        total: 4,
+        calls: [
+          { ...wireCall, state: "done", t_end_ns: "1794588801586000009" },
+        ],
+      }),
+    );
+
+    expect(socket.sent).toEqual([
+      { type: "calls", id: 1, t0_ns: "1", t1_ns: "2", limit: 20 },
+    ]);
+    await expect(reading).resolves.toEqual({
+      total: 4,
+      calls: [{ ...call, state: "done", tEndNs: 1_794_588_801_586_000_009n }],
+    });
+  });
+
+  it("fails an agent request an error names, and every one when the socket closes", async () => {
+    const { link, socket } = await connected();
+    const deciding = link.decide(3, true);
+    const reading = link.agents();
+
+    socket.reply(JSON.stringify({ type: "error", id: 1, message: "nope" }));
+    socket.close();
+
+    await expect(deciding).rejects.toThrow("nope");
+    await expect(reading).rejects.toThrow("data link closed");
+    expect(link.waiting).toBe(0);
+  });
+});
+
 describe("DataLink.waiting", () => {
   it("counts the requests that have not been answered yet", async () => {
     const { link } = await connected();

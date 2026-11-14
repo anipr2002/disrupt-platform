@@ -127,6 +127,82 @@ export type Command =
   /** One per joint from the base out: degrees, or millimetres for a sliding joint. */
   | { do: "arm_joints"; positions: number[] };
 
+/** Kinds of agent call, by what they risk. Stopping is in none: it is always allowed. */
+export type AgentGroup = "read" | "move";
+
+/** What happens when an agent makes a call of a group. */
+export type AgentRule = "allow" | "ask" | "refuse";
+
+export type AgentPolicy = Record<AgentGroup, AgentRule>;
+
+export type AgentCallState =
+  | "asking"
+  | "running"
+  | "done"
+  | "failed"
+  | "refused";
+
+/** Who let a call go ahead, or stopped it. */
+export type AgentDecider = "rule" | "operator" | "timeout" | "stop" | "agent";
+
+/** One call an agent made. See `disrupt_agent::Call`. */
+export interface AgentCall {
+  call: number;
+  /** The agent, by the name it gave, such as "Claude Code". */
+  agent: string;
+  tool: string;
+  /** What it does, in words, such as "Turn motor1 2 revolutions at 60 rpm". */
+  words: string;
+  arguments: Record<string, unknown>;
+  /** Null for a stop. */
+  group: AgentGroup | null;
+  tStartNs: bigint;
+  /** Null while it is still asking or running. */
+  tEndNs: bigint | null;
+  state: AgentCallState;
+  decidedBy: AgentDecider;
+  /** A short result, or why it failed or was refused. */
+  outcome: string;
+}
+
+/** Agent access as the operator sees it. */
+export interface AgentsStatus {
+  /** How many agents are connected now. */
+  connected: number;
+  policy: AgentPolicy;
+  /** Calls waiting for the operator, oldest first. */
+  asking: AgentCall[];
+  /** What an agent runs to reach this app, ready for a shell; null when none can. */
+  command: string | null;
+  /** Why agents cannot reach this app, when they cannot. */
+  problem: string | null;
+}
+
+/** The newest calls of a stretch of time, oldest first. */
+export interface CallPage {
+  calls: AgentCall[];
+  /** How many calls the stretch holds in all. */
+  total: number;
+}
+
+type WireAgentCall = Omit<AgentCall, "tStartNs" | "tEndNs" | "decidedBy"> & {
+  t_start_ns: string;
+  t_end_ns: string | null;
+  decided_by: AgentDecider;
+};
+
+const agentCall = ({
+  t_start_ns,
+  t_end_ns,
+  decided_by,
+  ...call
+}: WireAgentCall): AgentCall => ({
+  ...call,
+  tStartNs: BigInt(t_start_ns),
+  tEndNs: t_end_ns === null ? null : BigInt(t_end_ns),
+  decidedBy: decided_by,
+});
+
 /** What a component said once it had done what it was told. */
 export interface Controlled {
   /** After a grab: whether the gripper is holding something. Null otherwise. */
@@ -218,6 +294,17 @@ type TextReply =
     }
   | { type: "config"; id: number; path: string; text: string }
   | { type: "config_saved"; id: number }
+  | {
+      type: "agents";
+      id: number;
+      connected: number;
+      policy: AgentPolicy;
+      asking: WireAgentCall[];
+      command: string | null;
+      problem: string | null;
+    }
+  | { type: "calls"; id: number; calls: WireAgentCall[]; total: number }
+  | { type: "decided"; id: number; found: boolean }
   | { type: "error"; id: number | null; message: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
@@ -238,6 +325,9 @@ export class DataLink {
   private readonly logPages = new Map<number, Pending<LogPage>>();
   private readonly configs = new Map<number, Pending<MachineConfig>>();
   private readonly saves = new Map<number, Pending<void>>();
+  private readonly agentStatuses = new Map<number, Pending<AgentsStatus>>();
+  private readonly callPages = new Map<number, Pending<CallPage>>();
+  private readonly decisions = new Map<number, Pending<boolean>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
 
@@ -298,6 +388,9 @@ export class DataLink {
       this.logPages.size +
       this.configs.size +
       this.saves.size +
+      this.agentStatuses.size +
+      this.callPages.size +
+      this.decisions.size +
       this.catalogs.length
     );
   }
@@ -465,6 +558,38 @@ export class DataLink {
     return this.request(this.saves, { type: "save_config", text });
   }
 
+  /** Agent access as the operator sees it: rules, questions waiting, how to connect. */
+  agents(): Promise<AgentsStatus> {
+    return this.request(this.agentStatuses, { type: "agents" });
+  }
+
+  /** Sets what happens when an agent makes a call of `group`. */
+  setRule(group: AgentGroup, rule: AgentRule): Promise<AgentsStatus> {
+    return this.request(this.agentStatuses, { type: "rule", group, rule });
+  }
+
+  /**
+   * Answers the question an agent's call `call` put to the operator. Resolves false
+   * when nothing was waiting any more: it was answered, or the agent gave up.
+   */
+  decide(call: number, allow: boolean): Promise<boolean> {
+    return this.request(this.decisions, { type: "decide", call, allow });
+  }
+
+  /** The newest `limit` agent calls under way at some point from `t0Ns` to `t1Ns`. */
+  calls(request: {
+    t0Ns: bigint;
+    t1Ns: bigint;
+    limit?: number;
+  }): Promise<CallPage> {
+    return this.request(this.callPages, {
+      type: "calls",
+      t0_ns: request.t0Ns.toString(),
+      t1_ns: request.t1Ns.toString(),
+      limit: request.limit,
+    });
+  }
+
   close(): void {
     this.socket.close();
   }
@@ -578,6 +703,21 @@ export class DataLink {
       settle(this.configs, reply.id, { path: reply.path, text: reply.text });
     } else if (reply.type === "config_saved") {
       settle(this.saves, reply.id, undefined);
+    } else if (reply.type === "agents") {
+      settle(this.agentStatuses, reply.id, {
+        connected: reply.connected,
+        policy: reply.policy,
+        asking: reply.asking.map(agentCall),
+        command: reply.command,
+        problem: reply.problem,
+      });
+    } else if (reply.type === "calls") {
+      settle(this.callPages, reply.id, {
+        calls: reply.calls.map(agentCall),
+        total: reply.total,
+      });
+    } else if (reply.type === "decided") {
+      settle(this.decisions, reply.id, reply.found);
     } else if (reply.type === "controlled") {
       const pending = this.controls.get(reply.id);
       this.controls.delete(reply.id);
@@ -597,7 +737,7 @@ export class DataLink {
         this.stops.delete(reply.id);
         this.controls.get(reply.id)?.reject(error);
         this.controls.delete(reply.id);
-        for (const waiting of [this.logPages, this.configs, this.saves]) {
+        for (const waiting of this.textWaits()) {
           (waiting as Map<number, Pending<unknown>>)
             .get(reply.id)
             ?.reject(error);
@@ -607,6 +747,18 @@ export class DataLink {
         this.catalogs.shift()?.reject(error);
       }
     }
+  }
+
+  /** The requests answered through `request`, whose replies are settled by id. */
+  private textWaits(): Map<number, Pending<never>>[] {
+    return [
+      this.logPages,
+      this.configs,
+      this.saves,
+      this.agentStatuses,
+      this.callPages,
+      this.decisions,
+    ] as Map<number, Pending<never>>[];
   }
 
   private failAll(error: Error): void {
@@ -622,7 +774,7 @@ export class DataLink {
     this.stops.clear();
     for (const pending of this.controls.values()) pending.reject(error);
     this.controls.clear();
-    for (const waiting of [this.logPages, this.configs, this.saves]) {
+    for (const waiting of this.textWaits()) {
       for (const pending of waiting.values()) pending.reject(error);
       waiting.clear();
     }
