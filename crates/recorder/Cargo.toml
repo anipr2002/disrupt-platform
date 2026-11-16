@@ -1,0 +1,26 @@
+[package]
+name = "disrupt-recorder"
+description = "Records what happens on a connected machine to MCAP files, and opens them again to play back."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Foxglove's picture message carries the picture as base64 in JSON.
+base64 = "0.22"
+disrupt-agent.workspace = true
+disrupt-engine.workspace = true
+disrupt-machine.workspace = true
+# File names carry the time a recording started, readable in a file browser.
+humantime = "2"
+mcap = "0.26"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

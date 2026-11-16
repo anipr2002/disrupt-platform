@@ -8,6 +8,9 @@
 //! It also serves AI agents on this computer, on a socket in the app's data folder
 //! (see `disrupt_agent`). Run as `disrupt-desktop mcp`, it opens no window and only
 //! bridges an agent to the running app.
+//!
+//! Connected machines are recorded into `recordings` in the app's data folder (see
+//! `disrupt_recorder`), and the files being written are finished when the app ends.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,11 +19,16 @@ use disrupt_agent::{Desk, Tools};
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot};
 use disrupt_machine::Connector;
+use disrupt_recorder::{Machine, Recordings};
 use tauri::Manager;
 
 /// Seconds of history kept per signal: of the simulated robot, which is shown until a
 /// machine is connected, and of every machine connected to.
 const HISTORY_S: f64 = 600.0;
+
+/// Room the recordings made on their own may take, in bytes. The oldest are deleted to
+/// stay under it; recordings the operator kept never are.
+const RECORDINGS_LIMIT: u64 = 10_000_000_000;
 
 /// Where the UI should open its WebSocket, and the secret it must present.
 #[derive(Clone, serde::Serialize)]
@@ -85,9 +93,30 @@ pub fn run() -> tauri::Result<()> {
                 Arc::clone(&engine),
                 Duration::from_secs_f64(HISTORY_S),
             ));
+            let desk = Arc::new(Desk::default());
+            // Without a place to keep them, the app still runs; it records nothing.
+            let recordings = match app.path().app_data_dir() {
+                Ok(data) => Recordings::start(
+                    &data.join("recordings"),
+                    RECORDINGS_LIMIT,
+                    Arc::clone(&engine),
+                    Arc::clone(&desk),
+                    Arc::clone(&connector) as Arc<dyn Machine>,
+                )
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "recording is off");
+                    Recordings::off()
+                }),
+                Err(error) => {
+                    tracing::warn!(%error, "recording is off: no data folder");
+                    Recordings::off()
+                }
+            };
+            let recordings = Arc::new(recordings);
+            // Held in app state so the files can be finished when the app ends.
+            app.manage(Arc::clone(&recordings));
             let program = std::env::current_exe()?;
             tauri::async_runtime::spawn(async move {
-                let desk = Arc::new(Desk::default());
                 let tools = Tools::new(
                     Arc::clone(&engine),
                     Arc::clone(&connector),
@@ -114,6 +143,7 @@ pub fn run() -> tauri::Result<()> {
                         command,
                         problem,
                     },
+                    recordings,
                 });
                 let result = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => disrupt_datalink::serve(link, listener, token.into()).await,
@@ -127,7 +157,15 @@ pub fn run() -> tauri::Result<()> {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![data_endpoint])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Some(recordings) = app.try_state::<Arc<Recordings>>()
+            {
+                recordings.finish();
+            }
+        });
+    Ok(())
 }
 
 #[cfg(test)]

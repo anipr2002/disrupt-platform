@@ -14,6 +14,7 @@ disrupt-agent = { path = "crates/agent" }
 disrupt-engine = { path = "crates/engine" }
 disrupt-datalink = { path = "crates/datalink" }
 disrupt-machine = { path = "crates/machine" }
+disrupt-recorder = { path = "crates/recorder" }
 
 anyhow = "1"
 futures-util = "0.3"

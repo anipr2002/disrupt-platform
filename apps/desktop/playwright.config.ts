@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { AGENT_SOCKET } from "./e2e/agent-socket";
+import { RECORDINGS_FOLDER } from "./e2e/recordings-folder";
 
 /**
  * End-to-end tests run the real UI in a browser against the real engine, with no
@@ -89,6 +90,22 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_AGENT_SOCKET: AGENT_SOCKET,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of their own for the recording tests, recording into a folder made
+      // fresh for each run, so what they record and keep reaches no other test.
+      // Pages reach it with `?port=4784&token=recordings`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4784",
+        DISRUPT_TOKEN: "recordings",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: RECORDINGS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

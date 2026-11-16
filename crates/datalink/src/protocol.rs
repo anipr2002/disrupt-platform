@@ -9,9 +9,10 @@ use disrupt_machine::{
     ApiKey, Command, Connector, KeyProblem, Level, LogEntry, MachineError, Outcome, Pose, Snapshot,
     State, Status,
 };
+use disrupt_recorder::{Active, Listing, Recordings, Replay};
 use serde::{Deserialize, Serialize};
 
-use crate::picture::{choose, encode_picture};
+use crate::picture::{choose, encode_picture, sources_of};
 
 /// Everything the data link answers from.
 pub struct Link {
@@ -21,6 +22,19 @@ pub struct Link {
     pub connector: Arc<Connector>,
     /// Agent access, as the operator sees it.
     pub agents: Agents,
+    /// Recording what happens on the machine, and the recordings to play back.
+    pub recordings: Arc<Recordings>,
+}
+
+/// What one renderer connection shows: the machine as it is now, or a recording.
+#[derive(Clone)]
+pub(crate) enum View {
+    /// The live engine, machine and agents.
+    Live,
+    /// A recording, played back. Plots, logs, agent calls and pictures come from it;
+    /// nothing that would change the machine is accepted, except Stop, which always
+    /// reaches the live machine.
+    Recording(Arc<Replay>),
 }
 
 /// Agent access, as the operator sees it: the desk that holds the rules, the questions
@@ -127,6 +141,27 @@ pub(crate) enum Request {
         /// One of the camera's sensors; absent means whichever it gives first.
         #[serde(default)]
         source: Option<String>,
+        /// Played back only: the picture taken at or before this time, as a decimal
+        /// string. Absent means the end of the recording.
+        #[serde(default)]
+        at_ns: Option<String>,
+    },
+    Recording {
+        id: u32,
+    },
+    Recordings {
+        id: u32,
+    },
+    Record {
+        id: u32,
+        name: String,
+    },
+    EndRecording {
+        id: u32,
+    },
+    Keep {
+        id: u32,
+        file: String,
     },
     Agents {
         id: u32,
@@ -170,6 +205,7 @@ impl Request {
     pub(crate) fn runs_long(&self) -> bool {
         // Starting a machine waits for the one before to let go of its port, and saving
         // a configuration may start it again.
+        // Listing and keeping recordings read and move files.
         matches!(
             self,
             Self::Control { .. }
@@ -177,7 +213,31 @@ impl Request {
                 | Self::Image { .. }
                 | Self::Run { .. }
                 | Self::SaveConfig { .. }
+                | Self::Recordings { .. }
+                | Self::Record { .. }
+                | Self::EndRecording { .. }
+                | Self::Keep { .. }
         )
+    }
+
+    /// The id of a request that would change the machine, its configuration, the
+    /// agents' rules or the recordings, or `None` for one that only looks.
+    fn changes_something(&self) -> Option<u32> {
+        match self {
+            Self::Connect { id, .. }
+            | Self::Disconnect { id }
+            | Self::Control { id, .. }
+            | Self::DoCommand { id, .. }
+            | Self::Run { id, .. }
+            | Self::Config { id }
+            | Self::SaveConfig { id, .. }
+            | Self::Decide { id, .. }
+            | Self::Rule { id, .. }
+            | Self::Record { id, .. }
+            | Self::EndRecording { id }
+            | Self::Keep { id, .. } => Some(*id),
+            _ => None,
+        }
     }
 }
 
@@ -370,6 +430,54 @@ impl From<Call> for WireAgentCall {
             state: call.state,
             decided_by: call.decided_by,
             outcome: call.outcome,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireActive {
+    file: String,
+    name: String,
+    machine: String,
+    started_ns: String,
+}
+
+impl From<Active> for WireActive {
+    fn from(active: Active) -> Self {
+        Self {
+            file: active.file,
+            name: active.name,
+            machine: active.machine,
+            started_ns: active.started_ns.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireListing {
+    file: String,
+    name: String,
+    kept: bool,
+    machine: Option<String>,
+    t0_ns: Option<String>,
+    t1_ns: Option<String>,
+    bytes: u64,
+    writing: bool,
+    problem: Option<String>,
+}
+
+impl From<Listing> for WireListing {
+    fn from(listing: Listing) -> Self {
+        Self {
+            file: listing.file,
+            name: listing.name,
+            kept: listing.kept,
+            machine: listing.machine,
+            t0_ns: listing.t0_ns.map(|t| t.to_string()),
+            t1_ns: listing.t1_ns.map(|t| t.to_string()),
+            bytes: listing.bytes,
+            writing: listing.writing,
+            problem: listing.problem,
         }
     }
 }
@@ -612,6 +720,27 @@ enum TextReply {
         /// given up.
         found: bool,
     },
+    Recording {
+        id: u32,
+        /// Where recordings are kept, or null when recording is turned off.
+        folder: Option<String>,
+        /// The recording made on its own while a machine is connected.
+        auto: Option<WireActive>,
+        /// The recording the operator started.
+        named: Option<WireActive>,
+        /// Why the last recording stopped early.
+        problem: Option<String>,
+    },
+    Recordings {
+        id: u32,
+        /// Newest first.
+        files: Vec<WireListing>,
+    },
+    Kept {
+        id: u32,
+        /// Its name now.
+        file: String,
+    },
     Error {
         /// The request id, when the request got far enough to have one.
         id: Option<u32>,
@@ -644,7 +773,7 @@ pub(crate) fn parse(request_json: &str) -> Result<Request, Reply> {
 #[cfg(test)]
 pub(crate) async fn handle(link: &Link, request_json: &str) -> Reply {
     match parse(request_json) {
-        Ok(request) => answer(link, request).await,
+        Ok(request) => answer(link, &View::Live, request).await,
         Err(reply) => reply,
     }
 }
@@ -655,37 +784,146 @@ pub(crate) async fn handle(link: &Link, request_json: &str) -> Reply {
 /// after it must end it.
 pub(crate) fn start(
     link: &Arc<Link>,
+    view: &View,
     request: Request,
 ) -> Pin<Box<dyn Future<Output = Reply> + Send>> {
-    match request {
-        Request::Control {
-            id,
-            component,
-            command,
-        } => {
-            let running = link.connector.command(&component, &command.into());
+    if let Some(reply) = refused(view, &request) {
+        return Box::pin(async move { reply });
+    }
+    match (view, request) {
+        (
+            View::Live,
+            Request::Control {
+                id,
+                component,
+                command,
+            },
+        ) => {
+            let command = Command::from(command);
+            link.recordings.command(&component, &command);
+            let running = link.connector.command(&component, &command);
             Box::pin(async move { controlled(id, running.await) })
         }
-        Request::DoCommand {
-            id,
-            component,
-            command,
-        } => {
+        (
+            View::Live,
+            Request::DoCommand {
+                id,
+                component,
+                command,
+            },
+        ) => {
+            link.recordings.do_command(&component, &command);
             let running = link.connector.do_command(&component, &command);
             Box::pin(async move { command_result(id, running.await) })
         }
-        Request::Image {
-            id,
-            component,
-            source,
-        } => {
+        (
+            View::Live,
+            Request::Image {
+                id,
+                component,
+                source,
+                ..
+            },
+        ) => {
             let looking = link.connector.images(&component, source.as_deref());
-            Box::pin(async move { picture(id, source.as_deref(), looking.await) })
-        }
-        request => {
             let link = Arc::clone(link);
-            Box::pin(async move { answer(&link, request).await })
+            Box::pin(async move { shown(&link, id, &component, source.as_deref(), looking.await) })
         }
+        (view, request) => {
+            let link = Arc::clone(link);
+            let view = view.clone();
+            Box::pin(async move { answer(&link, &view, request).await })
+        }
+    }
+}
+
+/// The refusal of a request that would change something, on a connection that plays
+/// back a recording.
+fn refused(view: &View, request: &Request) -> Option<Reply> {
+    match view {
+        View::Live => None,
+        View::Recording(_) => request.changes_something().map(|id| {
+            error(
+                Some(id),
+                "this connection plays back a recording, which cannot be changed",
+            )
+        }),
+    }
+}
+
+/// The picture asked for, from what the camera answered with, noted for the recording
+/// because the operator is being shown it.
+fn shown(
+    link: &Link,
+    id: u32,
+    camera: &str,
+    wanted: Option<&str>,
+    snapshot: Result<Snapshot, MachineError>,
+) -> Reply {
+    if let Ok(snapshot) = &snapshot
+        && let Some(image) = choose(&snapshot.images, wanted)
+    {
+        link.recordings.picture(camera, snapshot.t_ns, image);
+    }
+    picture(id, wanted, snapshot)
+}
+
+/// The picture `camera` took at or before `at_ns` in a recording, or at its end.
+async fn replayed_picture(
+    replay: Arc<Replay>,
+    id: u32,
+    camera: String,
+    source: Option<String>,
+    at_ns: Option<String>,
+) -> Reply {
+    let at_ns = match at_ns {
+        None => replay.span().map_or(0, |(_, end)| end),
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(at_ns) => at_ns,
+            Err(_) => return error(Some(id), "at_ns must be an integer in a string"),
+        },
+    };
+    let name = camera.clone();
+    let found =
+        tokio::task::spawn_blocking(move || replay.picture(&camera, source.as_deref(), at_ns))
+            .await;
+    match found {
+        Ok(Ok(Some(found))) => Reply::Binary(encode_picture(
+            id,
+            found.t_ns,
+            &found.image,
+            found.sources.iter().map(String::as_str).collect(),
+        )),
+        Ok(Ok(None)) => error(Some(id), format!("{name} had taken no picture by then")),
+        Ok(Err(e)) => error(Some(id), e.to_string()),
+        Err(_) => error(Some(id), "picture task failed"),
+    }
+}
+
+fn recording_reply(id: u32, recordings: &Recordings) -> Reply {
+    let status = recordings.status();
+    text(&TextReply::Recording {
+        id,
+        folder: status.folder.map(|folder| folder.display().to_string()),
+        auto: status.auto.map(WireActive::from),
+        named: status.named.map(WireActive::from),
+        problem: status.problem,
+    })
+}
+
+/// Runs `work`, which reads or writes files, off the async threads, and makes its
+/// answer a reply.
+async fn on_files<T: Send + 'static>(
+    id: u32,
+    recordings: &Arc<Recordings>,
+    work: impl FnOnce(&Recordings) -> Result<T, disrupt_recorder::RecordError> + Send + 'static,
+    reply: impl FnOnce(T) -> Reply,
+) -> Reply {
+    let recordings = Arc::clone(recordings);
+    match tokio::task::spawn_blocking(move || work(&recordings)).await {
+        Ok(Ok(done)) => reply(done),
+        Ok(Err(e)) => error(Some(id), e.to_string()),
+        Err(_) => error(Some(id), "recording task failed"),
     }
 }
 
@@ -716,9 +954,12 @@ fn command_result(id: u32, result: Result<serde_json::Value, MachineError>) -> R
 fn picture(id: u32, wanted: Option<&str>, snapshot: Result<Snapshot, MachineError>) -> Reply {
     match snapshot {
         Ok(snapshot) => match choose(&snapshot.images, wanted) {
-            Some(image) => {
-                Reply::Binary(encode_picture(id, snapshot.t_ns, image, &snapshot.images))
-            }
+            Some(image) => Reply::Binary(encode_picture(
+                id,
+                snapshot.t_ns,
+                image,
+                sources_of(&snapshot.images),
+            )),
             None => error(Some(id), "the camera sent no pictures"),
         },
         Err(e) => error(Some(id), e.to_string()),
@@ -738,12 +979,20 @@ fn controlled(id: u32, outcome: Result<Outcome, MachineError>) -> Reply {
 
 /// Answers one request that has been read. Never fails: problems come back as an
 /// error reply.
-pub(crate) async fn answer(link: &Link, request: Request) -> Reply {
+pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply {
+    if let Some(reply) = refused(view, &request) {
+        return reply;
+    }
     let Link {
-        engine,
+        engine: live,
         connector,
         agents,
+        recordings,
     } = link;
+    let engine = match view {
+        View::Live => live,
+        View::Recording(replay) => replay.engine(),
+    };
     match request {
         Request::Catalog => text(&TextReply::Catalog {
             signals: engine
@@ -863,6 +1112,7 @@ pub(crate) async fn answer(link: &Link, request: Request) -> Reply {
         Request::Machine { id } => text(&machine(id, connector.status())),
 
         Request::Stop { id } => {
+            recordings.stop();
             // Stop wins over moves still waiting for the operator, too.
             agents.desk.refuse_all();
             match connector.stop_all().await {
@@ -875,23 +1125,76 @@ pub(crate) async fn answer(link: &Link, request: Request) -> Reply {
             id,
             component,
             command,
-        } => controlled(id, connector.command(&component, &command.into()).await),
+        } => {
+            let command = Command::from(command);
+            recordings.command(&component, &command);
+            controlled(id, connector.command(&component, &command).await)
+        }
 
         Request::DoCommand {
             id,
             component,
             command,
-        } => command_result(id, connector.do_command(&component, &command).await),
+        } => {
+            recordings.do_command(&component, &command);
+            command_result(id, connector.do_command(&component, &command).await)
+        }
 
         Request::Image {
             id,
             component,
             source,
-        } => picture(
-            id,
-            source.as_deref(),
-            connector.images(&component, source.as_deref()).await,
-        ),
+            at_ns,
+        } => match view {
+            View::Live => {
+                let snapshot = connector.images(&component, source.as_deref()).await;
+                shown(link, id, &component, source.as_deref(), snapshot)
+            }
+            View::Recording(replay) => {
+                replayed_picture(Arc::clone(replay), id, component, source, at_ns).await
+            }
+        },
+
+        Request::Recording { id } => recording_reply(id, recordings),
+
+        Request::Recordings { id } => {
+            on_files(id, recordings, Recordings::list, |files| {
+                text(&TextReply::Recordings {
+                    id,
+                    files: files.into_iter().map(WireListing::from).collect(),
+                })
+            })
+            .await
+        }
+
+        Request::Record { id, name } => {
+            let reply_from = Arc::clone(recordings);
+            on_files(
+                id,
+                recordings,
+                move |recordings| recordings.record(&name),
+                move |_| recording_reply(id, &reply_from),
+            )
+            .await
+        }
+
+        Request::EndRecording { id } => {
+            let reply_from = Arc::clone(recordings);
+            on_files(id, recordings, Recordings::end, move |_| {
+                recording_reply(id, &reply_from)
+            })
+            .await
+        }
+
+        Request::Keep { id, file } => {
+            on_files(
+                id,
+                recordings,
+                move |recordings| recordings.keep(&file),
+                |file| text(&TextReply::Kept { id, file }),
+            )
+            .await
+        }
 
         Request::Run { id, config } => {
             if config.trim().is_empty() {
@@ -912,7 +1215,10 @@ pub(crate) async fn answer(link: &Link, request: Request) -> Reply {
             let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
                 return error(Some(id), "t0_ns and t1_ns must be integers in strings");
             };
-            let (entries, total) = connector.logs(t0_ns, t1_ns, limit);
+            let (entries, total) = match view {
+                View::Live => connector.logs(t0_ns, t1_ns, limit),
+                View::Recording(replay) => replay.logs(t0_ns, t1_ns, limit),
+            };
             text(&TextReply::Logs {
                 id,
                 entries: entries.into_iter().map(WireLogEntry::from).collect(),
@@ -931,7 +1237,10 @@ pub(crate) async fn answer(link: &Link, request: Request) -> Reply {
             let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
                 return error(Some(id), "t0_ns and t1_ns must be integers in strings");
             };
-            let (calls, total) = agents.desk.calls(t0_ns, t1_ns, limit);
+            let (calls, total) = match view {
+                View::Live => agents.desk.calls(t0_ns, t1_ns, limit),
+                View::Recording(replay) => replay.calls(t0_ns, t1_ns, limit),
+            };
             text(&TextReply::Calls {
                 id,
                 calls: calls.into_iter().map(WireAgentCall::from).collect(),
@@ -982,6 +1291,7 @@ mod tests {
                 command: None,
                 problem: Some("not served".to_owned()),
             },
+            recordings: Arc::new(Recordings::off()),
         }
     }
 
@@ -1597,7 +1907,12 @@ mod tests {
 
         assert_eq!(
             reply,
-            Reply::Binary(encode_picture(4, 5, &snapshot.images[1], &snapshot.images))
+            Reply::Binary(encode_picture(
+                4,
+                5,
+                &snapshot.images[1],
+                sources_of(&snapshot.images)
+            ))
         );
     }
 

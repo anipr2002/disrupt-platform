@@ -513,6 +513,57 @@ impl Engine {
     }
 }
 
+/// Samples of one signal in the order they were appended, for a reader that wants each
+/// one exactly once, such as a recorder writing them to a file. See
+/// [`Engine::samples_after`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drained {
+    /// The samples, oldest first.
+    pub samples: Vec<Sample>,
+    /// Where to carry on from next time.
+    pub next: u64,
+    /// How many samples were overwritten before they were asked for: the reader fell
+    /// further behind than the signal keeps.
+    pub missed: u64,
+}
+
+impl Engine {
+    /// Up to `limit` samples of signal `id`, starting with the one appended as number
+    /// `from` (counting from zero since the signal was added). Start at zero, then pass
+    /// [`Drained::next`] back each time to receive every sample once, in order.
+    ///
+    /// Costs a copy of the samples returned and nothing on append, so a slow reader
+    /// never slows the signal's source. A reader slower than the signal keeps loses
+    /// the oldest, and is told how many in [`Drained::missed`].
+    pub fn samples_after(
+        &self,
+        id: SignalId,
+        from: u64,
+        limit: usize,
+    ) -> Result<Drained, EngineError> {
+        let series = self.series.read().unwrap_or_else(PoisonError::into_inner);
+        let entry = series
+            .get(id.0 as usize)
+            .ok_or(EngineError::UnknownSignal(id))?;
+        let (samples, next, missed) = lock(&entry.ring).after(from, limit);
+        Ok(Drained {
+            samples,
+            next,
+            missed,
+        })
+    }
+
+    /// How many samples signal `id` has been given since it was added: the number to
+    /// pass to [`Engine::samples_after`] to receive only samples appended from now on.
+    pub fn appended(&self, id: SignalId) -> Result<u64, EngineError> {
+        let series = self.series.read().unwrap_or_else(PoisonError::into_inner);
+        let entry = series
+            .get(id.0 as usize)
+            .ok_or(EngineError::UnknownSignal(id))?;
+        Ok(lock(&entry.ring).appended())
+    }
+}
+
 /// Locks a ring, recovering the data if another thread panicked while holding it.
 /// A ring is always left structurally valid, so the contents remain usable.
 fn lock(ring: &Mutex<Ring>) -> MutexGuard<'_, Ring> {
@@ -561,6 +612,111 @@ mod tests {
             .read(&[id], t0_ns, t1_ns)
             .expect("read is valid")
             .remove(0)
+    }
+
+    fn times(drained: &Drained) -> Vec<i64> {
+        drained.samples.iter().map(|s| s.t_ns).collect()
+    }
+
+    #[test]
+    fn samples_after_should_give_every_sample_from_the_start_in_order() {
+        let (engine, id) = engine_with(&[(0, 1.0), (10, 2.0), (10, 3.0)]);
+
+        let drained = engine.samples_after(id, 0, 100).expect("known signal");
+
+        assert_eq!(
+            drained.samples,
+            vec![
+                Sample {
+                    t_ns: 0,
+                    value: 1.0
+                },
+                Sample {
+                    t_ns: 10,
+                    value: 2.0
+                },
+                Sample {
+                    t_ns: 10,
+                    value: 3.0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn samples_after_should_carry_on_where_the_last_call_ended() {
+        let (engine, id) = engine_with(&[(0, 1.0), (10, 2.0)]);
+        let first = engine.samples_after(id, 0, 100).expect("known signal");
+        engine.append(id, &[20], &[3.0]).expect("in order");
+
+        let second = engine
+            .samples_after(id, first.next, 100)
+            .expect("known signal");
+
+        assert_eq!(times(&second), vec![20]);
+    }
+
+    #[test]
+    fn samples_after_should_give_no_more_than_the_limit() {
+        let (engine, id) = engine_with(&[(0, 1.0), (10, 2.0), (20, 3.0)]);
+
+        let drained = engine.samples_after(id, 0, 2).expect("known signal");
+
+        assert_eq!((times(&drained), drained.next), (vec![0, 10], 2));
+    }
+
+    #[test]
+    fn samples_after_should_count_samples_overwritten_before_they_were_asked_for() {
+        let engine = Engine::new(2);
+        let id = engine.register("test", "");
+        engine
+            .append(id, &[0, 10, 20, 30, 40], &[0.0; 5])
+            .expect("in order");
+
+        let drained = engine.samples_after(id, 1, 100).expect("known signal");
+
+        assert_eq!((times(&drained), drained.missed), (vec![30, 40], 2));
+    }
+
+    #[test]
+    fn samples_after_should_give_nothing_once_caught_up() {
+        let (engine, id) = engine_with(&[(0, 1.0)]);
+
+        let drained = engine.samples_after(id, 1, 100).expect("known signal");
+
+        assert_eq!((drained.samples.len(), drained.next), (0, 1));
+    }
+
+    #[test]
+    fn appended_should_count_every_sample_including_overwritten_ones() {
+        let engine = Engine::new(2);
+        let id = engine.register("test", "");
+        engine
+            .append(id, &[0, 10, 20], &[0.0; 3])
+            .expect("in order");
+
+        assert_eq!(engine.appended(id), Ok(3));
+    }
+
+    #[test]
+    fn samples_after_should_give_only_new_samples_when_started_from_appended() {
+        let (engine, id) = engine_with(&[(0, 1.0)]);
+        let now = engine.appended(id).expect("known signal");
+        engine.append(id, &[10], &[2.0]).expect("in order");
+
+        let drained = engine.samples_after(id, now, 100).expect("known signal");
+
+        assert_eq!(times(&drained), vec![10]);
+    }
+
+    #[test]
+    fn samples_after_should_reject_an_unknown_signal() {
+        let engine = Engine::new(4);
+
+        assert_eq!(
+            engine.samples_after(SignalId(3), 0, 1),
+            Err(EngineError::UnknownSignal(SignalId(3)))
+        );
     }
 
     #[test]

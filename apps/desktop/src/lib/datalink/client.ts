@@ -230,6 +230,63 @@ const agentCall = ({
   decidedBy: decided_by,
 });
 
+/** A recording being written. */
+export interface ActiveRecording {
+  /** How to name it in other requests: its path inside the recordings folder. */
+  file: string;
+  /** The name the operator gave it, or empty for one made on its own. */
+  name: string;
+  /** The address of the machine recorded. */
+  machine: string;
+  startedNs: bigint;
+}
+
+/** What is being recorded now. */
+export interface RecordingStatus {
+  /** Where recordings are kept, or null when recording is turned off. */
+  folder: string | null;
+  /** The recording made on its own while a machine is connected. */
+  auto: ActiveRecording | null;
+  /** The recording the operator started, until they end it. */
+  named: ActiveRecording | null;
+  /** Why the last recording stopped early, such as a full disk. */
+  problem: string | null;
+}
+
+/** One recording in the folder. */
+export interface RecordingFile {
+  file: string;
+  /** The file's name without its extension. */
+  name: string;
+  /** False for one the app may delete to make room. */
+  kept: boolean;
+  /** The address of the machine recorded, when the file says. */
+  machine: string | null;
+  /** When the first and last things in it happened; null while it is being written. */
+  t0Ns: bigint | null;
+  t1Ns: bigint | null;
+  bytes: number;
+  /** True while it is being written. */
+  writing: boolean;
+  /** Why it cannot be played back, when it cannot. */
+  problem: string | null;
+}
+
+type WireActive = Omit<ActiveRecording, "startedNs"> & { started_ns: string };
+
+const activeRecording = (wire: WireActive | null): ActiveRecording | null =>
+  wire && {
+    file: wire.file,
+    name: wire.name,
+    machine: wire.machine,
+    startedNs: BigInt(wire.started_ns),
+  };
+
+type WireRecordingFile = Omit<RecordingFile, "t0Ns" | "t1Ns"> & {
+  t0_ns: string | null;
+  t1_ns: string | null;
+};
+
 /** What a component said once it had done what it was told. */
 export interface Controlled {
   /** After a grab: whether the gripper is holding something. Null otherwise. */
@@ -333,6 +390,16 @@ type TextReply =
     }
   | { type: "calls"; id: number; calls: WireAgentCall[]; total: number }
   | { type: "decided"; id: number; found: boolean }
+  | {
+      type: "recording";
+      id: number;
+      folder: string | null;
+      auto: WireActive | null;
+      named: WireActive | null;
+      problem: string | null;
+    }
+  | { type: "recordings"; id: number; files: WireRecordingFile[] }
+  | { type: "kept"; id: number; file: string }
   | { type: "error"; id: number | null; message: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
@@ -361,13 +428,22 @@ export class DataLink {
   private readonly agentStatuses = new Map<number, Pending<AgentsStatus>>();
   private readonly callPages = new Map<number, Pending<CallPage>>();
   private readonly decisions = new Map<number, Pending<boolean>>();
+  private readonly recordingStatuses = new Map<
+    number,
+    Pending<RecordingStatus>
+  >();
+  private readonly recordingLists = new Map<number, Pending<RecordingFile[]>>();
+  private readonly keeps = new Map<number, Pending<string>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
+  /** What the engine said before it closed the link, when it said anything. */
+  private closing: string | null = null;
 
   private constructor(private readonly socket: WebSocket) {
     socket.binaryType = "arraybuffer";
     socket.onmessage = (event) => this.onMessage(event.data);
-    socket.onclose = () => this.failAll(new Error("data link closed"));
+    socket.onclose = () =>
+      this.failAll(new Error(this.closing ?? "data link closed"));
   }
 
   /**
@@ -377,10 +453,15 @@ export class DataLink {
    * that can be unmounted while still connecting. Aborting it closes the socket
    * whether it is still connecting or already open, so a caller that gives up can
    * never leave a connection behind.
+   *
+   * Pass `recording`, a file from `recordings()`, to play that recording back instead:
+   * the link then answers plots, logs, agent calls and pictures from it, refuses
+   * anything that would change the machine, and still stops the live machine.
    */
   static connect(
     endpoint: DataEndpoint,
     signal?: AbortSignal,
+    recording?: string,
   ): Promise<DataLink> {
     return new Promise((resolve, reject) => {
       const abandoned = () => new Error("connection abandoned");
@@ -388,7 +469,11 @@ export class DataLink {
         reject(abandoned());
         return;
       }
-      const url = `${endpoint.url}/?token=${encodeURIComponent(endpoint.token)}`;
+      const played =
+        recording === undefined
+          ? ""
+          : `&recording=${encodeURIComponent(recording)}`;
+      const url = `${endpoint.url}/?token=${encodeURIComponent(endpoint.token)}${played}`;
       const socket = new WebSocket(url);
       signal?.addEventListener(
         "abort",
@@ -426,6 +511,9 @@ export class DataLink {
       this.agentStatuses.size +
       this.callPages.size +
       this.decisions.size +
+      this.recordingStatuses.size +
+      this.recordingLists.size +
+      this.keeps.size +
       this.catalogs.length
     );
   }
@@ -614,8 +702,42 @@ export class DataLink {
    * `source` when one is named. A camera can be slow, so other requests are answered
    * meanwhile. To show a camera live, ask again when each picture arrives.
    */
-  image(component: string, source?: string): Promise<Picture> {
-    return this.request(this.pictures, { type: "image", component, source });
+  image(component: string, source?: string, atNs?: bigint): Promise<Picture> {
+    return this.request(this.pictures, {
+      type: "image",
+      component,
+      source,
+      // Played back only: the picture taken by then.
+      at_ns: atNs?.toString(),
+    });
+  }
+
+  /** What is being recorded now. */
+  recording(): Promise<RecordingStatus> {
+    return this.request(this.recordingStatuses, { type: "recording" });
+  }
+
+  /** Every recording, newest first. */
+  recordings(): Promise<RecordingFile[]> {
+    return this.request(this.recordingLists, { type: "recordings" });
+  }
+
+  /** Starts a recording called `name` of the machine connected, kept until deleted. */
+  record(name: string): Promise<RecordingStatus> {
+    return this.request(this.recordingStatuses, { type: "record", name });
+  }
+
+  /** Ends the recording started by `record`, once its file is finished. */
+  endRecording(): Promise<RecordingStatus> {
+    return this.request(this.recordingStatuses, { type: "end_recording" });
+  }
+
+  /**
+   * Keeps a recording made on its own, so it is never deleted to make room. Keeping the
+   * one being written finishes it and starts another. Resolves with its new file.
+   */
+  keep(file: string): Promise<string> {
+    return this.request(this.keeps, { type: "keep", file });
   }
 
   /** Agent access as the operator sees it: rules, questions waiting, how to connect. */
@@ -785,6 +907,25 @@ export class DataLink {
       });
     } else if (reply.type === "decided") {
       settle(this.decisions, reply.id, reply.found);
+    } else if (reply.type === "recording") {
+      settle(this.recordingStatuses, reply.id, {
+        folder: reply.folder,
+        auto: activeRecording(reply.auto),
+        named: activeRecording(reply.named),
+        problem: reply.problem,
+      });
+    } else if (reply.type === "recordings") {
+      settle(
+        this.recordingLists,
+        reply.id,
+        reply.files.map(({ t0_ns, t1_ns, ...file }) => ({
+          ...file,
+          t0Ns: t0_ns === null ? null : BigInt(t0_ns),
+          t1Ns: t1_ns === null ? null : BigInt(t1_ns),
+        })),
+      );
+    } else if (reply.type === "kept") {
+      settle(this.keeps, reply.id, reply.file);
     } else if (reply.type === "controlled") {
       const pending = this.controls.get(reply.id);
       this.controls.delete(reply.id);
@@ -810,8 +951,12 @@ export class DataLink {
             ?.reject(error);
           waiting.delete(reply.id);
         }
-      } else {
+      } else if (this.catalogs.length > 0) {
         this.catalogs.shift()?.reject(error);
+      } else {
+        // Said just before the engine closes the link, such as why a recording
+        // cannot be played back; kept to say when the link closes.
+        this.closing = reply.message;
       }
     }
   }
@@ -827,6 +972,9 @@ export class DataLink {
       this.agentStatuses,
       this.callPages,
       this.decisions,
+      this.recordingStatuses,
+      this.recordingLists,
+      this.keeps,
     ] as Map<number, Pending<never>>[];
   }
 

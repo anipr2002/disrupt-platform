@@ -1151,3 +1151,36 @@ and end-to-end tests. Timings are from single runs on an M1 Pro, not a benchmark
 - **An input controller reports only controls that have been used.** `GetEvents`
   returns the newest event of each control that has had one, so a gamepad nobody has
   touched has no signals yet.
+
+## 2026-11-17: recording and playing back
+
+**Trust level.** Tried with viam-server 1.16.0 and fake components, in Rust tests and
+end-to-end tests, on an M1 Pro. Sizes are from short recordings, not a long run.
+
+- **A recording of the fake machine takes about 60 kB a second.** That is 34 signals
+  read up to 50 times a second, one JSON message per sample (`{"value":…}`), in
+  zstd-compressed MCAP chunks. About 220 MB an hour, so the 10 GB the app keeps for
+  recordings made on their own holds about two days of one machine. A camera on
+  screen adds its JPEGs, about 22 kB each, as base64 (a third larger) so Foxglove can
+  show them. JSON per sample was chosen over a packed binary message so a recording
+  opens in Foxglove and plots there unchanged; revisit it if the robot module's
+  high-rate data (milestone 5) makes files too big.
+- **An MCAP writer keeps the chunk it is filling in memory.** At these rates one
+  chunk holds minutes, so a killed app would lose nearly everything. The recorder
+  closes a chunk every 5 seconds, so at most that much is lost; a file left without
+  its index (it ends without the closing magic number, which the summary reader
+  reports as "bad magic") is rewritten from its chunks the next time recording
+  starts.
+- **A recording's channels come back from the `mcap` crate in a hash map.** Played
+  back in that order, the list of signals changed every time the file was opened.
+  They are ordered by channel id, which is the order they were first written.
+- **`text-wrap: pretty` on every `<p>` stopped `truncate` working.** The shorthand also
+  sets `text-wrap-mode: wrap`, and the global rule is unlayered, so it beats Tailwind's
+  utilities. The global rules now set only `text-wrap-style`. An agent's question and
+  the profile panel's title had the same fault without anyone noticing.
+- **Playing back is a second WebSocket, not a switch of the live one.** The UI assumes
+  a link's signals are only ever added; swapping the engine under it would break
+  that. A connection opened with `&recording=<file>` answers from the recording and
+  refuses anything that would change the machine, except Stop, which still reaches
+  the machine connected now.
+

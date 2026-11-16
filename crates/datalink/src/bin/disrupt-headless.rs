@@ -17,6 +17,10 @@
 //! | `DISRUPT_ROBOTS` | `1` | number of robots, `robot` only; each adds 43 signals |
 //! | `DISRUPT_HISTORY_S` | `600` | seconds of history kept per signal, already filled at startup |
 //! | `DISRUPT_AGENT_SOCKET` | none | where to serve AI agents; left unset, agents cannot reach this engine, so that several engines (as in the end-to-end tests) never take the desktop app's socket |
+//! | `DISRUPT_RECORDINGS` | none | the folder to record connected machines into (see `disrupt_recorder`); left unset, nothing is recorded |
+//! | `DISRUPT_RECORDINGS_GB` | `10` | room the recordings made on their own may take, in gigabytes |
+//!
+//! Interrupted or terminated, it finishes the recordings it is writing before it ends.
 //!
 //! `disrupt-headless mcp [--socket <path>]` does not start an engine: it is what an
 //! agent runs to reach one, and bridges its standard input and output to the socket
@@ -31,6 +35,7 @@ use disrupt_agent::{Desk, Tools};
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot, synthetic};
 use disrupt_machine::Connector;
+use disrupt_recorder::{Machine, Recordings};
 use std::path::Path;
 use tokio::net::TcpListener;
 
@@ -133,6 +138,29 @@ async fn engine() -> Result<()> {
             Some("this engine was started without DISRUPT_AGENT_SOCKET".to_owned()),
         ),
     };
+    let recordings = match std::env::var_os("DISRUPT_RECORDINGS") {
+        Some(folder) => {
+            let gigabytes: f64 = env_or("DISRUPT_RECORDINGS_GB", 10.0)?;
+            let engine = Arc::clone(&engine);
+            let desk = Arc::clone(&desk);
+            let machine = Arc::clone(&connector) as Arc<dyn Machine>;
+            // Mending a recording an earlier run left unfinished reads files.
+            tokio::task::spawn_blocking(move || {
+                Recordings::start(
+                    Path::new(&folder),
+                    (gigabytes * 1e9) as u64,
+                    engine,
+                    desk,
+                    machine,
+                )
+            })
+            .await
+            .context("starting the recorder failed")?
+            .context("could not start recording")?
+        }
+        None => Recordings::off(),
+    };
+    let recordings = Arc::new(recordings);
     let link = Arc::new(Link {
         engine,
         connector,
@@ -141,9 +169,33 @@ async fn engine() -> Result<()> {
             command,
             problem,
         },
+        recordings: Arc::clone(&recordings),
     });
-    disrupt_datalink::serve(link, listener, token.into()).await?;
+    tokio::select! {
+        served = disrupt_datalink::serve(link, listener, token.into()) => served?,
+        () = ended() => tracing::info!("asked to stop"),
+    }
+    tokio::task::spawn_blocking(move || recordings.finish())
+        .await
+        .context("finishing the recordings failed")?;
     Ok(())
+}
+
+/// Resolves when the process is interrupted (Ctrl+C) or asked to terminate, as a test
+/// runner does when it is done with this engine.
+async fn ended() {
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
 }
 
 #[cfg(test)]

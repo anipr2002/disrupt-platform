@@ -1,0 +1,631 @@
+//! Recording to real files and playing them back, with a stand-in for the machine
+//! connection.
+
+#![expect(clippy::expect_used, reason = "tests")]
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use disrupt_agent::Desk;
+use disrupt_engine::{Engine, SignalId};
+use disrupt_machine::{Image, Level, LogEntry};
+use disrupt_recorder::{Listing, Machine, RecordError, Recordings, Replay};
+
+const BENCH: &str = "bench:8080";
+
+/// A machine connection whose address and log the test sets.
+#[derive(Default)]
+struct Bench {
+    address: Mutex<Option<String>>,
+    log: Mutex<Vec<LogEntry>>,
+}
+
+impl Bench {
+    fn connect(&self) {
+        *self.address.lock().expect("lock") = Some(BENCH.to_owned());
+    }
+
+    fn disconnect(&self) {
+        *self.address.lock().expect("lock") = None;
+    }
+}
+
+impl Machine for Bench {
+    fn address(&self) -> Option<String> {
+        self.address.lock().expect("lock").clone()
+    }
+
+    fn logs(&self, t0_ns: i64, t1_ns: i64, limit: usize) -> (Vec<LogEntry>, usize) {
+        let log = self.log.lock().expect("lock");
+        let within: Vec<LogEntry> = log
+            .iter()
+            .filter(|e| e.t_ns >= t0_ns && e.t_ns <= t1_ns)
+            .cloned()
+            .collect();
+        let total = within.len();
+        (within.into_iter().take(limit).collect(), total)
+    }
+}
+
+struct Rig {
+    folder: tempfile::TempDir,
+    engine: Arc<Engine>,
+    desk: Arc<Desk>,
+    bench: Arc<Bench>,
+    recordings: Recordings,
+    signal: SignalId,
+}
+
+fn rig() -> Rig {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let engine = Arc::new(Engine::new(1_000));
+    let signal = engine.signal(BENCH, "motor1/position", "rev", 1_000);
+    let desk = Arc::new(Desk::default());
+    let bench = Arc::new(Bench::default());
+    let recordings = Recordings::start(
+        folder.path(),
+        u64::MAX,
+        Arc::clone(&engine),
+        Arc::clone(&desk),
+        Arc::clone(&bench) as Arc<dyn Machine>,
+    )
+    .expect("recording starts");
+    Rig {
+        folder,
+        engine,
+        desk,
+        bench,
+        recordings,
+        signal,
+    }
+}
+
+fn now_ns() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_nanos()
+        .try_into()
+        .expect("fits")
+}
+
+/// Waits up to five seconds for `done`.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl Rig {
+    /// Connects the machine and waits until its recording has started.
+    fn connect(&self) {
+        self.bench.connect();
+        wait_for("a recording to start", || {
+            self.recordings.status().auto.is_some()
+        });
+    }
+
+    /// Disconnects the machine and waits until its recording is finished.
+    fn disconnect(&self) {
+        self.bench.disconnect();
+        wait_for("the recording to finish", || {
+            self.recordings.status().auto.is_none()
+        });
+    }
+
+    fn append(&self, t_ns: i64, value: f64) {
+        self.engine
+            .append(self.signal, &[t_ns], &[value])
+            .expect("in order");
+    }
+
+    fn list(&self) -> Vec<Listing> {
+        self.recordings.list().expect("listed")
+    }
+
+    fn only_recording(&self) -> Replay {
+        let listed = self.list();
+        assert_eq!(listed.len(), 1, "one recording: {listed:?}");
+        self.recordings.open(&listed[0].file).expect("opens")
+    }
+}
+
+/// The samples of the signal `name` in `replay`, as (time, value).
+fn samples(replay: &Replay, name: &str) -> Vec<(i64, f64)> {
+    let engine = replay.engine();
+    let Some(meta) = engine.catalog().into_iter().find(|m| m.name == name) else {
+        return Vec::new();
+    };
+    engine
+        .samples_after(meta.id, 0, 1_000)
+        .expect("known signal")
+        .samples
+        .into_iter()
+        .map(|s| (s.t_ns, s.value))
+        .collect()
+}
+
+#[test]
+fn a_connected_machine_should_be_recorded_and_played_back() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.5);
+    rig.append(200, 2.5);
+
+    rig.disconnect();
+
+    assert_eq!(
+        samples(&rig.only_recording(), "motor1/position"),
+        vec![(100, 1.5), (200, 2.5)]
+    );
+}
+
+#[test]
+fn samples_from_before_the_recording_started_should_not_be_in_it() {
+    let rig = rig();
+    rig.append(10, 9.0);
+    rig.connect();
+    rig.append(100, 1.0);
+
+    rig.disconnect();
+
+    assert_eq!(
+        samples(&rig.only_recording(), "motor1/position"),
+        vec![(100, 1.0)]
+    );
+}
+
+#[test]
+fn a_gap_should_be_played_back_as_a_gap() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, f64::NAN);
+
+    rig.disconnect();
+
+    let played = samples(&rig.only_recording(), "motor1/position");
+    assert!(played.len() == 1 && played[0].1.is_nan(), "{played:?}");
+}
+
+#[test]
+fn a_signal_should_keep_its_unit_and_source_in_the_recording() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+
+    rig.disconnect();
+
+    let replay = rig.only_recording();
+    let meta = replay
+        .engine()
+        .catalog()
+        .into_iter()
+        .find(|m| m.name == "motor1/position")
+        .expect("recorded");
+    assert_eq!((meta.unit.as_str(), meta.source.as_str()), ("rev", BENCH));
+}
+
+#[test]
+fn nothing_should_be_recorded_while_no_machine_is_connected() {
+    let rig = rig();
+    rig.append(100, 1.0);
+
+    std::thread::sleep(Duration::from_millis(600));
+
+    assert_eq!(rig.list(), Vec::new());
+}
+
+#[test]
+fn a_finished_recording_should_be_listed_with_its_machine_and_times() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+    rig.append(300, 1.0);
+
+    rig.disconnect();
+
+    let listed = &rig.list()[0];
+    assert_eq!(
+        (
+            listed.machine.as_deref(),
+            listed.t0_ns,
+            listed.t1_ns,
+            listed.kept,
+            listed.writing
+        ),
+        (Some(BENCH), Some(100), Some(300), false, false)
+    );
+}
+
+#[test]
+fn the_recording_being_written_should_be_listed_with_when_it_started() {
+    let rig = rig();
+    let before = now_ns();
+    rig.connect();
+
+    let listed = &rig.list()[0];
+
+    assert!(
+        listed.t0_ns.is_some_and(|t0| t0 >= before) && listed.machine.as_deref() == Some(BENCH),
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn the_recording_being_written_should_be_listed_as_writing() {
+    let rig = rig();
+    rig.connect();
+
+    let listed = rig.list();
+
+    assert_eq!(listed.iter().map(|l| l.writing).collect::<Vec<_>>(), [true]);
+}
+
+#[test]
+fn a_recording_started_by_hand_should_be_kept_under_its_name() {
+    let rig = rig();
+    rig.connect();
+    let file = rig.recordings.record("arm test").expect("starts");
+    rig.append(100, 1.0);
+
+    let ended = rig.recordings.end().expect("ends");
+
+    let listed = rig.list();
+    let mine = listed.iter().find(|l| l.kept).expect("kept");
+    assert_eq!(
+        (ended.as_deref(), mine.file.as_str(), mine.name.as_str()),
+        (Some(file.as_str()), "kept/arm test.mcap", "arm test")
+    );
+}
+
+#[test]
+fn a_recording_started_by_hand_should_hold_what_happened_while_it_ran() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+    let file = rig.recordings.record("run").expect("starts");
+    rig.append(200, 2.0);
+    rig.recordings.end().expect("ends");
+    rig.append(300, 3.0);
+
+    let replay = rig.recordings.open(&file).expect("opens");
+
+    assert_eq!(samples(&replay, "motor1/position"), vec![(200, 2.0)]);
+}
+
+#[test]
+fn recording_by_hand_should_be_refused_with_no_machine_connected() {
+    let rig = rig();
+
+    let refused = rig.recordings.record("run");
+
+    assert!(
+        matches!(refused, Err(RecordError::NothingToRecord)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn recording_by_hand_should_be_refused_while_one_is_going() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.record("first").expect("starts");
+
+    let refused = rig.recordings.record("second");
+
+    assert!(
+        matches!(refused, Err(RecordError::AlreadyRecording { ref name }) if name == "first"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_recording_started_by_hand_should_end_when_the_machine_disconnects() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.record("run").expect("starts");
+
+    rig.disconnect();
+
+    wait_for("the recording to end", || {
+        rig.recordings.status().named.is_none()
+    });
+}
+
+#[test]
+fn keeping_the_recording_being_written_should_lose_and_repeat_nothing() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+    let current = rig.recordings.status().auto.expect("recording").file;
+
+    let kept = rig.recordings.keep(&current).expect("kept");
+    rig.append(200, 2.0);
+    rig.disconnect();
+
+    let before = rig.recordings.open(&kept).expect("opens");
+    let after_file = rig
+        .list()
+        .into_iter()
+        .find(|l| !l.kept)
+        .expect("the one carrying on")
+        .file;
+    let after = rig.recordings.open(&after_file).expect("opens");
+    assert_eq!(
+        (
+            samples(&before, "motor1/position"),
+            samples(&after, "motor1/position")
+        ),
+        (vec![(100, 1.0)], vec![(200, 2.0)])
+    );
+}
+
+#[test]
+fn keeping_a_finished_recording_should_move_it_to_the_kept_ones() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+    rig.disconnect();
+    let file = rig.list()[0].file.clone();
+
+    let kept = rig.recordings.keep(&file).expect("kept");
+
+    assert_eq!(
+        (kept.starts_with("kept/"), rig.list()[0].kept),
+        (true, true)
+    );
+}
+
+#[test]
+fn keeping_should_refuse_a_recording_that_is_already_kept() {
+    let rig = rig();
+    rig.connect();
+    let file = rig.recordings.record("mine").expect("starts");
+    rig.recordings.end().expect("ends");
+
+    assert!(matches!(
+        rig.recordings.keep(&file),
+        Err(RecordError::NoSuchRecording { .. })
+    ));
+}
+
+#[test]
+fn an_agents_call_should_be_played_back() {
+    let rig = rig();
+    rig.connect();
+    let call = rig.desk.begin(
+        "claude",
+        "control",
+        "Set motor1's power to 30 %".to_owned(),
+        serde_json::json!({"component": "motor1"}),
+        None,
+    );
+    rig.desk.finish(call, Ok("Done".to_owned()));
+
+    rig.disconnect();
+
+    let (calls, _) = rig.only_recording().calls(0, i64::MAX, 10);
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| (c.words.as_str(), c.outcome.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("Set motor1's power to 30 %", "Done")]
+    );
+}
+
+#[test]
+fn the_machines_log_should_be_played_back() {
+    let rig = rig();
+    rig.connect();
+    rig.bench.log.lock().expect("lock").push(LogEntry {
+        t_ns: now_ns(),
+        level: Level::Warn,
+        logger: "rdk".to_owned(),
+        caller: "motor.go:10".to_owned(),
+        message: "motor1 is hot".to_owned(),
+        fields: None,
+    });
+
+    rig.disconnect();
+
+    let (entries, total) = rig.only_recording().logs(0, i64::MAX, 10);
+    assert_eq!(
+        (total, entries[0].message.as_str(), entries[0].level),
+        (1, "motor1 is hot", Level::Warn)
+    );
+}
+
+fn picture(source: &str, bytes: &[u8]) -> Image {
+    Image {
+        source: source.to_owned(),
+        mime: "image/jpeg".to_owned(),
+        bytes: bytes.to_vec(),
+    }
+}
+
+#[test]
+fn a_picture_should_be_played_back_at_the_time_it_was_taken() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings
+        .picture("cam1", 1_000, &picture("color", b"one"));
+    rig.recordings
+        .picture("cam1", 2_000, &picture("color", b"two"));
+
+    rig.disconnect();
+
+    let shown = rig
+        .only_recording()
+        .picture("cam1", None, 1_500)
+        .expect("readable")
+        .expect("a picture that old");
+    assert_eq!((shown.t_ns, shown.image.bytes), (1_000, b"one".to_vec()));
+}
+
+#[test]
+fn no_picture_should_be_played_back_before_the_first() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings
+        .picture("cam1", 1_000, &picture("color", b"one"));
+
+    rig.disconnect();
+
+    assert_eq!(
+        rig.only_recording()
+            .picture("cam1", None, 999)
+            .expect("readable"),
+        None
+    );
+}
+
+#[test]
+fn a_picture_should_be_played_back_from_the_sensor_asked_for() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings
+        .picture("cam1", 1_000, &picture("color", b"c"));
+    rig.recordings
+        .picture("cam1", 1_001, &picture("depth", b"d"));
+
+    rig.disconnect();
+
+    let shown = rig
+        .only_recording()
+        .picture("cam1", Some("color"), 2_000)
+        .expect("readable")
+        .expect("a picture");
+    assert_eq!(
+        (shown.image.bytes, shown.sources),
+        (b"c".to_vec(), vec!["color".to_owned(), "depth".to_owned()])
+    );
+}
+
+#[test]
+fn a_recording_should_name_its_cameras() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.picture("cam1", 1_000, &picture("", b"x"));
+
+    rig.disconnect();
+
+    assert_eq!(rig.only_recording().cameras(), vec!["cam1".to_owned()]);
+}
+
+#[test]
+fn finishing_should_finish_the_recording_being_written() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+
+    rig.recordings.finish();
+
+    let reopened = Recordings::start(
+        rig.folder.path(),
+        u64::MAX,
+        Arc::clone(&rig.engine),
+        Arc::clone(&rig.desk),
+        Arc::new(Bench::default()) as Arc<dyn Machine>,
+    )
+    .expect("starts again");
+    let listed = reopened.list().expect("listed");
+    assert_eq!(
+        (listed.len(), listed[0].problem.as_deref(), listed[0].t0_ns),
+        (1, None, Some(100))
+    );
+}
+
+#[test]
+fn recording_turned_off_should_refuse_to_list() {
+    assert!(matches!(Recordings::off().list(), Err(RecordError::Off)));
+}
+
+#[test]
+fn opening_should_refuse_a_name_that_is_not_a_recording() {
+    let rig = rig();
+
+    assert!(matches!(
+        rig.recordings.open("../../etc/passwd"),
+        Err(RecordError::NoSuchRecording { .. })
+    ));
+}
+
+/// The topics of the messages in the recording `file`, in the order they are stored.
+fn topics_in(rig: &Rig, file: &str) -> Vec<(String, serde_json::Value)> {
+    let bytes = std::fs::read(rig.folder.path().join(file)).expect("readable");
+    mcap::MessageStream::new(&bytes)
+        .expect("a recording")
+        .map(|message| {
+            let message = message.expect("a message");
+            (
+                message.channel.topic.clone(),
+                serde_json::from_slice(&message.data).expect("JSON"),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_operators_commands_and_stops_should_be_in_the_recording() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.command(
+        "motor1",
+        &disrupt_machine::Command::MotorPower { power: 0.25 },
+    );
+    rig.recordings
+        .do_command("generic1", &serde_json::json!({"ping": 1}));
+    rig.recordings.stop();
+    let file = rig.recordings.status().auto.expect("recording").file;
+
+    rig.disconnect();
+
+    let found: Vec<(String, serde_json::Value)> = topics_in(&rig, &file)
+        .into_iter()
+        .filter(|(topic, _)| topic.starts_with("/machine/"))
+        .collect();
+    assert_eq!(
+        found
+            .iter()
+            .map(|(topic, message)| (topic.as_str(), message["method"].as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("/machine/commands", Some("SetPower")),
+            ("/machine/commands", Some("DoCommand")),
+            ("/machine/stops", None),
+        ]
+    );
+}
+
+#[test]
+fn signals_should_be_played_back_in_the_order_they_were_first_recorded() {
+    let rig = rig();
+    let names = ["b/one", "a/two", "d/three", "c/four", "e/five"];
+    let ids: Vec<SignalId> = names
+        .iter()
+        .map(|name| rig.engine.signal(BENCH, name, "", 100))
+        .collect();
+    rig.connect();
+    for (t, id) in ids.iter().enumerate() {
+        rig.engine
+            .append(*id, &[t as i64 * 10], &[1.0])
+            .expect("in order");
+        // One tick each, so each signal's channel is added after the one before.
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    rig.disconnect();
+
+    let played: Vec<String> = rig
+        .only_recording()
+        .engine()
+        .catalog()
+        .into_iter()
+        .map(|meta| meta.name)
+        .filter(|name| names.contains(&name.as_str()))
+        .collect();
+    assert_eq!(played, names);
+}

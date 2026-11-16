@@ -275,6 +275,22 @@ impl Ring {
         }
     }
 
+    /// How many samples were ever appended.
+    pub(crate) fn appended(&self) -> u64 {
+        self.total
+    }
+
+    /// Up to `limit` samples in the order they were appended, starting with sequence
+    /// number `from`, or with the oldest still stored when `from` has been overwritten.
+    /// Returns them, the sequence number to ask from next time, and how many samples
+    /// from `from` on were overwritten before they were asked for.
+    pub(crate) fn after(&self, from: u64, limit: usize) -> (Vec<Sample>, u64, u64) {
+        let start = from.max(self.first_seq());
+        let end = self.total.min(start.saturating_add(limit as u64));
+        let samples = (start..end).map(|seq| self.sample(seq)).collect();
+        (samples, end, start.saturating_sub(from))
+    }
+
     /// The newest stored sample taken at or before `t_ns`, if one is stored.
     fn value_at(&self, t_ns: i64) -> Option<Sample> {
         // The first sample taken after `t_ns`; the one before it is the answer.

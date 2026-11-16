@@ -68,7 +68,7 @@ impl Policy {
 }
 
 /// Where a call stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallState {
     /// Waiting for the operator to allow or refuse it.
@@ -84,7 +84,7 @@ pub enum CallState {
 }
 
 /// Who let a call go ahead, or stopped it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decider {
     /// The rule for its group, without asking anyone.

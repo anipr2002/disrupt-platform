@@ -184,6 +184,11 @@ interface Props {
   onError: (message: string) => void;
   /** Whether the machine has a log to show, which only one this app ran has. */
   log?: boolean;
+  /**
+   * Whether this is a recording played back, whose newest moment is its end rather
+   * than now.
+   */
+  playback?: boolean;
 }
 
 /**
@@ -202,6 +207,7 @@ export function TracePanel({
   onLayout,
   onError,
   log = false,
+  playback = false,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
@@ -751,7 +757,7 @@ export function TracePanel({
                 following ? "bg-indigo-500" : "bg-zinc-300",
               )}
             />
-            Live
+            {playback ? "End" : "Live"}
           </button>
 
           <fieldset className="flex h-7 shrink-0 items-center rounded-full bg-zinc-100 p-0.5">

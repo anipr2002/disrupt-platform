@@ -33,11 +33,13 @@ h2,
 h3,
 h4 {
   letter-spacing: var(--tracking-tighter);
-  /* Lines of even length, so a title never leaves one word on its own. */
-  text-wrap: balance;
+  /* Lines of even length, so a title never leaves one word on its own. Only the
+     style: the shorthand `text-wrap` would also turn wrapping back on, and as an
+     unlayered rule it beats `truncate`. */
+  text-wrap-style: balance;
 }
 
 p {
-  /* No single word stranded on a paragraph's last line. */
-  text-wrap: pretty;
+  /* No single word stranded on a paragraph's last line. Only the style, as above. */
+  text-wrap-style: pretty;
 }

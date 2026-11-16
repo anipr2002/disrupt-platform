@@ -1182,3 +1182,181 @@ describe("DataLink, when something goes wrong", () => {
     expect(socket.closed).toBe(true);
   });
 });
+
+describe("DataLink.connect, to play a recording back", () => {
+  it("names the recording in the address, escaped", async () => {
+    const connecting = DataLink.connect(
+      { url: "ws://engine", token: "t" },
+      undefined,
+      "kept/arm test.mcap",
+    );
+    FakeSocket.last.open();
+    await connecting;
+
+    expect(FakeSocket.last.url).toBe(
+      "ws://engine/?token=t&recording=kept%2Farm%20test.mcap",
+    );
+  });
+
+  it("says why the engine closed the link when it said so first", async () => {
+    const { link, socket } = await connected();
+    const asking = link.recording();
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: null,
+        message: "cannot play back the recording: it is missing",
+      }),
+    );
+    socket.close();
+
+    await expect(asking).rejects.toThrow(
+      "cannot play back the recording: it is missing",
+    );
+  });
+});
+
+describe("DataLink.recording", () => {
+  it("reads what is being recorded, with times as bigints", async () => {
+    const { link, socket } = await connected();
+    const asking = link.recording();
+    const id = socket.sent[0].id;
+    socket.reply(
+      JSON.stringify({
+        type: "recording",
+        id,
+        folder: "/data/recordings",
+        auto: {
+          file: "auto/a.mcap",
+          name: "",
+          machine: "bench:8080",
+          started_ns: "1763000000123456789",
+        },
+        named: null,
+        problem: null,
+      }),
+    );
+
+    expect(await asking).toEqual({
+      folder: "/data/recordings",
+      auto: {
+        file: "auto/a.mcap",
+        name: "",
+        machine: "bench:8080",
+        startedNs: 1763000000123456789n,
+      },
+      named: null,
+      problem: null,
+    });
+  });
+});
+
+describe("DataLink.recordings", () => {
+  it("reads each file's times as bigints, or null while it is written", async () => {
+    const { link, socket } = await connected();
+    const asking = link.recordings();
+    const id = socket.sent[0].id;
+    socket.reply(
+      JSON.stringify({
+        type: "recordings",
+        id,
+        files: [
+          {
+            file: "kept/run.mcap",
+            name: "run",
+            kept: true,
+            machine: "bench:8080",
+            t0_ns: "1763000000000000001",
+            t1_ns: "1763000000000000002",
+            bytes: 2048,
+            writing: false,
+            problem: null,
+          },
+          {
+            file: "auto/now.mcap",
+            name: "now",
+            kept: false,
+            machine: null,
+            t0_ns: null,
+            t1_ns: null,
+            bytes: 10,
+            writing: true,
+            problem: null,
+          },
+        ],
+      }),
+    );
+
+    const files = await asking;
+
+    expect(files.map((f) => [f.t0Ns, f.t1Ns])).toEqual([
+      [1763000000000000001n, 1763000000000000002n],
+      [null, null],
+    ]);
+  });
+});
+
+describe("DataLink.record", () => {
+  it("sends the name and reads the recording started", async () => {
+    const { link, socket } = await connected();
+    const asking = link.record("arm test");
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "recording",
+        id: sent.id,
+        folder: "/r",
+        auto: null,
+        named: {
+          file: "kept/arm test.mcap",
+          name: "arm test",
+          machine: "bench:8080",
+          started_ns: "5",
+        },
+        problem: null,
+      }),
+    );
+
+    expect([sent.type, sent.name, (await asking).named?.file]).toEqual([
+      "record",
+      "arm test",
+      "kept/arm test.mcap",
+    ]);
+  });
+
+  it("fails with the engine's words when there is nothing to record", async () => {
+    const { link, socket } = await connected();
+    const asking = link.record("run");
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: socket.sent[0].id,
+        message: "there is nothing to record: connect to a machine first",
+      }),
+    );
+
+    await expect(asking).rejects.toThrow("connect to a machine first");
+  });
+});
+
+describe("DataLink.keep", () => {
+  it("resolves with the recording's new file", async () => {
+    const { link, socket } = await connected();
+    const keeping = link.keep("auto/a.mcap");
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({ type: "kept", id: sent.id, file: "kept/a.mcap" }),
+    );
+
+    expect([sent.file, await keeping]).toEqual(["auto/a.mcap", "kept/a.mcap"]);
+  });
+});
+
+describe("DataLink.image, played back", () => {
+  it("sends the time asked for as a string, digit for digit", async () => {
+    const { link, socket } = await connected();
+    void link.image("cam1", undefined, 1763000000123456789n).catch(() => {});
+
+    expect(socket.sent[0].at_ns).toBe("1763000000123456789");
+  });
+});

@@ -102,8 +102,13 @@ test("lists what is on the machine, cameras included", async ({ page }) => {
 test("shows only the machine's signals once connected", async ({ page }) => {
   await connect(page, MACHINE);
   await page.keyboard.press("Escape");
+  // The list draws only the rows in view, and which component answers first varies,
+  // so look for each by name.
+  const search = page.getByRole("searchbox", { name: "Search signals" });
 
+  await search.fill("sensor1/a");
   await expect(signalOption(page, "sensor1/a")).toBeVisible();
+  await search.fill("synthetic/0");
   await expect(signalOption(page, "synthetic/0")).toHaveCount(0);
 });
 

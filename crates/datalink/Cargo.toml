@@ -9,11 +9,12 @@ publish.workspace = true
 disrupt-agent.workspace = true
 disrupt-engine.workspace = true
 disrupt-machine.workspace = true
+disrupt-recorder.workspace = true
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 

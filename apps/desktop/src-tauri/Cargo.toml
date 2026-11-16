@@ -13,6 +13,7 @@ disrupt-agent.workspace = true
 disrupt-datalink.workspace = true
 disrupt-engine.workspace = true
 disrupt-machine.workspace = true
+disrupt-recorder.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 tauri = { version = "2", features = [] }

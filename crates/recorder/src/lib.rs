@@ -1,0 +1,453 @@
+//! Recording what happens on a connected machine, and playing it back.
+//!
+//! While a machine is connected, everything read from it is written to a file on its
+//! own: its signals, its log, what agents asked to do and what came of it, the
+//! commands and stops the operator sent, and the pictures of any camera the operator is
+//! watching, at the rate they are shown. Those recordings take at most a set amount of
+//! room; the oldest are deleted to make more. A recording can be kept, which moves it
+//! out of reach of that, and the operator can start and end a recording of their own,
+//! which is always kept. See [`Recordings`].
+//!
+//! Files are [MCAP](https://mcap.dev), the robotics standard, with JSON messages, so
+//! they open in Foxglove and other tools as they are. What is in one is described in
+//! the `format` module. A recording is played back through a [`Replay`]: its samples
+//! go into an engine of their own, which answers the same queries as the live one.
+//!
+//! A file whose writing never finished, because the app was killed, has no index and
+//! cannot be played back. Each one found when recording starts is mended: rewritten
+//! with everything that can still be read from it.
+//!
+//! All file work happens on a thread of its own or in calls that say they block, never
+//! on an async thread.
+
+mod format;
+mod library;
+mod recorder;
+mod repair;
+mod replay;
+mod writer;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::SystemTime;
+
+use disrupt_agent::Desk;
+use disrupt_engine::Engine;
+use disrupt_machine::{Command, Connector, Image, LogEntry, State};
+
+pub use library::Listing;
+pub use replay::{RecordedPicture, Replay};
+
+use format::CommandMessage;
+use recorder::{Context, Note, Now};
+
+/// What the recorder needs from the machine connection. [`Connector`] is the real
+/// one; tests use their own.
+pub trait Machine: Send + Sync + 'static {
+    /// The address of the machine connected or being connected to, or `None` when
+    /// there is none. Every signal read from it has this as its source.
+    fn address(&self) -> Option<String>;
+    /// The newest `limit` entries of the machine's log written from `t0_ns` to
+    /// `t1_ns`, oldest first, and how many the stretch holds.
+    fn logs(&self, t0_ns: i64, t1_ns: i64, limit: usize) -> (Vec<LogEntry>, usize);
+}
+
+impl Machine for Connector {
+    fn address(&self) -> Option<String> {
+        let status = self.status();
+        if status.state == State::Idle {
+            None
+        } else {
+            status.address
+        }
+    }
+
+    fn logs(&self, t0_ns: i64, t1_ns: i64, limit: usize) -> (Vec<LogEntry>, usize) {
+        Connector::logs(self, t0_ns, t1_ns, limit)
+    }
+}
+
+/// Why something to do with recordings failed.
+#[derive(Debug, thiserror::Error)]
+pub enum RecordError {
+    /// A file could not be read or written.
+    #[error("could not use {path}: {source}")]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// What went wrong.
+        source: std::io::Error,
+    },
+    /// A file is not a recording this app can read, or could not be written as one.
+    #[error("{path} is not a readable recording: {reason}")]
+    Mcap {
+        /// The file.
+        path: PathBuf,
+        /// What the MCAP library said.
+        reason: String,
+    },
+    /// The file's writing never finished, and it could not be mended.
+    #[error("{} was not finished: the app stopped while writing it", .path.display())]
+    Unfinished {
+        /// The file.
+        path: PathBuf,
+    },
+    /// No recording goes by that name.
+    #[error("there is no recording called {file}")]
+    NoSuchRecording {
+        /// The name asked for.
+        file: String,
+    },
+    /// This app was started with recording turned off.
+    #[error("recording is turned off")]
+    Off,
+    /// A recording was asked for with no machine connected.
+    #[error("there is nothing to record: connect to a machine first")]
+    NothingToRecord,
+    /// A recording was started while one started by hand was still going.
+    #[error("already recording {name}")]
+    AlreadyRecording {
+        /// The recording going.
+        name: String,
+    },
+    /// The recorder has finished, as it does when the app ends.
+    #[error("the recorder has stopped")]
+    Stopped,
+}
+
+impl RecordError {
+    pub(crate) fn io(path: &Path, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.to_owned(),
+            source,
+        }
+    }
+
+    pub(crate) fn mcap(path: &Path, error: mcap::McapError) -> Self {
+        Self::Mcap {
+            path: path.to_owned(),
+            reason: error.to_string(),
+        }
+    }
+}
+
+/// A recording being written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Active {
+    /// Its name to [`Recordings`], as in [`Listing::file`].
+    pub file: String,
+    /// The name the operator gave it, or empty for one made on its own.
+    pub name: String,
+    /// The address of the machine recorded.
+    pub machine: String,
+    /// When it started, nanoseconds since 1970.
+    pub started_ns: i64,
+}
+
+/// What is being recorded now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// Where recordings are kept, or `None` when recording is turned off.
+    pub folder: Option<PathBuf>,
+    /// The recording made on its own while a machine is connected.
+    pub auto: Option<Active>,
+    /// The recording the operator started, until they end it.
+    pub named: Option<Active>,
+    /// Why the last recording stopped early, such as a full disk.
+    pub problem: Option<String>,
+}
+
+struct Running {
+    folder: PathBuf,
+    notes: Sender<Note>,
+    now: Arc<Mutex<Now>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// The recordings of this app: the one being written, the folder they are kept in,
+/// and opening them again.
+pub struct Recordings {
+    running: Option<Running>,
+}
+
+impl Recordings {
+    /// Recording turned off: nothing is written and there is nothing to open.
+    pub fn off() -> Self {
+        Self { running: None }
+    }
+
+    /// Starts recording into `folder`, which is created if missing, keeping recordings
+    /// made on their own to `limit_bytes` in all. Mends any recording left unfinished
+    /// by an earlier run first. Blocks while it does.
+    pub fn start(
+        folder: &Path,
+        limit_bytes: u64,
+        engine: Arc<Engine>,
+        desk: Arc<Desk>,
+        machine: Arc<dyn Machine>,
+    ) -> Result<Self, RecordError> {
+        library::prepare(folder)?;
+        for path in library::unfinished(folder) {
+            match repair::mend(&path) {
+                Ok(mended) => tracing::info!(
+                    path = %path.display(),
+                    messages = mended.messages,
+                    cut_short = mended.cut_short,
+                    "mended a recording left unfinished"
+                ),
+                Err(error) => tracing::warn!(%error, "could not mend a recording"),
+            }
+        }
+        if let Err(error) = library::prune(folder, limit_bytes, &[]) {
+            tracing::warn!(%error, "could not make room for recordings");
+        }
+        let (notes, inbox) = mpsc::channel();
+        let now = Arc::new(Mutex::new(Now::default()));
+        let context = Context {
+            folder: folder.to_owned(),
+            limit_bytes,
+            engine,
+            desk,
+            machine,
+        };
+        let shared = Arc::clone(&now);
+        let thread = std::thread::Builder::new()
+            .name("recorder".to_owned())
+            .spawn(move || recorder::run(context, &inbox, shared))
+            .map_err(|e| RecordError::io(folder, e))?;
+        Ok(Self {
+            running: Some(Running {
+                folder: folder.to_owned(),
+                notes,
+                now,
+                thread: Mutex::new(Some(thread)),
+            }),
+        })
+    }
+
+    fn running(&self) -> Result<&Running, RecordError> {
+        self.running.as_ref().ok_or(RecordError::Off)
+    }
+
+    /// What is being recorded now.
+    pub fn status(&self) -> Status {
+        match &self.running {
+            None => Status {
+                folder: None,
+                auto: None,
+                named: None,
+                problem: None,
+            },
+            Some(running) => {
+                let now = running
+                    .now
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                Status {
+                    folder: Some(running.folder.clone()),
+                    auto: now.auto,
+                    named: now.named,
+                    problem: now.problem,
+                }
+            }
+        }
+    }
+
+    /// Every recording, newest first. Reads the end of each file, so it blocks.
+    pub fn list(&self) -> Result<Vec<Listing>, RecordError> {
+        let running = self.running()?;
+        let status = self.status();
+        let active: Vec<Active> = [status.auto, status.named].into_iter().flatten().collect();
+        let writing: Vec<PathBuf> = active
+            .iter()
+            .map(|active| running.folder.join(&active.file))
+            .collect();
+        let mut listed = library::list(&running.folder, &writing)?;
+        // A file being written has no index to say when it started, but the recorder
+        // knows.
+        for listing in &mut listed {
+            if let Some(active) = active.iter().find(|a| a.file == listing.file) {
+                listing.t0_ns = Some(active.started_ns);
+                listing.machine = Some(active.machine.clone());
+            }
+        }
+        Ok(listed)
+    }
+
+    /// Asks the recorder something and waits for its answer.
+    fn ask<T>(
+        &self,
+        note: impl FnOnce(Sender<Result<T, RecordError>>) -> Note,
+    ) -> Result<T, RecordError> {
+        let running = self.running()?;
+        let (reply, answer) = mpsc::channel();
+        running
+            .notes
+            .send(note(reply))
+            .map_err(|_| RecordError::Stopped)?;
+        answer.recv().map_err(|_| RecordError::Stopped)?
+    }
+
+    /// Starts a recording called `name` of the machine connected, kept until the
+    /// operator deletes it. Returns its file. Blocks until the file is created.
+    pub fn record(&self, name: &str) -> Result<String, RecordError> {
+        let name = name.to_owned();
+        self.ask(|reply| Note::Start { name, reply })
+    }
+
+    /// Ends the recording started by [`Recordings::record`], and returns its file, or
+    /// `None` when none was going. Blocks until the file is finished.
+    pub fn end(&self) -> Result<Option<String>, RecordError> {
+        self.ask(|reply| Note::End { reply })
+    }
+
+    /// Keeps the recording `file`, made on its own, so it is never deleted to make
+    /// room. Keeping the one being written finishes it, and a new one carries on from
+    /// that moment. Returns its new file. Blocks while it moves.
+    pub fn keep(&self, file: &str) -> Result<String, RecordError> {
+        let running = self.running()?;
+        if !file.starts_with(&format!("{}/", library::AUTO)) {
+            return Err(RecordError::NoSuchRecording {
+                file: file.to_owned(),
+            });
+        }
+        let path = library::resolve(&running.folder, file)?;
+        self.ask(|reply| Note::Keep { path, reply })
+    }
+
+    /// Opens the recording `file` to play it back. Reads all of it but its pictures,
+    /// so it blocks, for about as long as reading the file from disk.
+    pub fn open(&self, file: &str) -> Result<Replay, RecordError> {
+        let running = self.running()?;
+        let path = library::resolve(&running.folder, file)?;
+        Replay::open(&path)
+    }
+
+    /// Notes that the operator sent `command` to `component`.
+    pub fn command(&self, component: &str, command: &Command) {
+        self.note(Note::Command {
+            t_ns: library::nanos(SystemTime::now()),
+            command: CommandMessage {
+                component: component.to_owned(),
+                method: command.method().to_owned(),
+                detail: format!("{command:?}"),
+            },
+        });
+    }
+
+    /// Notes that the operator sent `command`, a JSON object, to `component`'s
+    /// DoCommand.
+    pub fn do_command(&self, component: &str, command: &serde_json::Value) {
+        self.note(Note::Command {
+            t_ns: library::nanos(SystemTime::now()),
+            command: CommandMessage {
+                component: component.to_owned(),
+                method: "DoCommand".to_owned(),
+                detail: command.to_string(),
+            },
+        });
+    }
+
+    /// Notes that the operator pressed Stop.
+    pub fn stop(&self) {
+        self.note(Note::Stop {
+            t_ns: library::nanos(SystemTime::now()),
+        });
+    }
+
+    /// Notes a picture `camera` took at `t_ns`, shown to the operator.
+    pub fn picture(&self, camera: &str, t_ns: i64, image: &Image) {
+        self.note(Note::Picture {
+            t_ns,
+            camera: camera.to_owned(),
+            image: image.clone(),
+        });
+    }
+
+    fn note(&self, note: Note) {
+        if let Some(running) = &self.running {
+            // Fails only once the recorder has finished, when there is nothing to do.
+            let _ = running.notes.send(note);
+        }
+    }
+
+    /// Finishes every file being written and stops recording. Call it before the app
+    /// ends, or recordings are left to be mended next time. Blocks until done; calling
+    /// it again does nothing.
+    pub fn finish(&self) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let _ = running.notes.send(Note::Finish);
+        let thread = running
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Recordings {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::writer::{About, FileWriter};
+
+    struct Nothing;
+
+    impl Machine for Nothing {
+        fn address(&self) -> Option<String> {
+            None
+        }
+
+        fn logs(&self, _: i64, _: i64, _: usize) -> (Vec<LogEntry>, usize) {
+            (Vec::new(), 0)
+        }
+    }
+
+    #[test]
+    fn start_should_mend_a_recording_left_unfinished() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        library::prepare(folder.path()).expect("prepared");
+        let mut writer = FileWriter::create(
+            &folder.path().join("auto/killed.mcap"),
+            &About {
+                machine: "bench:8080".to_owned(),
+                name: String::new(),
+                by_hand: false,
+                started_ns: 0,
+            },
+        )
+        .expect("created");
+        writer.stop(100).expect("written");
+        writer.flush().expect("flushed");
+        // Left unfinished, as when the app is killed.
+        std::mem::forget(writer);
+
+        let recordings = Recordings::start(
+            folder.path(),
+            u64::MAX,
+            Arc::new(Engine::new(1)),
+            Arc::new(Desk::default()),
+            Arc::new(Nothing),
+        )
+        .expect("starts");
+
+        let listed = recordings.list().expect("listed");
+        assert_eq!(
+            (listed[0].problem.as_deref(), listed[0].t0_ns),
+            (None, Some(100))
+        );
+    }
+}

@@ -31,6 +31,11 @@
 //! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
 //! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer |
 //! | `{"type":"image","id":18,"component":"cam1","source":"color"}` | binary picture, layout below. `source` is optional |
+//! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
+//! | `{"type":"recordings","id":20}` | text: `{"type":"recordings","id":20,"files":[{"file","name","kept","machine","t0_ns","t1_ns","bytes","writing","problem"}]}`, newest first |
+//! | `{"type":"record","id":21,"name":"arm test"}` | text: a `recording` reply, once the file is started |
+//! | `{"type":"end_recording","id":22}` | text: a `recording` reply, once the file is finished |
+//! | `{"type":"keep","id":23,"file":"auto/…"}` | text: `{"type":"kept","id":23,"file":"kept/…"}`, its new name |
 //! | `{"type":"agents","id":13}` | text: `{"type":"agents","id":13,"connected":n,"policy":{"read","move"},"asking":[call…],"command","problem"}` |
 //! | `{"type":"rule","id":14,"group":"move","rule":"allow"}` | text: an `agents` reply. Groups `read`, `move`; rules `allow`, `ask`, `refuse` |
 //! | `{"type":"decide","id":15,"call":3,"allow":true}` | text: `{"type":"decided","id":15,"found":true}`; `found` is false when nothing was waiting |
@@ -123,6 +128,29 @@
 //! such as `color` and `depth`, so the others can be asked for by name. The layout is
 //! in `picture.rs`, and `fixtures/picture.bin` holds one for the decoder's tests.
 //!
+//! # Recordings
+//!
+//! While a machine is connected, the engine records it on its own, when it was started
+//! with a folder to record into (see `disrupt_recorder`): `recording` says what is
+//! being written, with `auto` the recording made on its own and `named` one the
+//! operator started with `record` and ends with `end_recording`. `folder` is null when
+//! recording is turned off. A `control`, `do_command` or `stop` sent here is written
+//! into the recording, and so is every picture an `image` request is answered with.
+//! `recordings` lists the files; `file` is how each is named in every other request.
+//! Those made on their own may be deleted to make room; `keep` moves one out of reach
+//! of that, and keeping the one being written finishes it and starts another at once.
+//! `t0_ns` and `t1_ns` are when its first and last messages were written, unknown
+//! while `writing`. `problem` says why a file cannot be played back.
+//!
+//! A recording is played back on a connection of its own, opened with
+//! `&recording=<file>` after the token, URL-encoded. If it cannot be opened, the
+//! connection says so in one `error` and closes. Otherwise it answers `catalog`,
+//! `frame`, `read`, `logs`, `calls` and `image` from the recording; `image` then takes
+//! `"at_ns":"…"` and gives the newest picture taken by then, or at the recording's
+//! end without it. Anything that would change the machine, the agents' rules or the
+//! recordings is refused there, except `stop`, which always reaches the machine
+//! connected now.
+//!
 //! `run` starts viam-server from a configuration file on this computer and connects
 //! to the address it serves on, dropping any machine connected before. The `machine`
 //! reply then carries `"run":{"config","running","exit"}`: the file, whether it is
@@ -154,8 +182,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
-use protocol::Reply;
 pub use protocol::{Agents, Link};
+use protocol::{Reply, View};
 
 /// Accepts renderer connections on `listener` forever, answering from `link`: its
 /// engine, its machine connection and its agent desk.
@@ -185,6 +213,43 @@ fn has_valid_token(request: &Request, expected: &str) -> bool {
     })
 }
 
+/// The recording a connection asks to play back, from `recording=<file>` in its
+/// query string, or `None` for the live machine.
+fn recording_asked_for(request: &Request) -> Option<String> {
+    request.uri().query().and_then(|query| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("recording="))
+            .and_then(percent_decode)
+    })
+}
+
+/// A value from a query string as it was before a browser encoded it: `%XX` is a
+/// byte and `+` a space. `None` when it does not decode to UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        match first {
+            b'%' => {
+                let hex = after.get(..2)?;
+                let hex = std::str::from_utf8(hex).ok()?;
+                bytes.push(u8::from_str_radix(hex, 16).ok()?);
+                rest = &after[2..];
+            }
+            b'+' => {
+                bytes.push(b' ');
+                rest = after;
+            }
+            byte => {
+                bytes.push(byte);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 async fn handle_connection(
     link: Arc<Link>,
     stream: TcpStream,
@@ -194,12 +259,14 @@ async fn handle_connection(
     let _ = stream.set_nodelay(true);
     let peer: Option<SocketAddr> = stream.peer_addr().ok();
 
+    let mut recording = None;
     #[expect(
         clippy::result_large_err,
         reason = "the error type is fixed by tungstenite's handshake callback signature"
     )]
     let authorise = |request: &Request, response: Response| {
         if has_valid_token(request, token) {
+            recording = recording_asked_for(request);
             Ok(response)
         } else {
             tracing::warn!(?peer, "rejected connection with a missing or wrong token");
@@ -210,6 +277,34 @@ async fn handle_connection(
     };
     let mut socket = tokio_tungstenite::accept_hdr_async(stream, authorise).await?;
     tracing::debug!(?peer, "renderer connected");
+
+    let view = match recording {
+        None => View::Live,
+        Some(file) => {
+            let recordings = Arc::clone(&link.recordings);
+            let opened = tokio::task::spawn_blocking(move || {
+                recordings.open(&file).map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("opening the recording failed".to_owned()));
+            match opened {
+                Ok(replay) => View::Recording(Arc::new(replay)),
+                Err(problem) => {
+                    // Said once, then the connection ends: there is nothing to show.
+                    let message = serde_json::json!({
+                        "type": "error",
+                        "id": null,
+                        "message": format!("cannot play back the recording: {problem}"),
+                    });
+                    socket
+                        .send(Message::Text(message.to_string().into()))
+                        .await?;
+                    socket.close(None).await?;
+                    return Ok(());
+                }
+            }
+        }
+    };
 
     // Replies to requests that run long, such as a motor turning ten revolutions, come
     // back through here when they finish, so they never hold up a frame or a stop.
@@ -226,7 +321,7 @@ async fn handle_connection(
                 match protocol::parse(text.as_str()) {
                     Err(reply) => reply,
                     Ok(request) if request.runs_long() => {
-                        let answering = protocol::start(&link, request);
+                        let answering = protocol::start(&link, &view, request);
                         let finished = finished.clone();
                         tokio::spawn(async move {
                             let reply = answering.await;
@@ -236,7 +331,7 @@ async fn handle_connection(
                         });
                         continue;
                     }
-                    Ok(request) => protocol::answer(&link, request).await,
+                    Ok(request) => protocol::answer(&link, &view, request).await,
                 }
             }
             Some(reply) = later.recv() => reply,

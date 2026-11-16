@@ -29,6 +29,11 @@ struct Header<'a> {
     sources: Vec<&'a str>,
 }
 
+/// The names of the sensors that took `images`.
+pub(crate) fn sources_of(images: &[Image]) -> Vec<&str> {
+    images.iter().map(|image| image.source.as_str()).collect()
+}
+
 /// The picture from the sensor called `wanted`, or the camera's first when it did not
 /// answer with that one. `None` only when there are no pictures at all.
 pub(crate) fn choose<'a>(images: &'a [Image], wanted: Option<&str>) -> Option<&'a Image> {
@@ -37,13 +42,13 @@ pub(crate) fn choose<'a>(images: &'a [Image], wanted: Option<&str>) -> Option<&'
         .or_else(|| images.first())
 }
 
-/// One picture message, answering request `id`. `all` is every picture the camera
-/// answered with, of which `image` is the one sent.
-pub(crate) fn encode_picture(id: u32, t_ns: i64, image: &Image, all: &[Image]) -> Vec<u8> {
+/// One picture message, answering request `id`. `sources` names every sensor the
+/// camera answered with, `image`'s among them.
+pub(crate) fn encode_picture(id: u32, t_ns: i64, image: &Image, sources: Vec<&str>) -> Vec<u8> {
     let header = Header {
         source: &image.source,
         mime: &image.mime,
-        sources: all.iter().map(|image| image.source.as_str()).collect(),
+        sources,
     };
     // A struct of strings always serialises.
     let header = serde_json::to_vec(&header).unwrap_or_default();
@@ -103,7 +108,7 @@ mod tests {
     fn encode_picture_should_end_with_the_picture_as_the_camera_sent_it() {
         let images = [image("", &[0xff, 0xd8, 0xff, 1, 2])];
 
-        let bytes = encode_picture(3, 0, &images[0], &images);
+        let bytes = encode_picture(3, 0, &images[0], sources_of(&images));
 
         assert!(bytes.ends_with(&[0xff, 0xd8, 0xff, 1, 2]));
     }
@@ -112,7 +117,7 @@ mod tests {
     fn encode_picture_should_say_how_long_its_header_is() {
         let images = [image("color", b"x")];
 
-        let bytes = encode_picture(3, 0, &images[0], &images);
+        let bytes = encode_picture(3, 0, &images[0], sources_of(&images));
         let length = u32::from_le_bytes(bytes[16..20].try_into().expect("4 bytes"));
 
         assert_eq!(bytes.len(), 20 + length as usize + 1);
@@ -129,7 +134,12 @@ mod tests {
             image("color", &[0xff, 0xd8, 0xff, 0xe0, 0x00]),
             image("depth", &[1, 2, 3]),
         ];
-        let bytes = encode_picture(7, 1_763_000_000_123_456_789, &images[0], &images);
+        let bytes = encode_picture(
+            7,
+            1_763_000_000_123_456_789,
+            &images[0],
+            sources_of(&images),
+        );
         if std::env::var_os("UPDATE_FIXTURES").is_some() {
             std::fs::write(path, &bytes).expect("the fixture can be written");
         }

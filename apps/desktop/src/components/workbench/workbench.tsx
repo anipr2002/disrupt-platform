@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
-import type { SignalInfo } from "@/lib/datalink/client";
+import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import { controllableOf } from "@/lib/workbench/controls";
 import {
   defaultLayout,
@@ -19,6 +19,7 @@ import {
   signalsFrom,
   viewedSource,
 } from "@/lib/workbench/machine";
+import { recordingTitle as recordingTitleOf } from "@/lib/workbench/recordings";
 import {
   isToggleListKey,
   parseListShown,
@@ -27,6 +28,7 @@ import {
 import { useAgents } from "@/lib/workbench/use-agents";
 import { useEngine } from "@/lib/workbench/use-engine";
 import { useMachine } from "@/lib/workbench/use-machine";
+import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { GamingControllerIcon, SquareListIcon } from "../icons/bulk.generated";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON } from "../ui/styles";
@@ -35,6 +37,8 @@ import { AgentRequests } from "./agent-requests";
 import { ConfigPanel } from "./config-panel";
 import { CONTROL_PANEL_ID, ControlPanel } from "./control-panel";
 import { MachineMenu } from "./machine-menu";
+import { PlaybackBar } from "./playback-bar";
+import { RecordingsMenu } from "./recordings-menu";
 import { SIGNAL_LIST_ID, SignalList } from "./signal-list";
 import { StopButton } from "./stop-button";
 
@@ -50,13 +54,30 @@ export function Workbench() {
   const live = engine.status === "live" ? engine : null;
   const machine = useMachine(live?.link ?? null, live?.signals ?? null, fail);
   const agents = useAgents(live?.link ?? null, fail);
+  const recordings = useRecordings(live?.link ?? null, fail);
 
-  // The machine asked for, once there is one; until then the demo.
-  const source = viewedSource(machine.status);
-  const signals = useMemo(
-    () => (live ? signalsFrom(machine.signals, source) : null),
-    [live, machine.signals, source],
-  );
+  // A recording being played back takes the place of the live view; the machine
+  // stays connected, and Stop still reaches it.
+  const [played, setPlayedFile] = useState<RecordingFile | null>(null);
+  const playback = usePlayback(played);
+  // Why the recording stopped playing, such as its link closing.
+  const [playProblem, setPlayProblem] = useState<string | null>(null);
+  const setPlayed = useCallback((file: RecordingFile | null) => {
+    setPlayProblem(null);
+    setPlayedFile(file);
+  }, []);
+  const replay = playback?.state === "open" ? playback : null;
+
+  // The machine asked for, once there is one; until then the demo. While playing
+  // back, the machine recorded, so its plots are arranged as they are live.
+  const source = played
+    ? (played.machine ?? DEMO_SOURCE)
+    : viewedSource(machine.status);
+  const signals = useMemo(() => {
+    if (played) return replay ? replay.catalog.signals : null;
+    return live ? signalsFrom(machine.signals, source) : null;
+  }, [played, replay, live, machine.signals, source]);
+  const shownLink = played ? (replay?.link ?? null) : (live?.link ?? null);
   const [layout, changeLayout] = useLayout(source, signals);
 
   const [mac, setMac] = useState(true);
@@ -101,6 +122,7 @@ export function Workbench() {
   // DoCommand.
   const status = machine.status;
   const drivable =
+    !played &&
     status?.state === "connected" &&
     controllableOf(status.resources).length > 0;
   const [controlShown, setControlShown] = useState(false);
@@ -128,7 +150,7 @@ export function Workbench() {
   const controlLabel = controlShown ? "Hide controls" : "Show controls";
 
   // The configuration of a machine this app ran, opened from the machine popover.
-  const ran = status?.run ?? null;
+  const ran = played ? null : (status?.run ?? null);
   const [configShown, setConfigShown] = useState(false);
 
   return (
@@ -155,7 +177,15 @@ export function Workbench() {
             <SquareListIcon className="size-4" />
           </button>
         )}
-        {live ? (
+        {live && played ? (
+          <PlaybackBar
+            file={played}
+            problem={
+              playback?.state === "failed" ? playback.problem : playProblem
+            }
+            onBack={() => setPlayed(null)}
+          />
+        ) : live ? (
           <MachineMenu
             status={machine.status}
             recent={machine.recent}
@@ -185,6 +215,13 @@ export function Workbench() {
               `Engine unavailable: ${engine.message}`}
           </p>
         )}
+        {live && !played && recordings.status?.folder && (
+          <RecordingsMenu
+            status={recordings.status}
+            controls={recordings}
+            onPlay={setPlayed}
+          />
+        )}
         <div className="ml-auto flex shrink-0 items-center gap-3">
           {live && <AgentMenu status={agents.status} onRule={agents.setRule} />}
           {drivable && (
@@ -209,7 +246,7 @@ export function Workbench() {
         </div>
       </header>
 
-      {live && signals && layout && (
+      {live && shownLink && signals && layout && (
         <div className="flex min-h-0 flex-1">
           <SidePanel
             name="signals"
@@ -228,15 +265,17 @@ export function Workbench() {
               }
             />
           </SidePanel>
-          {/* A fresh panel per machine: a place in time on one means nothing on another. */}
+          {/* A fresh panel per machine and per recording: a place in time on one
+              means nothing on another. */}
           <TracePanel
-            key={source}
-            link={live.link}
+            key={played ? `played:${played.file}` : source}
+            link={shownLink}
             signals={signals}
             layout={layout}
             onLayout={changeLayout}
-            onError={fail}
-            log={ran !== null}
+            onError={played ? setPlayProblem : fail}
+            log={played !== null || ran !== null}
+            playback={played !== null}
           />
           <SidePanel
             name="config"
@@ -274,7 +313,10 @@ export function Workbench() {
           </SidePanel>
         </div>
       )}
-      {live && source !== DEMO_SOURCE && !layout && (
+      {live && played && playback?.state === "opening" && (
+        <Waiting title={recordingTitleOf(played)} verb="Opening" />
+      )}
+      {live && !played && source !== DEMO_SOURCE && !layout && (
         <Waiting title={describeMachine(machine.status).title} />
       )}
       {agents.status && agents.status.asking.length > 0 && (
@@ -329,12 +371,21 @@ function useLayout(
   return [shown?.source === source ? shown.layout : null, change];
 }
 
-/** Shown in place of the plots while a machine has given nothing to plot yet. */
-function Waiting({ title }: { title: string }) {
+/**
+ * Shown in place of the plots while a machine has given nothing to plot yet, or a
+ * recording is being opened.
+ */
+function Waiting({
+  title,
+  verb = "Waiting for numbers from",
+}: {
+  title: string;
+  verb?: string;
+}) {
   return (
     <div className="grid flex-1 place-items-center">
       <p className="text-[13px] text-zinc-500">
-        Waiting for numbers from <span className="text-zinc-900">{title}</span>…
+        {verb} <span className="text-zinc-900">{title}</span>…
       </p>
     </div>
   );

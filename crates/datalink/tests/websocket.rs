@@ -40,6 +40,7 @@ async fn start_server(token: &str) -> u16 {
             command: None,
             problem: None,
         },
+        recordings: Arc::new(disrupt_recorder::Recordings::off()),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, token.into()));
     port
