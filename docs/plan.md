@@ -249,7 +249,7 @@ may change. Whoever picks one up decides how to break it down.
 | 0 | A skeleton that runs end to end: synthetic signals flow through the engine and data link into a live plot, in the desktop window and in tests | Done |
 | 1 | A trace viewer worth using: pan, zoom, pick signals, read values, and hold frame rate over long histories | In progress |
 | 2 | Connect to a real machine: find it, list what is on it, control each kind of component, edit its configuration and see its history, see its logs, and troubleshoot it | In progress |
-| 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | |
+| 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | Done |
 | 4 | Record a session and replay it later, including what agents did; mark episodes in it and query it | |
 | 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | |
 | 6 | 3D scenes and video on the same timeline as the traces: frames, obstacles, point clouds, vision results, and a preview of planned motion before it runs | |
@@ -307,8 +307,9 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   a camera live, and sends a DoCommand to any component. A camera is shown by asking
   for one picture after another, not by viam-server's video stream, which needs
   WebRTC. Not built: audio, point clouds, reading a board's input pins (viam-server
-  does not list a board's pins), and a switch's number of positions. Agents still have
-  only the older commands; the new ones are not yet among their tools.
+  does not list a board's pins), and a switch's number of positions. Agents can do
+  all of it too, and look through a camera; a DoCommand from an agent is put to the
+  operator like a move, since a driver may move something in answer.
 - The demo robot keeps generating while a machine is connected, and its signals stay
   in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an

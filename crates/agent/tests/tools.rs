@@ -12,6 +12,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
 use disrupt_agent::{CallState, Decider, Desk, Group, Rule, Tools};
 use disrupt_engine::Engine;
 use disrupt_machine::{Client, Connector, State};
@@ -131,7 +132,16 @@ async fn an_agent_should_see_every_tool() {
 
     assert_eq!(
         tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
-        ["machine", "signals", "read", "log", "control", "stop"]
+        [
+            "machine",
+            "signals",
+            "read",
+            "log",
+            "image",
+            "control",
+            "do_command",
+            "stop"
+        ]
     );
 }
 
@@ -453,4 +463,108 @@ async fn a_call_should_be_recorded_with_its_arguments_in_the_order_sent() {
         calls[0].arguments.to_string(),
         r#"{"component":"motor1","command":{"do":"motor_go_for","rpm":60,"revolutions":1}}"#
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_should_show_an_agent_what_a_camera_sees_without_asking() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "image", json!({ "camera": "cam1" })).await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    let picture = result
+        .content
+        .iter()
+        .find_map(|c| c.as_image())
+        .expect("an image comes back");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&picture.data)
+        .expect("the image is base64");
+    assert_eq!(picture.mime_type, "image/jpeg");
+    assert!(bytes.starts_with(&[0xff, 0xd8, 0xff]));
+    assert_eq!(
+        bench.desk.calls(0, i64::MAX, 10).0[0].words,
+        "Look through cam1"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_should_refuse_a_component_that_is_not_a_camera() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "image", json!({ "camera": "motor1" })).await;
+
+    assert!(failed(&result));
+    assert_eq!(
+        text(&result),
+        "motor1 is a rdk:component:motor, which has no pictures"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_should_set_a_boards_pin_once_moves_are_allowed() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = bench.agent().await;
+    let watcher = bench.watcher().await;
+
+    let result = call(
+        &agent,
+        "control",
+        json!({ "component": "board1", "command": { "do": "board_gpio", "pin": "11", "high": true } }),
+    )
+    .await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert!(watcher.board_gpio("board1", "11").await.expect("asks"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn do_command_should_be_put_to_the_operator_like_a_move() {
+    let bench = bench().await;
+    let agent = Arc::new(bench.agent().await);
+    let sending = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "do_command",
+                json!({ "component": "generic1", "command": { "ping": 1 } }),
+            )
+            .await
+        })
+    };
+
+    let id = bench.asked().await;
+    assert_eq!(
+        bench.desk.asking()[0].words,
+        r#"Send generic1 DoCommand {"ping":1}"#
+    );
+    bench.desk.decide(id, true);
+    let result = sending.await.expect("the call ran");
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert!(
+        result
+            .structured_content
+            .is_some_and(|answer| answer.is_object())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn do_command_should_refuse_a_command_that_is_not_an_object() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(
+        &agent,
+        "do_command",
+        json!({ "component": "generic1", "command": [1] }),
+    )
+    .await;
+
+    assert!(failed(&result));
+    assert!(bench.desk.asking().is_empty());
 }

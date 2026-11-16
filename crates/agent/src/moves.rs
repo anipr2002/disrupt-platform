@@ -1,7 +1,7 @@
 //! What an agent may tell a component to do, as it writes it, and how the operator
 //! reads it when asked.
 
-use disrupt_machine::Command;
+use disrupt_machine::{Command, Pose};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -9,8 +9,8 @@ use serde::Deserialize;
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Move {
-    /// Stop the component. Works for any motor, servo, base, gripper or arm, and is
-    /// never asked about.
+    /// Stop the component. Works for any motor, servo, base, gripper, arm or gantry,
+    /// and is never asked about.
     Stop,
     /// Run a motor at a share of full power until told otherwise.
     MotorPower {
@@ -82,6 +82,81 @@ pub enum Move {
         /// its joints in (degrees for a rotating joint, millimetres for a sliding one).
         positions: Vec<f64>,
     },
+    /// Move the end of an arm to a pose. Finishes once it is there. The arm plans the
+    /// joints itself and refuses a pose it cannot reach.
+    ArmPose {
+        /// Millimetres from the arm's base.
+        x: f64,
+        /// Millimetres from the arm's base.
+        y: f64,
+        /// Millimetres from the arm's base.
+        z: f64,
+        /// The direction the end points, which need not be of unit length but cannot
+        /// be all zeros.
+        o_x: f64,
+        /// The direction the end points.
+        o_y: f64,
+        /// The direction the end points.
+        o_z: f64,
+        /// Degrees of turn about that direction.
+        theta: f64,
+    },
+    /// Move a gantry's axes. Finishes once it is there.
+    GantryMove {
+        /// Millimetres, one per axis, in the order the gantry's `axis0`, `axis1`, …
+        /// signals are numbered.
+        positions: Vec<f64>,
+        /// Millimetres a second, one per axis, each above 0.
+        speeds: Vec<f64>,
+    },
+    /// Send a gantry to its home position, where it finds its zero.
+    GantryHome,
+    /// Set a switch to one of its positions.
+    SwitchSet {
+        /// Counted from 0.
+        position: u32,
+    },
+    /// Push a button.
+    ButtonPush,
+    /// Set a board's pin high or low.
+    BoardGpio {
+        /// The pin, as the board names it, such as `11`.
+        pin: String,
+        /// High or low.
+        high: bool,
+    },
+    /// Drive a board's pin with a share of each cycle high.
+    BoardPwm {
+        /// The pin, as the board names it.
+        pin: String,
+        /// From 0 to 1.
+        duty: f64,
+    },
+    /// Set how many times a second a board's pin cycles when driven with PWM.
+    BoardPwmFrequency {
+        /// The pin, as the board names it.
+        pin: String,
+        /// Cycles a second, above 0.
+        hz: u64,
+    },
+    /// Write a value to a board's analog output, named as the board's configuration
+    /// names it.
+    BoardAnalogWrite {
+        /// The analog output, such as `out1`.
+        pin: String,
+        /// What the board's converter takes; its range depends on the board.
+        value: i32,
+    },
+    /// Make an input controller report an event as if one of its controls had been
+    /// used. Whatever listens to the controller acts on it.
+    InputEvent {
+        /// The button or axis, such as `ButtonSouth` or `AbsoluteX`.
+        control: String,
+        /// `ButtonPress`, `ButtonRelease` or `PositionChangeAbs`, as Viam names events.
+        event: String,
+        /// 0 or 1 for a button, -1 to 1 for an axis.
+        value: f64,
+    },
 }
 
 impl From<Move> for Command {
@@ -100,8 +175,53 @@ impl From<Move> for Command {
             Move::GripperOpen => Self::GripperOpen,
             Move::GripperGrab => Self::GripperGrab,
             Move::ArmJoints { positions } => Self::ArmJoints { positions },
+            Move::ArmPose {
+                x,
+                y,
+                z,
+                o_x,
+                o_y,
+                o_z,
+                theta,
+            } => Self::ArmPose {
+                pose: Pose {
+                    x,
+                    y,
+                    z,
+                    o_x,
+                    o_y,
+                    o_z,
+                    theta,
+                },
+            },
+            Move::GantryMove { positions, speeds } => Self::GantryMove { positions, speeds },
+            Move::GantryHome => Self::GantryHome,
+            Move::SwitchSet { position } => Self::SwitchSet { position },
+            Move::ButtonPush => Self::ButtonPush,
+            Move::BoardGpio { pin, high } => Self::BoardGpio { pin, high },
+            Move::BoardPwm { pin, duty } => Self::BoardPwm { pin, duty },
+            Move::BoardPwmFrequency { pin, hz } => Self::BoardPwmFrequency { pin, hz },
+            Move::BoardAnalogWrite { pin, value } => Self::BoardAnalogWrite { pin, value },
+            Move::InputEvent {
+                control,
+                event,
+                value,
+            } => Self::InputEvent {
+                control,
+                event,
+                value,
+            },
         }
     }
+}
+
+/// Numbers as a list a person reads: `10, -20.25`.
+fn list(values: &[f64]) -> String {
+    values
+        .iter()
+        .map(|v| num(*v))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A number as a person would write it: no trailing zeros, at most three decimals.
@@ -162,13 +282,51 @@ pub fn words(component: &str, order: &Move) -> String {
         }
         Move::GripperOpen => format!("Open {component}"),
         Move::GripperGrab => format!("Close {component} to grab"),
-        Move::ArmJoints { positions } => format!(
-            "Move {component}'s joints to {}",
-            positions
-                .iter()
-                .map(|p| num(*p))
-                .collect::<Vec<_>>()
-                .join(", ")
+        Move::ArmJoints { positions } => {
+            format!("Move {component}'s joints to {}", list(positions))
+        }
+        Move::ArmPose {
+            x,
+            y,
+            z,
+            o_x,
+            o_y,
+            o_z,
+            theta,
+        } => format!(
+            "Move {component}'s end to {} mm, pointing {}, turned {}°",
+            list(&[*x, *y, *z]),
+            list(&[*o_x, *o_y, *o_z]),
+            num(*theta)
+        ),
+        Move::GantryMove { positions, speeds } => format!(
+            "Move {component} to {} mm at {} mm/s",
+            list(positions),
+            list(speeds)
+        ),
+        Move::GantryHome => format!("Home {component}"),
+        Move::SwitchSet { position } => format!("Set {component} to position {position}"),
+        Move::ButtonPush => format!("Push {component}"),
+        Move::BoardGpio { pin, high } => format!(
+            "Set {component}'s pin {pin} {}",
+            if *high { "high" } else { "low" }
+        ),
+        Move::BoardPwm { pin, duty } => {
+            format!("Drive {component}'s pin {pin} at {} duty", percent(*duty))
+        }
+        Move::BoardPwmFrequency { pin, hz } => {
+            format!("Set {component}'s pin {pin} to cycle at {hz} Hz")
+        }
+        Move::BoardAnalogWrite { pin, value } => {
+            format!("Write {value} to {component}'s analog output {pin}")
+        }
+        Move::InputEvent {
+            control,
+            event,
+            value,
+        } => format!(
+            "Make {component} report {event} on {control}, value {}",
+            num(*value)
         ),
     }
 }
@@ -255,6 +413,102 @@ mod tests {
                 }
             ),
             "Move arm1's joints to 10, -20.25"
+        );
+    }
+
+    #[test]
+    fn a_new_kind_of_move_should_become_the_same_command() {
+        assert_eq!(
+            Command::from(read(r#"{"do":"board_gpio","pin":"11","high":true}"#)),
+            Command::BoardGpio {
+                pin: "11".to_owned(),
+                high: true
+            }
+        );
+    }
+
+    #[test]
+    fn an_arm_pose_should_become_a_pose() {
+        let order =
+            read(r#"{"do":"arm_pose","x":1,"y":2,"z":3,"o_x":0,"o_y":0,"o_z":1,"theta":45}"#);
+
+        assert_eq!(
+            Command::from(order),
+            Command::ArmPose {
+                pose: Pose {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                    o_x: 0.0,
+                    o_y: 0.0,
+                    o_z: 1.0,
+                    theta: 45.0
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn words_should_say_an_arm_pose_with_its_units() {
+        let order =
+            read(r#"{"do":"arm_pose","x":300,"y":-20,"z":150,"o_x":0,"o_y":0,"o_z":1,"theta":45}"#);
+
+        assert_eq!(
+            words("arm1", &order),
+            "Move arm1's end to 300, -20, 150 mm, pointing 0, 0, 1, turned 45°"
+        );
+    }
+
+    #[test]
+    fn words_should_say_a_gantry_move() {
+        let order = read(r#"{"do":"gantry_move","positions":[10,20.5],"speeds":[50,50]}"#);
+
+        assert_eq!(
+            words("gantry1", &order),
+            "Move gantry1 to 10, 20.5 mm at 50, 50 mm/s"
+        );
+    }
+
+    #[test]
+    fn words_should_say_a_pin_set_low() {
+        assert_eq!(
+            words(
+                "board1",
+                &Move::BoardGpio {
+                    pin: "11".to_owned(),
+                    high: false
+                }
+            ),
+            "Set board1's pin 11 low"
+        );
+    }
+
+    #[test]
+    fn words_should_say_a_duty_cycle_as_a_percentage() {
+        assert_eq!(
+            words(
+                "board1",
+                &Move::BoardPwm {
+                    pin: "12".to_owned(),
+                    duty: 0.25
+                }
+            ),
+            "Drive board1's pin 12 at 25 % duty"
+        );
+    }
+
+    #[test]
+    fn words_should_say_an_input_event() {
+        assert_eq!(
+            words(
+                "pad1",
+                &Move::InputEvent {
+                    control: "ButtonSouth".to_owned(),
+                    event: "ButtonPress".to_owned(),
+                    value: 1.0
+                }
+            ),
+            "Make pad1 report ButtonPress on ButtonSouth, value 1"
         );
     }
 

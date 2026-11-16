@@ -52,7 +52,8 @@ pub const MOVERS: &str = r#"[
       "attributes": { "analogs": [ { "name": "out1", "pin": "13" } ] } },
     { "name": "generic1", "api": "rdk:component:generic", "model": "rdk:builtin:fake" },
     { "name": "sensor1", "api": "rdk:component:sensor", "model": "rdk:builtin:fake" },
-    { "name": "pad1", "api": "rdk:component:input_controller", "model": "rdk:builtin:webgamepad" }
+    { "name": "pad1", "api": "rdk:component:input_controller", "model": "rdk:builtin:webgamepad" },
+    { "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake" }
 ]"#;
 
 /// A running viam-server. Stopped when dropped.

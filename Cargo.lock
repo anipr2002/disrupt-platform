@@ -1421,6 +1421,7 @@ dependencies = [
 name = "disrupt-agent"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "disrupt-engine",
  "disrupt-machine",
  "rmcp",

@@ -7,8 +7,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use base64::Engine as _;
 use disrupt_engine::{Engine, GAP, Query, SeriesData, SignalMeta, Window};
-use disrupt_machine::{Connector, Level, LogEntry, Outcome, State};
+use disrupt_machine::{Connector, Image, Level, LogEntry, Outcome, State};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -36,6 +37,7 @@ const INSTRUCTIONS: &str = "Disrupt is a workbench beside a real robot running v
 These tools look at the machine Disrupt is connected to and tell its components what to do. \
 Call `machine` first to see what is on it, and `signals` to see what Disrupt records from it. \
 `read` gives the recent values of signals, already reduced; it never returns every sample. \
+`image` shows you what a camera sees now. \
 Every call you make is shown to the operator on a timeline beside the robot's data. \
 The operator decides what you may do without asking: by default every move is put to them, \
 and `control` waits until they allow or refuse it, for up to two minutes. \
@@ -102,11 +104,63 @@ struct ControlArguments {
     command: Move,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DoCommandArguments {
+    /// The component's name, as `machine` lists it.
+    component: String,
+    /// A JSON object for the component's `DoCommand`. What it means is up to the
+    /// component's driver; its documentation says what it takes.
+    command: serde_json::Map<String, Value>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImageArguments {
+    /// The camera's name, as `machine` lists it, such as `cam1`.
+    camera: String,
+    /// One of the camera's sensors, such as `color` or `depth`. Its first if left out.
+    source: Option<String>,
+}
+
 /// A failed call: what to tell the agent and record for the operator.
 type Failure = String;
 
 /// A tool's result for the agent, and a few words of it for the operator.
 type Done = (Value, String);
+
+/// What a tool gives back to the agent when it works.
+trait Answer {
+    fn result(self) -> CallToolResult;
+}
+
+impl Answer for Value {
+    fn result(self) -> CallToolResult {
+        CallToolResult::structured(self)
+    }
+}
+
+/// A camera's picture, with a few facts about it the agent reads as text.
+struct Picture {
+    about: Value,
+    image: Image,
+}
+
+impl Answer for Picture {
+    fn result(self) -> CallToolResult {
+        let data = base64::engine::general_purpose::STANDARD.encode(&self.image.bytes);
+        CallToolResult::success(vec![
+            ContentBlock::text(self.about.to_string()),
+            ContentBlock::image(data, self.image.mime),
+        ])
+    }
+}
+
+/// Picture formats MCP clients show to a model.
+const SHOWN: [&str; 4] = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+
+/// The most characters of a DoCommand shown to the operator when they are asked.
+const SHOWN_COMMAND: usize = 120;
 
 fn tool<T: JsonSchema + 'static>(
     name: &'static str,
@@ -154,6 +208,14 @@ pub fn list() -> Vec<Tool> {
             "Recent entries of viam-server's log, newest last. Only for a machine Disrupt \
              started itself from a configuration file.",
         )
+        .annotate(reading.clone()),
+        tool::<ImageArguments>(
+            "image",
+            "Look through a camera",
+            "The newest picture from a camera, as an image you can see, with its size, the \
+             sensor it came from, the camera's other sensors and when it was taken (Unix \
+             seconds on this computer's clock).",
+        )
         .annotate(reading),
         tool::<ControlArguments>(
             "control",
@@ -163,6 +225,20 @@ pub fn list() -> Vec<Tool> {
              the operator allows moves outright, they are asked first and may refuse; the \
              call waits for their answer for up to two minutes. A stop sent while a move runs \
              ends it, and the move then says it was stopped.",
+        )
+        .annotate(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(false),
+        ),
+        tool::<DoCommandArguments>(
+            "do_command",
+            "Send a DoCommand",
+            "Send a component's `DoCommand` a JSON object and return its JSON answer. Every \
+             component has one; what it does is up to the component's driver, and it may \
+             move something, so it is treated as a move: unless the operator allows moves \
+             outright, they are asked first.",
         )
         .annotate(
             ToolAnnotations::new()
@@ -289,8 +365,40 @@ impl Tools {
                     self.record(agent, name, words, shown, group, work).await
                 }
                 Err(failure) => {
-                    let work = async { Err(failure) };
+                    let work = async { Err::<Done, _>(failure) };
                     self.record(agent, name, "Control a component".into(), shown, None, work)
+                        .await
+                }
+            },
+            "image" => {
+                let words = match parse::<ImageArguments>(&arguments) {
+                    Ok(a) => format!("Look through {}", a.camera),
+                    Err(_) => "Look through a camera".to_owned(),
+                };
+                let work = async { self.image(parse(&arguments)?).await };
+                self.record(agent, name, words, shown, Some(Group::Read), work)
+                    .await
+            }
+            "do_command" => match parse::<DoCommandArguments>(&arguments) {
+                Ok(DoCommandArguments { component, command }) => {
+                    let command = Value::Object(command);
+                    let words = format!(
+                        "Send {component} DoCommand {}",
+                        shorten(&command.to_string(), SHOWN_COMMAND)
+                    );
+                    let work = async {
+                        self.connector
+                            .do_command(&component, &command)
+                            .await
+                            .map(|answer| (answer, "Answered".to_owned()))
+                            .map_err(|e| e.to_string())
+                    };
+                    self.record(agent, name, words, shown, Some(Group::Move), work)
+                        .await
+                }
+                Err(failure) => {
+                    let work = async { Err::<Done, _>(failure) };
+                    self.record(agent, name, "Send a DoCommand".into(), shown, None, work)
                         .await
                 }
             },
@@ -309,7 +417,7 @@ impl Tools {
             }
             other => {
                 let failure = format!("there is no tool called {other}");
-                let work = async { Err(failure) };
+                let work = async { Err::<Done, _>(failure) };
                 self.record(agent, name, format!("Call {other}"), shown, None, work)
                     .await
             }
@@ -318,14 +426,14 @@ impl Tools {
 
     /// Records a call, asks whether it may go ahead, runs `work` if so, and records how
     /// it ended.
-    async fn record(
+    async fn record<A: Answer>(
         &self,
         agent: &str,
         tool: &str,
         words: String,
         arguments: Value,
         group: Option<Group>,
-        work: impl Future<Output = Result<Done, Failure>>,
+        work: impl Future<Output = Result<(A, String), Failure>>,
     ) -> CallToolResult {
         let id = self.desk.begin(agent, tool, words, arguments, group);
         if let Some(group) = group
@@ -336,9 +444,9 @@ impl Tools {
             ))]);
         }
         match work.await {
-            Ok((value, summary)) => {
+            Ok((answer, summary)) => {
                 self.desk.finish(id, Ok(summary));
-                CallToolResult::structured(value)
+                answer.result()
             }
             Err(failure) => {
                 self.desk.finish(id, Err(failure.clone()));
@@ -545,6 +653,42 @@ impl Tools {
         Ok((json!({ "entries": shown, "total": kept.len() }), summary))
     }
 
+    async fn image(&self, arguments: ImageArguments) -> Result<(Picture, String), Failure> {
+        let ImageArguments { camera, source } = arguments;
+        let snapshot = self
+            .connector
+            .images(&camera, source.as_deref())
+            .await
+            .map_err(|e| e.to_string())?;
+        let sources: Vec<&str> = snapshot.images.iter().map(|i| i.source.as_str()).collect();
+        let image = source
+            .as_deref()
+            .and_then(|wanted| snapshot.images.iter().find(|i| i.source == wanted))
+            .or_else(|| snapshot.images.first())
+            .cloned()
+            .ok_or_else(|| format!("{camera} sent no pictures"))?;
+        if !SHOWN.contains(&image.mime.as_str()) {
+            return Err(format!(
+                "{camera} sent its picture as {}, which cannot be shown to an agent",
+                image.mime
+            ));
+        }
+        let about = json!({
+            "camera": camera,
+            "source": image.source,
+            "sources": sources,
+            "mime": image.mime,
+            "bytes": image.bytes.len(),
+            "taken_at": seconds(snapshot.t_ns),
+        });
+        let summary = format!(
+            "{} picture, {} kB",
+            image.mime,
+            image.bytes.len().div_ceil(1000)
+        );
+        Ok((Picture { about, image }, summary))
+    }
+
     async fn control(&self, component: &str, command: Move) -> Result<Done, Failure> {
         match self.connector.command(component, &command.into()).await {
             Ok(Outcome::Done) => Ok((json!({ "done": true }), "Done".to_owned())),
@@ -559,6 +703,16 @@ impl Tools {
             )),
             Err(e) => Err(e.to_string()),
         }
+    }
+}
+
+/// `text`, cut to at most `most` characters with an ellipsis where it was cut.
+fn shorten(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        text.to_owned()
+    } else {
+        let kept: String = text.chars().take(most.saturating_sub(1)).collect();
+        format!("{kept}…")
     }
 }
 
@@ -660,7 +814,7 @@ mod tests {
     /// As MCP reads the hints: a tool may harm unless it is read-only or says it is not
     /// destructive, and a hint left out counts as the worse case.
     #[test]
-    fn only_control_should_be_marked_as_able_to_harm() {
+    fn only_control_and_do_command_should_be_marked_as_able_to_harm() {
         let harmful: Vec<_> = list()
             .into_iter()
             .filter(|t| {
@@ -670,7 +824,19 @@ mod tests {
             .map(|t| t.name)
             .collect();
 
-        assert_eq!(harmful, ["control"]);
+        assert_eq!(harmful, ["control", "do_command"]);
+    }
+
+    #[test]
+    fn shorten_should_leave_short_text_alone() {
+        assert_eq!(shorten(r#"{"ping":1}"#, 120), r#"{"ping":1}"#);
+    }
+
+    #[test]
+    fn shorten_should_cut_long_text_to_the_most_with_an_ellipsis() {
+        let cut = shorten(&"é".repeat(200), 120);
+
+        assert_eq!((cut.chars().count(), cut.ends_with('…')), (120, true));
     }
 
     #[test]
