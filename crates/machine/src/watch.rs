@@ -1,6 +1,7 @@
 //! What can be plotted from each kind of component, and how it is read.
 
 use crate::client::{Client, ResourceName};
+use crate::proto::viam::common::v1 as common;
 use crate::proto::viam::component::encoder::v1 as encoder;
 use crate::{MachineError, readings};
 
@@ -17,6 +18,8 @@ pub(crate) enum Kind {
     Servo,
     Encoder,
     Arm,
+    Gantry,
+    Switch,
 }
 
 impl Kind {
@@ -30,6 +33,8 @@ impl Kind {
             "rdk:component:servo" => Self::Servo,
             "rdk:component:encoder" => Self::Encoder,
             "rdk:component:arm" => Self::Arm,
+            "rdk:component:gantry" => Self::Gantry,
+            "rdk:component:switch" => Self::Switch,
             _ => return None,
         })
     }
@@ -74,7 +79,21 @@ pub(crate) async fn read(
         }
         Kind::Servo => vec![value("position", "°", client.servo_position(name).await?)],
         Kind::Encoder => encoder_values(&client.encoder_position(name).await?),
-        Kind::Arm => arm_values(&client.arm_joints(name).await?),
+        Kind::Arm => {
+            let (joints, end) = tokio::join!(client.arm_joints(name), client.arm_end_pose(name));
+            let mut values = arm_values(&joints?);
+            // An arm that cannot say where its end is can still say where its joints are.
+            if let Ok(end) = end {
+                values.extend(pose_values(&end));
+            }
+            values
+        }
+        Kind::Gantry => gantry_values(&client.gantry_positions(name).await?),
+        Kind::Switch => vec![value(
+            "position",
+            "",
+            f64::from(client.switch_position(name).await?),
+        )],
     })
 }
 
@@ -121,6 +140,28 @@ fn arm_values(joints: &[f64]) -> Vec<Value> {
         .iter()
         .enumerate()
         .map(|(index, &position)| value(format!("joint{index}"), "", position))
+        .collect()
+}
+
+/// Where the end of an arm is: `end/x`, `end/y`, `end/z` in millimetres, the direction
+/// it points (`end/o_x`, `end/o_y`, `end/o_z`) and the turn about it (`end/theta`).
+fn pose_values(pose: &common::Pose) -> Vec<Value> {
+    vec![
+        value("end/x", "mm", pose.x),
+        value("end/y", "mm", pose.y),
+        value("end/z", "mm", pose.z),
+        value("end/o_x", "", pose.o_x),
+        value("end/o_y", "", pose.o_y),
+        value("end/o_z", "", pose.o_z),
+        value("end/theta", "°", pose.theta),
+    ]
+}
+
+fn gantry_values(positions: &[f64]) -> Vec<Value> {
+    positions
+        .iter()
+        .enumerate()
+        .map(|(index, &position)| value(format!("axis{index}"), "mm", position))
         .collect()
 }
 
@@ -258,6 +299,46 @@ mod tests {
         };
 
         assert_eq!(encoder_values(&reply), [value("position", "", 3.0)]);
+    }
+
+    #[test]
+    fn of_should_know_gantries_and_switches() {
+        assert_eq!(
+            Kind::of(&resource("rdk:component:gantry")),
+            Some(Kind::Gantry)
+        );
+        assert_eq!(
+            Kind::of(&resource("rdk:component:switch")),
+            Some(Kind::Switch)
+        );
+    }
+
+    #[test]
+    fn gantry_values_should_number_axes_in_millimetres() {
+        assert_eq!(
+            gantry_values(&[12.5, 40.0]),
+            [value("axis0", "mm", 12.5), value("axis1", "mm", 40.0)]
+        );
+    }
+
+    #[test]
+    fn pose_values_should_give_position_in_millimetres_and_turn_in_degrees() {
+        let pose = common::Pose {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            o_x: 0.0,
+            o_y: 0.0,
+            o_z: 1.0,
+            theta: 90.0,
+        };
+
+        let values = pose_values(&pose);
+
+        assert_eq!(values[0], value("end/x", "mm", 1.0));
+        assert_eq!(values[2], value("end/z", "mm", 3.0));
+        assert_eq!(values[6], value("end/theta", "°", 90.0));
+        assert_eq!(values.len(), 7);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 {
-  "network": { "bind_address": "localhost:18080" },
+  "network": {
+    "bind_address": "localhost:18080"
+  },
   "components": [
     {
       "name": "sensor1",
@@ -10,7 +12,9 @@
       "name": "encoder1",
       "api": "rdk:component:encoder",
       "model": "rdk:builtin:fake",
-      "attributes": { "update_rate_msec": 10 }
+      "attributes": {
+        "update_rate_msec": 10
+      }
     },
     {
       "name": "motor1",
@@ -51,6 +55,39 @@
     {
       "name": "cam1",
       "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "gantry1",
+      "api": "rdk:component:gantry",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "switch1",
+      "api": "rdk:component:switch",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "button1",
+      "api": "rdk:component:button",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "board1",
+      "api": "rdk:component:board",
+      "model": "rdk:builtin:fake",
+      "attributes": {
+        "analogs": [
+          {
+            "name": "out1",
+            "pin": "13"
+          }
+        ]
+      }
+    },
+    {
+      "name": "generic1",
+      "api": "rdk:component:generic",
       "model": "rdk:builtin:fake"
     }
   ]

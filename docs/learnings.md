@@ -1049,3 +1049,77 @@ test caught it.
 Writing the file in place is enough; viam-server notices and reconfigures, and its log
 says so. The tests give it 15 seconds and it takes far less, but it was not timed. A new `bind_address` is the exception: the app then
 starts viam-server again, since it serves on the address it started with.
+
+## 2026-11-14: what Viam offers that the plan had missed
+
+**Trust level.** Read from Viam's documentation on this date: the whole page tree
+(`https://docs.viam.com/sitetree.json`, about 400 pages with a one-line description
+each) and about ten pages in full. Nothing was tried hands-on.
+
+Sources: [MCP server](https://docs.viam.com/reference/mcp/),
+[Simulate a machine](https://docs.viam.com/set-up-a-machine/simulate-a-machine/),
+[Troubleshoot problems](https://docs.viam.com/monitor/troubleshoot/),
+[Viam Visualization](https://docs.viam.com/visualization/viam-visualization/),
+[Teleop workspaces](https://docs.viam.com/monitor/teleop-workspaces/),
+[Control package](https://docs.viam.com/reference/controls-package/),
+[System settings](https://docs.viam.com/fleet/system-settings/).
+
+### 1. The surface is bigger than the plan's table said
+
+Areas the plan did not name at all: PID control loops and their tuning, camera
+calibration, a discovery service that reports the hardware attached to a machine,
+configuration history, a shell on the machine and debug logging, a map for positions,
+marking stretches of captured data as episodes ("sequences"), alerts, viam-agent and
+device setup (single-board computers, Wi-Fi setup by captive portal, the small
+viam-server for ESP32 microcontrollers), batch inference and automatic annotation, and
+a phone app. There are now eighteen component APIs, not sixteen: audio in, audio out,
+button, switch and power sensor are among the newer ones.
+
+### 2. Three facts that change what we build
+
+- **viam-server runs PID loops, and the RDK can auto-tune them.** Encoded motors and
+  sensor-controlled bases take `control_parameters`; the control package has
+  `TunePIDLoop`. Viam offers this as a function call and a config field. Tuning a loop
+  is what high-rate traces are for, so this is where our app can be far better than
+  theirs, not merely equal.
+- **Viam has its own local 3D visualizer.** Viam Visualization (in the open-source
+  `viam-labs/motion-tools` repository) runs on the developer's computer, and Go code
+  pushes geometries, point clouds, lines and frame systems to it. If our 3D scene
+  accepts the same calls, code people already wrote works with us unchanged.
+- **Viam's simulation runs in their cloud, on GPUs, billed by the minute**, and can
+  wait 10 to 20 minutes for a machine. Our simulated machine, viam-server's fake
+  hardware on the user's computer, is free and starts in seconds; that difference is
+  worth keeping.
+
+Viam's MCP server has 33 tools. The two with no counterpart in our plan search the
+registry for configuration blocks and search Viam's documentation.
+
+**Decision.** The owner restated that we build everything Viam offers. The plan's
+feature table now lists every area above with a milestone. The phone app is left out
+for now, since the app is Linux and macOS only; it is revisited after the cloud
+milestone.
+
+## 2026-11-14: controlling the rest of Viam's components
+
+**Trust level.** Tried against viam-server 1.16.0 with fake components, in Rust tests
+and end-to-end tests.
+
+- **Every remaining kind has a fake.** Gantry, board, switch, button, generic, input
+  controller and power sensor all start with `rdk:builtin:fake`, so each control can be
+  tested against a real viam-server.
+- **The plain fake arm can barely move by pose.** Asked to move its end 20 mm from
+  where it is, it answers "zero IK solutions produced". With
+  `"attributes": {"arm-model": "ur5e"}` and its joints bent first, the same step
+  works. The Rust tests use that; the end-to-end fixture keeps the plain fake arm and
+  only asks it to move to the pose it is at.
+- **A fake board writes analog only to an output named in its configuration**
+  (`"analogs": [{"name": "out1", "pin": "13"}]`), and is addressed by that name.
+  GPIO and PWM accept any pin name.
+- **A fake generic component's DoCommand returns what it was sent.**
+- **Stops and things that cannot move.** A stop used to overtake any command asked
+  before it. For a switch, a button or a board's pin there is nothing to stop, and
+  the re-stop then failed and turned the command into an error. Those commands now
+  finish whatever stops come after them.
+- **A component list grows long.** With fourteen components the control panel's list
+  pushed the chosen component's controls off screen; it now shows five and a half rows
+  and scrolls.

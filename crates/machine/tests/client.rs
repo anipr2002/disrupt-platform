@@ -29,7 +29,8 @@ async fn resource_names_should_list_every_component() {
         names,
         // In order of kind (`motor` before `movement_sensor`), then name.
         [
-            "arm1", "cam1", "encoder1", "motor1", "imu1", "power1", "sensor1", "servo1"
+            "arm1", "cam1", "encoder1", "gantry1", "motor1", "imu1", "power1", "sensor1", "servo1",
+            "switch1"
         ]
     );
 }

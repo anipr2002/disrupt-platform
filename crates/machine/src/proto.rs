@@ -81,9 +81,24 @@ pub mod viam {
                 include!(concat!(env!("OUT_DIR"), "/viam.component.base.v1.rs"));
             }
         }
+        pub mod board {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/viam.component.board.v1.rs"));
+            }
+        }
+        pub mod button {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/viam.component.button.v1.rs"));
+            }
+        }
         pub mod encoder {
             pub mod v1 {
                 include!(concat!(env!("OUT_DIR"), "/viam.component.encoder.v1.rs"));
+            }
+        }
+        pub mod gantry {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/viam.component.gantry.v1.rs"));
             }
         }
         pub mod gripper {
@@ -115,6 +130,11 @@ pub mod viam {
         pub mod servo {
             pub mod v1 {
                 include!(concat!(env!("OUT_DIR"), "/viam.component.servo.v1.rs"));
+            }
+        }
+        pub mod switch {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/viam.component.switch.v1.rs"));
             }
         }
     }

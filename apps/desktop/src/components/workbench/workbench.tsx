@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
 import type { SignalInfo } from "@/lib/datalink/client";
-import { moversOf } from "@/lib/workbench/controls";
+import { controllableOf } from "@/lib/workbench/controls";
 import {
   defaultLayout,
   type Layout,
@@ -97,10 +97,12 @@ export function Workbench() {
 
   const listLabel = listShown ? "Hide signal list" : "Show signal list";
 
-  // The control panel, for a machine with something on it that can be driven.
+  // The control panel, for a machine with any component on it: each takes at least a
+  // DoCommand.
   const status = machine.status;
   const drivable =
-    status?.state === "connected" && moversOf(status.resources).length > 0;
+    status?.state === "connected" &&
+    controllableOf(status.resources).length > 0;
   const [controlShown, setControlShown] = useState(false);
   const [controlMotion, setControlMotion] = useState<PanelMotion>("instant");
   const [controlled, setControlled] = useState<string | null>(null);

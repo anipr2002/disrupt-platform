@@ -83,13 +83,18 @@ test("lists what is on the machine, cameras included", async ({ page }) => {
   await expect(components.getByRole("listitem")).toHaveText([
     /arm1\s*arm/,
     /base1\s*base/,
+    /board1\s*board/,
+    /button1\s*button/,
     /cam1\s*camera/,
     /encoder1\s*encoder/,
+    /gantry1\s*gantry/,
+    /generic1\s*generic/,
     /gripper1\s*gripper/,
     /motor1\s*motor/,
     /imu1\s*movement sensor/,
     /sensor1\s*sensor/,
     /servo1\s*servo/,
+    /switch1\s*switch/,
   ]);
 });
 
@@ -110,7 +115,9 @@ test("plots the machine's numbers as they arrive", async ({ page }) => {
   const shown = (await plotSignals(page)).flat();
   expect(
     shown.every((name) =>
-      /^(arm1|encoder1|imu1|motor1|sensor1|servo1)\//.test(name),
+      /^(arm1|encoder1|gantry1|imu1|motor1|sensor1|servo1|switch1)\//.test(
+        name,
+      ),
     ),
   ).toBe(true);
   await expect(page.getByTestId("plot-readout").first()).not.toHaveText("");
@@ -378,7 +385,7 @@ test("shows what was on a recent machine and when it was used", async ({
     .getByRole("listitem")
     .filter({ hasText: MACHINE });
   await expect(row).toContainText(
-    "arm1, base1, cam1, encoder1, gripper1, motor1, imu1, sensor1, servo1",
+    "arm1, base1, board1, button1, cam1, encoder1, gantry1, generic1, gripper1, motor1, imu1, sensor1, servo1, switch1",
   );
   await expect(row).toContainText("just now");
 });
@@ -544,7 +551,7 @@ test.describe("controls", () => {
     });
   });
 
-  test("are offered only for a machine with something to drive", async ({
+  test("are offered once a machine is connected, even one with only a sensor", async ({
     page,
   }) => {
     const toggle = page.getByRole("button", { name: "Show controls" });
@@ -553,7 +560,7 @@ test.describe("controls", () => {
     await connect(page, MACHINE);
     await expect(toggle).toBeVisible();
 
-    // A machine with only a sensor on it.
+    // A machine with only a sensor on it: the sensor still takes a DoCommand.
     await engine((link) =>
       link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
     );
@@ -562,7 +569,13 @@ test.describe("controls", () => {
       "data-state",
       "connected",
     );
-    await expect(toggle).toHaveCount(0);
+    await toggle.click();
+    await expect(controls(page)).toHaveAttribute("data-component", "sensor1");
+    await expect(
+      controls(page).getByRole("textbox", {
+        name: "DoCommand, as a JSON object",
+      }),
+    ).toBeVisible();
   });
 
   test("open from a component in the machine popover", async ({ page }) => {
@@ -716,6 +729,122 @@ test.describe("controls", () => {
       .toBeCloseTo(here + 5, 2);
     await settled(page);
     await page.screenshot({ path: "test-results/control-arm.png" });
+  });
+
+  test("move the end of an arm to the pose it is at", async ({ page }) => {
+    await control(page, "arm1");
+    await mode(page, "Pose");
+    await expect(field(page, "X")).not.toHaveValue("");
+    const x = Number(await field(page, "X").inputValue());
+    expect(x).toBeCloseTo((await newest("arm1/end/x")) ?? Number.NaN, 2);
+
+    await page.getByRole("button", { name: "Move to pose" }).click();
+
+    await expect(said(page)).toContainText("MoveToPosition finished after");
+  });
+
+  test("start a gantry where it is, and move an axis", async ({ page }) => {
+    await control(page, "gantry1");
+    const axis0 = field(page, "Axis 0");
+    await expect(axis0).not.toHaveValue("");
+    const here = Number(await axis0.inputValue());
+
+    await axis0.fill(String(here + 1));
+    await page.getByRole("button", { name: "Move", exact: true }).click();
+
+    await expect(said(page)).toContainText("MoveToPosition finished after");
+    await expect
+      .poll(async () => (await newest("gantry1/axis0")) ?? Number.NaN)
+      .toBeCloseTo(here + 1, 2);
+    await expect(
+      page.getByRole("button", { name: "Stop gantry" }),
+    ).toBeVisible();
+  });
+
+  test("set a switch, which has no Stop of its own", async ({ page }) => {
+    await control(page, "switch1");
+
+    await field(page, "Position").fill("1");
+    await page.getByRole("button", { name: "Set", exact: true }).click();
+
+    await expect(said(page)).toContainText("SetPosition finished after");
+    await expect.poll(() => newest("switch1/position")).toBe(1);
+    await expect(page.getByRole("button", { name: "Stop switch" })).toHaveCount(
+      0,
+    );
+  });
+
+  test("push a button", async ({ page }) => {
+    await control(page, "button1");
+
+    await page.getByRole("button", { name: "Push", exact: true }).click();
+
+    await expect(said(page)).toContainText("Push finished after");
+  });
+
+  test("set a board's pin high, and ask for a pin first", async ({ page }) => {
+    await control(page, "board1");
+
+    await page.getByRole("button", { name: "Set high" }).click();
+    await expect(said(page)).toHaveText("Pin is needed");
+
+    await field(page, "Pin").fill("11");
+    await page.getByRole("button", { name: "Set high" }).click();
+
+    await expect(said(page)).toContainText("SetGPIO finished after");
+  });
+
+  test("write to a board's analog output", async ({ page }) => {
+    await control(page, "board1");
+    await mode(page, "Analog");
+
+    await field(page, "Pin").fill("out1");
+    await field(page, "Value").fill("512");
+    await page.getByRole("button", { name: "Write", exact: true }).click();
+
+    await expect(said(page)).toContainText("WriteAnalog finished after");
+  });
+
+  test("send a DoCommand to a component with no other controls, and show its answer", async ({
+    page,
+  }) => {
+    await control(page, "generic1");
+    const text = controls(page).getByRole("textbox", {
+      name: "DoCommand, as a JSON object",
+    });
+
+    await text.fill("[1]");
+    await page.getByRole("button", { name: "Send DoCommand" }).click();
+    await expect(said(page)).toHaveText(
+      "DoCommand takes a JSON object, in braces",
+    );
+
+    await text.fill('{"ping": 1}');
+    await page.getByRole("button", { name: "Send DoCommand" }).click();
+
+    await expect(said(page)).toContainText("DoCommand finished after");
+    // On a machine with many components, the list scrolls and the answer stays on
+    // screen.
+    await expect(page.getByTestId("do-command-answer")).toBeInViewport();
+    await expect(
+      page.getByRole("button", { name: "generic1 generic", pressed: true }),
+    ).toBeInViewport();
+    await settled(page);
+    await page.screenshot({ path: "test-results/control-do-command.png" });
+  });
+
+  test("keep DoCommand out of the way for a component with controls", async ({
+    page,
+  }) => {
+    await control(page, "motor1");
+    const text = controls(page).getByRole("textbox", {
+      name: "DoCommand, as a JSON object",
+    });
+    await expect(text).toHaveCount(0);
+
+    await page.getByRole("button", { name: "DoCommand…" }).click();
+
+    await expect(text).toBeVisible();
   });
 
   test("say anything started stops if the app loses the machine", async ({

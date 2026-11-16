@@ -7,13 +7,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "viam/robot/v1/robot.proto",
         "viam/component/arm/v1/arm.proto",
         "viam/component/base/v1/base.proto",
+        "viam/component/board/v1/board.proto",
+        "viam/component/button/v1/button.proto",
         "viam/component/encoder/v1/encoder.proto",
+        "viam/component/gantry/v1/gantry.proto",
         "viam/component/gripper/v1/gripper.proto",
         "viam/component/motor/v1/motor.proto",
         "viam/component/movementsensor/v1/movementsensor.proto",
         "viam/component/powersensor/v1/powersensor.proto",
         "viam/component/sensor/v1/sensor.proto",
         "viam/component/servo/v1/servo.proto",
+        "viam/component/switch/v1/switch.proto",
     ];
     let descriptors = protox::compile(files, ["proto/viam", "proto"])?;
     prost_build::Config::new()

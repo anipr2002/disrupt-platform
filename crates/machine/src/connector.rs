@@ -514,40 +514,84 @@ impl Connector {
         component: &str,
         command: &Command,
     ) -> impl Future<Output = Result<Outcome, MachineError>> + Send + 'static {
-        let prepared = self.prepare(component, command);
-        async move { prepared?.run().await }
+        let prepared = self
+            .prepare(component, command.method())
+            .and_then(|prepared| {
+                command.check(component, &prepared.api)?;
+                if *command == Command::Stop {
+                    self.shared.stops.send_modify(|stops| {
+                        *stops.each.entry(component.to_owned()).or_default() += 1;
+                    });
+                }
+                Ok(prepared.placed(&self.shared))
+            });
+        let command = command.clone();
+        async move {
+            let prepared = prepared?;
+            let long = prepared.client.clone().with_timeout(COMMAND_TIMEOUT);
+            let api = prepared.api.clone();
+            let component = prepared.component.clone();
+            prepared
+                .run(async move { command::send(&long, &api, &component, &command).await })
+                .await
+        }
     }
 
-    /// Everything a command needs, taken now, so its place among stops is now.
-    fn prepare(&self, component: &str, command: &Command) -> Result<Prepared, MachineError> {
-        let (client, api, connection) = {
-            let inner = self.shared.lock();
-            let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
-            let api = inner
-                .status
-                .resources
-                .iter()
-                .find(|r| r.name == component && r.api.contains(":component:"))
-                .map(|r| r.api.clone())
-                .ok_or_else(|| MachineError::InvalidCommand {
-                    reason: format!("{component} is not on the machine"),
+    /// Sends `request`, a JSON object, to the `DoCommand` method of the component called
+    /// `component`, and gives back its JSON reply. What it means is up to the
+    /// component's driver; viam-server only carries it. Placed among stops as
+    /// [`Connector::command`] is, since a driver may move something in answer.
+    pub fn do_command(
+        &self,
+        component: &str,
+        request: &serde_json::Value,
+    ) -> impl Future<Output = Result<serde_json::Value, MachineError>> + Send + 'static {
+        let prepared = self
+            .prepare(component, command::DO_COMMAND)
+            .and_then(|prepared| {
+                let service = command::service_of(&prepared.api).ok_or_else(|| {
+                    MachineError::InvalidCommand {
+                        reason: format!(
+                            "{component} is a {}, which this app cannot send DoCommand to",
+                            prepared.api
+                        ),
+                    }
                 })?;
-            // Subscribed under the lock, so a loss after this point cannot be missed.
-            (client, api, self.shared.connection.subscribe())
-        };
-        command.check(component, &api)?;
-        if *command == Command::Stop {
-            self.shared.stops.send_modify(|stops| {
-                *stops.each.entry(component.to_owned()).or_default() += 1;
+                let request = command::to_struct(request)?;
+                Ok((prepared.placed(&self.shared), service, request))
             });
+        async move {
+            let (prepared, service, request) = prepared?;
+            let long = prepared.client.clone().with_timeout(COMMAND_TIMEOUT);
+            let component = prepared.component.clone();
+            prepared
+                .run(async move { command::do_command(&long, service, &component, request).await })
+                .await
         }
+    }
+
+    /// The client and kind of `component`, taken now. `method` names the call in errors.
+    fn prepare(&self, component: &str, method: &'static str) -> Result<Prepared, MachineError> {
+        let inner = self.shared.lock();
+        let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
+        let api = inner
+            .status
+            .resources
+            .iter()
+            .find(|r| r.name == component && r.api.contains(":component:"))
+            .map(|r| r.api.clone())
+            .ok_or_else(|| MachineError::InvalidCommand {
+                reason: format!("{component} is not on the machine"),
+            })?;
+        // Subscribed under the lock, so a loss after this point cannot be missed.
+        let connection = self.shared.connection.subscribe();
         let mut stops = self.shared.stops.subscribe();
         let sent = stops.borrow_and_update().of(component);
         Ok(Prepared {
             client,
             api,
             component: component.to_owned(),
-            command: command.clone(),
+            method,
             connection,
             stops,
             sent,
@@ -555,36 +599,59 @@ impl Connector {
     }
 }
 
-/// A command checked and placed among stops, ready to send.
+/// A call checked and placed among stops, ready to send.
 struct Prepared {
     client: Client,
     api: String,
     component: String,
-    command: Command,
+    /// The call's method, such as `GoFor`, for errors.
+    method: &'static str,
     connection: tokio::sync::watch::Receiver<u64>,
     stops: tokio::sync::watch::Receiver<Stops>,
-    /// The stops that applied to the component when the command was asked for.
+    /// The stops that applied to the component when the call was asked for.
     sent: (u64, u64),
 }
 
 impl Prepared {
-    async fn run(self) -> Result<Outcome, MachineError> {
+    /// Takes the call's place among stops again, after a stop the call itself asked
+    /// for has been counted, so that stop does not count as overtaking it.
+    fn placed(mut self, shared: &Shared) -> Self {
+        self.stops = shared.stops.subscribe();
+        self.sent = self.stops.borrow_and_update().of(&self.component);
+        self
+    }
+
+    /// Waits for `call`, giving up if the machine is lost, and making sure a stop asked
+    /// for after the call was placed wins over it.
+    async fn run<T>(
+        self,
+        call: impl Future<Output = Result<T, MachineError>>,
+    ) -> Result<T, MachineError> {
         let Self {
             client,
             api,
             component,
-            command,
+            method,
             mut connection,
             mut stops,
             sent,
         } = self;
         let stopped = || MachineError::Stopped {
-            method: command.method().to_owned(),
+            method: method.to_owned(),
         };
-        let long = client.clone().with_timeout(COMMAND_TIMEOUT);
-        let call = command::send(&long, &api, &component, &command);
+        let lost = || MachineError::Lost {
+            method: method.to_owned(),
+        };
         tokio::pin!(call);
-        // Set once a stop has overtaken this command: when to stop waiting for it.
+        if !command::can_move(&api) {
+            // Nothing to stop: a stop cannot undo a switch set or a button pushed, so
+            // it is left to finish, unless the machine is lost first.
+            return tokio::select! {
+                outcome = &mut call => outcome,
+                _ = connection.changed() => Err(lost()),
+            };
+        }
+        // Set once a stop has overtaken this call: when to stop waiting for it.
         let mut give_up: Option<tokio::time::Instant> = None;
         let mut listening = true;
         let mut restop = tokio::time::interval(RESTOP_EVERY);
@@ -595,15 +662,11 @@ impl Prepared {
                     if give_up.is_none() && stops.borrow().of(&component) == sent {
                         return outcome;
                     }
-                    // The command may have reached the machine after the stop did.
+                    // The call may have reached the machine after the stop did.
                     stop_one(&client, &api, &component).await;
                     return Err(stopped());
                 }
-                _ = connection.changed() => {
-                    return Err(MachineError::Lost {
-                        method: command.method().to_owned(),
-                    });
-                }
+                _ = connection.changed() => return Err(lost()),
                 changed = stops.changed(), if listening && give_up.is_none() => {
                     if changed.is_err() {
                         listening = false;

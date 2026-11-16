@@ -132,22 +132,24 @@ documentation, with where each area runs for us. It is a map, not a schedule.
 
 | Area | What it covers | Runs in | Milestone |
 |---|---|---|---|
-| Set up a machine | Install viam-server, first connection, simulated machines | Desktop | 2, 7 |
-| Configure hardware | Edit configuration; the sixteen kinds of component; multi-part machines | Desktop | 2 |
-| Control and monitor | A control surface per kind of component, status, logs, operator workspaces, request tracing | Desktop | 2 |
+| Set up a machine | Install and update viam-server and viam-agent on a device, prepare single-board computers, the small viam-server for microcontrollers, first connection, simulated machines | Desktop | 2, 7 |
+| Configure hardware | Edit configuration; the eighteen kinds of component; ask a machine what hardware is attached (discovery); earlier versions of a configuration, to compare and restore; multi-part machines with sub-parts and remote parts | Desktop | 2 |
+| Control and monitor | A control surface per kind of component, camera streams, positions on a map, status, logs, debug logging, a shell on the machine, operator workspaces, request tracing | Desktop | 2 |
 | Live data | High-rate traces (ours; Viam has no equal) | Desktop | 1, 5 |
-| Agents | The harness described above | Desktop, then cloud | 3, 7 |
-| Record and replay | Capture a session and play it back | Desktop | 4 |
-| Motion planning | Frames, obstacles, constraints, checking a plan before it runs | Desktop | 6 |
-| 3D scene | Watch, build, move and replay modes; point clouds | Desktop | 6 |
-| Computer vision | Show detections, classifications, tracking and 3D segments from viam-server's vision services | Desktop | 6 |
+| Control loops | The PID loops viam-server runs for encoded motors and sensor-controlled bases: tune the gains against a live step response, auto-tune, and compare runs | Desktop | 5 |
+| Agents | The harness described above, including searching the registry and Viam's documentation | Desktop, then cloud | 3, 7 |
+| Record and replay | Capture a session and play it back, mark stretches of it as episodes, query it, alert when a signal crosses a line | Desktop | 4 |
+| Motion planning | Frames, obstacles, constraints, waypoints, regions of acceptable goals, attaching a grasped object, pick and place, checking a plan before it runs | Desktop | 6 |
+| 3D scene | Monitor, build, move and replay modes; point clouds; measuring between frames; visuals published by modules; camera calibration; accepts the draw calls of Viam's standalone visualizer | Desktop | 6 |
+| Computer vision | Show detections, classifications, tracking, colour detection, depth and 3D segments from viam-server's vision services | Desktop | 6 |
 | Modules | Write, run and update drivers and logic on a machine | Desktop, then cloud | 7, 9 |
-| Fleet | Reusable configuration, provisioning new devices, staged rollouts, scheduled jobs, alerts, a registry of modules and skills | Cloud | 9 |
-| Data | Capture and sync at scale, query, pipelines, export, triggers, dashboards | Cloud | 10 |
-| Machine learning | Datasets, annotation, training, evaluation, deploying models to machines | Desktop, then cloud | 10 |
+| Fleet | Reusable configuration, provisioning new devices, Wi-Fi setup for end users, staged rollouts, viam-agent and viam-server versions, network and OS settings, scheduled jobs, alerts, custom metadata, a registry of modules and skills | Cloud | 9 |
+| Data | Capture and sync at scale, query, pipelines, export, sync to your own database, triggers, dashboards | Cloud | 10 |
+| Machine learning | Datasets, annotation and automatic annotation, training, evaluation, batch inference, deploying models to machines | Desktop, then cloud | 10 |
 | Customer apps | SDK access for other people's software, hosting their apps | Cloud | 11 |
 | Admin | Organisations, locations, roles, keys, billing, data region | Cloud | 8, 11 |
 | Command line | Everything above, scriptable | Both | Alongside each area |
+| Phone | Viam's mobile app: operate a machine and get alerts on a phone | Not for now (owner's decision, 2026-11-14): the app is Linux and macOS only. Revisit after milestone 8 | |
 
 ## Shape of the interface
 
@@ -246,10 +248,10 @@ may change. Whoever picks one up decides how to break it down.
 |---|---|---|
 | 0 | A skeleton that runs end to end: synthetic signals flow through the engine and data link into a live plot, in the desktop window and in tests | Done |
 | 1 | A trace viewer worth using: pan, zoom, pick signals, read values, and hold frame rate over long histories | In progress |
-| 2 | Connect to a real machine: find it, list what is on it, control each kind of component, edit its configuration, see its logs | In progress |
+| 2 | Connect to a real machine: find it, list what is on it, control each kind of component, edit its configuration and see its history, see its logs, and troubleshoot it | In progress |
 | 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | |
-| 4 | Record a session and replay it later, including what agents did | |
-| 5 | The robot module: high-rate data with timestamps taken at the source | |
+| 4 | Record a session and replay it later, including what agents did; mark episodes in it and query it | |
+| 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | |
 | 6 | 3D scenes and video on the same timeline as the traces: frames, obstacles, point clouds, vision results, and a preview of planned motion before it runs | |
 | 7 | The rest of the harness: memory, skills, a built-in assistant, a place to write and run control code, a simulated machine | |
 | 8 | Cloud: sign in, reach machines remotely, sync, share with a team | |
@@ -300,8 +302,12 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   runs itself from a configuration file on this computer, because viam-server's API
   offers neither (see `learnings.md`). For a machine started elsewhere, both would
   need Viam's cloud or our robot module; neither is built.
-- The control panel drives motors, servos, bases, grippers and arm joints. Gantries,
-  boards, switches, an arm's end position, `DoCommand` and cameras are not built.
+- The control panel drives motors, servos, bases, grippers, arms (joints and end
+  pose), gantries, switches, buttons and boards' output pins, and sends a DoCommand to
+  any component. Not built: camera streams, input controllers, audio, reading a
+  board's input pins (viam-server does not list a board's pins), and a switch's number
+  of positions. Agents still have only the older commands; the new ones are not yet
+  among their tools.
 - The demo robot keeps generating while a machine is connected, and its signals stay
   in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an

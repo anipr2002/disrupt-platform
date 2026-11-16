@@ -24,6 +24,8 @@ pub const COMPONENTS: &str = r#"[
     { "name": "servo1", "api": "rdk:component:servo", "model": "rdk:builtin:fake" },
     { "name": "encoder1", "api": "rdk:component:encoder", "model": "rdk:builtin:fake" },
     { "name": "power1", "api": "rdk:component:power_sensor", "model": "rdk:builtin:fake" },
+    { "name": "gantry1", "api": "rdk:component:gantry", "model": "rdk:builtin:fake" },
+    { "name": "switch1", "api": "rdk:component:switch", "model": "rdk:builtin:fake" },
     { "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake" }
 ]"#;
 
@@ -38,7 +40,15 @@ pub const MOVERS: &str = r#"[
     { "name": "servo1", "api": "rdk:component:servo", "model": "rdk:builtin:fake" },
     { "name": "base1", "api": "rdk:component:base", "model": "rdk:builtin:fake" },
     { "name": "gripper1", "api": "rdk:component:gripper", "model": "rdk:builtin:fake" },
-    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake" },
+    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" } },
+    { "name": "gantry1", "api": "rdk:component:gantry", "model": "rdk:builtin:fake" },
+    { "name": "switch1", "api": "rdk:component:switch", "model": "rdk:builtin:fake",
+      "attributes": { "position_count": 3 } },
+    { "name": "button1", "api": "rdk:component:button", "model": "rdk:builtin:fake" },
+    { "name": "board1", "api": "rdk:component:board", "model": "rdk:builtin:fake",
+      "attributes": { "analogs": [ { "name": "out1", "pin": "13" } ] } },
+    { "name": "generic1", "api": "rdk:component:generic", "model": "rdk:builtin:fake" },
     { "name": "sensor1", "api": "rdk:component:sensor", "model": "rdk:builtin:fake" }
 ]"#;
 

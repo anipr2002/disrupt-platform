@@ -13,7 +13,6 @@ import {
 } from "react";
 import type { ApiKey, MachineStatus } from "@/lib/datalink/client";
 import { readConnectCode } from "@/lib/workbench/connect-code";
-import { moverKind } from "@/lib/workbench/controls";
 import {
   componentsOf,
   describeMachine,
@@ -604,8 +603,8 @@ function MachineView({
             );
             return (
               <li key={`${component.api}/${component.name}`}>
-                {/* A component that can be driven opens its controls. */}
-                {onControl && moverKind(component) ? (
+                {/* Any component opens its controls, if only a DoCommand. */}
+                {onControl ? (
                   <button
                     type="button"
                     aria-label={`Control ${component.name}`}

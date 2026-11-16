@@ -75,11 +75,13 @@ async fn connect_should_list_what_is_on_the_machine() {
             ("arm1", true),
             ("cam1", false),
             ("encoder1", true),
+            ("gantry1", true),
             ("motor1", true),
             ("imu1", true),
             ("power1", true),
             ("sensor1", true),
-            ("servo1", true)
+            ("servo1", true),
+            ("switch1", true)
         ]
     );
 }
@@ -133,7 +135,10 @@ async fn connect_should_read_every_kind_it_knows() {
     wait_for(&connector, State::Connected).await;
     let wanted = [
         "arm1/joint0",
+        "arm1/end/x",
         "encoder1/position",
+        "gantry1/axis0",
+        "switch1/position",
         "imu1/compass",
         "motor1/power",
         "power1/volts",

@@ -12,7 +12,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use disrupt_engine::Engine;
-use disrupt_machine::{Client, Command, Connector, MachineError, Outcome, State};
+use disrupt_machine::{Client, Command, Connector, MachineError, Outcome, Pose, State};
 use support::{FakeMachine, MOVERS, eventually};
 
 const SOON: Duration = Duration::from_secs(10);
@@ -163,6 +163,266 @@ async fn command_should_move_an_arm_to_the_joint_positions_given() {
         "joint0 read back as {:?}",
         newest(&engine, &machine, "arm1/joint0")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_move_the_end_of_an_arm_to_the_pose_given() {
+    let machine = FakeMachine::start(MOVERS);
+    let (engine, connector) = connected(&machine).await;
+    let read = |part: &str| newest(&engine, &machine, &format!("arm1/end/{part}"));
+    assert!(
+        eventually(SOON, || read("theta").is_some()).await,
+        "the arm's end is read"
+    );
+    // Bent first: with every joint at zero the fake arm is stretched straight out,
+    // where a step in any direction has no solution.
+    let joints = engine
+        .catalog()
+        .into_iter()
+        .filter(|s| s.source == machine.address && s.name.starts_with("arm1/joint"))
+        .count();
+    connector
+        .command(
+            "arm1",
+            &Command::ArmJoints {
+                positions: vec![30.0; joints],
+            },
+        )
+        .await
+        .expect("bends the arm");
+    let bent = read("x");
+    assert!(
+        eventually(SOON, || read("x") != bent).await,
+        "the bent arm's end is read"
+    );
+    // A small step from where the end is now, so the fake arm can reach it.
+    let here = |part: &str| read(part).expect("read above");
+    let target_x = here("x") - 20.0;
+    let pose = Pose {
+        x: target_x,
+        y: here("y"),
+        z: here("z"),
+        o_x: here("o_x"),
+        o_y: here("o_y"),
+        o_z: here("o_z"),
+        theta: here("theta"),
+    };
+
+    connector
+        .command("arm1", &Command::ArmPose { pose })
+        .await
+        .expect("moves the arm");
+
+    assert!(
+        eventually(SOON, || read("x")
+            .is_some_and(|x| (x - target_x).abs() < 0.5))
+        .await,
+        "end/x read back as {:?}, wanted {target_x}",
+        read("x")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_move_a_gantry_to_the_positions_given() {
+    let machine = FakeMachine::start(MOVERS);
+    let (engine, connector) = connected(&machine).await;
+    assert!(
+        eventually(SOON, || newest(&engine, &machine, "gantry1/axis0")
+            .is_some())
+        .await,
+        "the gantry's axes are read"
+    );
+    let axes = engine
+        .catalog()
+        .into_iter()
+        .filter(|s| s.source == machine.address && s.name.starts_with("gantry1/axis"))
+        .count();
+    let positions: Vec<f64> = (0..axes).map(|i| 3.0 + i as f64).collect();
+
+    connector
+        .command(
+            "gantry1",
+            &Command::GantryMove {
+                positions,
+                speeds: vec![100.0; axes],
+            },
+        )
+        .await
+        .expect("moves the gantry");
+
+    assert!(
+        eventually(SOON, || newest(&engine, &machine, "gantry1/axis0")
+            .is_some_and(|p| (p - 3.0).abs() < 0.01))
+        .await,
+        "axis0 read back as {:?}",
+        newest(&engine, &machine, "gantry1/axis0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_home_a_gantry() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+
+    let outcome = connector.command("gantry1", &Command::GantryHome).await;
+
+    assert_eq!(outcome, Ok(Outcome::Done));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_stop_a_gantry() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+    let watcher = watcher(&machine).await;
+
+    connector
+        .command("gantry1", &Command::Stop)
+        .await
+        .expect("stops the gantry");
+
+    assert!(!watcher.gantry_is_moving("gantry1").await.expect("asks"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_set_a_switch_to_the_position_given() {
+    let machine = FakeMachine::start(MOVERS);
+    let (engine, connector) = connected(&machine).await;
+
+    connector
+        .command("switch1", &Command::SwitchSet { position: 2 })
+        .await
+        .expect("sets the switch");
+
+    assert!(
+        eventually(SOON, || newest(&engine, &machine, "switch1/position")
+            == Some(2.0))
+        .await,
+        "position read back as {:?}",
+        newest(&engine, &machine, "switch1/position")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_push_a_button() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+
+    let outcome = connector.command("button1", &Command::ButtonPush).await;
+
+    assert_eq!(outcome, Ok(Outcome::Done));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_set_a_board_pin_high() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+    let watcher = watcher(&machine).await;
+
+    connector
+        .command(
+            "board1",
+            &Command::BoardGpio {
+                pin: "11".to_owned(),
+                high: true,
+            },
+        )
+        .await
+        .expect("sets the pin");
+
+    assert!(watcher.board_gpio("board1", "11").await.expect("asks"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_drive_a_board_pin_with_the_duty_cycle_and_frequency_given() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+    let watcher = watcher(&machine).await;
+    let pin = || "12".to_owned();
+
+    connector
+        .command(
+            "board1",
+            &Command::BoardPwmFrequency {
+                pin: pin(),
+                hz: 800,
+            },
+        )
+        .await
+        .expect("sets the frequency");
+    connector
+        .command(
+            "board1",
+            &Command::BoardPwm {
+                pin: pin(),
+                duty: 0.3,
+            },
+        )
+        .await
+        .expect("sets the duty cycle");
+
+    assert_eq!(watcher.board_pwm_frequency("board1", "12").await, Ok(800));
+    assert_eq!(watcher.board_pwm("board1", "12").await, Ok(0.3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_write_to_a_boards_analog_output() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+
+    let outcome = connector
+        .command(
+            "board1",
+            &Command::BoardAnalogWrite {
+                pin: "out1".to_owned(),
+                value: 512,
+            },
+        )
+        .await;
+
+    assert_eq!(outcome, Ok(Outcome::Done));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn do_command_should_carry_json_to_a_component_and_back() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+
+    let reply = connector
+        .do_command("generic1", &serde_json::json!({ "ping": 1 }))
+        .await;
+
+    assert!(
+        reply.as_ref().is_ok_and(serde_json::Value::is_object),
+        "{reply:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn do_command_should_refuse_a_component_that_is_not_on_the_machine() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+
+    let reply = connector
+        .do_command("nothing", &serde_json::json!({}))
+        .await;
+
+    assert_eq!(
+        reply,
+        Err(MachineError::InvalidCommand {
+            reason: "nothing is not on the machine".to_owned()
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_set_should_finish_even_when_everything_is_stopped() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+
+    let set = connector.command("switch1", &Command::SwitchSet { position: 1 });
+    connector.stop_all().await.expect("stops everything");
+
+    assert_eq!(set.await, Ok(Outcome::Done));
 }
 
 #[tokio::test(flavor = "multi_thread")]

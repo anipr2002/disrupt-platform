@@ -3,13 +3,18 @@ import type { MachineResource, SignalInfo } from "@/lib/datalink/client";
 import {
   armFields,
   armJoints,
+  canStop,
   commandFor,
+  controllableOf,
   describeRun,
   type Field,
+  fieldsFor,
+  gantryFields,
   MODES,
   type MoverKind,
   methodOf,
   moversOf,
+  readDoCommand,
   readNumber,
   seconds,
 } from "./controls";
@@ -34,10 +39,11 @@ function build(
   mode: string,
   values: Record<string, string> = {},
   fields?: Field[],
+  choice?: string,
 ) {
   const found = MODES[kind].find((m) => m.id === mode);
   if (!found) throw new Error(`no ${kind} mode ${mode}`);
-  return commandFor(kind, mode, fields ?? found.fields, values);
+  return commandFor(kind, mode, fields ?? found.fields, values, choice);
 }
 
 describe("moversOf", () => {
@@ -229,13 +235,206 @@ describe("commandFor", () => {
   });
 });
 
+describe("commandFor, the newer kinds", () => {
+  const pose = {
+    x: "300",
+    y: "-20",
+    z: "150",
+    o_x: "0",
+    o_y: "0",
+    o_z: "1",
+    theta: "45",
+  };
+
+  it("moves the end of an arm to a pose", () => {
+    expect(build("arm", "pose", pose)).toEqual({
+      command: {
+        do: "arm_pose",
+        x: 300,
+        y: -20,
+        z: 150,
+        o_x: 0,
+        o_y: 0,
+        o_z: 1,
+        theta: 45,
+      },
+    });
+  });
+
+  it("refuses a pose that points nowhere", () => {
+    expect(build("arm", "pose", { ...pose, o_z: "0" })).toEqual({
+      problem: "The direction it points cannot be all zeros",
+    });
+  });
+
+  it("moves a gantry's axes at one speed", () => {
+    const fields = gantryFields([signal("g/axis0", "mm"), signal("g/axis1")]);
+
+    expect(
+      build(
+        "gantry",
+        "move",
+        { axis0: "10", axis1: "20", speed: "40" },
+        fields,
+      ),
+    ).toEqual({
+      command: { do: "gantry_move", positions: [10, 20], speeds: [40, 40] },
+    });
+  });
+
+  it("refuses a gantry speed of zero", () => {
+    const fields = gantryFields([signal("g/axis0", "mm")]);
+
+    expect(
+      build("gantry", "move", { axis0: "10", speed: "0" }, fields),
+    ).toEqual({ problem: "Speed must be above 0 mm/s" });
+  });
+
+  it("says when a gantry's axes are not known yet", () => {
+    expect(build("gantry", "move", {}, [])).toEqual({
+      problem: "No axis positions have been read from this gantry",
+    });
+  });
+
+  it("homes a gantry and pushes a button", () => {
+    expect([build("gantry", "home"), build("button", "push")]).toEqual([
+      { command: { do: "gantry_home" } },
+      { command: { do: "button_push" } },
+    ]);
+  });
+
+  it("sets a switch to a whole position", () => {
+    expect(build("switch", "set", { position: "2" })).toEqual({
+      command: { do: "switch_set", position: 2 },
+    });
+    expect(build("switch", "set", { position: "1.5" })).toEqual({
+      problem: "Position must be a whole number, 0 or more",
+    });
+  });
+
+  it("sets a board's pin high or low by the button pressed", () => {
+    expect([
+      build("board", "digital", { pin: " 11 " }, undefined, "high"),
+      build("board", "digital", { pin: "11" }, undefined, "low"),
+    ]).toEqual([
+      { command: { do: "board_gpio", pin: "11", high: true } },
+      { command: { do: "board_gpio", pin: "11", high: false } },
+    ]);
+  });
+
+  it("asks for a pin", () => {
+    expect(build("board", "pwm", { pin: "" })).toEqual({
+      problem: "Pin is needed",
+    });
+  });
+
+  it("sends a duty cycle as a share of each cycle", () => {
+    expect(build("board", "pwm", { pin: "12", duty: "25" })).toEqual({
+      command: { do: "board_pwm", pin: "12", duty: 0.25 },
+    });
+    expect(build("board", "pwm", { pin: "12", duty: "120" })).toEqual({
+      problem: "Duty goes from 0 to 100 %",
+    });
+  });
+
+  it("sets a pin's frequency in whole hertz", () => {
+    expect(build("board", "frequency", { pin: "12", hz: "800" })).toEqual({
+      command: { do: "board_pwm_frequency", pin: "12", hz: 800 },
+    });
+    expect(build("board", "frequency", { pin: "12", hz: "0" })).toEqual({
+      problem: "Frequency must be whole hertz, above 0",
+    });
+  });
+
+  it("writes a whole value to an analog output", () => {
+    expect(build("board", "analog", { pin: "out1", value: "512" })).toEqual({
+      command: { do: "board_analog_write", pin: "out1", value: 512 },
+    });
+  });
+});
+
+describe("fieldsFor", () => {
+  const signals = [
+    signal("g/axis1", "mm"),
+    signal("g/axis0", "mm"),
+    signal("a/joint0"),
+  ];
+
+  it("learns a gantry's axes from its signals, then asks one speed", () => {
+    const mode = MODES.gantry[0];
+
+    expect(fieldsFor("gantry", mode, signals, "g").map((f) => f.key)).toEqual([
+      "axis0",
+      "axis1",
+      "speed",
+    ]);
+  });
+
+  it("fills an arm's pose from the signals that read its end", () => {
+    const mode = MODES.arm[1];
+
+    expect(
+      fieldsFor("arm", mode, signals, "a")
+        .map((f) => f.signal)
+        .slice(0, 3),
+    ).toEqual(["end/x", "end/y", "end/z"]);
+  });
+});
+
+describe("controllableOf", () => {
+  it("lists what it has controls for first, then the rest for DoCommand", () => {
+    const listed = controllableOf([
+      resource("rdk:component:sensor", "temp"),
+      resource("rdk:component:switch", "relay"),
+      resource("rdk:service:motion", "builtin"),
+      resource("rdk:component:motor", "left"),
+    ]).map((r) => r.name);
+
+    expect(listed).toEqual(["relay", "left", "temp"]);
+  });
+});
+
+describe("canStop", () => {
+  it("gives a Stop to what moves and not to a switch or a board", () => {
+    expect(
+      (["gantry", "arm", "switch", "button", "board"] as const).map(canStop),
+    ).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe("readDoCommand", () => {
+  it("reads a JSON object", () => {
+    expect(readDoCommand('{"ping": 1}')).toEqual({ command: { ping: 1 } });
+  });
+
+  it("refuses what is not JSON", () => {
+    expect(readDoCommand("{ping}")).toEqual({
+      problem: "DoCommand needs JSON",
+    });
+  });
+
+  it("refuses JSON that is not an object", () => {
+    expect(readDoCommand("[1]")).toEqual({
+      problem: "DoCommand takes a JSON object, in braces",
+    });
+  });
+});
+
 describe("methodOf", () => {
   it("names commands as viam-server does", () => {
     expect([
       methodOf({ do: "motor_go_for", rpm: 1, revolutions: 1 }),
       methodOf({ do: "base_power", linear: 0, angular: 0 }),
       methodOf({ do: "arm_joints", positions: [] }),
-    ]).toEqual(["GoFor", "SetPower", "MoveToJointPositions"]);
+      methodOf({ do: "gantry_move", positions: [], speeds: [] }),
+      methodOf({ do: "board_gpio", pin: "1", high: true }),
+    ]).toEqual([
+      "GoFor",
+      "SetPower",
+      "MoveToJointPositions",
+      "MoveToPosition",
+      "SetGPIO",
+    ]);
   });
 });
 

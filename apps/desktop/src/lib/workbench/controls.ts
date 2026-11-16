@@ -11,8 +11,17 @@ import type {
 } from "@/lib/datalink/client";
 import { componentsOf, kindOf } from "./machine";
 
-/** Kinds of component the panel can drive. */
-export type MoverKind = "motor" | "servo" | "base" | "gripper" | "arm";
+/** Kinds of component the panel has controls for. Any other gets DoCommand alone. */
+export type MoverKind =
+  | "motor"
+  | "servo"
+  | "base"
+  | "gripper"
+  | "arm"
+  | "gantry"
+  | "switch"
+  | "button"
+  | "board";
 
 const KINDS: readonly MoverKind[] = [
   "motor",
@@ -20,15 +29,44 @@ const KINDS: readonly MoverKind[] = [
   "base",
   "gripper",
   "arm",
+  "gantry",
+  "switch",
+  "button",
+  "board",
 ];
 
-/** One number to type, with the unit it is typed in. */
+/** Kinds that move, and so have a Stop of their own. */
+const STOPPABLE: readonly MoverKind[] = [
+  "motor",
+  "servo",
+  "base",
+  "gripper",
+  "arm",
+  "gantry",
+];
+
+/** Whether a component of `kind` can be stopped on its own. */
+export function canStop(kind: MoverKind): boolean {
+  return STOPPABLE.includes(kind);
+}
+
+/** One value to type, with the unit it is typed in. */
 export interface Field {
   key: string;
   label: string;
   unit: string;
   /** What the field holds before anything is typed. */
   initial: string;
+  /** Typed as words, such as a board's pin name, rather than as a number. */
+  text?: boolean;
+  /** The signal, within the component, that says what the value is now. */
+  signal?: string;
+}
+
+/** One button of a mode that has more than one, such as a pin's high and low. */
+export interface Choice {
+  id: string;
+  label: string;
 }
 
 /** One thing a kind of component can be asked to do. */
@@ -39,6 +77,8 @@ export interface Mode {
   /** What its button says. */
   action: string;
   fields: Field[];
+  /** Buttons that each send the mode a different way, in place of one action. */
+  choices?: Choice[];
 }
 
 const field = (
@@ -46,7 +86,21 @@ const field = (
   label: string,
   unit: string,
   initial: string,
-): Field => ({ key, label, unit, initial });
+  extra: Partial<Field> = {},
+): Field => ({ key, label, unit, initial, ...extra });
+
+const pin = field("pin", "Pin", "", "", { text: true });
+
+/** The fields of an arm's pose, each filled from the signal that reads it. */
+const POSE: Field[] = [
+  field("x", "X", "mm", "", { signal: "end/x" }),
+  field("y", "Y", "mm", "", { signal: "end/y" }),
+  field("z", "Z", "mm", "", { signal: "end/z" }),
+  field("o_x", "Points X", "", "", { signal: "end/o_x" }),
+  field("o_y", "Points Y", "", "", { signal: "end/o_y" }),
+  field("o_z", "Points Z", "", "", { signal: "end/o_z" }),
+  field("theta", "Turned", "°", "", { signal: "end/theta" }),
+];
 
 /**
  * What each kind can be asked to do, the safest first. Starting values are small, so
@@ -136,10 +190,56 @@ export const MODES: Record<MoverKind, Mode[]> = {
     { id: "open", label: "Open", action: "Open", fields: [] },
     { id: "grab", label: "Grab", action: "Grab", fields: [] },
   ],
-  arm: [{ id: "joints", label: "Joints", action: "Move joints", fields: [] }],
+  arm: [
+    { id: "joints", label: "Joints", action: "Move joints", fields: [] },
+    { id: "pose", label: "Pose", action: "Move to pose", fields: POSE },
+  ],
+  gantry: [
+    { id: "move", label: "Move", action: "Move", fields: [] },
+    { id: "home", label: "Home", action: "Home", fields: [] },
+  ],
+  switch: [
+    {
+      id: "set",
+      label: "Set",
+      action: "Set",
+      fields: [field("position", "Position", "", "0")],
+    },
+  ],
+  button: [{ id: "push", label: "Push", action: "Push", fields: [] }],
+  board: [
+    {
+      id: "digital",
+      label: "Digital",
+      action: "Set",
+      fields: [pin],
+      choices: [
+        { id: "high", label: "Set high" },
+        { id: "low", label: "Set low" },
+      ],
+    },
+    {
+      id: "pwm",
+      label: "PWM",
+      action: "Set duty",
+      fields: [pin, field("duty", "Duty", "%", "50")],
+    },
+    {
+      id: "frequency",
+      label: "Frequency",
+      action: "Set frequency",
+      fields: [pin, field("hz", "Frequency", "Hz", "1000")],
+    },
+    {
+      id: "analog",
+      label: "Analog",
+      action: "Write",
+      fields: [pin, field("value", "Value", "", "0")],
+    },
+  ],
 };
 
-/** The kind of `resource` if the panel can drive it. */
+/** The kind of `resource` if the panel has controls for it. */
 export function moverKind(resource: MachineResource): MoverKind | null {
   const kind = kindOf(resource.api);
   return (KINDS as readonly string[]).includes(kind)
@@ -154,12 +254,42 @@ export function moversOf(
   return componentsOf(resources).filter((r) => moverKind(r) !== null);
 }
 
+/**
+ * Every component the panel lists: those it has controls for first, then the rest,
+ * which take DoCommand alone. Each part keeps the order the machine lists them in.
+ */
+export function controllableOf(
+  resources: readonly MachineResource[],
+): MachineResource[] {
+  const all = componentsOf(resources);
+  return [
+    ...all.filter((r) => moverKind(r) !== null),
+    ...all.filter((r) => moverKind(r) === null),
+  ];
+}
+
 /** An arm's joint signals, `<arm>/joint0` onwards, in order from its base. */
 export function armJoints(
   signals: readonly SignalInfo[],
   arm: string,
 ): SignalInfo[] {
-  const prefix = `${arm}/joint`;
+  return numbered(signals, arm, "joint");
+}
+
+/** One field per joint, in the unit the arm reports it in. */
+export function armFields(joints: readonly SignalInfo[]): Field[] {
+  return joints.map((joint, i) =>
+    field(`joint${i}`, `Joint ${i}`, joint.unit, "", { signal: `joint${i}` }),
+  );
+}
+
+/** A component's numbered signals, `<component>/<stem>0` onwards, in order. */
+export function numbered(
+  signals: readonly SignalInfo[],
+  component: string,
+  stem: string,
+): SignalInfo[] {
+  const prefix = `${component}/${stem}`;
   const index = (signal: SignalInfo) =>
     Number(signal.name.slice(prefix.length));
   return signals
@@ -171,11 +301,34 @@ export function armJoints(
     .sort((a, b) => index(a) - index(b));
 }
 
-/** One field per joint, in the unit the arm reports it in. */
-export function armFields(joints: readonly SignalInfo[]): Field[] {
-  return joints.map((joint, i) =>
-    field(`joint${i}`, `Joint ${i}`, joint.unit, ""),
-  );
+/** One field per gantry axis, then one speed for them all. */
+export function gantryFields(axes: readonly SignalInfo[]): Field[] {
+  if (axes.length === 0) return [];
+  return [
+    ...axes.map((_, i) =>
+      field(`axis${i}`, `Axis ${i}`, "mm", "", { signal: `axis${i}` }),
+    ),
+    field("speed", "Speed", "mm/s", "50"),
+  ];
+}
+
+/**
+ * The fields `mode` of `kind` needs on this machine. Joints and axes are only known
+ * from the component's signals, so those are learned from `signals`.
+ */
+export function fieldsFor(
+  kind: MoverKind,
+  mode: Mode,
+  signals: readonly SignalInfo[],
+  component: string,
+): Field[] {
+  if (kind === "arm" && mode.id === "joints") {
+    return armFields(numbered(signals, component, "joint"));
+  }
+  if (kind === "gantry" && mode.id === "move") {
+    return gantryFields(numbered(signals, component, "axis"));
+  }
+  return mode.fields;
 }
 
 /** A typed number, allowing the typographic minus. Null when it is not one. */
@@ -192,17 +345,25 @@ type Built = { command: Command } | { problem: string };
 /**
  * The command `mode` of `kind` asks for, from the values typed into its fields, or
  * what is wrong with them. `fields` are the mode's fields, which for an arm are its
- * joints.
+ * joints. `choice` is the button pressed, for a mode with more than one.
  */
 export function commandFor(
   kind: MoverKind,
   mode: string,
   fields: readonly Field[],
   values: Readonly<Record<string, string>>,
+  choice?: string,
 ): Built {
   const numbers: Record<string, number> = {};
+  const words: Record<string, string> = {};
   for (const f of fields) {
-    const value = readNumber(values[f.key] ?? f.initial);
+    const typed = values[f.key] ?? f.initial;
+    if (f.text) {
+      if (typed.trim() === "") return { problem: `${f.label} is needed` };
+      words[f.key] = typed.trim();
+      continue;
+    }
+    const value = readNumber(typed);
     if (value === null) return { problem: `${f.label} needs a number` };
     numbers[f.key] = value;
   }
@@ -287,6 +448,75 @@ export function commandFor(
           positions: fields.map((f) => n(f.key)),
         },
       };
+    case "arm:pose":
+      if (n("o_x") === 0 && n("o_y") === 0 && n("o_z") === 0) {
+        return { problem: "The direction it points cannot be all zeros" };
+      }
+      return {
+        command: {
+          do: "arm_pose",
+          x: n("x"),
+          y: n("y"),
+          z: n("z"),
+          o_x: n("o_x"),
+          o_y: n("o_y"),
+          o_z: n("o_z"),
+          theta: n("theta"),
+        },
+      };
+    case "gantry:move": {
+      const axes = fields.filter((f) => f.key.startsWith("axis"));
+      if (axes.length === 0) {
+        return { problem: "No axis positions have been read from this gantry" };
+      }
+      if (n("speed") <= 0) return { problem: "Speed must be above 0 mm/s" };
+      return {
+        command: {
+          do: "gantry_move",
+          positions: axes.map((f) => n(f.key)),
+          speeds: axes.map(() => n("speed")),
+        },
+      };
+    }
+    case "gantry:home":
+      return { command: { do: "gantry_home" } };
+    case "switch:set": {
+      const position = n("position");
+      if (!Number.isInteger(position) || position < 0) {
+        return { problem: "Position must be a whole number, 0 or more" };
+      }
+      return { command: { do: "switch_set", position } };
+    }
+    case "button:push":
+      return { command: { do: "button_push" } };
+    case "board:digital":
+      if (choice !== "high" && choice !== "low") {
+        return { problem: "Choose high or low" };
+      }
+      return {
+        command: { do: "board_gpio", pin: words.pin, high: choice === "high" },
+      };
+    case "board:pwm": {
+      const duty = n("duty");
+      if (duty < 0 || duty > 100) {
+        return { problem: "Duty goes from 0 to 100 %" };
+      }
+      return { command: { do: "board_pwm", pin: words.pin, duty: duty / 100 } };
+    }
+    case "board:frequency": {
+      const hz = n("hz");
+      if (!Number.isInteger(hz) || hz <= 0) {
+        return { problem: "Frequency must be whole hertz, above 0" };
+      }
+      return { command: { do: "board_pwm_frequency", pin: words.pin, hz } };
+    }
+    case "board:analog": {
+      const value = n("value");
+      if (!Number.isInteger(value)) {
+        return { problem: "Value must be a whole number" };
+      }
+      return { command: { do: "board_analog_write", pin: words.pin, value } };
+    }
     default:
       return { problem: `A ${kind} cannot ${mode}` };
   }
@@ -320,7 +550,43 @@ export function methodOf(command: Command): string {
       return "Grab";
     case "arm_joints":
       return "MoveToJointPositions";
+    case "arm_pose":
+    case "gantry_move":
+      return "MoveToPosition";
+    case "gantry_home":
+      return "Home";
+    case "switch_set":
+      return "SetPosition";
+    case "button_push":
+      return "Push";
+    case "board_gpio":
+      return "SetGPIO";
+    case "board_pwm":
+      return "SetPWM";
+    case "board_pwm_frequency":
+      return "SetPWMFrequency";
+    case "board_analog_write":
+      return "WriteAnalog";
   }
+}
+
+/**
+ * The JSON object typed for a DoCommand, or what is wrong with it. DoCommand takes an
+ * object and nothing else.
+ */
+export function readDoCommand(
+  typed: string,
+): { command: Record<string, unknown> } | { problem: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(typed);
+  } catch {
+    return { problem: "DoCommand needs JSON" };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { problem: "DoCommand takes a JSON object, in braces" };
+  }
+  return { command: parsed as Record<string, unknown> };
 }
 
 /** Where the last command sent to one component stands. */

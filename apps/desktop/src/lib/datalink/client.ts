@@ -125,7 +125,32 @@ export type Command =
   | { do: "gripper_open" }
   | { do: "gripper_grab" }
   /** One per joint from the base out: degrees, or millimetres for a sliding joint. */
-  | { do: "arm_joints"; positions: number[] };
+  | { do: "arm_joints"; positions: number[] }
+  /**
+   * Where the end of an arm should be, in its own frame: millimetres, then the
+   * direction it points and degrees of turn about that direction.
+   */
+  | {
+      do: "arm_pose";
+      x: number;
+      y: number;
+      z: number;
+      o_x: number;
+      o_y: number;
+      o_z: number;
+      theta: number;
+    }
+  /** Millimetres and millimetres a second, one of each per axis. */
+  | { do: "gantry_move"; positions: number[]; speeds: number[] }
+  | { do: "gantry_home" }
+  /** Counted from 0. */
+  | { do: "switch_set"; position: number }
+  | { do: "button_push" }
+  | { do: "board_gpio"; pin: string; high: boolean }
+  /** From 0 to 1. */
+  | { do: "board_pwm"; pin: string; duty: number }
+  | { do: "board_pwm_frequency"; pin: string; hz: number }
+  | { do: "board_analog_write"; pin: string; value: number };
 
 /** Kinds of agent call, by what they risk. Stopping is in none: it is always allowed. */
 export type AgentGroup = "read" | "move";
@@ -286,6 +311,7 @@ type TextReply =
     } & Omit<MachineStatus, "keyId" | "keyProblem">)
   | { type: "stopped"; id: number }
   | { type: "controlled"; id: number; holding: boolean | null }
+  | { type: "command_result"; id: number; result: Record<string, unknown> }
   | {
       type: "logs";
       id: number;
@@ -325,6 +351,10 @@ export class DataLink {
   private readonly logPages = new Map<number, Pending<LogPage>>();
   private readonly configs = new Map<number, Pending<MachineConfig>>();
   private readonly saves = new Map<number, Pending<void>>();
+  private readonly commandResults = new Map<
+    number,
+    Pending<Record<string, unknown>>
+  >();
   private readonly agentStatuses = new Map<number, Pending<AgentsStatus>>();
   private readonly callPages = new Map<number, Pending<CallPage>>();
   private readonly decisions = new Map<number, Pending<boolean>>();
@@ -558,6 +588,22 @@ export class DataLink {
     return this.request(this.saves, { type: "save_config", text });
   }
 
+  /**
+   * Sends `command`, a JSON object, to the `DoCommand` of the component called
+   * `component`, and gives back its answer. What it means is up to the component's
+   * driver. Like `control`, it may take as long as a move.
+   */
+  doCommand(
+    component: string,
+    command: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.request(this.commandResults, {
+      type: "do_command",
+      component,
+      command,
+    });
+  }
+
   /** Agent access as the operator sees it: rules, questions waiting, how to connect. */
   agents(): Promise<AgentsStatus> {
     return this.request(this.agentStatuses, { type: "agents" });
@@ -703,6 +749,8 @@ export class DataLink {
       settle(this.configs, reply.id, { path: reply.path, text: reply.text });
     } else if (reply.type === "config_saved") {
       settle(this.saves, reply.id, undefined);
+    } else if (reply.type === "command_result") {
+      settle(this.commandResults, reply.id, reply.result);
     } else if (reply.type === "agents") {
       settle(this.agentStatuses, reply.id, {
         connected: reply.connected,
@@ -755,6 +803,7 @@ export class DataLink {
       this.logPages,
       this.configs,
       this.saves,
+      this.commandResults,
       this.agentStatuses,
       this.callPages,
       this.decisions,

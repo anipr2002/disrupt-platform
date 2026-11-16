@@ -11,7 +11,7 @@ use viam_rust_utils::rpc::dial::{DialOptions, RPCCredentials, ViamChannel};
 
 use crate::MachineError;
 use crate::proto::viam::common::v1 as common;
-use crate::proto::viam::component::{arm, encoder, motor, servo};
+use crate::proto::viam::component::{arm, board, encoder, gantry, motor, servo, switch};
 use crate::proto::viam::robot::v1 as robot;
 
 /// The metadata key viam-server reads a session id from.
@@ -274,6 +274,64 @@ impl Client {
         Ok(())
     }
 
+    /// Whether a board's pin is high.
+    pub async fn board_gpio(&self, name: &str, pin: &str) -> Result<bool, MachineError> {
+        let reply: board::v1::GetGpioResponse = self
+            .call(
+                "/viam.component.board.v1.BoardService/GetGPIO",
+                board::v1::GetGpioRequest {
+                    name: name.to_owned(),
+                    pin: pin.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.high)
+    }
+
+    /// The share of each cycle a board's pin is high when driven with PWM, from 0 to 1.
+    pub async fn board_pwm(&self, name: &str, pin: &str) -> Result<f64, MachineError> {
+        let reply: board::v1::PwmResponse = self
+            .call(
+                "/viam.component.board.v1.BoardService/PWM",
+                board::v1::PwmRequest {
+                    name: name.to_owned(),
+                    pin: pin.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.duty_cycle_pct)
+    }
+
+    /// How many times a second a board's pin cycles when driven with PWM.
+    pub async fn board_pwm_frequency(&self, name: &str, pin: &str) -> Result<u64, MachineError> {
+        let reply: board::v1::PwmFrequencyResponse = self
+            .call(
+                "/viam.component.board.v1.BoardService/PWMFrequency",
+                board::v1::PwmFrequencyRequest {
+                    name: name.to_owned(),
+                    pin: pin.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.frequency_hz)
+    }
+
+    /// Whether a gantry is moving.
+    pub async fn gantry_is_moving(&self, name: &str) -> Result<bool, MachineError> {
+        let reply: gantry::v1::IsMovingResponse = self
+            .call(
+                "/viam.component.gantry.v1.GantryService/IsMoving",
+                gantry::v1::IsMovingRequest {
+                    name: name.to_owned(),
+                },
+            )
+            .await?;
+        Ok(reply.is_moving)
+    }
+
     /// Whether a motor is running.
     pub async fn motor_is_moving(&self, name: &str) -> Result<bool, MachineError> {
         let reply: motor::v1::IsMovingResponse = self
@@ -332,6 +390,50 @@ impl Client {
         Ok(reply.positions.map(|p| p.values).unwrap_or_default())
     }
 
+    /// Where the end of an arm is, in the arm's own frame.
+    pub(crate) async fn arm_end_pose(&self, name: &str) -> Result<common::Pose, MachineError> {
+        let reply: arm::v1::GetEndPositionResponse = self
+            .call(
+                "/viam.component.arm.v1.ArmService/GetEndPosition",
+                arm::v1::GetEndPositionRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        reply.pose.ok_or_else(|| MachineError::Protocol {
+            what: "an arm's end position with no pose".to_owned(),
+        })
+    }
+
+    /// A gantry's axis positions, in millimetres.
+    pub(crate) async fn gantry_positions(&self, name: &str) -> Result<Vec<f64>, MachineError> {
+        let reply: gantry::v1::GetPositionResponse = self
+            .call(
+                "/viam.component.gantry.v1.GantryService/GetPosition",
+                gantry::v1::GetPositionRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.positions_mm)
+    }
+
+    /// Which position a switch is in, counted from 0.
+    pub(crate) async fn switch_position(&self, name: &str) -> Result<u32, MachineError> {
+        let reply: switch::v1::GetPositionResponse = self
+            .call(
+                "/viam.component.switch.v1.SwitchService/GetPosition",
+                switch::v1::GetPositionRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.position)
+    }
+
     pub(crate) async fn call<Req, Resp>(
         &self,
         path: &'static str,
@@ -345,7 +447,7 @@ impl Client {
             .await
     }
 
-    async fn call_dynamic<Req, Resp>(
+    pub(crate) async fn call_dynamic<Req, Resp>(
         &self,
         path: String,
         request: Req,

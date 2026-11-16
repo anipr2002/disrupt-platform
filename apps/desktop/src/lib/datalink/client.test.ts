@@ -687,6 +687,48 @@ describe("DataLink.control", () => {
   });
 });
 
+describe("DataLink.doCommand", () => {
+  it("sends the component and the JSON object", async () => {
+    const { link, socket } = await connected();
+    void link.doCommand("generic1", { ping: 1 });
+
+    expect(socket.sent).toEqual([
+      {
+        type: "do_command",
+        id: 1,
+        component: "generic1",
+        command: { ping: 1 },
+      },
+    ]);
+  });
+
+  it("gives back the component's answer", async () => {
+    const { link, socket } = await connected();
+    const asking = link.doCommand("generic1", { ping: 1 });
+
+    socket.reply(
+      JSON.stringify({ type: "command_result", id: 1, result: { pong: 1 } }),
+    );
+
+    await expect(asking).resolves.toEqual({ pong: 1 });
+  });
+
+  it("fails when the engine could not send it", async () => {
+    const { link, socket } = await connected();
+    const asking = link.doCommand("nothing", {});
+
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: 1,
+        message: "nothing is not on the machine",
+      }),
+    );
+
+    await expect(asking).rejects.toThrow("nothing is not on the machine");
+  });
+});
+
 describe("DataLink, machines this app runs", () => {
   it("asks to run a configuration file, and gives back the machine", async () => {
     const { link, socket } = await connected();

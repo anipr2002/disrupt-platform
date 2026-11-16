@@ -6,7 +6,8 @@ use std::sync::Arc;
 use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
-    ApiKey, Command, Connector, KeyProblem, Level, LogEntry, MachineError, Outcome, State, Status,
+    ApiKey, Command, Connector, KeyProblem, Level, LogEntry, MachineError, Outcome, Pose, State,
+    Status,
 };
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +111,13 @@ pub(crate) enum Request {
         id: u32,
         text: String,
     },
+    DoCommand {
+        id: u32,
+        /// The component's name in the machine's configuration.
+        component: String,
+        /// A JSON object, carried to the component's `DoCommand` as it is.
+        command: serde_json::Value,
+    },
     Agents {
         id: u32,
     },
@@ -154,7 +162,10 @@ impl Request {
         // a configuration may start it again.
         matches!(
             self,
-            Self::Control { .. } | Self::Run { .. } | Self::SaveConfig { .. }
+            Self::Control { .. }
+                | Self::DoCommand { .. }
+                | Self::Run { .. }
+                | Self::SaveConfig { .. }
         )
     }
 }
@@ -164,18 +175,78 @@ impl Request {
 #[serde(tag = "do", rename_all = "snake_case")]
 pub(crate) enum WireCommand {
     Stop,
-    MotorPower { power: f64 },
-    MotorGoFor { rpm: f64, revolutions: f64 },
-    MotorGoTo { rpm: f64, position: f64 },
-    MotorRpm { rpm: f64 },
-    ServoMove { angle: u32 },
-    BaseVelocity { linear: f64, angular: f64 },
-    BasePower { linear: f64, angular: f64 },
-    BaseStraight { distance: i64, speed: f64 },
-    BaseSpin { angle: f64, speed: f64 },
+    MotorPower {
+        power: f64,
+    },
+    MotorGoFor {
+        rpm: f64,
+        revolutions: f64,
+    },
+    MotorGoTo {
+        rpm: f64,
+        position: f64,
+    },
+    MotorRpm {
+        rpm: f64,
+    },
+    ServoMove {
+        angle: u32,
+    },
+    BaseVelocity {
+        linear: f64,
+        angular: f64,
+    },
+    BasePower {
+        linear: f64,
+        angular: f64,
+    },
+    BaseStraight {
+        distance: i64,
+        speed: f64,
+    },
+    BaseSpin {
+        angle: f64,
+        speed: f64,
+    },
     GripperOpen,
     GripperGrab,
-    ArmJoints { positions: Vec<f64> },
+    ArmJoints {
+        positions: Vec<f64>,
+    },
+    ArmPose {
+        x: f64,
+        y: f64,
+        z: f64,
+        o_x: f64,
+        o_y: f64,
+        o_z: f64,
+        theta: f64,
+    },
+    GantryMove {
+        positions: Vec<f64>,
+        speeds: Vec<f64>,
+    },
+    GantryHome,
+    SwitchSet {
+        position: u32,
+    },
+    ButtonPush,
+    BoardGpio {
+        pin: String,
+        high: bool,
+    },
+    BoardPwm {
+        pin: String,
+        duty: f64,
+    },
+    BoardPwmFrequency {
+        pin: String,
+        hz: u64,
+    },
+    BoardAnalogWrite {
+        pin: String,
+        value: i32,
+    },
 }
 
 impl From<WireCommand> for Command {
@@ -194,6 +265,33 @@ impl From<WireCommand> for Command {
             WireCommand::GripperOpen => Self::GripperOpen,
             WireCommand::GripperGrab => Self::GripperGrab,
             WireCommand::ArmJoints { positions } => Self::ArmJoints { positions },
+            WireCommand::ArmPose {
+                x,
+                y,
+                z,
+                o_x,
+                o_y,
+                o_z,
+                theta,
+            } => Self::ArmPose {
+                pose: Pose {
+                    x,
+                    y,
+                    z,
+                    o_x,
+                    o_y,
+                    o_z,
+                    theta,
+                },
+            },
+            WireCommand::GantryMove { positions, speeds } => Self::GantryMove { positions, speeds },
+            WireCommand::GantryHome => Self::GantryHome,
+            WireCommand::SwitchSet { position } => Self::SwitchSet { position },
+            WireCommand::ButtonPush => Self::ButtonPush,
+            WireCommand::BoardGpio { pin, high } => Self::BoardGpio { pin, high },
+            WireCommand::BoardPwm { pin, duty } => Self::BoardPwm { pin, duty },
+            WireCommand::BoardPwmFrequency { pin, hz } => Self::BoardPwmFrequency { pin, hz },
+            WireCommand::BoardAnalogWrite { pin, value } => Self::BoardAnalogWrite { pin, value },
         }
     }
 }
@@ -454,6 +552,11 @@ enum TextReply {
     ConfigSaved {
         id: u32,
     },
+    /// A component's answer to a `do_command`.
+    CommandResult {
+        id: u32,
+        result: serde_json::Value,
+    },
     Stopped {
         id: u32,
     },
@@ -538,6 +641,14 @@ pub(crate) fn start(
             let running = link.connector.command(&component, &command.into());
             Box::pin(async move { controlled(id, running.await) })
         }
+        Request::DoCommand {
+            id,
+            component,
+            command,
+        } => {
+            let running = link.connector.do_command(&component, &command);
+            Box::pin(async move { command_result(id, running.await) })
+        }
         request => {
             let link = Arc::clone(link);
             Box::pin(async move { answer(&link, request).await })
@@ -559,6 +670,13 @@ fn agents_reply(id: u32, agents: &Agents) -> Reply {
         command: agents.command.clone(),
         problem: agents.problem.clone(),
     })
+}
+
+fn command_result(id: u32, result: Result<serde_json::Value, MachineError>) -> Reply {
+    match result {
+        Ok(result) => text(&TextReply::CommandResult { id, result }),
+        Err(e) => error(Some(id), e.to_string()),
+    }
 }
 
 fn controlled(id: u32, outcome: Result<Outcome, MachineError>) -> Reply {
@@ -712,6 +830,12 @@ pub(crate) async fn answer(link: &Link, request: Request) -> Reply {
             component,
             command,
         } => controlled(id, connector.command(&component, &command.into()).await),
+
+        Request::DoCommand {
+            id,
+            component,
+            command,
+        } => command_result(id, connector.do_command(&component, &command).await),
 
         Request::Run { id, config } => {
             if config.trim().is_empty() {
@@ -1358,6 +1482,39 @@ mod tests {
         assert!(stop.is_ok_and(|r| !r.runs_long()));
     }
 
+    #[tokio::test]
+    async fn do_command_should_report_that_nothing_is_connected() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"do_command","id":17,"component":"gen1","command":{"ping":1}}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":17,"message":"not connected to a machine"}"#.to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn do_command_should_run_long() {
+        let request = parse(r#"{"type":"do_command","id":1,"component":"g","command":{}}"#);
+
+        assert!(request.is_ok_and(|r| r.runs_long()));
+    }
+
+    #[test]
+    fn command_result_should_carry_the_components_answer() {
+        let reply = command_result(5, Ok(serde_json::json!({ "pong": 1 })));
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"command_result","id":5,"result":{"pong":1}}"#.to_owned())
+        );
+    }
+
     #[test]
     fn controlled_should_say_what_a_grab_found() {
         let reply = text(&TextReply::Controlled {
@@ -1435,6 +1592,61 @@ mod tests {
                 r#"{"do":"arm_joints","positions":[0,45.5,-90]}"#,
                 Command::ArmJoints {
                     positions: vec![0.0, 45.5, -90.0],
+                },
+            ),
+            (
+                r#"{"do":"arm_pose","x":300,"y":-20,"z":150,"o_x":0,"o_y":0,"o_z":1,"theta":45}"#,
+                Command::ArmPose {
+                    pose: Pose {
+                        x: 300.0,
+                        y: -20.0,
+                        z: 150.0,
+                        o_x: 0.0,
+                        o_y: 0.0,
+                        o_z: 1.0,
+                        theta: 45.0,
+                    },
+                },
+            ),
+            (
+                r#"{"do":"gantry_move","positions":[10,20],"speeds":[50,60]}"#,
+                Command::GantryMove {
+                    positions: vec![10.0, 20.0],
+                    speeds: vec![50.0, 60.0],
+                },
+            ),
+            (r#"{"do":"gantry_home"}"#, Command::GantryHome),
+            (
+                r#"{"do":"switch_set","position":2}"#,
+                Command::SwitchSet { position: 2 },
+            ),
+            (r#"{"do":"button_push"}"#, Command::ButtonPush),
+            (
+                r#"{"do":"board_gpio","pin":"11","high":true}"#,
+                Command::BoardGpio {
+                    pin: "11".to_owned(),
+                    high: true,
+                },
+            ),
+            (
+                r#"{"do":"board_pwm","pin":"12","duty":0.25}"#,
+                Command::BoardPwm {
+                    pin: "12".to_owned(),
+                    duty: 0.25,
+                },
+            ),
+            (
+                r#"{"do":"board_pwm_frequency","pin":"12","hz":800}"#,
+                Command::BoardPwmFrequency {
+                    pin: "12".to_owned(),
+                    hz: 800,
+                },
+            ),
+            (
+                r#"{"do":"board_analog_write","pin":"out1","value":512}"#,
+                Command::BoardAnalogWrite {
+                    pin: "out1".to_owned(),
+                    value: 512,
                 },
             ),
         ];

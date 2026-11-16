@@ -375,3 +375,38 @@ async fn a_stop_sent_right_behind_a_move_should_end_it() {
         );
     }
 }
+
+/// A free-form command reaches the component's `DoCommand` and its answer comes back as
+/// JSON.
+#[tokio::test(flavor = "multi_thread")]
+async fn do_command_should_carry_json_to_a_component_and_back() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let mut socket = connected_to(&machine).await;
+
+    let reply = exchange(
+        &mut socket,
+        r#"{"type":"do_command","id":7,"component":"generic1","command":{"ping":1}}"#,
+    )
+    .await;
+
+    assert_eq!(reply["type"], "command_result", "{reply}");
+    assert_eq!(reply["id"], 7);
+    assert!(reply["result"].is_object(), "{reply}");
+}
+
+/// A command for one of the newer kinds of component goes through `control` as the
+/// older ones do.
+#[tokio::test(flavor = "multi_thread")]
+async fn control_should_set_a_switch() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let mut socket = connected_to(&machine).await;
+
+    let reply = exchange(
+        &mut socket,
+        r#"{"type":"control","id":8,"component":"switch1","command":{"do":"switch_set","position":1}}"#,
+    )
+    .await;
+
+    assert_eq!(reply["type"], "controlled", "{reply}");
+    assert_eq!(reply["id"], 8);
+}
