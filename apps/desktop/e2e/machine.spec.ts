@@ -1177,3 +1177,53 @@ test.describe("machines Disrupt runs", () => {
     );
   });
 });
+
+test.describe("the command palette", () => {
+  const palette = (page: Page) =>
+    page.getByRole("dialog", { name: "Search or run" });
+
+  /** Opens the palette with ⌘K and types `query`. */
+  async function find(page: Page, query: string) {
+    await page.keyboard.press("Meta+k");
+    await expect(palette(page)).toBeVisible();
+    await page.keyboard.type(query);
+  }
+
+  test.afterEach(async () => {
+    await engine(async (link) => {
+      if ((await link.machine()).state === "connected") await link.stop();
+    });
+  });
+
+  test("opens the controls for a component typed", async ({ page }) => {
+    await connect(page, MACHINE);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+    await page.keyboard.press("Escape");
+
+    await find(page, "motor1");
+    await expect(
+      palette(page).getByRole("option", { selected: true }),
+    ).toHaveAccessibleName("Control motor1 motor");
+    await page.keyboard.press("Enter");
+
+    await expect(controls(page)).toHaveAttribute("data-component", "motor1");
+    await expect(palette(page)).toBeHidden();
+  });
+
+  test("stops everything that can move, at once", async ({ page }) => {
+    await connect(page, MACHINE);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+    await page.keyboard.press("Escape");
+
+    await find(page, "stop");
+    await page.keyboard.press("Enter");
+
+    await expect(page.getByTestId("stop-said")).toHaveText("Stopped");
+  });
+});

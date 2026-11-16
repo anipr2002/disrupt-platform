@@ -2,7 +2,14 @@
 
 import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import type { RecordingFile, RecordingStatus } from "@/lib/datalink/client";
 import {
   canPlay,
@@ -34,6 +41,8 @@ interface Props {
   controls: RecordingControls;
   /** Opens a recording to play back in place of the live view. */
   onPlay: (file: RecordingFile) => void;
+  /** For opening the popover from elsewhere, such as the command palette. */
+  ref?: Ref<{ open: () => void }>;
 }
 
 /**
@@ -41,7 +50,7 @@ interface Props {
  * your own, keep one made on its own, and pick one to play back. While a recording of
  * your own is going, the button says so and counts how long.
  */
-export function RecordingsMenu({ status, controls, onPlay }: Props) {
+export function RecordingsMenu({ status, controls, onPlay, ref }: Props) {
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<RecordingFile[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -57,6 +66,16 @@ export function RecordingsMenu({ status, controls, onPlay }: Props) {
     }
   }, [controls]);
 
+  const changeOpen = (next: boolean) => {
+    if (next) {
+      setProblem(null);
+      setPlaceholder(defaultRecordingName(Date.now()));
+      void refresh();
+    }
+    setOpen(next);
+  };
+  useImperativeHandle(ref, () => ({ open: () => changeOpen(true) }));
+
   const act = async (work: () => Promise<unknown>) => {
     setProblem(null);
     try {
@@ -68,17 +87,7 @@ export function RecordingsMenu({ status, controls, onPlay }: Props) {
   };
 
   return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(next) => {
-        if (next) {
-          setProblem(null);
-          setPlaceholder(defaultRecordingName(Date.now()));
-          void refresh();
-        }
-        setOpen(next);
-      }}
-    >
+    <Popover.Root open={open} onOpenChange={changeOpen}>
       {named ? (
         <Popover.Trigger
           data-testid="recordings"

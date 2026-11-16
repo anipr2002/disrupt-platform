@@ -1,0 +1,713 @@
+import { describe, expect, it, vi } from "vitest";
+import type { MachineStatus, SignalInfo } from "@/lib/datalink/client";
+import {
+  arrange,
+  type Command,
+  type Handlers,
+  haystack,
+  isPaletteKey,
+  MOST_SHOWN,
+  moveHighlight,
+  type PaletteItem,
+  type PaletteState,
+  paletteItems,
+  plotSignal,
+  runCommand,
+} from "./command-palette";
+import type { Layout } from "./layout";
+import { MAX_SIGNALS_PER_PLOT } from "./palette";
+import type { RecentMachine } from "./recent-machines";
+
+const press = (
+  change: Partial<{
+    key: string;
+    metaKey: boolean;
+    ctrlKey: boolean;
+    altKey: boolean;
+    shiftKey: boolean;
+  }>,
+) => ({
+  key: "k",
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...change,
+});
+
+const signal = (name: string, unit = ""): SignalInfo => ({
+  id: 0,
+  name,
+  unit,
+  source: "",
+});
+
+const connected = (change: Partial<MachineStatus> = {}): MachineStatus => ({
+  state: "connected",
+  address: "bench:8080",
+  problem: null,
+  session: true,
+  keyId: null,
+  keyProblem: null,
+  resources: [
+    {
+      api: "rdk:component:motor",
+      name: "left",
+      plotted: true,
+      problem: null,
+    },
+    {
+      api: "rdk:component:movement_sensor",
+      name: "imu",
+      plotted: true,
+      problem: null,
+    },
+    {
+      api: "rdk:service:motion",
+      name: "builtin",
+      plotted: false,
+      problem: null,
+    },
+  ],
+  run: null,
+  ...change,
+});
+
+const recent = (
+  address: string,
+  change: Partial<RecentMachine> = {},
+): RecentMachine => ({
+  address,
+  keyId: null,
+  components: [],
+  seenAt: 0,
+  config: null,
+  ...change,
+});
+
+const layout = (active: string[], more: Layout["plots"] = []): Layout => ({
+  plots: [
+    {
+      id: "p1",
+      signals: active.map((name, slot) => ({ name, slot })),
+      range: { mode: "auto" },
+    },
+    ...more,
+  ],
+  active: "p1",
+});
+
+const state = (change: Partial<PaletteState> = {}): PaletteState => ({
+  status: null,
+  recent: [],
+  signals: [signal("synthetic/0"), signal("synthetic/1")],
+  layout: layout(["synthetic/0"]),
+  listShown: true,
+  controlShown: false,
+  drivable: false,
+  recordings: false,
+  playing: false,
+  mac: true,
+  ...change,
+});
+
+const labels = (items: readonly PaletteItem[]) =>
+  items.map((item) =>
+    item.subject ? `${item.verb} ${item.subject}` : item.verb,
+  );
+
+const find = (items: readonly PaletteItem[], label: string) => {
+  const item = items.find((i) => labels([i])[0] === label);
+  if (!item) throw new Error(`no item "${label}" in ${labels(items)}`);
+  return item;
+};
+
+describe("isPaletteKey", () => {
+  it("accepts Command-K on a Mac", () => {
+    expect(isPaletteKey(press({ metaKey: true }), true)).toBe(true);
+  });
+
+  it("accepts Control-K elsewhere", () => {
+    expect(isPaletteKey(press({ ctrlKey: true }), false)).toBe(true);
+  });
+
+  it("leaves Control-K alone on a Mac, where text fields use it to delete to the end of the line", () => {
+    expect(isPaletteKey(press({ ctrlKey: true }), true)).toBe(false);
+  });
+
+  it("ignores Command-K outside a Mac", () => {
+    expect(isPaletteKey(press({ metaKey: true }), false)).toBe(false);
+  });
+
+  it("accepts a capital K, as with Caps Lock on", () => {
+    expect(isPaletteKey(press({ key: "K", metaKey: true }), true)).toBe(true);
+  });
+
+  it("ignores Command-K with Shift or Option held", () => {
+    expect(isPaletteKey(press({ metaKey: true, shiftKey: true }), true)).toBe(
+      false,
+    );
+    expect(isPaletteKey(press({ metaKey: true, altKey: true }), true)).toBe(
+      false,
+    );
+  });
+
+  it("ignores a plain K, which is typing", () => {
+    expect(isPaletteKey(press({}), true)).toBe(false);
+  });
+});
+
+describe("paletteItems", () => {
+  it("offers to connect to a machine while nothing is connected", () => {
+    const items = paletteItems(state());
+
+    expect(labels(items)).toContain("Connect to a machine…");
+    expect(labels(items)).not.toContain("Switch machine…");
+  });
+
+  it("offers to switch machine and to disconnect while connected", () => {
+    const items = paletteItems(state({ status: connected() }));
+
+    expect(labels(items)).toContain("Switch machine…");
+    expect(labels(items)).toContain("Disconnect bench:8080");
+    expect(labels(items)).not.toContain("Connect to a machine…");
+  });
+
+  it("offers nothing to disconnect from while idle", () => {
+    const items = paletteItems(state());
+
+    expect(items.some((item) => item.command.kind === "disconnect")).toBe(
+      false,
+    );
+  });
+
+  it("says Shut down for a machine this app ran, and offers its configuration", () => {
+    const items = paletteItems(
+      state({
+        status: connected({
+          run: { config: "/robot.json", running: true, exit: null },
+        }),
+      }),
+    );
+
+    expect(labels(items)).toContain("Shut down bench:8080");
+    expect(labels(items)).toContain("Edit configuration");
+    expect(labels(items)).not.toContain("Run again /robot.json");
+  });
+
+  it("offers to run a machine again once its viam-server has stopped", () => {
+    const items = paletteItems(
+      state({
+        status: connected({
+          run: { config: "/robot.json", running: false, exit: "exit 1" },
+        }),
+      }),
+    );
+
+    expect(find(items, "Run again /robot.json").command).toEqual({
+      kind: "run-again",
+      config: "/robot.json",
+    });
+  });
+
+  it("offers no configuration for a machine this app did not run", () => {
+    const items = paletteItems(state({ status: connected() }));
+
+    expect(labels(items)).not.toContain("Edit configuration");
+  });
+
+  it("lists Stop, with its shortcut, while connected to something that can move", () => {
+    const stop = find(
+      paletteItems(state({ status: connected() })),
+      "Stop everything that can move",
+    );
+
+    expect(stop.command).toEqual({ kind: "stop" });
+    expect(stop.shortcut).toBe("⌘.");
+  });
+
+  it("leaves Stop out when nothing on the machine can move", () => {
+    const items = paletteItems(
+      state({
+        status: connected({
+          resources: [
+            {
+              api: "rdk:component:sensor",
+              name: "s",
+              plotted: true,
+              problem: null,
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(items.some((item) => item.command.kind === "stop")).toBe(false);
+  });
+
+  it("leaves Stop out while still connecting", () => {
+    const items = paletteItems(
+      state({ status: connected({ state: "connecting" }) }),
+    );
+
+    expect(items.some((item) => item.command.kind === "stop")).toBe(false);
+  });
+
+  it("names the signal list's toggle for what it will do, with its shortcut", () => {
+    const shown = find(paletteItems(state()), "Hide signal list");
+    const hidden = find(
+      paletteItems(state({ listShown: false, mac: false })),
+      "Show signal list",
+    );
+
+    expect(shown.shortcut).toBe("⌘B");
+    expect(hidden.shortcut).toBe("Ctrl+B");
+  });
+
+  it("offers the controls only when there is something to control", () => {
+    expect(labels(paletteItems(state()))).not.toContain("Show controls");
+    expect(
+      labels(paletteItems(state({ status: connected(), drivable: true }))),
+    ).toContain("Show controls");
+    expect(
+      labels(
+        paletteItems(
+          state({ status: connected(), drivable: true, controlShown: true }),
+        ),
+      ),
+    ).toContain("Hide controls");
+  });
+
+  it("lists each component to control, with its kind, and no services", () => {
+    const items = paletteItems(state({ status: connected(), drivable: true }));
+    const components = items.filter((item) => item.group === "components");
+
+    expect(labels(components)).toEqual(["Control left", "Control imu"]);
+    expect(components.map((c) => c.detail)).toEqual([
+      "motor",
+      "movement sensor",
+    ]);
+    expect(components[0].command).toEqual({
+      kind: "control",
+      component: "left",
+    });
+  });
+
+  it("lists no components while the controls cannot open", () => {
+    const items = paletteItems(state({ status: connected(), drivable: false }));
+
+    expect(items.some((item) => item.group === "components")).toBe(false);
+  });
+
+  it("lists the machines used before, leaving out the one connected", () => {
+    const items = paletteItems(
+      state({
+        status: connected(),
+        recent: [
+          recent("bench:8080"),
+          recent("cart:8080", { components: ["base", "lidar"] }),
+        ],
+      }),
+    );
+    const machines = items.filter((item) => item.group === "machines");
+
+    expect(labels(machines)).toEqual(["Switch to cart:8080"]);
+    expect(machines[0].detail).toBe("base, lidar");
+    expect(machines[0].command).toEqual({ kind: "connect", to: "cart:8080" });
+  });
+
+  it("says Connect to for a machine used before while nothing is connected", () => {
+    const items = paletteItems(state({ recent: [recent("cart:8080")] }));
+
+    expect(labels(items)).toContain("Connect to cart:8080");
+  });
+
+  it("says Run for a machine this app ran from a configuration file", () => {
+    const items = paletteItems(
+      state({
+        recent: [recent("localhost:8080", { config: "/robot.json" })],
+      }),
+    );
+
+    expect(find(items, "Run /robot.json").command).toEqual({
+      kind: "connect",
+      to: "/robot.json",
+    });
+  });
+
+  it("offers to plot a signal, or to remove one from the plot being edited", () => {
+    const items = paletteItems(state());
+
+    expect(labels(items.filter((i) => i.group === "signals"))).toEqual([
+      "Remove synthetic/0",
+      "Plot synthetic/1",
+    ]);
+  });
+
+  it("shows a signal's unit beside it", () => {
+    const items = paletteItems(
+      state({ signals: [signal("left/position", "rev")] }),
+    );
+
+    expect(find(items, "Plot left/position").detail).toBe("rev");
+  });
+
+  it("says a signal goes on a new plot when the plot being edited is full", () => {
+    const full = Array.from(
+      { length: MAX_SIGNALS_PER_PLOT },
+      (_, i) => `full/${i}`,
+    );
+    const items = paletteItems(
+      state({ layout: layout(full), signals: [signal("extra", "V")] }),
+    );
+
+    expect(find(items, "Plot extra").detail).toBe("on a new plot");
+  });
+
+  it("offers no signals or plots before there is an arrangement of plots", () => {
+    const items = paletteItems(state({ layout: null }));
+
+    expect(items.some((item) => item.group === "signals")).toBe(false);
+    expect(labels(items)).not.toContain("Add a plot");
+  });
+
+  it("gives every item its own id", () => {
+    const items = paletteItems(
+      state({
+        status: connected(),
+        drivable: true,
+        recent: [recent("cart:8080")],
+      }),
+    );
+
+    expect(new Set(items.map((item) => item.id)).size).toBe(items.length);
+  });
+});
+
+describe("paletteItems, with recordings", () => {
+  it("offers to open the recordings when they are kept", () => {
+    expect(labels(paletteItems(state({ recordings: true })))).toContain(
+      "Open recordings",
+    );
+  });
+
+  it("offers no recordings when recording is turned off", () => {
+    expect(labels(paletteItems(state()))).not.toContain("Open recordings");
+  });
+
+  it("offers to go back to live while playing back", () => {
+    const shown = labels(
+      paletteItems(state({ recordings: true, playing: true })),
+    );
+
+    expect([
+      shown.includes("Back to live"),
+      shown.includes("Open recordings"),
+    ]).toEqual([true, false]);
+  });
+
+  it("leaves the machine alone while playing back, but not Stop", () => {
+    const shown = labels(
+      paletteItems(
+        state({
+          status: connected(),
+          playing: true,
+          recent: [recent("cart:8080")],
+        }),
+      ),
+    );
+
+    expect(
+      shown.filter((label) =>
+        /Switch|Disconnect|Connect|cart:8080|Stop/.test(label),
+      ),
+    ).toEqual(["Stop everything that can move"]);
+  });
+});
+
+describe("arrange", () => {
+  const items = paletteItems(
+    state({
+      status: connected(),
+      drivable: true,
+      recent: [recent("cart:8080")],
+      signals: [
+        signal("left/position", "rev"),
+        signal("left/velocity", "rpm"),
+        signal("imu/angular_velocity/z", "deg/s"),
+      ],
+    }),
+  );
+
+  it("lists actions, then components, then recent machines, before anything is typed", () => {
+    expect(arrange(items, "").map((section) => section.group)).toEqual([
+      "actions",
+      "components",
+      "machines",
+    ]);
+  });
+
+  it("keeps signals out of the list until something is typed", () => {
+    const shown = arrange(items, "  ").flatMap((section) => section.items);
+
+    expect(shown.some((item) => item.group === "signals")).toBe(false);
+  });
+
+  it("leaves out a group with nothing in it", () => {
+    const groups = arrange(paletteItems(state()), "").map((s) => s.group);
+
+    expect(groups).toEqual(["actions"]);
+  });
+
+  it("lists everything that matches in one untitled list once something is typed", () => {
+    const sections = arrange(items, "left");
+
+    expect(sections).toHaveLength(1);
+    expect(sections[0].group).toBeNull();
+    expect(labels(sections[0].items)).toEqual(
+      expect.arrayContaining([
+        "Control left",
+        "Plot left/position",
+        "Plot left/velocity",
+      ]),
+    );
+  });
+
+  it("finds a signal from a few letters of each part of its name", () => {
+    const [section] = arrange(items, "imu ang vel");
+
+    expect(labels(section.items)[0]).toBe("Plot imu/angular_velocity/z");
+  });
+
+  it("puts the closest match first", () => {
+    const [section] = arrange(items, "stop");
+
+    expect(labels(section.items)[0]).toBe("Stop everything that can move");
+  });
+
+  it("puts a component before its signals when its name is typed", () => {
+    const [section] = arrange(items, "left");
+
+    expect(labels(section.items)[0]).toBe("Control left");
+  });
+
+  it("orders by the name, not by how long the verb before it is", () => {
+    const both = paletteItems(
+      state({
+        status: connected(),
+        drivable: true,
+        signals: [signal("imu/x", "m/s²")],
+      }),
+    );
+
+    const [section] = arrange(both, "imu");
+
+    expect(labels(section.items).slice(0, 2)).toEqual([
+      "Control imu",
+      "Plot imu/x",
+    ]);
+  });
+
+  it("finds a signal by the verb as well as its name", () => {
+    const [section] = arrange(items, "plot left pos");
+
+    expect(labels(section.items)[0]).toBe("Plot left/position");
+  });
+
+  it("finds an item by words it does not show", () => {
+    const [section] = arrange(items, "rules");
+
+    expect(labels(section.items)).toEqual(["Open agent access"]);
+  });
+
+  it("finds a component by its kind", () => {
+    const [section] = arrange(items, "movement");
+
+    expect(labels(section.items)).toContain("Control imu");
+  });
+
+  it("lists nothing when nothing matches", () => {
+    expect(arrange(items, "zzzz")).toEqual([]);
+  });
+
+  it(`lists at most ${MOST_SHOWN} matches`, () => {
+    const many = paletteItems(
+      state({
+        signals: Array.from({ length: 500 }, (_, i) => signal(`joint${i}/pos`)),
+      }),
+    );
+
+    const [section] = arrange(many, "joint");
+
+    expect(section.items).toHaveLength(MOST_SHOWN);
+  });
+});
+
+describe("haystack", () => {
+  it("puts the name first, so it decides the order, then the verb and the hidden words", () => {
+    const item = find(
+      paletteItems(state({ status: connected(), drivable: true })),
+      "Control left",
+    );
+
+    expect(haystack(item)).toBe("left motor Control");
+  });
+});
+
+describe("moveHighlight", () => {
+  it("moves down a row", () => {
+    expect(moveHighlight(0, 3, "ArrowDown")).toBe(1);
+  });
+
+  it("moves up a row", () => {
+    expect(moveHighlight(2, 3, "ArrowUp")).toBe(1);
+  });
+
+  it("wraps from the last row to the first", () => {
+    expect(moveHighlight(2, 3, "ArrowDown")).toBe(0);
+  });
+
+  it("wraps from the first row to the last", () => {
+    expect(moveHighlight(0, 3, "ArrowUp")).toBe(2);
+  });
+
+  it("does not move for other keys", () => {
+    expect(moveHighlight(1, 3, "ArrowLeft")).toBeNull();
+  });
+
+  it("does not move through an empty list", () => {
+    expect(moveHighlight(0, 0, "ArrowDown")).toBeNull();
+  });
+});
+
+describe("plotSignal", () => {
+  it("adds a signal to the plot being edited", () => {
+    const after = plotSignal(layout(["a"]), "b", "new");
+
+    expect(after.plots).toHaveLength(1);
+    expect(after.plots[0].signals.map((s) => s.name)).toEqual(["a", "b"]);
+  });
+
+  it("takes a signal out of the plot being edited when it is there", () => {
+    const after = plotSignal(layout(["a", "b"]), "a", "new");
+
+    expect(after.plots[0].signals.map((s) => s.name)).toEqual(["b"]);
+  });
+
+  it("puts a signal on a new plot when the one being edited is full", () => {
+    const full = Array.from({ length: MAX_SIGNALS_PER_PLOT }, (_, i) => `${i}`);
+
+    const after = plotSignal(layout(full), "extra", "new");
+
+    expect(after.plots.map((p) => p.id)).toEqual(["p1", "new"]);
+    expect(after.plots[1].signals.map((s) => s.name)).toEqual(["extra"]);
+    expect(after.active).toBe("new");
+  });
+
+  it("takes a signal out of a full plot rather than making a new one", () => {
+    const full = Array.from({ length: MAX_SIGNALS_PER_PLOT }, (_, i) => `${i}`);
+
+    const after = plotSignal(layout(full), "0", "new");
+
+    expect(after.plots).toHaveLength(1);
+    expect(after.plots[0].signals).toHaveLength(MAX_SIGNALS_PER_PLOT - 1);
+  });
+
+  it("makes a first plot when there are none", () => {
+    const after = plotSignal({ plots: [], active: null }, "a", "new");
+
+    expect(after.plots.map((p) => p.id)).toEqual(["new"]);
+    expect(after.plots[0].signals.map((s) => s.name)).toEqual(["a"]);
+  });
+
+  it("makes a new plot when none is being edited", () => {
+    const after = plotSignal({ ...layout(["a"]), active: null }, "b", "new");
+
+    expect(after.plots.map((p) => p.id)).toEqual(["p1", "new"]);
+    expect(after.plots[1].signals.map((s) => s.name)).toEqual(["b"]);
+  });
+});
+
+describe("runCommand", () => {
+  const handlers = () => {
+    let shown: Layout = layout(["a"]);
+    const on = {
+      control: vi.fn(),
+      changeLayout: vi.fn((edit: (l: Layout) => Layout) => {
+        shown = edit(shown);
+      }),
+      connect: vi.fn(),
+      openMachine: vi.fn(),
+      disconnect: vi.fn(),
+      editConfig: vi.fn(),
+      openAgents: vi.fn(),
+      openRecordings: vi.fn(),
+      backToLive: vi.fn(),
+      toggleList: vi.fn(),
+      toggleControls: vi.fn(),
+      stop: vi.fn(),
+      newId: vi.fn(() => "fresh"),
+    } satisfies Handlers;
+    return { on, layout: () => shown };
+  };
+
+  it("opens the controls for a component", () => {
+    const { on } = handlers();
+
+    runCommand({ kind: "control", component: "left" }, on);
+
+    expect(on.control).toHaveBeenCalledWith("left");
+  });
+
+  it("plots a signal in the plot being edited", () => {
+    const { on, layout: after } = handlers();
+
+    runCommand({ kind: "plot", signal: "b" }, on);
+
+    expect(after().plots[0].signals.map((s) => s.name)).toEqual(["a", "b"]);
+  });
+
+  it("adds an empty plot with a fresh id, and makes it the one being edited", () => {
+    const { on, layout: after } = handlers();
+
+    runCommand({ kind: "add-plot" }, on);
+
+    expect(after().plots.map((p) => p.id)).toEqual(["p1", "fresh"]);
+    expect(after().active).toBe("fresh");
+  });
+
+  it("connects to a machine used before", () => {
+    const { on } = handlers();
+
+    runCommand({ kind: "connect", to: "cart:8080" }, on);
+
+    expect(on.connect).toHaveBeenCalledWith("cart:8080");
+  });
+
+  it("runs a machine again from its configuration file", () => {
+    const { on } = handlers();
+
+    runCommand({ kind: "run-again", config: "/robot.json" }, on);
+
+    expect(on.connect).toHaveBeenCalledWith("/robot.json");
+  });
+
+  it.each<[Command, keyof Handlers, unknown[]]>([
+    [{ kind: "open-machine", switching: true }, "openMachine", [true]],
+    [{ kind: "open-machine", switching: false }, "openMachine", [false]],
+    [{ kind: "disconnect" }, "disconnect", []],
+    [{ kind: "edit-config" }, "editConfig", []],
+    [{ kind: "agents" }, "openAgents", []],
+    [{ kind: "recordings" }, "openRecordings", []],
+    [{ kind: "back-to-live" }, "backToLive", []],
+    [{ kind: "toggle-list" }, "toggleList", []],
+    [{ kind: "toggle-controls" }, "toggleControls", []],
+    [{ kind: "stop" }, "stop", []],
+  ])("runs %o through %s", (command, handler, args) => {
+    const { on } = handlers();
+
+    runCommand(command, on);
+
+    expect(on[handler]).toHaveBeenCalledWith(...args);
+  });
+});

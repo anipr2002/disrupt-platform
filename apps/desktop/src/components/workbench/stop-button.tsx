@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { isStopKey } from "@/lib/workbench/machine";
 import { PRESS } from "../ui/styles";
 
@@ -8,6 +15,8 @@ interface Props {
   onStop: () => Promise<void>;
   /** Whether the shortcut is ⌘. (macOS) or Ctrl+. */
   mac: boolean;
+  /** For stopping from elsewhere, such as the command palette, with the same answer. */
+  ref?: Ref<{ stop: () => void }>;
 }
 
 /** How long "Stopped" stays beside the button. */
@@ -18,7 +27,7 @@ const SAID_FOR_MS = 2_000;
  * never disabled: pressing it again sends another stop. Works from anywhere with
  * ⌘. or Ctrl+., including while typing.
  */
-export function StopButton({ onStop, mac }: Props) {
+export function StopButton({ onStop, mac, ref }: Props) {
   const [said, setSaid] = useState<{ text: string; failed: boolean } | null>(
     null,
   );
@@ -40,6 +49,7 @@ export function StopButton({ onStop, mac }: Props) {
   }, [onStop]);
 
   useEffect(() => () => clearTimeout(clear.current), []);
+  useImperativeHandle(ref, () => ({ stop }), [stop]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

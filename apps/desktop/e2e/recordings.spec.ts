@@ -189,3 +189,36 @@ test("keeps the recording being made, and carries on recording", async ({
     finished.first().getByRole("button", { name: /^Keep/ }),
   ).toHaveCount(0);
 });
+
+/** Runs the palette item that `typed` picks first, once it is `expected`. */
+async function runFromPalette(page: Page, typed: string, expected: string) {
+  await page.keyboard.press("Meta+k");
+  const palette = page.getByRole("dialog", { name: "Search or run" });
+  await expect(palette.getByRole("combobox")).toBeFocused();
+  await page.keyboard.type(typed);
+  await expect(palette.getByRole("option", { selected: true })).toContainText(
+    expected,
+  );
+  await page.keyboard.press("Enter");
+}
+
+test("opens the recordings from the command palette", async ({ page }) => {
+  await runFromPalette(page, "recordings", "Open recordings");
+
+  await expect(page.getByRole("dialog", { name: "Recordings" })).toBeVisible();
+});
+
+test("goes back to live from the command palette", async ({ page }) => {
+  await connect(page);
+  await recordFor(page, "palette run");
+  await page
+    .getByRole("button", { name: "Play back palette run" })
+    .first()
+    .click();
+  await expect(page.getByTestId("playback")).toBeVisible();
+
+  await runFromPalette(page, "back to live", "Back to live");
+
+  await expect(page.getByTestId("playback")).toHaveCount(0);
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+});

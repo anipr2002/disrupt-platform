@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
+import {
+  type PaletteItem,
+  type PaletteState,
+  runCommand,
+} from "@/lib/workbench/command-palette";
 import { controllableOf } from "@/lib/workbench/controls";
 import {
   defaultLayout,
@@ -34,9 +39,10 @@ import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON } from "../ui/styles";
 import { AgentMenu } from "./agent-menu";
 import { AgentRequests } from "./agent-requests";
+import { CommandPalette } from "./command-palette";
 import { ConfigPanel } from "./config-panel";
 import { CONTROL_PANEL_ID, ControlPanel } from "./control-panel";
-import { MachineMenu } from "./machine-menu";
+import { MachineMenu, type MachineMenuHandle } from "./machine-menu";
 import { PlaybackBar } from "./playback-bar";
 import { RecordingsMenu } from "./recordings-menu";
 import { SIGNAL_LIST_ID, SignalList } from "./signal-list";
@@ -136,9 +142,9 @@ export function Workbench() {
       controlToggle.current?.focus();
     }
   };
-  const control = (name: string) => {
+  const control = (name: string, motion: PanelMotion = "slide") => {
     setControlled(name);
-    setControlMotion("slide");
+    setControlMotion(motion);
     setControlShown(true);
   };
   // Counts presses of Stop, so the panel stops calling an ended move running.
@@ -152,6 +158,56 @@ export function Workbench() {
   // The configuration of a machine this app ran, opened from the machine popover.
   const ran = played ? null : (status?.run ?? null);
   const [configShown, setConfigShown] = useState(false);
+
+  // The command palette reaches what the header and its popovers offer.
+  const machineMenu = useRef<MachineMenuHandle>(null);
+  const agentMenu = useRef<{ open: () => void }>(null);
+  const recordingsMenu = useRef<{ open: () => void }>(null);
+  const recordingsKept = recordings.status?.folder != null;
+  const stopButton = useRef<{ stop: () => void }>(null);
+  const paletteState = useMemo<PaletteState>(
+    () => ({
+      status,
+      recent: machine.recent,
+      signals: signals ?? [],
+      layout,
+      listShown,
+      controlShown,
+      drivable,
+      recordings: recordingsKept,
+      playing: played !== null,
+      mac,
+    }),
+    [
+      status,
+      machine.recent,
+      signals,
+      layout,
+      listShown,
+      controlShown,
+      drivable,
+      recordingsKept,
+      played,
+      mac,
+    ],
+  );
+  // Chosen from the keyboard as often as not, so no panel slides.
+  const runItem = (item: PaletteItem) =>
+    runCommand(item.command, {
+      control: (name) => control(name, "instant"),
+      changeLayout,
+      connect: (to) => machineMenu.current?.connect(to),
+      openMachine: (switching) => machineMenu.current?.open(switching),
+      disconnect: () => void machine.disconnect(),
+      editConfig: () => setConfigShown(true),
+      openAgents: () => agentMenu.current?.open(),
+      openRecordings: () => recordingsMenu.current?.open(),
+      backToLive: () => setPlayed(null),
+      toggleList: () => toggleList("instant"),
+      toggleControls: () => toggleControl("instant"),
+      stop: () => stopButton.current?.stop(),
+      newId: () => crypto.randomUUID(),
+    });
 
   return (
     <main className="relative flex h-dvh flex-col bg-white tracking-tight text-zinc-900">
@@ -187,6 +243,7 @@ export function Workbench() {
           />
         ) : live ? (
           <MachineMenu
+            ref={machineMenu}
             status={machine.status}
             recent={machine.recent}
             onConnect={machine.connect}
@@ -217,13 +274,21 @@ export function Workbench() {
         )}
         {live && !played && recordings.status?.folder && (
           <RecordingsMenu
+            ref={recordingsMenu}
             status={recordings.status}
             controls={recordings}
             onPlay={setPlayed}
           />
         )}
         <div className="ml-auto flex shrink-0 items-center gap-3">
-          {live && <AgentMenu status={agents.status} onRule={agents.setRule} />}
+          {live && <CommandPalette state={paletteState} onRun={runItem} />}
+          {live && (
+            <AgentMenu
+              ref={agentMenu}
+              status={agents.status}
+              onRule={agents.setRule}
+            />
+          )}
           {drivable && (
             <button
               ref={controlToggle}
@@ -241,7 +306,7 @@ export function Workbench() {
             </button>
           )}
           {status?.state === "connected" && canMove(status.resources) && (
-            <StopButton onStop={stopAll} mac={mac} />
+            <StopButton ref={stopButton} onStop={stopAll} mac={mac} />
           )}
         </div>
       </header>

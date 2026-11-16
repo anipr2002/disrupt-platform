@@ -1266,6 +1266,27 @@ Whatever is chosen, auto-tune needs its own safeguard, since Stop does not end i
 app should start a tune only when asked, say plainly that Stop cannot end it, and
 offer stopping viam-server (possible only for a machine the app runs) as the way out.
 
+## 2026-11-16: the command palette
+
+**Trust level.** Seen in WebKit through the end-to-end tests, with Base UI 1.9.0 and
+uFuzzy 1.0.19.
+
+- **A Base UI dialog gives focus back after it says it has closed.** Its focus
+  manager returns focus in a microtask queued as it unmounts, which can come after
+  `onOpenChangeComplete(false)`. Something run from that callback that moves focus
+  itself, such as hiding the panel the focus came from, is then undone by the dialog.
+  The palette runs the chosen item in a `setTimeout(…, 0)` after that callback, so the
+  focus is back first and the item decides where it goes next. A popover opened that
+  way takes focus as it should; no `finalFocus` is needed.
+- **A Base UI dialog swallows the Escape that closes it.** It calls `preventDefault`
+  and `stopPropagation` on a listener on the document, so a window listener for Escape
+  (the trace panel ends a measurement with one) never hears it. Nothing has to check
+  for an open dialog.
+- **uFuzzy ranks an earlier match higher.** Matched against "Control motor1" and
+  "Plot motor1/position", typing "motor1" put the signal first only because "Plot" is
+  shorter than "Control". The palette matches the name first and the verb after it,
+  so the name decides the order and the verb still matches.
+
 ## 2026-11-17: recording and playing back
 
 **Trust level.** Tried with viam-server 1.16.0 and fake components, in Rust tests and
@@ -1297,4 +1318,3 @@ end-to-end tests, on an M1 Pro. Sizes are from short recordings, not a long run.
   that. A connection opened with `&recording=<file>` answers from the recording and
   refuses anything that would change the machine, except Stop, which still reaches
   the machine connected now.
-
