@@ -319,6 +319,11 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an
   hour) would need 57.6 GB and cannot be held in memory at full detail.
+- A control loop cannot be tuned against viam-server's fake hardware: in 1.16.0 a
+  fake encoder never counts while its motor runs, so nothing a PID loop drives ever
+  responds (see `learnings.md`). Tuning needs a simulated plant of our own or a real
+  motor with an encoder; the owner has not chosen. viam-server's auto-tune starts
+  from the configuration, and neither Stop nor a stop of everything ends it.
 - The flame graph comes from a simulated profiler. How to sample call stacks from a
   real viam-server and its modules (Go's profiler, our robot module, or both) is not
   designed or tried.
