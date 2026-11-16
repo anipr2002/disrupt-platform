@@ -1151,3 +1151,117 @@ and end-to-end tests. Timings are from single runs on an M1 Pro, not a benchmark
 - **An input controller reports only controls that have been used.** `GetEvents`
   returns the newest event of each control that has had one, so a gamepad nobody has
   touched has no signals yet.
+
+## 2026-11-16: control loops, and why they cannot be tuned on fake hardware
+
+**Trust level.** Read from the RDK source at tag `v1.16.0` (commit `cefbb70`, the
+version of the installed viam-server), then tried against viam-server 1.16.0 with
+fake components through the machine connection, on an M1 Pro. Timings are from single
+runs. The auto-tune of an encoded motor was read, not run.
+
+### 1. Which components run a PID loop, and how they are configured
+
+Two, both inside viam-server:
+
+- **An encoded motor**: model `rdk:builtin:gpio` with an `encoder` and
+  `ticks_per_rotation`, plus `"control_parameters": {"p": …, "i": …, "d": …}`. It
+  needs a board. viam-server builds the loop itself: setpoint, a trapezoidal velocity
+  profile, sum, PID (output clamped to ±255), a gain of 1/255, the motor's power, and
+  a derivative of the encoder's ticks fed back. It runs at 100 Hz, fixed. `SetRPM`,
+  `GoFor` and `GoTo` drive it; `SetPower` pauses it.
+- **A sensor-controlled base**: model `rdk:builtin:sensor-controlled` with a `base`,
+  a `movement_sensor` list and `"control_parameters": [{"type": "linear_velocity",
+  "p", "i", "d"}, {"type": "angular_velocity", …}]`. Two PID loops, on linear
+  velocity in metres a second and angular velocity in degrees a second, feed the
+  wrapped base's `SetPower` through the same 1/255 gain. It runs at
+  `control_frequency_hz`, 10 Hz unless set. `SetVelocity` drives it.
+
+The fake motor, fake base and every other fake have no `control_parameters`.
+
+### 2. What a client can see of a running loop
+
+Only what the normal API already gives. The setpoint is what the client sent. The
+loop's error, its PID terms and its output are never published, by any method or
+`DoCommand`. What can be read is the loop's effect: the power of the motor it drives
+(`IsPowered`, which our reader already turns into `<motor>/power`), and the measured
+quantity (an encoded motor's position; a movement sensor's velocities). Because the
+loop's final gain is fixed at 1/255, the power read back is the PID output divided by
+255, so the output is visible after all, sampled at our 50 reads a second against a
+loop at 10 or 100 Hz. Observed: with p = 100 and i = 500 on a base and a step of
+200 mm/s, power read 0.1176 after the first tick, (100 × 0.2 + 500 × 0.2 × 0.1) / 255,
+then rose by exactly the integral term each tick.
+
+### 3. How gains change
+
+Only by editing `control_parameters` and saving the configuration; there is no call
+for it. Saving the file (which the app already does for a machine it runs) applied
+new gains to a sensor-controlled base in about 0.77 s, three times out of three.
+An encoded motor is rebuilt on any change of its configuration.
+
+### 4. Auto-tuning
+
+- **Started by configuration, not by a call.** A loop whose p, i and d are all 0 is
+  tuned as soon as viam-server builds the component, before any client connects.
+- **Method.** A step of 35 % of full power (`tune_step_pct`), wait for a steady state
+  (up to 5 s), then a relay test of 4 s, then Ziegler–Nichols PI gains. A base tunes
+  its linear loop, then its angular loop, one after the other.
+- **Result.** Logged with "You must MANUALLY ADD p, i and d gains to the robot
+  config", returned by `DoCommand {"get_tuned_pid": true}` as a string of JSON
+  objects, and put in the error every move returns until the gains are copied into
+  the configuration: "… has been tuned, please copy the following control values into
+  your config: {…}". While tuning, every move fails with "tuning for <name> is in
+  progress".
+- **Stop does not win against it.** On a sensor-controlled base, a `Stop` of the base
+  and then a stop of everything on the machine set both motors' power to 0, and the
+  tuner set them back to ±0.35 within 220 ms. Saving new non-zero gains did not end it
+  either: the motors were driven again 120 ms after the reconfiguration and for the
+  rest of the tune, about 10 s in all. Removing the component from the configuration
+  was not tried; stopping viam-server ends it.
+
+### 5. Fake hardware never responds, so no loop can be tuned on it
+
+viam-server 1.16.0's fake encoder counts in a background task started with the
+context its constructor is given, and viam-server cancels that context as soon as
+construction returns (`robot/impl/resource_manager.go`, `processResource`). So a fake
+encoder never counts while its motor runs: at 50 % power for two seconds, a fake
+motor and its fake encoder both read position 0. A fake motor's `GoFor` and `GoTo`
+appear to work only because they set the encoder's final position directly.
+
+Everything built on a fake encoder therefore stands still. Tried:
+
+- An encoded `gpio` motor on a fake board with a fake encoder and gains: `SetRPM`
+  winds its power up to 1.0 in under 2 s and the position stays 0. `GoFor` would
+  never finish.
+- A sensor-controlled base over a wheeled base of two fake motors with fake encoders,
+  measured by `rdk:builtin:wheeled-odometry`: the loop runs and drives the motors to
+  full power, and the measured velocity stays 0.
+- Auto-tune on that base: no steady state is ever seen, the tuner gives up with zero
+  gains, and the base then answers "tuning for sb is in progress" to every move until
+  it is reconfigured (checked for 25 s).
+
+Other fakes cannot stand in: the fake movement sensor reports constants, the fake
+board's digital interrupts tick at random every 700 ms whatever the motor does, and
+the fake base keeps no state.
+
+**Decision.** Building the tuning view stopped here, before any product code. A step
+response is the whole feature, and on stock fake hardware there is none to record,
+measure or compare, so nothing of it could be tested end to end. The options, for the
+owner to choose:
+
+1. **A simulated plant in our own module**, beside stock viam-server: an encoder (or
+   movement sensor) whose count follows the power a `gpio` motor writes to a fake
+   board's pins, with a time constant, a delay and noise. viam-server's own PID code
+   would then run unmodified against something that responds, and auto-tune could be
+   tried. This is the robot module of milestone 5, in Go, and brings Go into the build
+   and the tests.
+2. **Report the fake encoder to Viam** (the fix is to start its task with a context of
+   its own) and wait for a release. Not in our hands, and it fixes only the fake
+   encoder.
+3. **A real motor with an encoder** on the bench. Proves the feature on hardware, but
+   cannot run in the automated tests.
+4. **Build the view now and test it on the engine's simulated robot only**, leaving
+   the step through viam-server untested. This is building around the problem.
+
+Whatever is chosen, auto-tune needs its own safeguard, since Stop does not end it: the
+app should start a tune only when asked, say plainly that Stop cannot end it, and
+offer stopping viam-server (possible only for a machine the app runs) as the way out.
