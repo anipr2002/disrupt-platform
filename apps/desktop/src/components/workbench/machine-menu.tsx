@@ -6,8 +6,10 @@ import { clsx } from "clsx";
 import {
   type ClipboardEvent,
   type KeyboardEvent,
+  type Ref,
   type RefObject,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
 } from "react";
@@ -45,6 +47,19 @@ interface Props {
   onForget: (address: string) => void;
   /** Opens the controls for a component; absent while nothing can be driven. */
   onControl?: (component: string) => void;
+  /** For opening the popover from elsewhere, such as the command palette. */
+  ref?: Ref<MachineMenuHandle>;
+}
+
+/** What can be asked of the machine popover from outside it. */
+export interface MachineMenuHandle {
+  /** Opens it at the place to type an address: to connect, or to switch machines. */
+  open: (switching: boolean) => void;
+  /**
+   * Opens it and connects to `to`, an address or a configuration file to run, as
+   * choosing a recent machine in it does.
+   */
+  connect: (to: string) => void;
 }
 
 const FIELD =
@@ -79,6 +94,7 @@ export function MachineMenu({
   onEditConfig,
   onForget,
   onControl,
+  ref,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -121,6 +137,21 @@ export function MachineMenu({
       return false;
     }
   };
+
+  useImperativeHandle(ref, () => ({
+    open: (switchingTo) => {
+      setProblem(null);
+      setSwitching(switchingTo);
+      setNow(Date.now());
+      setOpen(true);
+    },
+    connect: (to) => {
+      setProblem(null);
+      setNow(Date.now());
+      setOpen(true);
+      void connect(to);
+    },
+  }));
 
   const giveKey = async (key: ApiKey) => {
     if (key.id === "" || key.key === "") {

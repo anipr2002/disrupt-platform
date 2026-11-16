@@ -2,7 +2,13 @@
 
 import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
-import { useEffect, useRef, useState } from "react";
+import {
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import type {
   AgentGroup,
   AgentRule,
@@ -24,16 +30,20 @@ import { FLOATING, ICON_BUTTON, NUMBER } from "../ui/styles";
 interface Props {
   status: AgentsStatus | null;
   onRule: (group: AgentGroup, rule: AgentRule) => Promise<void>;
+  /** For opening the popover from elsewhere, such as the command palette. */
+  ref?: Ref<{ open: () => void }>;
 }
 
 /**
  * Agent access, summoned from the toolbar: how to connect an agent, and what agents
  * may do without asking. A dot on the button says an agent is connected.
  */
-export function AgentMenu({ status, onRule }: Props) {
+export function AgentMenu({ status, onRule, ref }: Props) {
   const connected = status?.connected ?? 0;
+  const [open, setOpen] = useState(false);
+  useImperativeHandle(ref, () => ({ open: () => setOpen(true) }));
   return (
-    <Popover.Root>
+    <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         aria-label="Agent access"
         title={connectedWords(connected)}
