@@ -303,11 +303,12 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   offers neither (see `learnings.md`). For a machine started elsewhere, both would
   need Viam's cloud or our robot module; neither is built.
 - The control panel drives motors, servos, bases, grippers, arms (joints and end
-  pose), gantries, switches, buttons and boards' output pins, and sends a DoCommand to
-  any component. Not built: camera streams, input controllers, audio, reading a
-  board's input pins (viam-server does not list a board's pins), and a switch's number
-  of positions. Agents still have only the older commands; the new ones are not yet
-  among their tools.
+  pose), gantries, switches, buttons, boards' output pins and input controllers, shows
+  a camera live, and sends a DoCommand to any component. A camera is shown by asking
+  for one picture after another, not by viam-server's video stream, which needs
+  WebRTC. Not built: audio, point clouds, reading a board's input pins (viam-server
+  does not list a board's pins), and a switch's number of positions. Agents still have
+  only the older commands; the new ones are not yet among their tools.
 - The demo robot keeps generating while a machine is connected, and its signals stay
   in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an

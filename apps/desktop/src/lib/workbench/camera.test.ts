@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import type { MachineResource } from "@/lib/datalink/client";
+import { isCamera, PictureRate, rateText, sameSources } from "./camera";
+
+const resource = (api: string): MachineResource => ({
+  api,
+  name: "x",
+  plotted: false,
+  problem: null,
+});
+
+describe("isCamera", () => {
+  it("knows a camera", () => {
+    expect(isCamera(resource("rdk:component:camera"))).toBe(true);
+  });
+
+  it("says a motor is not one", () => {
+    expect(isCamera(resource("rdk:component:motor"))).toBe(false);
+  });
+
+  it("says a service named like one is not one", () => {
+    expect(isCamera(resource("rdk:service:camera"))).toBe(false);
+  });
+});
+
+describe("PictureRate", () => {
+  it("says nothing until two pictures have arrived", () => {
+    const rate = new PictureRate();
+    rate.add(0);
+
+    expect(rate.perSecond(0)).toBeNull();
+  });
+
+  it("counts pictures a second between the first and the last", () => {
+    const rate = new PictureRate();
+    for (const ms of [0, 40, 80, 120, 160]) rate.add(ms);
+
+    expect(rate.perSecond(160)).toBe(25);
+  });
+
+  it("forgets pictures more than a second old", () => {
+    const rate = new PictureRate();
+    for (const ms of [0, 10, 20, 1500, 1600]) rate.add(ms);
+
+    expect(rate.perSecond(1600)).toBe(10);
+  });
+
+  it("says nothing once pictures have stopped coming", () => {
+    const rate = new PictureRate();
+    for (const ms of [0, 40, 80]) rate.add(ms);
+
+    expect(rate.perSecond(5000)).toBeNull();
+  });
+});
+
+describe("rateText", () => {
+  it("gives the rate in whole pictures a second", () => {
+    expect(rateText(24.4)).toBe("24");
+  });
+
+  it("pads a rate under ten so the line keeps its width", () => {
+    expect(rateText(9.6).length).toBe(rateText(10).length);
+  });
+
+  it("gives a dash of the same width before the rate is known", () => {
+    expect(rateText(null).length).toBe(rateText(30).length);
+  });
+});
+
+describe("sameSources", () => {
+  it("matches the same sensors in the same order", () => {
+    expect(sameSources(["color", "depth"], ["color", "depth"])).toBe(true);
+  });
+
+  it("tells apart a list with another sensor", () => {
+    expect(sameSources(["color"], ["color", "depth"])).toBe(false);
+  });
+});

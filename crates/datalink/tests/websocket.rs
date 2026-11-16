@@ -410,3 +410,52 @@ async fn control_should_set_a_switch() {
     assert_eq!(reply["type"], "controlled", "{reply}");
     assert_eq!(reply["id"], 8);
 }
+
+/// A camera's picture comes back as a binary message of its own, with the picture as
+/// the camera encoded it at the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn image_should_send_a_cameras_picture_as_binary() {
+    let machine = support::FakeMachine::start(support::COMPONENTS);
+    let mut socket = connected_to(&machine).await;
+
+    socket
+        .send(Message::Text(
+            r#"{"type":"image","id":9,"component":"cam1"}"#.into(),
+        ))
+        .await
+        .expect("request sends");
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+        .await
+        .expect("a reply arrives in time")
+        .expect("the socket is open")
+        .expect("the reply is a valid message");
+
+    let Message::Binary(bytes) = reply else {
+        panic!("expected a picture, got {reply:?}");
+    };
+    let header_len = u32::from_le_bytes(bytes[16..20].try_into().expect("4 bytes")) as usize;
+    let header: serde_json::Value =
+        serde_json::from_slice(&bytes[20..20 + header_len]).expect("the header is JSON");
+    assert_eq!(&bytes[0..4], b"DPC1");
+    assert_eq!(
+        u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes")),
+        9
+    );
+    assert_eq!(header["mime"], "image/jpeg");
+    assert!(bytes[20 + header_len..].starts_with(&[0xff, 0xd8, 0xff]));
+}
+
+/// An input controller is told to report an event through `control`.
+#[tokio::test(flavor = "multi_thread")]
+async fn control_should_press_an_input_controllers_button() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let mut socket = connected_to(&machine).await;
+
+    let reply = exchange(
+        &mut socket,
+        r#"{"type":"control","id":8,"component":"pad1","command":{"do":"input_event","control":"ButtonSouth","event":"ButtonPress","value":1}}"#,
+    )
+    .await;
+
+    assert_eq!(reply["type"], "controlled", "{reply}");
+}

@@ -1123,3 +1123,31 @@ and end-to-end tests.
 - **A component list grows long.** With fourteen components the control panel's list
   pushed the chosen component's controls off screen; it now shows five and a half rows
   and scrolls.
+
+## 2026-11-16: cameras and input controllers
+
+**Trust level.** Tried against viam-server 1.16.0 with fake components, in Rust tests
+and end-to-end tests. Timings are from single runs on an M1 Pro, not a benchmark.
+
+- **A camera is fast enough to show by asking for pictures one after another.** The
+  fake camera answers `GetImages` with one 1280 × 720 JPEG of about 22 kB, under no
+  name (`source_name` is empty), in about 11 ms; a 320 × 240 one takes about 5 ms. In
+  the app, asking again as each picture is drawn gives about 30 pictures a second.
+  viam-server's own video stream needs WebRTC, which the app does not use (see the
+  connection entries above), so this is how cameras are shown until it does.
+- **The fake camera ignores which sensor is asked for.** `filter_source_names` with a
+  name it does not have still returns its one picture. So the data link picks the
+  picture asked for from what comes back, and falls back to the first.
+- **Pictures travel as their own binary message.** A JSON message would need the
+  picture in base64, a third larger, decoded on the UI thread. The message starts
+  with `DPC1`, so the client tells it from a frame (`DFR3`) by its first four bytes.
+  The picture is drawn with `createImageBitmap`, which decodes off the UI thread.
+- **The fake input controller refuses events from outside.** `TriggerEvent` on
+  `rdk:builtin:fake` answers "unsupported", and the fake ignores the `controls` it is
+  configured with, always offering `AbsoluteX` and `ButtonStart` and making up a new
+  `AbsoluteX` each time it is read. `rdk:builtin:webgamepad`, the model Viam's own app
+  feeds a browser's gamepad into, takes `TriggerEvent` and reports the event back from
+  `GetEvents`, so tests that send events use it.
+- **An input controller reports only controls that have been used.** `GetEvents`
+  returns the newest event of each control that has had one, so a gamepad nobody has
+  touched has no signals yet.

@@ -8,8 +8,10 @@
 //! `<component>/<reading>` whose source is the machine's address.
 //!
 //! Through the connector, a [`Command`] tells one component what to do: run a motor,
-//! drive a base, close a gripper, move a gantry, set a switch or a board's pin.
-//! [`Connector::do_command`] sends a component's free-form `DoCommand`. Commands travel
+//! drive a base, close a gripper, move a gantry, set a switch or a board's pin, make an
+//! input controller report a button or an axis. [`Connector::do_command`] sends a
+//! component's free-form `DoCommand`, and [`Connector::images`] asks a camera for its
+//! newest pictures. Commands travel
 //! in the connector's session, so viam-server stops whatever they started if this app
 //! goes quiet.
 //!
@@ -32,6 +34,7 @@
 //! | arm | `joint0`, `joint1`, … from the base outwards; where its end is, `end/x`, `end/y`, `end/z` in millimetres, `end/o_x`, `end/o_y`, `end/o_z` and `end/theta` in degrees |
 //! | gantry | `axis0`, `axis1`, … in millimetres |
 //! | switch | `position`, counted from 0 |
+//! | input controller | one signal per button or axis that has been used, by its name (`ButtonSouth`, `AbsoluteX`): 0 or 1 for a button, -1 to 1 for an axis |
 //!
 //! Times are taken on this computer, halfway between asking and hearing back, because
 //! viam-server's API does not say when a value was measured. When a component stops
@@ -50,9 +53,11 @@ mod proto;
 mod readings;
 mod watch;
 
-pub use client::{ApiKey, Client, ResourceName};
+pub use client::{ApiKey, Client, Image, ResourceName};
 pub use command::{Command, Outcome, Pose, can_move};
-pub use connector::{Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, State, Status};
+pub use connector::{
+    Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, Snapshot, State, Status,
+};
 pub use local::{LOG_CAPACITY, Level, LogEntry, address_of, find_viam_server};
 
 /// Why talking to a machine failed.

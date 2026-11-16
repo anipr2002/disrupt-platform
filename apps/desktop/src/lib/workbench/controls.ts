@@ -21,7 +21,8 @@ export type MoverKind =
   | "gantry"
   | "switch"
   | "button"
-  | "board";
+  | "board"
+  | "input controller";
 
 const KINDS: readonly MoverKind[] = [
   "motor",
@@ -33,6 +34,7 @@ const KINDS: readonly MoverKind[] = [
   "switch",
   "button",
   "board",
+  "input controller",
 ];
 
 /** Kinds that move, and so have a Stop of their own. */
@@ -90,6 +92,10 @@ const field = (
 ): Field => ({ key, label, unit, initial, ...extra });
 
 const pin = field("pin", "Pin", "", "", { text: true });
+
+/** One of an input controller's buttons or axes, as the controller names it. */
+const control = (initial: string) =>
+  field("control", "Control", "", initial, { text: true });
 
 /** The fields of an arm's pose, each filled from the signal that reads it. */
 const POSE: Field[] = [
@@ -235,6 +241,26 @@ export const MODES: Record<MoverKind, Mode[]> = {
       label: "Analog",
       action: "Write",
       fields: [pin, field("value", "Value", "", "0")],
+    },
+  ],
+  // An event made up here reaches whatever listens to the controller, as if the
+  // control had been used.
+  "input controller": [
+    {
+      id: "button",
+      label: "Button",
+      action: "Press",
+      fields: [control("ButtonSouth")],
+      choices: [
+        { id: "press", label: "Press" },
+        { id: "release", label: "Release" },
+      ],
+    },
+    {
+      id: "axis",
+      label: "Axis",
+      action: "Move axis",
+      fields: [control("AbsoluteX"), field("value", "Value", "", "0")],
     },
   ],
 };
@@ -517,6 +543,32 @@ export function commandFor(
       }
       return { command: { do: "board_analog_write", pin: words.pin, value } };
     }
+    case "input controller:button":
+      if (choice !== "press" && choice !== "release") {
+        return { problem: "Choose press or release" };
+      }
+      return {
+        command: {
+          do: "input_event",
+          control: words.control,
+          event: choice === "press" ? "ButtonPress" : "ButtonRelease",
+          value: choice === "press" ? 1 : 0,
+        },
+      };
+    case "input controller:axis": {
+      const value = n("value");
+      if (value < -1 || value > 1) {
+        return { problem: "Value goes from −1 to 1" };
+      }
+      return {
+        command: {
+          do: "input_event",
+          control: words.control,
+          event: "PositionChangeAbs",
+          value,
+        },
+      };
+    }
     default:
       return { problem: `A ${kind} cannot ${mode}` };
   }
@@ -567,6 +619,8 @@ export function methodOf(command: Command): string {
       return "SetPWMFrequency";
     case "board_analog_write":
       return "WriteAnalog";
+    case "input_event":
+      return "TriggerEvent";
   }
 }
 

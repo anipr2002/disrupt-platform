@@ -91,6 +91,11 @@ pub mod viam {
                 include!(concat!(env!("OUT_DIR"), "/viam.component.button.v1.rs"));
             }
         }
+        pub mod camera {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/viam.component.camera.v1.rs"));
+            }
+        }
         pub mod encoder {
             pub mod v1 {
                 include!(concat!(env!("OUT_DIR"), "/viam.component.encoder.v1.rs"));
@@ -104,6 +109,14 @@ pub mod viam {
         pub mod gripper {
             pub mod v1 {
                 include!(concat!(env!("OUT_DIR"), "/viam.component.gripper.v1.rs"));
+            }
+        }
+        pub mod inputcontroller {
+            pub mod v1 {
+                include!(concat!(
+                    env!("OUT_DIR"),
+                    "/viam.component.inputcontroller.v1.rs"
+                ));
             }
         }
         pub mod motor {

@@ -11,7 +11,9 @@ use viam_rust_utils::rpc::dial::{DialOptions, RPCCredentials, ViamChannel};
 
 use crate::MachineError;
 use crate::proto::viam::common::v1 as common;
-use crate::proto::viam::component::{arm, board, encoder, gantry, motor, servo, switch};
+use crate::proto::viam::component::{
+    arm, board, camera, encoder, gantry, inputcontroller, motor, servo, switch,
+};
 use crate::proto::viam::robot::v1 as robot;
 
 /// The metadata key viam-server reads a session id from.
@@ -51,6 +53,30 @@ impl From<common::ResourceName> for ResourceName {
             api: format!("{}:{}:{}", name.namespace, name.r#type, name.subtype),
             name: name.name,
         }
+    }
+}
+
+/// One picture from a camera, as the camera encoded it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Image {
+    /// Which of the camera's sensors took it, such as `color` or `depth`. A camera with
+    /// one sensor may leave it empty.
+    pub source: String,
+    /// How it is encoded, such as `image/jpeg`. Viam's own depth format is
+    /// `image/vnd.viam.dep`.
+    pub mime: String,
+    /// The encoded picture.
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for Image {
+    // A picture's bytes are of no use in a log line or a failed assertion.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Image")
+            .field("source", &self.source)
+            .field("mime", &self.mime)
+            .field("bytes", &self.bytes.len())
+            .finish()
     }
 }
 
@@ -432,6 +458,68 @@ impl Client {
             )
             .await?;
         Ok(reply.position)
+    }
+
+    /// The newest picture from each of a camera's sensors, or only from the sensor
+    /// called `source` when one is named.
+    pub async fn images(
+        &self,
+        name: &str,
+        source: Option<&str>,
+    ) -> Result<Vec<Image>, MachineError> {
+        let reply: camera::v1::GetImagesResponse = self
+            .call(
+                "/viam.component.camera.v1.CameraService/GetImages",
+                camera::v1::GetImagesRequest {
+                    name: name.to_owned(),
+                    filter_source_names: source.map(str::to_owned).into_iter().collect(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply
+            .images
+            .into_iter()
+            .map(|image| Image {
+                source: image.source_name,
+                mime: image.mime_type,
+                bytes: image.image,
+            })
+            .collect())
+    }
+
+    /// The names of an input controller's buttons and axes, such as `ButtonSouth` and
+    /// `AbsoluteX`.
+    pub async fn input_controls(&self, name: &str) -> Result<Vec<String>, MachineError> {
+        let reply: inputcontroller::v1::GetControlsResponse = self
+            .call(
+                "/viam.component.inputcontroller.v1.InputControllerService/GetControls",
+                inputcontroller::v1::GetControlsRequest {
+                    controller: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.controls)
+    }
+
+    /// The newest event of each of an input controller's controls: which control, and
+    /// its value, 0 or 1 for a button and -1 to 1 for an axis.
+    pub async fn input_events(&self, name: &str) -> Result<Vec<(String, f64)>, MachineError> {
+        let reply: inputcontroller::v1::GetEventsResponse = self
+            .call(
+                "/viam.component.inputcontroller.v1.InputControllerService/GetEvents",
+                inputcontroller::v1::GetEventsRequest {
+                    controller: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply
+            .events
+            .into_iter()
+            .map(|event| (event.control, event.value))
+            .collect())
     }
 
     pub(crate) async fn call<Req, Resp>(

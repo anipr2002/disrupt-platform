@@ -30,6 +30,7 @@
 //! | `{"type":"config","id":11}` | text: `{"type":"config","id":11,"path":"…","text":"…"}` |
 //! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
 //! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer |
+//! | `{"type":"image","id":18,"component":"cam1","source":"color"}` | binary picture, layout below. `source` is optional |
 //! | `{"type":"agents","id":13}` | text: `{"type":"agents","id":13,"connected":n,"policy":{"read","move"},"asking":[call…],"command","problem"}` |
 //! | `{"type":"rule","id":14,"group":"move","rule":"allow"}` | text: an `agents` reply. Groups `read`, `move`; rules `allow`, `ask`, `refuse` |
 //! | `{"type":"decide","id":15,"call":3,"allow":true}` | text: `{"type":"decided","id":15,"found":true}`; `found` is false when nothing was waiting |
@@ -104,13 +105,23 @@
 //! | `board_pwm` | `pin`, `duty` 0 to 1 |
 //! | `board_pwm_frequency` | `pin`, `hz` |
 //! | `board_analog_write` | `pin`, `value` as the board's converter takes it |
+//! | `input_event` | `control` such as `ButtonSouth` or `AbsoluteX`; `event` such as `ButtonPress`, `ButtonRelease` or `PositionChangeAbs`; `value`, 0 or 1 for a button, -1 to 1 for an axis |
 //!
 //! A stop does not overtake a command to something that cannot move (a switch, a
-//! button, a board's pin); it finishes. `do_command` is placed among stops like
+//! button, a board's pin, an input controller); it finishes. `do_command` is placed among stops like
 //! `control`, since a driver may move something in answer.
 //!
 //! Commands run in the machine connection's session, so viam-server stops what they
 //! started if the app goes quiet. See `disrupt_machine::Command`.
+//!
+//! `image` asks a camera for its newest picture and is answered out of order, like
+//! `control`, so a slow camera never holds up a frame. A renderer showing a camera live
+//! asks again when each picture arrives. The reply is a binary message, told apart
+//! from a frame by its first four bytes, `DPC1`: the request's id, when the picture was
+//! taken, a JSON header `{"source","mime","sources"}` and the picture as the camera
+//! encoded it, usually JPEG. `sources` names every sensor the camera answered with,
+//! such as `color` and `depth`, so the others can be asked for by name. The layout is
+//! in `picture.rs`, and `fixtures/picture.bin` holds one for the decoder's tests.
 //!
 //! `run` starts viam-server from a configuration file on this computer and connects
 //! to the address it serves on, dropping any machine connected before. The `machine`
@@ -130,6 +141,7 @@
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
+mod picture;
 mod protocol;
 
 use std::net::SocketAddr;

@@ -6,10 +6,12 @@ use std::sync::Arc;
 use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
-    ApiKey, Command, Connector, KeyProblem, Level, LogEntry, MachineError, Outcome, Pose, State,
-    Status,
+    ApiKey, Command, Connector, KeyProblem, Level, LogEntry, MachineError, Outcome, Pose, Snapshot,
+    State, Status,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::picture::{choose, encode_picture};
 
 /// Everything the data link answers from.
 pub struct Link {
@@ -38,7 +40,7 @@ pub struct Agents {
 pub(crate) enum Reply {
     /// A JSON text message.
     Text(String),
-    /// An encoded frame.
+    /// An encoded frame or picture.
     Binary(Vec<u8>),
 }
 
@@ -118,6 +120,14 @@ pub(crate) enum Request {
         /// A JSON object, carried to the component's `DoCommand` as it is.
         command: serde_json::Value,
     },
+    Image {
+        id: u32,
+        /// The camera's name in the machine's configuration.
+        component: String,
+        /// One of the camera's sensors; absent means whichever it gives first.
+        #[serde(default)]
+        source: Option<String>,
+    },
     Agents {
         id: u32,
     },
@@ -164,6 +174,7 @@ impl Request {
             self,
             Self::Control { .. }
                 | Self::DoCommand { .. }
+                | Self::Image { .. }
                 | Self::Run { .. }
                 | Self::SaveConfig { .. }
         )
@@ -247,6 +258,11 @@ pub(crate) enum WireCommand {
         pin: String,
         value: i32,
     },
+    InputEvent {
+        control: String,
+        event: String,
+        value: f64,
+    },
 }
 
 impl From<WireCommand> for Command {
@@ -292,6 +308,15 @@ impl From<WireCommand> for Command {
             WireCommand::BoardPwm { pin, duty } => Self::BoardPwm { pin, duty },
             WireCommand::BoardPwmFrequency { pin, hz } => Self::BoardPwmFrequency { pin, hz },
             WireCommand::BoardAnalogWrite { pin, value } => Self::BoardAnalogWrite { pin, value },
+            WireCommand::InputEvent {
+                control,
+                event,
+                value,
+            } => Self::InputEvent {
+                control,
+                event,
+                value,
+            },
         }
     }
 }
@@ -649,6 +674,14 @@ pub(crate) fn start(
             let running = link.connector.do_command(&component, &command);
             Box::pin(async move { command_result(id, running.await) })
         }
+        Request::Image {
+            id,
+            component,
+            source,
+        } => {
+            let looking = link.connector.images(&component, source.as_deref());
+            Box::pin(async move { picture(id, source.as_deref(), looking.await) })
+        }
         request => {
             let link = Arc::clone(link);
             Box::pin(async move { answer(&link, request).await })
@@ -675,6 +708,19 @@ fn agents_reply(id: u32, agents: &Agents) -> Reply {
 fn command_result(id: u32, result: Result<serde_json::Value, MachineError>) -> Reply {
     match result {
         Ok(result) => text(&TextReply::CommandResult { id, result }),
+        Err(e) => error(Some(id), e.to_string()),
+    }
+}
+
+/// The picture asked for, from what the camera answered with.
+fn picture(id: u32, wanted: Option<&str>, snapshot: Result<Snapshot, MachineError>) -> Reply {
+    match snapshot {
+        Ok(snapshot) => match choose(&snapshot.images, wanted) {
+            Some(image) => {
+                Reply::Binary(encode_picture(id, snapshot.t_ns, image, &snapshot.images))
+            }
+            None => error(Some(id), "the camera sent no pictures"),
+        },
         Err(e) => error(Some(id), e.to_string()),
     }
 }
@@ -836,6 +882,16 @@ pub(crate) async fn answer(link: &Link, request: Request) -> Reply {
             component,
             command,
         } => command_result(id, connector.do_command(&component, &command).await),
+
+        Request::Image {
+            id,
+            component,
+            source,
+        } => picture(
+            id,
+            source.as_deref(),
+            connector.images(&component, source.as_deref()).await,
+        ),
 
         Request::Run { id, config } => {
             if config.trim().is_empty() {
@@ -1505,6 +1561,65 @@ mod tests {
         assert!(request.is_ok_and(|r| r.runs_long()));
     }
 
+    #[tokio::test]
+    async fn image_should_report_that_nothing_is_connected() {
+        let reply = ask(&engine(), r#"{"type":"image","id":18,"component":"cam1"}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":18,"message":"not connected to a machine"}"#.to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn image_should_run_long() {
+        // A camera can take a while to answer, and a frame must not wait for it.
+        let request = parse(r#"{"type":"image","id":1,"component":"cam1","source":"color"}"#);
+
+        assert!(request.is_ok_and(|r| r.runs_long()));
+    }
+
+    #[test]
+    fn picture_should_send_the_sensor_asked_for() {
+        let image = |source: &str, bytes: &[u8]| disrupt_machine::Image {
+            source: source.to_owned(),
+            mime: "image/png".to_owned(),
+            bytes: bytes.to_vec(),
+        };
+        let snapshot = Snapshot {
+            t_ns: 5,
+            images: vec![image("color", b"c"), image("depth", b"d")],
+        };
+
+        let reply = picture(4, Some("depth"), Ok(snapshot.clone()));
+
+        assert_eq!(
+            reply,
+            Reply::Binary(encode_picture(4, 5, &snapshot.images[1], &snapshot.images))
+        );
+    }
+
+    #[test]
+    fn picture_should_report_a_camera_that_sent_nothing() {
+        let reply = picture(
+            4,
+            None,
+            Ok(Snapshot {
+                t_ns: 5,
+                images: Vec::new(),
+            }),
+        );
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":4,"message":"the camera sent no pictures"}"#.to_owned()
+            )
+        );
+    }
+
     #[test]
     fn command_result_should_carry_the_components_answer() {
         let reply = command_result(5, Ok(serde_json::json!({ "pong": 1 })));
@@ -1647,6 +1762,14 @@ mod tests {
                 Command::BoardAnalogWrite {
                     pin: "out1".to_owned(),
                     value: 512,
+                },
+            ),
+            (
+                r#"{"do":"input_event","control":"ButtonSouth","event":"ButtonPress","value":1}"#,
+                Command::InputEvent {
+                    control: "ButtonSouth".to_owned(),
+                    event: "ButtonPress".to_owned(),
+                    value: 1.0,
                 },
             ),
         ];

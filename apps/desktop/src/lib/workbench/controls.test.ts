@@ -381,6 +381,68 @@ describe("fieldsFor", () => {
   });
 });
 
+describe("commandFor, an input controller", () => {
+  it("presses a button with a value of 1", () => {
+    expect(
+      build(
+        "input controller",
+        "button",
+        { control: "ButtonEast" },
+        undefined,
+        "press",
+      ),
+    ).toEqual({
+      command: {
+        do: "input_event",
+        control: "ButtonEast",
+        event: "ButtonPress",
+        value: 1,
+      },
+    });
+  });
+
+  it("releases a button with a value of 0", () => {
+    expect(
+      build("input controller", "button", {}, undefined, "release"),
+    ).toEqual({
+      command: {
+        do: "input_event",
+        control: "ButtonSouth",
+        event: "ButtonRelease",
+        value: 0,
+      },
+    });
+  });
+
+  it("moves an axis to the value typed", () => {
+    expect(
+      build("input controller", "axis", {
+        control: "AbsoluteY",
+        value: "−0.5",
+      }),
+    ).toEqual({
+      command: {
+        do: "input_event",
+        control: "AbsoluteY",
+        event: "PositionChangeAbs",
+        value: -0.5,
+      },
+    });
+  });
+
+  it("refuses an axis beyond full", () => {
+    expect(build("input controller", "axis", { value: "1.5" })).toEqual({
+      problem: "Value goes from −1 to 1",
+    });
+  });
+
+  it("needs a control named", () => {
+    expect(
+      build("input controller", "button", { control: " " }, undefined, "press"),
+    ).toEqual({ problem: "Control is needed" });
+  });
+});
+
 describe("controllableOf", () => {
   it("lists what it has controls for first, then the rest for DoCommand", () => {
     const listed = controllableOf([
@@ -397,8 +459,17 @@ describe("controllableOf", () => {
 describe("canStop", () => {
   it("gives a Stop to what moves and not to a switch or a board", () => {
     expect(
-      (["gantry", "arm", "switch", "button", "board"] as const).map(canStop),
-    ).toEqual([true, true, false, false, false]);
+      (
+        [
+          "gantry",
+          "arm",
+          "switch",
+          "button",
+          "board",
+          "input controller",
+        ] as const
+      ).map(canStop),
+    ).toEqual([true, true, false, false, false, false]);
   });
 });
 
@@ -428,12 +499,14 @@ describe("methodOf", () => {
       methodOf({ do: "arm_joints", positions: [] }),
       methodOf({ do: "gantry_move", positions: [], speeds: [] }),
       methodOf({ do: "board_gpio", pin: "1", high: true }),
+      methodOf({ do: "input_event", control: "A", event: "B", value: 0 }),
     ]).toEqual([
       "GoFor",
       "SetPower",
       "MoveToJointPositions",
       "MoveToPosition",
       "SetGPIO",
+      "TriggerEvent",
     ]);
   });
 });

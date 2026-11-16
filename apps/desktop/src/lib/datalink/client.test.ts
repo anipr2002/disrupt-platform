@@ -729,6 +729,78 @@ describe("DataLink.doCommand", () => {
   });
 });
 
+/** A picture message as the data link encodes it; see `picture.rs`. */
+function pictureMessage(id: number, source: string, bytes: number[]) {
+  const header = new TextEncoder().encode(
+    JSON.stringify({ source, mime: "image/jpeg", sources: [source] }),
+  );
+  const buffer = new ArrayBuffer(20 + header.length + bytes.length);
+  const view = new DataView(buffer);
+  view.setUint32(0, 0x31435044, true);
+  view.setUint32(4, id, true);
+  view.setBigInt64(8, 5n, true);
+  view.setUint32(16, header.length, true);
+  new Uint8Array(buffer, 20).set([...header, ...bytes]);
+  return buffer;
+}
+
+describe("DataLink.image", () => {
+  it("asks for the camera's sensor by name when one is given", async () => {
+    const { link, socket } = await connected();
+    void link.image("cam1", "depth");
+
+    expect(socket.sent).toEqual([
+      { type: "image", id: 1, component: "cam1", source: "depth" },
+    ]);
+  });
+
+  it("gives back the picture answering it, told apart from a frame", async () => {
+    const { link, socket } = await connected();
+    const looking = link.image("cam1");
+
+    socket.reply(pictureMessage(1, "color", [0xff, 0xd8]));
+    const picture = await looking;
+
+    expect([picture.source, [...picture.bytes]]).toEqual([
+      "color",
+      [0xff, 0xd8],
+    ]);
+  });
+
+  it("counts as waiting until the picture arrives", async () => {
+    const { link } = await connected();
+    void link.image("cam1");
+
+    expect(link.waiting).toBe(1);
+  });
+
+  it("leaves a frame asked for meanwhile waiting", async () => {
+    const { link, socket } = await connected();
+    void link.frame({ signals: [0], spanNs: 1, buckets: 1 });
+    const looking = link.image("cam1");
+
+    socket.reply(pictureMessage(2, "", [1]));
+    await looking;
+
+    expect(link.waiting).toBe(1);
+  });
+
+  it("fails when the camera could not answer", async () => {
+    const { link, socket } = await connected();
+    const looking = link.image("motor1");
+
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: 1,
+        message: "motor1 is a rdk:component:motor, which has no pictures",
+      }),
+    );
+
+    await expect(looking).rejects.toThrow("which has no pictures");
+  });
+});
+
 describe("DataLink, machines this app runs", () => {
   it("asks to run a configuration file, and gives back the machine", async () => {
     const { link, socket } = await connected();

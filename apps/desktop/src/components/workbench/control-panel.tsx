@@ -8,6 +8,7 @@ import type {
   MachineStatus,
   SignalInfo,
 } from "@/lib/datalink/client";
+import { isCamera } from "@/lib/workbench/camera";
 import {
   canStop,
   commandFor,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/workbench/controls";
 import { kindOf } from "@/lib/workbench/machine";
 import { FOCUS, NUMBER, PRESS } from "../ui/styles";
+import { CameraView } from "./camera-view";
 
 /** The panel's element id, for the button that shows and hides it. */
 export const CONTROL_PANEL_ID = "control-panel";
@@ -162,7 +164,9 @@ export function ControlPanel({
   if (!current || !name) return null;
   const run = runs[name];
   const stoppable = kind !== null && canStop(kind);
-  const doOpen = kind === null || (doShown[name] ?? false);
+  const camera = isCamera(current);
+  // A kind with nothing else to show opens with DoCommand; otherwise it is summoned.
+  const doOpen = (kind === null && !camera) || (doShown[name] ?? false);
 
   /** Sends one request on behalf of the component, and keeps its run up to date. */
   const track = async (method: string, request: () => Promise<unknown>) => {
@@ -400,7 +404,9 @@ export function ControlPanel({
           </button>
         )}
 
-        {kind && !doOpen && (
+        {camera && <CameraView key={name} link={link} camera={name} />}
+
+        {(kind || camera) && !doOpen && (
           <button
             type="button"
             aria-expanded={false}

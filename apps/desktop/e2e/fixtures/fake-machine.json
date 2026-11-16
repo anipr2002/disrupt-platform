@@ -89,6 +89,11 @@
       "name": "generic1",
       "api": "rdk:component:generic",
       "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "pad1",
+      "api": "rdk:component:input_controller",
+      "model": "rdk:builtin:webgamepad"
     }
   ]
 }

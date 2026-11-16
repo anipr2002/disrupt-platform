@@ -20,6 +20,7 @@ pub(crate) enum Kind {
     Arm,
     Gantry,
     Switch,
+    InputController,
 }
 
 impl Kind {
@@ -35,6 +36,7 @@ impl Kind {
             "rdk:component:arm" => Self::Arm,
             "rdk:component:gantry" => Self::Gantry,
             "rdk:component:switch" => Self::Switch,
+            "rdk:component:input_controller" => Self::InputController,
             _ => return None,
         })
     }
@@ -94,6 +96,14 @@ pub(crate) async fn read(
             "",
             f64::from(client.switch_position(name).await?),
         )],
+        // One signal per control that has done something since the controller started:
+        // 0 or 1 for a button, -1 to 1 for an axis.
+        Kind::InputController => client
+            .input_events(name)
+            .await?
+            .into_iter()
+            .map(|(control, number)| value(control, "", number))
+            .collect(),
     })
 }
 
@@ -311,6 +321,19 @@ mod tests {
             Kind::of(&resource("rdk:component:switch")),
             Some(Kind::Switch)
         );
+    }
+
+    #[test]
+    fn of_should_read_an_input_controller() {
+        assert_eq!(
+            Kind::of(&resource("rdk:component:input_controller")),
+            Some(Kind::InputController)
+        );
+    }
+
+    #[test]
+    fn of_should_leave_out_a_camera() {
+        assert_eq!(Kind::of(&resource("rdk:component:camera")), None);
     }
 
     #[test]

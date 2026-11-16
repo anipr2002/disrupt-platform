@@ -736,3 +736,45 @@ async fn a_move_should_say_it_was_stopped_when_stopped_part_way() {
         })
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_should_make_an_input_controller_report_an_event() {
+    let machine = FakeMachine::start(MOVERS);
+    let (engine, connector) = connected(&machine).await;
+
+    let outcome = connector
+        .command(
+            "pad1",
+            &Command::InputEvent {
+                control: "AbsoluteY".to_owned(),
+                event: "PositionChangeAbs".to_owned(),
+                value: -0.25,
+            },
+        )
+        .await;
+
+    assert_eq!(outcome, Ok(Outcome::Done));
+    assert!(
+        eventually(SOON, || newest(&engine, &machine, "pad1/AbsoluteY")
+            == Some(-0.25))
+        .await
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_event_should_finish_even_when_everything_is_stopped() {
+    let machine = FakeMachine::start(MOVERS);
+    let (_engine, connector) = connected(&machine).await;
+
+    let event = connector.command(
+        "pad1",
+        &Command::InputEvent {
+            control: "ButtonSouth".to_owned(),
+            event: "ButtonPress".to_owned(),
+            value: 1.0,
+        },
+    );
+    connector.stop_all().await.expect("stops");
+
+    assert_eq!(event.await, Ok(Outcome::Done));
+}

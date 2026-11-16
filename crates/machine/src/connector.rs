@@ -11,11 +11,13 @@ use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use crate::MachineError;
-use crate::client::{ApiKey, Client, ResourceName};
+use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
 use crate::local::{self, LogBook, LogEntry};
 use crate::watch::{self, Kind};
 
+/// The kind of resource a camera is.
+const CAMERA: &str = "rdk:component:camera";
 /// How often each component is read, at most.
 pub const READS_PER_SECOND: f64 = 50.0;
 /// How long a single call may take before the machine counts as not answering.
@@ -38,6 +40,17 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const RESTOP_EVERY: Duration = Duration::from_millis(50);
 /// How long such a command is waited for before it is given up as stopped.
 const STOPPED_PATIENCE: Duration = Duration::from_secs(5);
+
+/// What a camera gave when asked for its pictures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// When they were taken, in nanoseconds since 1970 by this computer's clock: halfway
+    /// between asking and hearing back, as for readings, since the machine's clock may
+    /// not agree with this one.
+    pub t_ns: i64,
+    /// One picture from each of the camera's sensors, or from the one asked for.
+    pub images: Vec<Image>,
+}
 
 /// Where the connection stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -570,19 +583,46 @@ impl Connector {
         }
     }
 
+    /// The newest pictures from the camera called `component`: one from each of its
+    /// sensors, or only from the sensor called `source` when one is named and the
+    /// camera honours that. Not placed among stops, since looking moves nothing.
+    pub fn images(
+        &self,
+        component: &str,
+        source: Option<&str>,
+    ) -> impl Future<Output = Result<Snapshot, MachineError>> + Send + 'static {
+        let found = component_in(&self.shared.lock(), component).and_then(|(client, api)| {
+            if api == CAMERA {
+                Ok(client)
+            } else {
+                Err(MachineError::InvalidCommand {
+                    reason: format!("{component} is a {api}, which has no pictures"),
+                })
+            }
+        });
+        let component = component.to_owned();
+        let source = source.map(str::to_owned);
+        async move {
+            let client = found?;
+            let asked = now_ns();
+            let images = client.images(&component, source.as_deref()).await?;
+            let answered = now_ns();
+            if images.is_empty() {
+                return Err(MachineError::Protocol {
+                    what: format!("{component} sent no pictures"),
+                });
+            }
+            Ok(Snapshot {
+                t_ns: asked + (answered - asked) / 2,
+                images,
+            })
+        }
+    }
+
     /// The client and kind of `component`, taken now. `method` names the call in errors.
     fn prepare(&self, component: &str, method: &'static str) -> Result<Prepared, MachineError> {
         let inner = self.shared.lock();
-        let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
-        let api = inner
-            .status
-            .resources
-            .iter()
-            .find(|r| r.name == component && r.api.contains(":component:"))
-            .map(|r| r.api.clone())
-            .ok_or_else(|| MachineError::InvalidCommand {
-                reason: format!("{component} is not on the machine"),
-            })?;
+        let (client, api) = component_in(&inner, component)?;
         // Subscribed under the lock, so a loss after this point cannot be missed.
         let connection = self.shared.connection.subscribe();
         let mut stops = self.shared.stops.subscribe();
@@ -597,6 +637,21 @@ impl Connector {
             sent,
         })
     }
+}
+
+/// The client, and the kind of the component called `component`.
+fn component_in(inner: &Inner, component: &str) -> Result<(Client, String), MachineError> {
+    let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
+    let api = inner
+        .status
+        .resources
+        .iter()
+        .find(|r| r.name == component && r.api.contains(":component:"))
+        .map(|r| r.api.clone())
+        .ok_or_else(|| MachineError::InvalidCommand {
+            reason: format!("{component} is not on the machine"),
+        })?;
+    Ok((client, api))
 }
 
 /// A call checked and placed among stops, ready to send.

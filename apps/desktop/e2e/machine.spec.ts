@@ -90,6 +90,7 @@ test("lists what is on the machine, cameras included", async ({ page }) => {
     /gantry1\s*gantry/,
     /generic1\s*generic/,
     /gripper1\s*gripper/,
+    /pad1\s*input controller/,
     /motor1\s*motor/,
     /imu1\s*movement sensor/,
     /sensor1\s*sensor/,
@@ -115,7 +116,7 @@ test("plots the machine's numbers as they arrive", async ({ page }) => {
   const shown = (await plotSignals(page)).flat();
   expect(
     shown.every((name) =>
-      /^(arm1|encoder1|gantry1|imu1|motor1|sensor1|servo1|switch1)\//.test(
+      /^(arm1|encoder1|gantry1|imu1|motor1|pad1|sensor1|servo1|switch1)\//.test(
         name,
       ),
     ),
@@ -385,7 +386,7 @@ test("shows what was on a recent machine and when it was used", async ({
     .getByRole("listitem")
     .filter({ hasText: MACHINE });
   await expect(row).toContainText(
-    "arm1, base1, board1, button1, cam1, encoder1, gantry1, generic1, gripper1, motor1, imu1, sensor1, servo1, switch1",
+    "arm1, base1, board1, button1, cam1, encoder1, gantry1, generic1, gripper1, pad1, motor1, imu1, sensor1, servo1, switch1",
   );
   await expect(row).toContainText("just now");
 });
@@ -831,6 +832,86 @@ test.describe("controls", () => {
     ).toBeInViewport();
     await settled(page);
     await page.screenshot({ path: "test-results/control-do-command.png" });
+  });
+
+  test("show a camera live, with its size and how fast pictures come", async ({
+    page,
+  }) => {
+    await control(page, "cam1");
+    const picture = page.getByTestId("camera-picture");
+
+    await expect(page.getByTestId("camera-line")).toHaveText(
+      /^\d+ × \d+ px · [\u2007\d]\d fps$/,
+    );
+    // It keeps asking: more pictures arrive while the panel shows the camera.
+    const drawn = Number(await picture.getAttribute("data-pictures"));
+    await expect
+      .poll(async () => Number(await picture.getAttribute("data-pictures")))
+      .toBeGreaterThan(drawn + 3);
+    await expect(picture).toBeInViewport();
+    await expect(
+      controls(page).getByRole("textbox", {
+        name: "DoCommand, as a JSON object",
+      }),
+    ).toHaveCount(0);
+    await settled(page);
+    await page.screenshot({ path: "test-results/control-camera.png" });
+  });
+
+  test("stop asking a camera for pictures once another component is chosen", async ({
+    page,
+  }) => {
+    // Counts the pictures the page asks the engine for. The page is already loaded,
+    // so the socket it holds is patched through its prototype.
+    await page.evaluate(() => {
+      const send = WebSocket.prototype.send;
+      const counted = window as unknown as { imagesAsked: number };
+      counted.imagesAsked = 0;
+      WebSocket.prototype.send = function (data) {
+        if (typeof data === "string" && data.includes('"type":"image"')) {
+          counted.imagesAsked += 1;
+        }
+        return send.call(this, data);
+      };
+    });
+    const asked = () =>
+      page.evaluate(
+        () => (window as unknown as { imagesAsked: number }).imagesAsked,
+      );
+    await control(page, "cam1");
+    await expect(page.getByTestId("camera-line")).toContainText("fps");
+    await expect.poll(asked).toBeGreaterThan(3);
+
+    await page.getByRole("button", { name: "motor1 motor" }).click();
+    await expect(page.getByTestId("camera-picture")).toHaveCount(0);
+    const then = await asked();
+    await page.waitForTimeout(500);
+
+    expect(await asked()).toBe(then);
+  });
+
+  test("press an input controller's button", async ({ page }) => {
+    await control(page, "pad1");
+
+    await page.getByRole("button", { name: "Press", exact: true }).click();
+
+    await expect(said(page)).toContainText("TriggerEvent finished after");
+  });
+
+  test("move an input controller's axis, and refuse one beyond full", async ({
+    page,
+  }) => {
+    await control(page, "pad1");
+    await mode(page, "Axis");
+
+    await field(page, "Value").fill("2");
+    await page.getByRole("button", { name: "Move axis" }).click();
+    await expect(said(page)).toHaveText("Value goes from −1 to 1");
+
+    await field(page, "Value").fill("-0.5");
+    await page.getByRole("button", { name: "Move axis" }).click();
+
+    await expect(said(page)).toContainText("TriggerEvent finished after");
   });
 
   test("keep DoCommand out of the way for a component with controls", async ({

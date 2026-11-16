@@ -9,6 +9,7 @@
 import type { FrameNode } from "../charts/flame";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
+import { decodePicture, isPicture, type Picture } from "./picture";
 
 export interface SignalInfo {
   id: number;
@@ -150,7 +151,8 @@ export type Command =
   /** From 0 to 1. */
   | { do: "board_pwm"; pin: string; duty: number }
   | { do: "board_pwm_frequency"; pin: string; hz: number }
-  | { do: "board_analog_write"; pin: string; value: number };
+  | { do: "board_analog_write"; pin: string; value: number }
+  | { do: "input_event"; control: string; event: string; value: number };
 
 /** Kinds of agent call, by what they risk. Stopping is in none: it is always allowed. */
 export type AgentGroup = "read" | "move";
@@ -355,6 +357,7 @@ export class DataLink {
     number,
     Pending<Record<string, unknown>>
   >();
+  private readonly pictures = new Map<number, Pending<Picture>>();
   private readonly agentStatuses = new Map<number, Pending<AgentsStatus>>();
   private readonly callPages = new Map<number, Pending<CallPage>>();
   private readonly decisions = new Map<number, Pending<boolean>>();
@@ -418,6 +421,8 @@ export class DataLink {
       this.logPages.size +
       this.configs.size +
       this.saves.size +
+      this.commandResults.size +
+      this.pictures.size +
       this.agentStatuses.size +
       this.callPages.size +
       this.decisions.size +
@@ -604,6 +609,15 @@ export class DataLink {
     });
   }
 
+  /**
+   * The newest picture from the camera called `component`, from its sensor called
+   * `source` when one is named. A camera can be slow, so other requests are answered
+   * meanwhile. To show a camera live, ask again when each picture arrives.
+   */
+  image(component: string, source?: string): Promise<Picture> {
+    return this.request(this.pictures, { type: "image", component, source });
+  }
+
   /** Agent access as the operator sees it: rules, questions waiting, how to connect. */
   agents(): Promise<AgentsStatus> {
     return this.request(this.agentStatuses, { type: "agents" });
@@ -684,6 +698,11 @@ export class DataLink {
     if (data instanceof ArrayBuffer) {
       let frame: Frame;
       try {
+        if (isPicture(data)) {
+          const picture = decodePicture(data);
+          settle(this.pictures, picture.requestId, picture);
+          return;
+        }
         frame = decodeFrame(data);
       } catch (error) {
         // A frame we cannot parse means the two sides disagree on the format; nothing
@@ -804,6 +823,7 @@ export class DataLink {
       this.configs,
       this.saves,
       this.commandResults,
+      this.pictures,
       this.agentStatuses,
       this.callPages,
       this.decisions,

@@ -4,7 +4,7 @@ use crate::MachineError;
 use crate::client::Client;
 use crate::proto::viam::common::v1 as common;
 use crate::proto::viam::component::{
-    arm, base, board, button, gantry, gripper, motor, servo, switch,
+    arm, base, board, button, gantry, gripper, inputcontroller, motor, servo, switch,
 };
 
 /// Kinds of component that can move, and so can be told to stop.
@@ -192,6 +192,18 @@ pub enum Command {
         /// What the board's converter takes; its range depends on the board.
         value: i32,
     },
+    /// Make an input controller report an event as if one of its controls had done it,
+    /// such as a button pressed or a stick moved. Whatever listens to the controller
+    /// acts on it.
+    InputEvent {
+        /// The button or axis, as the controller names it: `ButtonSouth`, `AbsoluteX`.
+        control: String,
+        /// What happened, in Viam's words: `ButtonPress`, `ButtonRelease`,
+        /// `PositionChangeAbs`.
+        event: String,
+        /// 0 or 1 for a button, -1 to 1 for an axis.
+        value: f64,
+    },
 }
 
 /// What a component said once it had done what it was told.
@@ -231,6 +243,7 @@ impl Command {
             Self::BoardPwm { .. } => "SetPWM",
             Self::BoardPwmFrequency { .. } => "SetPWMFrequency",
             Self::BoardAnalogWrite { .. } => "WriteAnalog",
+            Self::InputEvent { .. } => "TriggerEvent",
         }
     }
 
@@ -256,6 +269,7 @@ impl Command {
             | Self::BoardPwm { .. }
             | Self::BoardPwmFrequency { .. }
             | Self::BoardAnalogWrite { .. } => "board",
+            Self::InputEvent { .. } => "input_controller",
         })
     }
 
@@ -298,6 +312,7 @@ impl Command {
                 positions.iter().chain(speeds).copied().collect()
             }
             Self::BoardPwm { duty, .. } => vec![*duty],
+            Self::InputEvent { value, .. } => vec![*value],
         }
     }
 
@@ -357,6 +372,15 @@ impl Command {
             }
             Self::BoardPwmFrequency { hz: 0, .. } => {
                 refuse("a frequency must be above zero".to_owned())
+            }
+            Self::InputEvent { control, .. } if control.trim().is_empty() => {
+                refuse("TriggerEvent needs a control".to_owned())
+            }
+            Self::InputEvent { event, .. } if event.trim().is_empty() => {
+                refuse("TriggerEvent needs an event".to_owned())
+            }
+            Self::InputEvent { value, .. } if !(-1.0..=1.0).contains(value) => {
+                refuse("an input's value goes from -1 to 1".to_owned())
             }
             _ => Ok(()),
         }
@@ -632,6 +656,27 @@ pub(crate) async fn send(
                         name,
                         pin: pin.clone(),
                         value: *value,
+                        extra: None,
+                    },
+                )
+                .await?;
+        }
+        Command::InputEvent {
+            control,
+            event,
+            value,
+        } => {
+            let _: inputcontroller::v1::TriggerEventResponse = client
+                .call(
+                    "/viam.component.inputcontroller.v1.InputControllerService/TriggerEvent",
+                    inputcontroller::v1::TriggerEventRequest {
+                        controller: name,
+                        event: Some(inputcontroller::v1::Event {
+                            time: Some(prost_types::Timestamp::from(std::time::SystemTime::now())),
+                            event: event.clone(),
+                            control: control.clone(),
+                            value: *value,
+                        }),
                         extra: None,
                     },
                 )
@@ -1065,6 +1110,58 @@ mod tests {
         assert_eq!(
             reason(command.check("b", "rdk:component:board")),
             "a frequency must be above zero"
+        );
+    }
+
+    fn input(control: &str, event: &str, value: f64) -> Command {
+        Command::InputEvent {
+            control: control.to_owned(),
+            event: event.to_owned(),
+            value,
+        }
+    }
+
+    #[test]
+    fn check_should_accept_an_input_event_for_an_input_controller() {
+        assert_eq!(
+            input("ButtonSouth", "ButtonPress", 1.0).check("pad", "rdk:component:input_controller"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_an_input_event_with_no_control() {
+        assert_eq!(
+            reason(input(" ", "ButtonPress", 1.0).check("pad", "rdk:component:input_controller")),
+            "TriggerEvent needs a control"
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_an_input_event_with_no_event() {
+        assert_eq!(
+            reason(input("ButtonSouth", "", 1.0).check("pad", "rdk:component:input_controller")),
+            "TriggerEvent needs an event"
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_an_input_value_beyond_full() {
+        assert_eq!(
+            reason(
+                input("AbsoluteX", "PositionChangeAbs", 1.5)
+                    .check("pad", "rdk:component:input_controller")
+            ),
+            "an input's value goes from -1 to 1"
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_to_stop_an_input_controller() {
+        assert!(
+            Command::Stop
+                .check("pad", "rdk:component:input_controller")
+                .is_err()
         );
     }
 

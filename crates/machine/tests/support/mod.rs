@@ -26,11 +26,13 @@ pub const COMPONENTS: &str = r#"[
     { "name": "power1", "api": "rdk:component:power_sensor", "model": "rdk:builtin:fake" },
     { "name": "gantry1", "api": "rdk:component:gantry", "model": "rdk:builtin:fake" },
     { "name": "switch1", "api": "rdk:component:switch", "model": "rdk:builtin:fake" },
-    { "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake" }
+    { "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake" },
+    { "name": "ctl1", "api": "rdk:component:input_controller", "model": "rdk:builtin:fake" }
 ]"#;
 
-/// One of each kind of component that can be told to move. The motor has an encoder,
-/// so it knows where it is.
+/// One of each kind of component that can be told to do something. The motor has an
+/// encoder, so it knows where it is. The input controller is the kind Viam's own app
+/// sends a browser's gamepad to, because the fake one refuses events from outside.
 pub const MOVERS: &str = r#"[
     { "name": "encoder1", "api": "rdk:component:encoder", "model": "rdk:builtin:fake",
       "attributes": { "update_rate_msec": 10 } },
@@ -49,7 +51,8 @@ pub const MOVERS: &str = r#"[
     { "name": "board1", "api": "rdk:component:board", "model": "rdk:builtin:fake",
       "attributes": { "analogs": [ { "name": "out1", "pin": "13" } ] } },
     { "name": "generic1", "api": "rdk:component:generic", "model": "rdk:builtin:fake" },
-    { "name": "sensor1", "api": "rdk:component:sensor", "model": "rdk:builtin:fake" }
+    { "name": "sensor1", "api": "rdk:component:sensor", "model": "rdk:builtin:fake" },
+    { "name": "pad1", "api": "rdk:component:input_controller", "model": "rdk:builtin:webgamepad" }
 ]"#;
 
 /// A running viam-server. Stopped when dropped.
