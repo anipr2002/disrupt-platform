@@ -27,28 +27,101 @@ export function logMarks(
     }));
 }
 
+/** One of viam-server's structured fields, its value as text. */
+export interface FieldPair {
+  key: string;
+  value: string;
+}
+
+/**
+ * viam-server's structured fields, each with text unquoted and anything nested left as
+ * JSON; null when they are not a JSON object, to be shown as they are.
+ */
+export function fieldPairs(fields: string | null): FieldPair[] | null {
+  if (!fields) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fields);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  return Object.entries(parsed).map(([key, value]) => ({
+    key,
+    value: typeof value === "string" ? value : JSON.stringify(value),
+  }));
+}
+
 /**
  * viam-server's structured fields on one line, `key=value`, with text unquoted and
  * anything nested left as JSON. Text that is not a JSON object is shown as it is.
  */
 export function fieldsLine(fields: string | null): string {
-  if (!fields) return "";
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fields);
-  } catch {
-    return fields;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return fields;
-  }
-  return Object.entries(parsed)
-    .map(
-      ([key, value]) =>
-        `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`,
-    )
-    .join(" ");
+  const pairs = fieldPairs(fields);
+  if (pairs === null) return fields ?? "";
+  return pairs.map(({ key, value }) => `${key}=${value}`).join(" ");
 }
+
+/** A logger's name, split so the resource it is about can be shown on its own. */
+export interface LoggerParts {
+  /** The part of viam-server that wrote it, such as `rdk.resource_manager`. */
+  scope: string;
+  /** The kind of resource it is about, in words, if it is about one. */
+  kind: string | null;
+  /** The resource's name, if it is about one. */
+  name: string | null;
+}
+
+/**
+ * Splits a logger such as `rdk.resource_manager.rdk:component:motor/motor-1` into the
+ * part of viam-server that wrote it and the resource it is about.
+ */
+export function loggerParts(logger: string): LoggerParts {
+  const found = /^(.*?)\.?([\w-]+:(?:component|service):([\w-]+))\/(.+)$/.exec(
+    logger,
+  );
+  if (!found) return { scope: logger, kind: null, name: null };
+  return {
+    scope: found[1],
+    kind: found[3].replaceAll("_", " "),
+    name: found[4],
+  };
+}
+
+/** The resource an entry is about, from its logger or else its `resource` field. */
+export interface EntrySource extends LoggerParts {
+  /** Whether it came from the `resource` field, which need not be shown again. */
+  fromField: boolean;
+}
+
+/**
+ * The resource an entry is about: named by its logger, as a resource's own entries
+ * are, or by a `resource` field such as `rdk:component:motor/motor1`, as viam-server's
+ * own entries about building one are. Otherwise only the part of viam-server that
+ * wrote it.
+ */
+export function sourceOf(
+  logger: string,
+  pairs: readonly FieldPair[] | null,
+): EntrySource {
+  const own = loggerParts(logger);
+  if (own.name !== null) return { ...own, fromField: false };
+  const field = pairs?.find((pair) => pair.key === "resource")?.value;
+  const named = field ? loggerParts(`.${field}`) : null;
+  return named && named.name !== null
+    ? { scope: logger, kind: named.kind, name: named.name, fromField: true }
+    : { ...own, fromField: false };
+}
+
+/** Each level of a log entry, in words. */
+export const LEVEL_WORDS: Record<LogLevel, string> = {
+  debug: "Debug",
+  info: "Info",
+  warn: "Warning",
+  error: "Error",
+};
 
 /** How many entries the stretch on screen holds, and how many of them are listed. */
 export function countWords(shown: number, total: number): string {

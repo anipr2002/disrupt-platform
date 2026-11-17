@@ -1,10 +1,12 @@
 "use client";
 
 import { clsx } from "clsx";
+import { Fragment } from "react";
 import type { LogEntry } from "@/lib/datalink/client";
 import { FOCUS, NUMBER } from "../ui/styles";
 import { clockTime } from "./axis";
-import { fieldsLine } from "./log";
+import { fieldPairs, LEVEL_WORDS, type LoggerParts, sourceOf } from "./log";
+import { LEVEL_LOOK } from "./log-look";
 
 const MILLISECOND = 1e6;
 
@@ -24,16 +26,23 @@ export function LogEntryRow({
   expanded: boolean;
   onToggle: () => void;
 }) {
-  const fields = fieldsLine(entry.fields);
+  const look = LEVEL_LOOK[entry.level];
+  const pairs = fieldPairs(entry.fields);
+  const source = sourceOf(entry.logger, pairs);
+  const message = entry.message.split("\n")[0];
+  // The resource field is shown as the chip at the end, not again among the fields.
+  const shownPairs = source.fromField
+    ? (pairs ?? []).filter((pair) => pair.key !== "resource")
+    : pairs;
   return (
-    <li data-level={entry.level}>
+    <li data-level={entry.level} className={look.row}>
       <button
         type="button"
         aria-expanded={expanded}
         onClick={onToggle}
         className={clsx(
-          "flex h-6 w-full items-baseline gap-3 px-6 text-left text-[12px] hover:bg-zinc-50",
-          expanded && "bg-zinc-50",
+          "flex h-7 w-full items-center gap-3 px-6 text-left text-[12px] hover:bg-zinc-950/[0.03]",
+          expanded && "bg-zinc-950/[0.03]",
           FOCUS,
         )}
       >
@@ -44,38 +53,84 @@ export function LogEntryRow({
           {clockTime(entry.tNs, MILLISECOND, utcOffsetNs())}
         </time>
         <span
+          data-testid="log-level"
           className={clsx(
-            "w-12 shrink-0",
-            entry.level === "error"
-              ? "text-red-600"
-              : entry.level === "warn"
-                ? "font-medium text-zinc-900"
-                : "text-zinc-400",
+            "inline-flex h-[18px] w-[60px] shrink-0 items-center justify-center rounded-full text-[11px] font-medium ring-1 ring-inset",
+            look.badge,
           )}
         >
-          {entry.level === "warn" ? "warning" : entry.level}
+          {LEVEL_WORDS[entry.level]}
         </span>
-        <span className="min-w-0 flex-1 truncate text-zinc-900">
-          {entry.message.split("\n")[0]}
-          {fields && <span className="text-zinc-400"> {fields}</span>}
+        <span className="min-w-0 flex-1 truncate">
+          <span className={look.message}>{message}</span>
+          {shownPairs === null
+            ? entry.fields && (
+                <span className="text-zinc-400"> {entry.fields}</span>
+              )
+            : shownPairs.map(({ key, value }, at) => (
+                <span
+                  key={key}
+                  // Space between parts, none before the first on a line with no message.
+                  className={at > 0 || message !== "" ? "ml-2" : undefined}
+                >
+                  <span className="text-zinc-400">{key}=</span>
+                  <span className="text-zinc-600">{value}</span>
+                </span>
+              ))}
         </span>
-        <span className="max-w-48 shrink-0 truncate text-zinc-400">
-          {entry.logger}
-        </span>
+        <Source parts={source} />
       </button>
       {expanded && (
-        <div className="bg-zinc-50 px-6 pb-2 text-[12px]">
+        <div className="px-6 pb-2 text-[12px]">
           <pre
-            className={`whitespace-pre-wrap break-words text-zinc-900 ${NUMBER}`}
+            className={`whitespace-pre-wrap break-words ${look.message} ${NUMBER}`}
           >
             {entry.message}
           </pre>
-          {fields && <p className="mt-1 break-words text-zinc-500">{fields}</p>}
-          <p className="mt-1 text-zinc-400">
+          {pairs === null ? (
+            entry.fields && (
+              <p className="mt-1 break-words text-zinc-500">{entry.fields}</p>
+            )
+          ) : pairs.length > 0 ? (
+            <dl
+              className={`mt-1.5 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 ${NUMBER}`}
+            >
+              {pairs.map(({ key, value }) => (
+                <Fragment key={key}>
+                  <dt className="text-zinc-400">{key}</dt>
+                  <dd className="break-words text-zinc-700">{value}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          ) : null}
+          <p className="mt-1.5 text-zinc-400">
             {entry.logger}, {entry.caller}
           </p>
         </div>
       )}
     </li>
+  );
+}
+
+/**
+ * Who wrote the entry: the component or service it is about, as a chip, else the part
+ * of viam-server that wrote it.
+ */
+function Source({ parts }: { parts: LoggerParts }) {
+  if (parts.name === null) {
+    return (
+      <span className="max-w-48 shrink-0 truncate text-zinc-400">
+        {parts.scope}
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex h-[18px] max-w-56 shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-1.5 text-[11px]"
+      title={`${parts.scope}, ${parts.kind} ${parts.name}`}
+    >
+      <span className="shrink-0 text-zinc-400">{parts.kind}</span>
+      <span className="truncate font-medium text-zinc-700">{parts.name}</span>
+    </span>
   );
 }

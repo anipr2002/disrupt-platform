@@ -14,6 +14,7 @@ import {
 } from "@/lib/workbench/log-search";
 import { MagnifierIcon } from "../icons/bulk.generated";
 import { LogEntryRow } from "../trace-panel/log-entry";
+import { LEVEL_LOOK } from "../trace-panel/log-look";
 
 /** How often the log is read again, to show what was written since. */
 const EVERY_MS = 1_000;
@@ -139,6 +140,15 @@ export function LogsPage({
                 }
                 className="sr-only"
               />
+              {choice.level && choice.level !== "info" && (
+                <span
+                  aria-hidden
+                  className={clsx(
+                    "mr-1.5 size-1.5 rounded-full",
+                    LEVEL_LOOK[choice.level].mark,
+                  )}
+                />
+              )}
               {choice.label}
             </label>
           ))}

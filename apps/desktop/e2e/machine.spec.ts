@@ -1229,12 +1229,19 @@ test.describe("machines Disrupt runs", () => {
     await expect(count).toHaveText(/^\d[\d,]* entr(y|ies)$/);
     // The plots give way to the log.
     await expect(page.getByTestId("trace-view")).toHaveCount(0);
+    // Each entry says its level in a badge of its own.
+    await expect(
+      entries.locator('li[data-level="info"]').first().getByTestId("log-level"),
+    ).toHaveText("Info");
     await page.screenshot({ path: "test-results/machine-logs-page.png" });
 
     await page.getByText("Warnings", { exact: true }).click();
     await expect(count).toHaveText(/match|Nothing matches/);
     await expect(
       entries.locator('li[data-level="info"], li[data-level="debug"]'),
+    ).toHaveCount(0);
+    await expect(
+      entries.getByTestId("log-level").filter({ hasText: /^(Info|Debug)$/ }),
     ).toHaveCount(0);
 
     await page.getByText("All", { exact: true }).click();
@@ -1243,6 +1250,35 @@ test.describe("machines Disrupt runs", () => {
       .fill("nothing-says-this-zq");
     await expect(count).toHaveText("Nothing matches");
     await expect(entries.getByRole("listitem")).toHaveCount(0);
+  });
+
+  test("mark the log's errors in red, with the component they are about", async ({
+    page,
+  }) => {
+    // A pose tracker has no fake, so viam-server cannot build it and says so.
+    await run(
+      page,
+      machineFile(18085, [
+        ...SENSOR_ONLY,
+        {
+          name: "tracker1",
+          api: "rdk:component:pose_tracker",
+          model: "rdk:builtin:fake",
+        },
+      ]),
+    );
+    await page.keyboard.press("Escape");
+
+    await place(page, "Logs").click();
+
+    const failed = page
+      .getByRole("list", { name: "Log entries" })
+      .locator('li[data-level="error"]')
+      .filter({ hasText: "tracker1" })
+      .first();
+    await expect(failed.getByTestId("log-level")).toHaveText("Error");
+    await expect(failed).toContainText("pose tracker");
+    await page.screenshot({ path: "test-results/machine-logs-errors.png" });
   });
 
   test("offer no log for a machine Disrupt did not start", async ({ page }) => {

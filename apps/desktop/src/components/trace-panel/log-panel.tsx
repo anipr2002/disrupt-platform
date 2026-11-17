@@ -2,9 +2,10 @@
 
 import { clsx } from "clsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DataLink, LogEntry, LogLevel } from "@/lib/datalink/client";
+import type { DataLink, LogEntry } from "@/lib/datalink/client";
 import { countWords, logMarks } from "./log";
 import { LogEntryRow } from "./log-entry";
+import { LEVEL_LOOK } from "./log-look";
 import type { ShownWindow } from "./profile-panel";
 
 interface Props {
@@ -18,13 +19,6 @@ interface Props {
 const LISTED = 200;
 /** How often the log is asked for again while the plots follow new data. */
 const LIVE_EVERY_MS = 250;
-
-const MARK: Record<LogLevel, string> = {
-  debug: "bg-zinc-200",
-  info: "bg-zinc-300",
-  warn: "bg-zinc-700",
-  error: "bg-red-500",
-};
 
 interface Shown {
   entries: LogEntry[];
@@ -105,7 +99,10 @@ export function LogPanel({ link, windowRef, onError }: Props) {
             // biome-ignore lint/suspicious/noArrayIndexKey: marks have no identity beyond their place
             key={i}
             data-level={mark.level}
-            className={clsx("absolute inset-y-0 w-px", MARK[mark.level])}
+            className={clsx(
+              "absolute inset-y-0 w-px",
+              LEVEL_LOOK[mark.level].mark,
+            )}
             style={{ left: `${mark.fraction * 100}%` }}
           />
         ))}

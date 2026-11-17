@@ -118,9 +118,11 @@ What follows from that. The owner's brief is "extremely minimal and very intenti
   shown: the app opens on a home screen of machines and one sidebar reaches every
   area, as `docs/plan.md` describes under "Shape of the interface".
 - **Colour means something.** Indigo marks what is live or selected. Red is for
-  stopping and danger, with one exception the owner asked for: a change badge is
+  stopping and danger, with two exceptions the owner asked for: a change badge is
   tinted green when a value rose and red when it fell, always with an arrow saying
-  the same. Signal colours appear only on data, never on text.
+  the same; and a log entry's level is a badge in its own colour, the same wherever
+  it shows (`src/components/trace-panel/log-look.ts`): red for an error, amber for a
+  warning, a quiet blue for info, grey for debug, always with the level's name. Signal colours appear only on data, never on text.
 - **Stop is one action away** whenever the app is connected to something that can
   move, and it is the only loud thing on screen.
 - **Keyboard first.** Nothing animates in response to a key press.
