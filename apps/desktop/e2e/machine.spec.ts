@@ -330,6 +330,10 @@ test("keeps showing the machine after the page reloads", async ({ page }) => {
   await page.reload();
 
   await expect(machineButton(page)).toHaveText(MACHINE);
+  // The list draws only the rows in view, and signals arrive in no set order.
+  await page
+    .getByRole("searchbox", { name: "Search signals" })
+    .fill("sensor1/a");
   await expect(signalOption(page, "sensor1/a")).toBeVisible();
 });
 
@@ -1386,7 +1390,7 @@ test.describe("machines Disrupt runs", () => {
     await editor.press("Meta+s");
 
     await expect(page.getByTestId("config-said")).toHaveText(
-      "Saved. viam-server applies it by itself; its log says how.",
+      "Saved. viam-server applies it by itself; each part says how it stands.",
     );
     expect(readFileSync(file, "utf8")).toContain("sensor2");
     await openMenu(page);
@@ -1509,6 +1513,143 @@ test.describe("machines Disrupt runs", () => {
     } finally {
       taken.close();
     }
+  });
+});
+
+test.describe("parts that fail", () => {
+  /** A motor whose encoder is not in the configuration, beside a sensor that works. */
+  const BROKEN = [
+    ...SENSOR_ONLY,
+    {
+      name: "motor1",
+      api: "rdk:component:motor",
+      model: "rdk:builtin:fake",
+      attributes: { encoder: "encoder1", ticks_per_rotation: 1 },
+    },
+  ];
+  const ENCODER = {
+    name: "encoder1",
+    api: "rdk:component:encoder",
+    model: "rdk:builtin:fake",
+  };
+
+  /** That machine, with a module whose program is not there. */
+  function brokenFile(): string {
+    const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-"));
+    const file = path.join(dir, "machine.json");
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          network: { bind_address: "localhost:18085" },
+          modules: [
+            {
+              type: "local",
+              name: "gone",
+              executable_path: path.join(dir, "not-there"),
+            },
+          ],
+          components: BROKEN,
+        },
+        null,
+        2,
+      ),
+    );
+    return file;
+  }
+
+  const failing = (page: Page) => page.getByRole("list", { name: "Failing" });
+
+  test("say what failed and why, from every page", async ({ page }) => {
+    await run(page, brokenFile());
+
+    await expect(machineButton(page)).toContainText("2 failing", {
+      timeout: 10_000,
+    });
+    const motor = failing(page).locator('li[data-failing="motor1"]');
+    await expect(motor).toContainText("motor");
+    await expect(motor).toContainText("encoder1");
+    const module = failing(page).locator('li[data-failing="gone"]');
+    await expect(module).toContainText("module");
+    await expect(module).toContainText("not-there");
+    // viam-server leaves a part it could not build off the machine's list.
+    await expect(
+      page.getByRole("list", { name: "Components", exact: true }),
+    ).not.toContainText("motor1");
+    await page.screenshot({ path: "test-results/failing-popover.png" });
+
+    await page.keyboard.press("Escape");
+    await place(page, "Agents").click();
+    await expect(page.getByTestId("sidebar-failing")).toHaveText("2 failing");
+  });
+
+  test("mark where a part failed on the timeline, in red", async ({ page }) => {
+    await run(page, brokenFile());
+    await page.keyboard.press("Escape");
+
+    const marks = page.getByTestId("health-marks");
+    const motor = marks.locator('[data-failed="true"][title*="motor1 failed"]');
+    await expect(motor).toBeVisible({ timeout: 10_000 });
+    await expect(motor).toHaveAttribute("title", /encoder1/);
+    await expect(
+      marks.locator('[data-failed="true"][title*="Module gone failed"]'),
+    ).toBeVisible();
+  });
+
+  test("list a component that failed to start on Control, with why", async ({
+    page,
+  }) => {
+    await run(page, brokenFile());
+    await page.keyboard.press("Escape");
+
+    await place(page, "Control").click();
+
+    const failed = page
+      .getByRole("list", { name: "Failed to start" })
+      .locator('li[data-failing="motor1"]');
+    await expect(failed).toContainText("encoder1", { timeout: 10_000 });
+    await expect(
+      page.getByRole("list", { name: "Components to control" }),
+    ).not.toContainText("motor1");
+  });
+
+  test("show a failed component on Configure, and its recovery once fixed", async ({
+    page,
+  }) => {
+    const file = brokenFile();
+    await run(page, file);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Machine" })).toBeHidden();
+    await place(page, "Configure").click();
+
+    const motor = page.locator('li[data-part="motor1"]');
+    await expect(motor).toHaveAttribute("data-state", "unhealthy", {
+      timeout: 10_000,
+    });
+    await expect(motor).toContainText("encoder1");
+    await expect(
+      page
+        .getByRole("list", { name: "Services and modules failing" })
+        .locator('li[data-failing="gone"]'),
+    ).toContainText("not-there");
+    await page.screenshot({ path: "test-results/failing-configure.png" });
+
+    const editor = page.getByRole("textbox", { name: "Configuration file" });
+    const fixed = JSON.parse(readFileSync(file, "utf8"));
+    fixed.components = [...BROKEN, ENCODER];
+    await editor.fill(JSON.stringify(fixed, null, 2));
+    await editor.press("Meta+s");
+
+    await expect(motor).toHaveAttribute("data-state", "ready", {
+      timeout: 15_000,
+    });
+    // Its reason goes with the failure.
+    await expect(motor.locator("p")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-failing")).toHaveText("1 failing");
+    await place(page, "Timeline").click();
+    await expect(
+      page.getByTestId("health-marks").locator('[data-failed="false"]').first(),
+    ).toHaveAttribute("title", /motor1 recovered/);
   });
 });
 

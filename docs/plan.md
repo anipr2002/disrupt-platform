@@ -342,6 +342,15 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   folder, run by viam-server on this computer and reachable only from it. It starts
   with one of viam-server's fake parts of each kind, or with none. Our simulated
   motor is not offered, since it needs the robot module built.
+- viam-server's own account of how each part stands is asked for every two seconds
+  while connected. A component, service or module that failed shows with
+  viam-server's reason in the machine popover, beside it on Configure and Control, as
+  a count beside the machine in the sidebar, and as a red mark on the timeline's
+  axis; agents get it from `machine`. A module that crashes once running is restarted
+  by viam-server within a tenth of a second, so it shows as restarted, not failed,
+  and a restart for a changed configuration counts the same. Changes are kept only
+  while connected, by the machine's clock, and recordings do not keep them, so a
+  recording played back shows none.
 - Configure lists a machine's components and adds one by its kind, as viam-server's
   fake or any model typed, or takes one out; the change is saved with the file. A
   component's attributes, services and modules are edited as text, and multi-part

@@ -60,6 +60,107 @@ export interface MachineStatus {
    * configuration, which viam-server's own API cannot.
    */
   access: MachineAccess | null;
+  /**
+   * How each component, service and module stands, as viam-server last said while
+   * connected; null until it has, while it cannot be asked, and from a viam-server too
+   * old to say. See `disrupt_machine::Health`.
+   */
+  health: MachineHealth | null;
+}
+
+/** How a component or service stands, as viam-server tells it. */
+export type PartState =
+  | "unconfigured"
+  | "configuring"
+  | "ready"
+  | "removing"
+  | "unhealthy";
+
+/** How a module stands, as viam-server tells it. */
+export type ModuleState =
+  | "pending"
+  | "starting"
+  | "ready"
+  | "unhealthy"
+  | "closing";
+
+/** One component or service. A failed one is here though not among `resources`. */
+export interface PartHealth {
+  /** Its kind, as `namespace:type:subtype`: `rdk:component:motor`. */
+  api: string;
+  name: string;
+  state: PartState;
+  /** Why it failed, while it is unhealthy. */
+  error: string | null;
+  /** When it last changed state, in milliseconds since 1970 by the machine's clock. */
+  sinceMs: number | null;
+}
+
+/** One module: a program viam-server runs beside itself, providing models. */
+export interface ModuleHealth {
+  name: string;
+  state: ModuleState;
+  /** Why it failed, until it is ready again. */
+  error: string | null;
+  /** viam-server's count of failed starts in a row since it was last ready. */
+  failures: number;
+  /** How often this app has seen it started again since connecting. */
+  restarts: number;
+  /** When it last changed state, in milliseconds since 1970 by the machine's clock. */
+  sinceMs: number | null;
+}
+
+/** The health of a whole machine. */
+export interface MachineHealth {
+  /** True while viam-server is still building its parts for the first time. */
+  starting: boolean;
+  /** In order of kind and name. */
+  parts: PartHealth[];
+  /** In order of name. */
+  modules: ModuleHealth[];
+}
+
+type WireHealth = {
+  starting: boolean;
+  parts: (Omit<PartHealth, "sinceMs"> & { since_ns: string | null })[];
+  modules: (Omit<ModuleHealth, "sinceMs"> & { since_ns: string | null })[];
+};
+
+const msOf = (ns: string | null): number | null =>
+  ns === null ? null : Number(BigInt(ns) / 1_000_000n);
+
+const machineHealth = (wire: WireHealth): MachineHealth => ({
+  starting: wire.starting,
+  parts: wire.parts.map(({ since_ns, ...part }) => ({
+    ...part,
+    sinceMs: msOf(since_ns),
+  })),
+  modules: wire.modules.map(({ since_ns, ...module }) => ({
+    ...module,
+    sinceMs: msOf(since_ns),
+  })),
+});
+
+/** How a part or module changed. */
+export type HealthChangeKind = "failed" | "recovered" | "restarted";
+
+/** One change in the machine's health. See `disrupt_machine::HealthChange`. */
+export interface HealthChange {
+  /** viam-server's time for it, by the machine's clock, as for its log. */
+  tNs: bigint;
+  /** The part's kind; null for a module. */
+  api: string | null;
+  name: string;
+  change: HealthChangeKind;
+  /** Why it failed, for a failure. */
+  error: string | null;
+}
+
+/** The newest changes of a stretch of time, oldest first. */
+export interface HealthChangePage {
+  changes: HealthChange[];
+  /** How many changes the stretch holds in all. */
+  total: number;
 }
 
 /** What Disrupt's access service on a machine serves, and why not when it cannot. */
@@ -471,7 +572,8 @@ type TextReply =
       key_id: string | null;
       key_problem: KeyProblem | null;
       access: WireAccess | null;
-    } & Omit<MachineStatus, "keyId" | "keyProblem" | "access">)
+      health: WireHealth | null;
+    } & Omit<MachineStatus, "keyId" | "keyProblem" | "access" | "health">)
   | { type: "stopped"; id: number }
   | { type: "controlled"; id: number; holding: boolean | null }
   | { type: "command_result"; id: number; result: Record<string, unknown> }
@@ -508,6 +610,12 @@ type TextReply =
       problem: string | null;
     }
   | { type: "calls"; id: number; calls: WireAgentCall[]; total: number }
+  | {
+      type: "health_changes";
+      id: number;
+      changes: (Omit<HealthChange, "tNs"> & { t_ns: string })[];
+      total: number;
+    }
   | { type: "decided"; id: number; found: boolean }
   | {
       type: "recording";
@@ -559,6 +667,7 @@ export class DataLink {
   private readonly pictures = new Map<number, Pending<Picture>>();
   private readonly agentStatuses = new Map<number, Pending<AgentsStatus>>();
   private readonly callPages = new Map<number, Pending<CallPage>>();
+  private readonly healthPages = new Map<number, Pending<HealthChangePage>>();
   private readonly decisions = new Map<number, Pending<boolean>>();
   private readonly recordingStatuses = new Map<
     number,
@@ -649,6 +758,7 @@ export class DataLink {
       this.pictures.size +
       this.agentStatuses.size +
       this.callPages.size +
+      this.healthPages.size +
       this.decisions.size +
       this.recordingStatuses.size +
       this.recordingLists.size +
@@ -996,6 +1106,24 @@ export class DataLink {
     });
   }
 
+  /**
+   * The newest `limit` changes in the connected machine's health from `t0Ns` to
+   * `t1Ns`: parts and modules failing and recovering, and modules restarted. None
+   * while a recording is played back.
+   */
+  healthChanges(request: {
+    t0Ns: bigint;
+    t1Ns: bigint;
+    limit?: number;
+  }): Promise<HealthChangePage> {
+    return this.request(this.healthPages, {
+      type: "health_changes",
+      t0_ns: request.t0Ns.toString(),
+      t1_ns: request.t1Ns.toString(),
+      limit: request.limit,
+    });
+  }
+
   close(): void {
     this.socket.close();
   }
@@ -1106,6 +1234,7 @@ export class DataLink {
           editable: reply.access.editable,
           editProblem: reply.access.edit_problem,
         },
+        health: reply.health && machineHealth(reply.health),
       });
     } else if (reply.type === "stopped") {
       const pending = this.stops.get(reply.id);
@@ -1155,6 +1284,14 @@ export class DataLink {
     } else if (reply.type === "calls") {
       settle(this.callPages, reply.id, {
         calls: reply.calls.map(agentCall),
+        total: reply.total,
+      });
+    } else if (reply.type === "health_changes") {
+      settle(this.healthPages, reply.id, {
+        changes: reply.changes.map(({ t_ns, ...change }) => ({
+          ...change,
+          tNs: BigInt(t_ns),
+        })),
         total: reply.total,
       });
     } else if (reply.type === "decided") {
@@ -1236,6 +1373,7 @@ export class DataLink {
       this.pictures,
       this.agentStatuses,
       this.callPages,
+      this.healthPages,
       this.decisions,
       this.recordingStatuses,
       this.recordingLists,

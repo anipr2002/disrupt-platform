@@ -22,11 +22,12 @@
 //! | `{"type":"profile","id":3,"t0_ns":"…","t1_ns":"…"}` | text: `{"type":"profile","id":3,"root":{"name":"all","self":0,"children":[…]}}` |
 //! | `{"type":"connect","id":4,"address":"192.168.1.42:8080","key_id":"…","key":"…"}` | text: a `machine` reply, at once. The key is optional |
 //! | `{"type":"disconnect","id":5}` | text: a `machine` reply |
-//! | `{"type":"machine","id":6}` | text: `{"type":"machine","id":6,"state","address","problem","session","key_id","key_problem","resources":[{"api","name","plotted","problem"}]}` |
+//! | `{"type":"machine","id":6}` | text: `{"type":"machine","id":6,"state","address","problem","session","key_id","key_problem","resources":[{"api","name","plotted","problem"}],"run","access","health"}` |
 //! | `{"type":"stop","id":7}` | text: `{"type":"stopped","id":7}` once everything that can move was told to stop |
 //! | `{"type":"control","id":8,"component":"motor1","command":{"do":"motor_power","power":0.3}}` | text: `{"type":"controlled","id":8,"holding":null}` once the component has done it |
 //! | `{"type":"run","id":9,"config":"~/robot/machine.json"}` | text: a `machine` reply, once viam-server has been started from that file |
 //! | `{"type":"logs","id":10,"t0_ns":"…","t1_ns":"…","limit":500,"min_level":"warn","text":"motor"}` | text: `{"type":"logs","id":10,"entries":[{"t_ns","level","logger","caller","message","fields"}],"total":n}`. `min_level` and `text` are optional; `total` counts only the entries they let through |
+//! | `{"type":"health_changes","id":34,"t0_ns":"…","t1_ns":"…","limit":500}` | text: `{"type":"health_changes","id":34,"changes":[{"t_ns","api","name","change","error"}],"total":n}` |
 //! | `{"type":"probe","id":28,"addresses":["192.168.1.42:8080"]}` | text: `{"type":"probed","id":28,"up":[true]}`, whether anything answers at each address, without connecting to it; at most 64 |
 //! | `{"type":"config","id":11}` | text: `{"type":"config","id":11,"path":"…","text":"…"}` |
 //! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
@@ -208,6 +209,27 @@
 //! viam-server notices and applies itself, or starts viam-server again when the address
 //! it serves on changed. `run` and `save_config` may take seconds, and are answered
 //! like `control`, out of order. See `disrupt_machine::Connector::run`.
+//!
+//! # How each part stands
+//!
+//! The `machine` reply's `health` is what viam-server last said about each part while
+//! connected (see `disrupt_machine::Health`), asked every two seconds, and null before
+//! it has said, while the machine cannot be asked, and from a viam-server too old to
+//! say: `{"starting","parts":[{"api","name","state","error","since_ns"}],"modules":
+//! [{"name","state","error","failures","restarts","since_ns"}]}`. A part's `state` is
+//! `unconfigured`, `configuring`, `ready`, `removing` or `unhealthy`; a module's is
+//! `pending`, `starting`, `ready`, `unhealthy` or `closing`. A part that failed is
+//! listed here with its `error`, though it is not among `resources`. `failures` is
+//! viam-server's count of failed starts in a row; `restarts` is how often this app
+//! has seen the module started again since connecting, which is how a module that
+//! crashes once running shows, since viam-server restarts it at once. `since_ns` is
+//! viam-server's time for the last change, by the machine's clock.
+//!
+//! `health_changes` gives the newest `limit` of those changes from `t0_ns` to `t1_ns`,
+//! oldest first: each part or module that `failed`, `recovered`, or was `restarted`,
+//! at viam-server's time for it. `api` is the part's kind, null for a module; `error`
+//! is why it failed, for a failure. A recording keeps none, so one played back answers
+//! with none.
 //!
 //! # Machines this app made
 //!

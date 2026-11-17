@@ -476,6 +476,7 @@ describe("DataLink, machine requests", () => {
     ],
     run: null,
     access: null,
+    health: null,
   };
   const { key_id: keyId, key_problem: keyProblem, ...rest } = wire;
   const status = { ...rest, keyId, keyProblem };
@@ -495,6 +496,95 @@ describe("DataLink, machine requests", () => {
     );
 
     await expect(asking).resolves.toMatchObject({ keyProblem: "refused" });
+  });
+
+  it("reads how each part stands, with viam-server's times in milliseconds", async () => {
+    const { link, socket } = await connected();
+    const asking = link.machine();
+
+    socket.reply(
+      JSON.stringify({
+        type: "machine",
+        id: 1,
+        ...wire,
+        health: {
+          starting: false,
+          parts: [
+            {
+              api: "rdk:component:motor",
+              name: "left",
+              state: "unhealthy",
+              error: "no encoder",
+              since_ns: "1794929567815354000",
+            },
+          ],
+          modules: [
+            {
+              name: "disrupt",
+              state: "ready",
+              error: null,
+              failures: 0,
+              restarts: 2,
+              since_ns: null,
+            },
+          ],
+        },
+      }),
+    );
+
+    await expect(asking).resolves.toMatchObject({
+      health: {
+        starting: false,
+        parts: [
+          {
+            api: "rdk:component:motor",
+            name: "left",
+            state: "unhealthy",
+            error: "no encoder",
+            sinceMs: 1794929567815,
+          },
+        ],
+        modules: [{ name: "disrupt", restarts: 2, sinceMs: null }],
+      },
+    });
+  });
+
+  it("asks for the changes in a machine's health over a stretch of time", async () => {
+    const { link, socket } = await connected();
+    const asking = link.healthChanges({ t0Ns: 1n, t1Ns: 2n, limit: 50 });
+
+    socket.reply(
+      JSON.stringify({
+        type: "health_changes",
+        id: 1,
+        changes: [
+          {
+            t_ns: "1794929567815354001",
+            api: null,
+            name: "disrupt",
+            change: "restarted",
+            error: null,
+          },
+        ],
+        total: 3,
+      }),
+    );
+
+    expect(socket.sent).toEqual([
+      { type: "health_changes", id: 1, t0_ns: "1", t1_ns: "2", limit: 50 },
+    ]);
+    await expect(asking).resolves.toEqual({
+      changes: [
+        {
+          tNs: 1794929567815354001n,
+          api: null,
+          name: "disrupt",
+          change: "restarted",
+          error: null,
+        },
+      ],
+      total: 3,
+    });
   });
 
   it("reads what the machine's access service serves", async () => {

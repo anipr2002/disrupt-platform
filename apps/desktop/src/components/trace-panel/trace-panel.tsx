@@ -20,6 +20,7 @@ import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { FOCUS, HAIRLINE, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 import { AgentPanel } from "./agent-panel";
 import { clockTime, type Tick, timeTicks } from "./axis";
+import { HealthMarks } from "./health-marks";
 import { LogPanel } from "./log-panel";
 import { MeasurePanel } from "./measure-panel";
 import { PlotCard } from "./plot-card";
@@ -189,6 +190,11 @@ interface Props {
    * than now.
    */
   playback?: boolean;
+  /**
+   * Whether to mark where the machine's parts failed, recovered or restarted: for a
+   * machine connected now, as a recording keeps no such changes.
+   */
+  health?: boolean;
 }
 
 /**
@@ -208,6 +214,7 @@ export function TracePanel({
   onError,
   log = false,
   playback = false,
+  health = false,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
@@ -925,6 +932,9 @@ export function TracePanel({
             hidden
             className={`pointer-events-none absolute top-1 -translate-x-1/2 rounded-full bg-zinc-900 px-1.5 py-px text-[11px] whitespace-nowrap text-white shadow-[0_0_0_10px_#fff] ${NUMBER}`}
           />
+          {health && (
+            <HealthMarks link={link} windowRef={windowRef} onError={onError} />
+          )}
         </div>
 
         {watchingAgents && (

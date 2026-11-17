@@ -67,6 +67,8 @@ pub struct FakeMachine {
     auth: Option<String>,
     /// Whether viam-server runs Disrupt's own module beside its fakes.
     module: bool,
+    /// The configuration's `modules`, as JSON, when a test gives its own.
+    modules: Option<String>,
     /// Where viam-server writes its log, and whether Disrupt's access service, which
     /// serves that log and the configuration, runs beside it.
     pub log_file: Option<PathBuf>,
@@ -100,7 +102,21 @@ impl FakeMachine {
         Self::start_with(components, None, true).logging()
     }
 
+    /// Starts viam-server with `components` and the modules `modules` (a JSON list).
+    pub fn start_with_modules(modules: &str, components: &str) -> Self {
+        Self::start_from(components, None, false, Some(modules.to_owned()))
+    }
+
     fn start_with(components: &str, auth: Option<String>, module: bool) -> Self {
+        Self::start_from(components, auth, module, None)
+    }
+
+    fn start_from(
+        components: &str,
+        auth: Option<String>,
+        module: bool,
+        modules: Option<String>,
+    ) -> Self {
         let port = free_port();
         let config = std::env::temp_dir().join(format!("disrupt-fake-machine-{port}.json"));
         let mut machine = Self {
@@ -109,6 +125,7 @@ impl FakeMachine {
             config,
             auth,
             module,
+            modules,
             log_file: None,
             process: None,
         };
@@ -124,7 +141,9 @@ impl FakeMachine {
             .as_ref()
             .map(|auth| format!(r#""auth": {auth}, "#))
             .unwrap_or_default();
-        let modules = if self.module {
+        let modules = if let Some(modules) = &self.modules {
+            format!(r#""modules": {modules}, "#)
+        } else if self.module {
             format!(
                 r#""modules": [ {{ "type": "local", "name": "disrupt", "executable_path": {:?} }} ], "#,
                 robot_module()

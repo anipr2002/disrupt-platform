@@ -10,6 +10,11 @@ import {
 } from "@/lib/workbench/command-palette";
 import { controllableOf } from "@/lib/workbench/controls";
 import {
+  failingComponents,
+  failingCount,
+  failingWords,
+} from "@/lib/workbench/health";
+import {
   defaultLayout,
   type Layout,
   parseLayout,
@@ -115,12 +120,14 @@ export function Workbench() {
   const replay = playback?.state === "open" ? playback : null;
 
   const status = machine.status;
+  // Components viam-server could not start, which Control lists with why.
+  const failed = played ? [] : failingComponents(status?.health ?? null);
   // There is something to control: connected, with a component, each of which takes
-  // at least a DoCommand.
+  // at least a DoCommand, or one that failed to start, to say why it cannot.
   const drivable =
     !played &&
     status?.state === "connected" &&
-    controllableOf(status.resources).length > 0;
+    (controllableOf(status.resources).length > 0 || failed.length > 0);
   // The configuration of a machine this app ran.
   const ran = played ? null : (status?.run ?? null);
   // A log and a configuration: of a machine this app runs, or served by Disrupt's
@@ -354,6 +361,9 @@ export function Workbench() {
         here={here}
         agents={agents.status?.connected ?? 0}
         recording={recordings.status}
+        failing={
+          played ? null : failingWords(failingCount(status?.health ?? null))
+        }
       />
       <main className="relative flex min-w-0 flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center gap-2 px-4">
@@ -462,6 +472,7 @@ export function Workbench() {
                   onError={played ? setPlayProblem : fail}
                   log={logged}
                   playback={played !== null}
+                  health={!played && source !== DEMO_SOURCE}
                 />
               </>
             ) : played ? (
@@ -499,6 +510,7 @@ export function Workbench() {
                   link={live.link}
                   open={page === "configure"}
                   editProblem={files.editProblem}
+                  health={status?.health ?? null}
                   mac={mac}
                   onClose={() => go("timeline")}
                 />
@@ -536,6 +548,7 @@ export function Workbench() {
                   selected={controlled}
                   onSelect={setControlled}
                   stops={stops}
+                  failed={failed}
                 />
               )}
             </SidePanel>

@@ -35,7 +35,7 @@ pub const MAX_SECONDS: f64 = 3_600.0;
 /// What an agent is told about this server when it connects.
 const INSTRUCTIONS: &str = "Disrupt is a workbench beside a real robot running viam-server. \
 These tools look at the machine Disrupt is connected to and tell its components what to do. \
-Call `machine` first to see what is on it, and `signals` to see what Disrupt records from it. \
+Call `machine` first to see what is on it and what is failing, and `signals` to see what Disrupt records from it. \
 `read` gives the recent values of signals, already reduced; it never returns every sample. \
 `image` shows you what a camera sees now. \
 Every call you make is shown to the operator on a timeline beside the robot's data. \
@@ -181,8 +181,12 @@ pub fn list() -> Vec<Tool> {
             "machine",
             "Machine",
             "What Disrupt is connected to: the machine's address, whether it is connected, \
-             whether viam-server will stop what was moved if Disrupt goes quiet, and its \
-             components and services by name and kind. Call this first.",
+             whether viam-server will stop what was moved if Disrupt goes quiet, its \
+             components and services by name and kind, and every part or module that is \
+             failing, with viam-server's reason. A failing part is not among the \
+             components, so a component you expected and cannot find is likely there. \
+             `restarted` lists modules viam-server has started again since Disrupt \
+             connected, which is how a module that keeps crashing shows. Call this first.",
         )
         .annotate(reading.clone()),
         tool::<SignalsArguments>(
@@ -289,6 +293,28 @@ fn span_ns(seconds: Option<f64>, default: f64) -> Result<i64, Failure> {
         reason = "at most an hour of nanoseconds"
     )]
     Ok((seconds.min(MAX_SECONDS) * 1e9) as i64)
+}
+
+/// Every part and module that viam-server says has failed, with why.
+fn failing(health: &disrupt_machine::Health) -> Vec<Value> {
+    let parts = health
+        .parts
+        .iter()
+        .filter(|p| p.state == disrupt_machine::PartState::Unhealthy)
+        .map(|p| {
+            json!({
+                "name": p.name.name,
+                "kind": kind_of(&p.name.api),
+                "api": p.name.api,
+                "error": p.error,
+            })
+        });
+    let modules = health
+        .modules
+        .iter()
+        .filter(|m| m.state == disrupt_machine::ModuleState::Unhealthy)
+        .map(|m| json!({ "module": m.name, "error": m.error, "failures": m.failures }));
+    parts.chain(modules).collect()
 }
 
 fn kind_of(api: &str) -> &str {
@@ -477,11 +503,20 @@ impl Tools {
                 .filter(|r| r.api.contains(":component:")).map(entry).collect::<Vec<_>>(),
             "services": status.resources.iter()
                 .filter(|r| r.api.contains(":service:")).map(entry).collect::<Vec<_>>(),
+            "failing": status.health.as_ref().map(failing),
+            "restarted": status.health.as_ref().map(|health| health.modules.iter()
+                .filter(|m| m.restarts > 0)
+                .map(|m| json!({ "module": m.name, "times": m.restarts }))
+                .collect::<Vec<_>>()),
         });
-        let summary = match &status.address {
+        let failures = value["failing"].as_array().map_or(0, Vec::len);
+        let mut summary = match &status.address {
             Some(address) => format!("{address}, {state}"),
             None => state.to_owned(),
         };
+        if failures > 0 {
+            summary.push_str(&format!(", {failures} failing"));
+        }
         (value, summary)
     }
 

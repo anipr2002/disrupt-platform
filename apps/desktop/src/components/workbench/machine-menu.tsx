@@ -5,6 +5,7 @@ import { BorderBeam } from "border-beam";
 import { clsx } from "clsx";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import type { ApiKey, MachineStatus } from "@/lib/datalink/client";
+import { failingCount, failingWords } from "@/lib/workbench/health";
 import {
   componentsOf,
   describeMachine,
@@ -30,6 +31,7 @@ import {
   PRIMARY,
   SECONDARY,
 } from "./connect-form";
+import { HealthList } from "./health-list";
 
 interface Props {
   status: MachineStatus | null;
@@ -83,6 +85,7 @@ export function MachineMenu({
 
   const { title, detail } = describeMachine(status);
   const state = status?.state ?? "idle";
+  const failing = failingWords(failingCount(status?.health ?? null));
   const view = menuView(status, { switching, tryingKey });
 
   // A key being tried is done with once the machine answers, one way or the other.
@@ -153,15 +156,22 @@ export function MachineMenu({
           aria-hidden
           className={clsx(
             "size-1.5 shrink-0 rounded-full",
-            state === "connected" || state === "idle"
-              ? "bg-emerald-500"
-              : "bg-zinc-300",
+            failing
+              ? "bg-red-500"
+              : state === "connected" || state === "idle"
+                ? "bg-emerald-500"
+                : "bg-zinc-300",
           )}
         />
         <span className="truncate font-medium tracking-tighter">
           {name ?? title}
         </span>
         {detail && <span className="truncate text-zinc-500">{detail}</span>}
+        {failing && (
+          <span data-testid="machine-failing" className="shrink-0 text-red-600">
+            {failing}
+          </span>
+        )}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="start" sideOffset={6}>
@@ -433,6 +443,16 @@ function MachineView({
           this app closes.
         </p>
       )}
+      {state === "connected" && status?.health?.starting && (
+        <p className="mt-1 text-zinc-500">
+          viam-server is still starting its parts.
+        </p>
+      )}
+      <HealthList
+        health={state === "connected" ? (status?.health ?? null) : null}
+        label="Failing"
+        className="mt-3 max-h-56 overflow-y-auto"
+      />
       {components.length > 0 && (
         <ul
           aria-label="Components"

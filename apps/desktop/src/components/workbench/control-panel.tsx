@@ -6,6 +6,7 @@ import type {
   DataLink,
   MachineResource,
   MachineStatus,
+  PartHealth,
   SignalInfo,
 } from "@/lib/datalink/client";
 import { isCamera } from "@/lib/workbench/camera";
@@ -26,6 +27,7 @@ import {
 import { kindOf } from "@/lib/workbench/machine";
 import { FOCUS, NUMBER, PRESS } from "../ui/styles";
 import { CameraView } from "./camera-view";
+import { HealthList } from "./health-list";
 
 /** The panel's element id, for the button that shows and hides it. */
 export const CONTROL_PANEL_ID = "control-panel";
@@ -40,6 +42,8 @@ interface Props {
   onSelect: (name: string) => void;
   /** Counts the presses of Stop, so a command it ended is no longer called running. */
   stops: number;
+  /** Components viam-server could not start, listed with why, as nothing drives them. */
+  failed?: PartHealth[];
 }
 
 const PRIMARY = `h-8 flex-1 rounded-full bg-zinc-900 px-3.5 text-[13px] font-medium text-white hover:bg-zinc-700 ${PRESS} ${FOCUS}`;
@@ -70,6 +74,7 @@ export function ControlPanel({
   selected,
   onSelect,
   stops,
+  failed = [],
 }: Props) {
   const components = useMemo(
     () => controllableOf(status.resources),
@@ -161,7 +166,28 @@ export function ControlPanel({
     }
   }, [filled, name, mode, fields, fill]);
 
-  if (!current || !name) return null;
+  // Components viam-server could not start, which cannot be driven: they say why.
+  const failures = failed.length > 0 && (
+    <HealthList
+      health={{ starting: false, parts: failed, modules: [] }}
+      label="Failed to start"
+      title="Failed to start"
+      services={false}
+      modules={false}
+    />
+  );
+  if (!current || !name) {
+    return failures ? (
+      <aside
+        id={CONTROL_PANEL_ID}
+        aria-label="Control"
+        className="flex h-full w-80 flex-col gap-3 overflow-y-auto border-l border-zinc-100 px-4 pt-3 pb-5 text-[13px]"
+      >
+        <p className="text-zinc-500">Nothing on this machine can be driven.</p>
+        {failures}
+      </aside>
+    ) : null;
+  }
   const run = runs[name];
   const stoppable = kind !== null && canStop(kind);
   const camera = isCamera(current);
@@ -287,6 +313,7 @@ export function ControlPanel({
       className="flex h-full w-80 flex-col gap-5 overflow-y-auto border-l border-zinc-100 px-4 pt-3 pb-5 text-[13px]"
     >
       <Movers movers={components} current={name} onSelect={onSelect} />
+      {failures}
 
       <section
         data-testid="controls"

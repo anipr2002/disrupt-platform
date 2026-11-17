@@ -14,6 +14,7 @@ use crate::MachineError;
 use crate::access::{self, Access};
 use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
+use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::versions::{ConfigVersion, ConfigVersions, Source};
 use crate::watch::{self, Kind};
@@ -128,6 +129,10 @@ pub struct Status {
     /// Set when Disrupt's access service runs on the machine, serving its log and its
     /// configuration, which viam-server's API cannot (see [`Access`]).
     pub access: Option<Access>,
+    /// How each component, service and module stands, as viam-server last said while
+    /// connected. A part that failed is here, with why, though it is not among
+    /// `resources`. `None` until it has said, and from a viam-server too old to say.
+    pub health: Option<Health>,
 }
 
 /// A viam-server this app started from a configuration file.
@@ -153,6 +158,7 @@ impl Status {
             key_problem: None,
             run: None,
             access: None,
+            health: None,
         }
     }
 }
@@ -177,6 +183,8 @@ struct Inner {
     /// The byte of the access service's log file to read from next; negative before
     /// the first read. Kept across reconnects, so no line is read twice.
     log_after: i64,
+    /// What changed in the machine's health. Kept across reconnects, like the log.
+    health: HealthBook,
 }
 
 struct Shared {
@@ -280,6 +288,7 @@ impl Connector {
                     stopper: None,
                     exited: None,
                     log_after: -1,
+                    health: HealthBook::default(),
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
@@ -324,6 +333,7 @@ impl Connector {
             }
             let key = inner.keys.get(&address).cloned();
             inner.generation += 1;
+            inner.health.clear();
             inner.status = Status {
                 state: State::Connecting,
                 address: Some(address.clone()),
@@ -497,6 +507,18 @@ impl Connector {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .matching(t0_ns, t1_ns, limit, filter)
+    }
+
+    /// The newest `limit` changes in the connected machine's health from `t0_ns` to
+    /// `t1_ns`, oldest first, and how many there were then in all: each part or module
+    /// failing or recovering, and each module restarted, since connecting.
+    pub fn health_changes(
+        &self,
+        t0_ns: i64,
+        t1_ns: i64,
+        limit: usize,
+    ) -> (Vec<HealthChange>, usize) {
+        self.shared.lock().health.window(t0_ns, t1_ns, limit)
     }
 
     /// The configuration of the machine connected to, and what it says: the file of a
@@ -951,6 +973,8 @@ async fn keep_connected(
             shared.set_client(inner, None);
             inner.status.problem = Some(problem.to_string());
             inner.status.key_problem = KeyProblem::of(&problem);
+            // How the parts stood is not known while the machine cannot be asked.
+            inner.status.health = None;
             if was_connected || inner.status.state == State::Reconnecting {
                 inner.status.state = State::Reconnecting;
             }
@@ -1050,12 +1074,14 @@ async fn connected(
             }
         }
     };
+    refresh_health(shared, generation, &client).await;
     let rechecks = async {
         let mut check = tokio::time::interval(RECHECK);
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         check.tick().await;
         loop {
             check.tick().await;
+            refresh_health(shared, generation, &client).await;
             match client.resource_names().await {
                 Ok(now) if now != resources => {
                     resources = now;
@@ -1077,6 +1103,17 @@ async fn connected(
         never = serve_access(shared, generation, &client) => match never {},
     };
     (lost, true)
+}
+
+/// Asks the machine how each part stands and keeps the answer in the status, with what
+/// changed since it was last asked. A failed ask keeps the last answer.
+async fn refresh_health(shared: &Shared, generation: u64, client: &Client) {
+    if let Ok(health) = client.health().await {
+        shared.update(generation, |inner| {
+            let health = inner.health.observe(health, now_ns());
+            inner.status.health = Some(health);
+        });
+    }
 }
 
 /// How often the access service's log is read for new lines.

@@ -36,6 +36,13 @@
 //! configuration through it, so Logs and Configure work for it as for a machine run
 //! here.
 //!
+//! While connected, the connector also asks viam-server every two seconds how each
+//! component, service and module stands ([`Status::health`]): a part that failed is
+//! listed there with viam-server's reason, though it is missing from the machine's
+//! resources. [`Connector::health_changes`] keeps what changed: each failure and
+//! recovery, and each module restarted, which is how a module that crashes once
+//! running shows, since viam-server restarts it at once.
+//!
 //! [`Client`] is one plain connection, for calls the connector does not make itself.
 //! [`answers`] says whether anything answers at an address without connecting, so the
 //! machines connected to before can be shown as up or not.
@@ -66,6 +73,7 @@ mod access;
 mod client;
 mod command;
 mod connector;
+mod health;
 mod local;
 mod made;
 mod proto;
@@ -80,6 +88,10 @@ pub use client::{ApiKey, Client, Image, ResourceName};
 pub use command::{Command, Outcome, Pose, can_move};
 pub use connector::{
     Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, Snapshot, State, Status,
+};
+pub use health::{
+    Change, Health, HealthChange, MOST_CHANGES, ModuleHealth, ModuleState, PartHealth, PartState,
+    Subject,
 };
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};

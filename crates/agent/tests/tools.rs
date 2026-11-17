@@ -38,7 +38,12 @@ struct Bench {
 
 /// A machine with one of each mover, connected, with tools served on a socket.
 async fn bench() -> Bench {
-    let machine = FakeMachine::start(MOVERS);
+    bench_with(MOVERS).await
+}
+
+/// A machine with `components`, connected, with tools served on a socket.
+async fn bench_with(components: &str) -> Bench {
+    let machine = FakeMachine::start(components);
     let engine = Arc::new(Engine::new(1));
     let connector = Arc::new(Connector::new(Arc::clone(&engine), Duration::from_secs(60)));
     connector.connect(&machine.address, None);
@@ -161,6 +166,40 @@ async fn machine_should_list_what_is_on_the_machine() {
             .contains(&json!({ "name": "motor1", "kind": "motor", "api": "rdk:component:motor" })),
         "{found}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_should_say_which_parts_are_failing_and_why() {
+    let bench = bench_with(
+        r#"[{ "name": "motor1", "api": "rdk:component:motor", "model": "rdk:builtin:fake",
+              "attributes": { "encoder": "encoder1", "ticks_per_rotation": 1 } }]"#,
+    )
+    .await;
+    let agent = bench.agent().await;
+
+    // viam-server is asked how its parts stand just after connecting.
+    let deadline = std::time::Instant::now() + SOON;
+    let found = loop {
+        let result = call(&agent, "machine", json!({})).await;
+        let found = result.structured_content.unwrap_or_default();
+        if found["failing"].as_array().is_some_and(|f| !f.is_empty())
+            || std::time::Instant::now() > deadline
+        {
+            break found;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+
+    let motor = &found["failing"][0];
+    assert_eq!(motor["name"], "motor1", "{found}");
+    assert_eq!(motor["kind"], "motor", "{found}");
+    assert!(
+        motor["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("encoder1")),
+        "{found}"
+    );
+    assert_eq!(found["restarted"], json!([]), "{found}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

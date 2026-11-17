@@ -1502,3 +1502,35 @@ from local files, which offer no TLS: one taking no key and one taking an API ke
   `DialOptions` itself.
 - None of this was tried against a machine with TLS, which every machine set up
   through Viam's cloud has.
+
+## 2026-11-17: how viam-server says a part has failed
+
+Tried against viam-server v1.16.0 with fake components, a module whose program is
+missing, one that exits at once, and our own module wrapped in a script that kills it
+three seconds after each start. Checked by polling `GetMachineStatus` once a second and
+by reading viam-server's log.
+
+- **A part that fails to build is left out of `ResourceNames`.** A motor whose encoder
+  is not in the configuration, or a model no module provides, is simply missing from
+  the machine's list; nothing there says it was ever asked for. Before this, the app
+  showed it only as an error line in the log, when it had the log at all.
+- **`GetMachineStatus` lists it, with why.** Every configured component and service
+  comes back with a state and, when unhealthy, viam-server's own reason (`resource
+  build error: resource has unresolved dependencies not found in machine config or
+  connected remotes: [encoder1]`), with the time it last changed. viam-server's own
+  internals (`rdk-internal:service:web` and the like) are listed too and are left out.
+  A model registered under another API (an encoder model used as a motor) fails the
+  same way, and its reason names the modules that are failing.
+- **Modules come back with a state, a reason and `consecutive_failures`.** A missing
+  program is unhealthy at once (`module config validation error … no such file or
+  directory`); one that exits straight away is unhealthy with `exited too quickly`.
+  Neither was retried in 18 seconds, so each stays at one failure.
+- **A module that crashes once running is never seen failing.** viam-server logs
+  `Module has unexpectedly exited` and has it running again within about a tenth of a
+  second, rebuilding its parts, so a poll every second or two always finds it ready
+  and its failures back at zero. Only the time of its last change moves. The app
+  therefore counts a module that was ready, and is ready again since a later time, as
+  restarted; a restart for a changed configuration counts the same way.
+- So the app asks for the status every two seconds while connected and keeps what
+  changed, at viam-server's times, which are by the machine's clock. Recordings do not
+  keep these changes yet.

@@ -127,7 +127,9 @@ What follows from that. The owner's brief is "extremely minimal and very intenti
   tinted green when a value rose and red when it fell, always with an arrow saying
   the same; and a log entry's level is a badge in its own colour, the same wherever
   it shows (`src/components/trace-panel/log-look.ts`): red for an error, amber for a
-  warning, a quiet blue for info, grey for debug, always with the level's name. Signal colours appear only on data, never on text.
+  warning, a quiet blue for info, grey for debug, always with the level's name. A
+  part or module viam-server says has failed is danger too, so it is red, always with
+  viam-server's reason beside it. Signal colours appear only on data, never on text.
 - **Stop is one action away** whenever the app is connected to something that can
   move, and it is the only loud thing on screen.
 - **Keyboard first.** Nothing animates in response to a key press.

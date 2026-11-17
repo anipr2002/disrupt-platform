@@ -29,6 +29,7 @@ const status = (change: Partial<MachineStatus>): MachineStatus => ({
   resources: [],
   run: null,
   access: null,
+  health: null,
   ...change,
 });
 
@@ -379,6 +380,7 @@ describe("machineFiles", () => {
     resources: [],
     run: null,
     access: null,
+    health: null,
   };
   const access = {
     service: "disrupt",

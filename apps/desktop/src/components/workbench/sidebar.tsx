@@ -40,6 +40,8 @@ interface Props {
   agents: number;
   /** Whether a recording is going, for the clock beside Recordings. */
   recording: RecordingStatus | null;
+  /** `2 failing` beside the open machine's name, when viam-server says so. */
+  failing?: string | null;
 }
 
 /**
@@ -47,7 +49,13 @@ interface Props {
  * its name, and the app's areas. Each entry is a link to its place, so the keyboard,
  * the pointer and the browser's back button all work as they do anywhere.
  */
-export function Sidebar({ sections, here, agents, recording }: Props) {
+export function Sidebar({
+  sections,
+  here,
+  agents,
+  recording,
+  failing = null,
+}: Props) {
   return (
     <nav
       aria-label="Places"
@@ -62,9 +70,17 @@ export function Sidebar({ sections, here, agents, recording }: Props) {
             <h2
               data-testid="sidebar-machine"
               title={section.title}
-              className="mb-0.5 truncate px-2 pt-1 pb-1 text-xs text-zinc-400"
+              className="mb-0.5 flex items-baseline gap-2 px-2 pt-1 pb-1 text-xs text-zinc-400"
             >
-              {section.title}
+              <span className="truncate">{section.title}</span>
+              {failing && (
+                <span
+                  data-testid="sidebar-failing"
+                  className="ml-auto shrink-0 text-red-600"
+                >
+                  {failing}
+                </span>
+              )}
             </h2>
           )}
           <ul className="flex flex-col gap-px">

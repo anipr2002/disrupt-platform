@@ -6,9 +6,9 @@ use std::sync::Arc;
 use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
-    ANSWER_WITHIN, ApiKey, Command, ConfigVersion, Connector, Gains, KeyProblem, Level, LogEntry,
-    LogFilter, MachineError, MadeMachine, MadeMachines, Outcome, Parts, Pose, Snapshot, State,
-    Status, StepRun,
+    ANSWER_WITHIN, ApiKey, Change, Command, ConfigVersion, Connector, Gains, Health, HealthChange,
+    KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine, MadeMachines, ModuleState,
+    Outcome, PartState, Parts, Pose, Snapshot, State, Status, StepRun, Subject,
 };
 use disrupt_recorder::{Active, Listing, Recordings, Replay};
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,14 @@ pub(crate) enum Request {
         /// Text an entry must mention, whatever its case; absent or blank means any.
         #[serde(default)]
         text: String,
+    },
+    /// Changes in the connected machine's health over a stretch of time.
+    HealthChanges {
+        id: u32,
+        t0_ns: String,
+        t1_ns: String,
+        #[serde(default = "default_log_limit")]
+        limit: usize,
     },
     /// Whether anything answers at each of `addresses`, without connecting to them.
     Probe {
@@ -753,6 +761,110 @@ impl From<disrupt_machine::Access> for WireAccess {
     }
 }
 
+/// How each part of the machine stands, as it travels. See `disrupt_machine::Health`.
+#[derive(Serialize)]
+struct WireHealth {
+    starting: bool,
+    parts: Vec<WirePartHealth>,
+    modules: Vec<WireModuleHealth>,
+}
+
+#[derive(Serialize)]
+struct WirePartHealth {
+    api: String,
+    name: String,
+    /// `unconfigured`, `configuring`, `ready`, `removing` or `unhealthy`.
+    state: &'static str,
+    error: Option<String>,
+    since_ns: Option<String>,
+}
+
+#[derive(Serialize)]
+struct WireModuleHealth {
+    name: String,
+    /// `pending`, `starting`, `ready`, `unhealthy` or `closing`.
+    state: &'static str,
+    error: Option<String>,
+    failures: u32,
+    restarts: u32,
+    since_ns: Option<String>,
+}
+
+impl From<Health> for WireHealth {
+    fn from(health: Health) -> Self {
+        Self {
+            starting: health.starting,
+            parts: health
+                .parts
+                .into_iter()
+                .map(|part| WirePartHealth {
+                    api: part.name.api,
+                    name: part.name.name,
+                    state: match part.state {
+                        PartState::Unconfigured => "unconfigured",
+                        PartState::Configuring => "configuring",
+                        PartState::Ready => "ready",
+                        PartState::Removing => "removing",
+                        PartState::Unhealthy => "unhealthy",
+                    },
+                    error: part.error,
+                    since_ns: part.since_ns.map(|t| t.to_string()),
+                })
+                .collect(),
+            modules: health
+                .modules
+                .into_iter()
+                .map(|module| WireModuleHealth {
+                    name: module.name,
+                    state: match module.state {
+                        ModuleState::Pending => "pending",
+                        ModuleState::Starting => "starting",
+                        ModuleState::Ready => "ready",
+                        ModuleState::Unhealthy => "unhealthy",
+                        ModuleState::Closing => "closing",
+                    },
+                    error: module.error,
+                    failures: module.failures,
+                    restarts: module.restarts,
+                    since_ns: module.since_ns.map(|t| t.to_string()),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// One change in the machine's health, its time as a decimal string. A part has its
+/// kind in `api`; a module has none.
+#[derive(Serialize)]
+struct WireHealthChange {
+    t_ns: String,
+    api: Option<String>,
+    name: String,
+    /// `failed`, `recovered` or `restarted`.
+    change: &'static str,
+    error: Option<String>,
+}
+
+impl From<HealthChange> for WireHealthChange {
+    fn from(change: HealthChange) -> Self {
+        let (api, name) = match change.subject {
+            Subject::Part(part) => (Some(part.api), part.name),
+            Subject::Module(module) => (None, module),
+        };
+        Self {
+            t_ns: change.t_ns.to_string(),
+            api,
+            name,
+            change: match change.change {
+                Change::Failed => "failed",
+                Change::Recovered => "recovered",
+                Change::Restarted => "restarted",
+            },
+            error: change.error,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WireLevel {
@@ -835,6 +947,7 @@ fn machine(id: u32, status: Status) -> TextReply {
             exit: run.exit,
         }),
         access: status.access.map(WireAccess::from),
+        health: status.health.map(WireHealth::from),
     }
 }
 
@@ -914,11 +1027,18 @@ enum TextReply {
         resources: Vec<WireResource>,
         run: Option<WireRun>,
         access: Option<WireAccess>,
+        health: Option<WireHealth>,
     },
     Logs {
         id: u32,
         entries: Vec<WireLogEntry>,
         /// How many entries the window holds in all, of which the newest were sent.
+        total: usize,
+    },
+    HealthChanges {
+        id: u32,
+        changes: Vec<WireHealthChange>,
+        /// How many changes the window holds in all, of which the newest were sent.
         total: usize,
     },
     Probed {
@@ -1665,6 +1785,27 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             })
         }
 
+        Request::HealthChanges {
+            id,
+            t0_ns,
+            t1_ns,
+            limit,
+        } => {
+            let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
+                return error(Some(id), "t0_ns and t1_ns must be integers in strings");
+            };
+            // A recording keeps no health changes, so playing one back shows none.
+            let (changes, total) = match view {
+                View::Live => connector.health_changes(t0_ns, t1_ns, limit),
+                View::Recording(_) => (Vec::new(), 0),
+            };
+            text(&TextReply::HealthChanges {
+                id,
+                changes: changes.into_iter().map(WireHealthChange::from).collect(),
+                total,
+            })
+        }
+
         Request::Probe { id, addresses } => {
             if addresses.len() > MOST_PROBED {
                 return error(
@@ -2058,7 +2199,7 @@ mod tests {
         assert_eq!(
             reply,
             Reply::Text(
-                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null,"access":null}"#
+                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null,"access":null,"health":null}"#
                     .to_owned()
             )
         );
@@ -2076,6 +2217,7 @@ mod tests {
             key_problem: Some(KeyProblem::Refused),
             run: None,
             access: None,
+            health: None,
         };
 
         let reply = text(&machine(7, status));
@@ -2103,6 +2245,7 @@ mod tests {
                 editable: true,
                 edit_problem: None,
             }),
+            health: None,
         };
 
         let reply = text(&machine(7, status));
@@ -2131,6 +2274,7 @@ mod tests {
                 exit: Some("exit status: 1".to_owned()),
             }),
             access: None,
+            health: None,
         };
 
         let reply = text(&machine(7, status));
@@ -2193,6 +2337,111 @@ mod tests {
         assert_eq!(
             reply,
             Reply::Text(r#"{"type":"logs","id":3,"entries":[],"total":0}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn health_changes_should_be_empty_before_anything_is_connected() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"health_changes","id":3,"t0_ns":"0","t1_ns":"100"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"health_changes","id":3,"changes":[],"total":0}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn health_changes_should_reject_a_time_that_is_not_an_integer_in_a_string() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"health_changes","id":3,"t0_ns":"0","t1_ns":"later"}"#,
+        )
+        .await;
+
+        assert!(
+            matches!(&reply, Reply::Text(json) if json.contains("must be integers")),
+            "{reply:?}"
+        );
+    }
+
+    #[test]
+    fn health_changes_should_only_look() {
+        let request = parse(r#"{"type":"health_changes","id":3,"t0_ns":"0","t1_ns":"1"}"#);
+
+        assert!(request.is_ok_and(|r| !r.runs_long() && r.changes_something().is_none()));
+    }
+
+    #[test]
+    fn health_change_should_travel_with_a_part_s_kind_and_a_module_without_one() {
+        let part = WireHealthChange::from(HealthChange {
+            t_ns: 5,
+            subject: Subject::Part(disrupt_machine::ResourceName {
+                api: "rdk:component:motor".to_owned(),
+                name: "motor1".to_owned(),
+            }),
+            change: Change::Failed,
+            error: Some("no encoder".to_owned()),
+        });
+        let module = WireHealthChange::from(HealthChange {
+            t_ns: 6,
+            subject: Subject::Module("disrupt".to_owned()),
+            change: Change::Restarted,
+            error: None,
+        });
+
+        assert_eq!(
+            serde_json::to_string(&[part, module]).ok().as_deref(),
+            Some(
+                r#"[{"t_ns":"5","api":"rdk:component:motor","name":"motor1","change":"failed","error":"no encoder"},{"t_ns":"6","api":null,"name":"disrupt","change":"restarted","error":null}]"#
+            )
+        );
+    }
+
+    #[test]
+    fn machine_should_say_how_each_part_stands() {
+        let status = Status {
+            state: State::Connected,
+            address: Some("pi:8080".to_owned()),
+            resources: Vec::new(),
+            problem: None,
+            session: true,
+            key_id: None,
+            key_problem: None,
+            run: None,
+            access: None,
+            health: Some(Health {
+                starting: false,
+                parts: vec![disrupt_machine::PartHealth {
+                    name: disrupt_machine::ResourceName {
+                        api: "rdk:component:motor".to_owned(),
+                        name: "motor1".to_owned(),
+                    },
+                    state: PartState::Unhealthy,
+                    error: Some("no encoder".to_owned()),
+                    since_ns: Some(1_700_000_000_000_000_000),
+                }],
+                modules: vec![disrupt_machine::ModuleHealth {
+                    name: "disrupt".to_owned(),
+                    state: ModuleState::Ready,
+                    error: None,
+                    failures: 0,
+                    restarts: 2,
+                    since_ns: None,
+                }],
+            }),
+        };
+
+        let reply = text(&machine(7, status));
+
+        assert!(
+            matches!(&reply, Reply::Text(json) if json.contains(
+                r#""health":{"starting":false,"parts":[{"api":"rdk:component:motor","name":"motor1","state":"unhealthy","error":"no encoder","since_ns":"1700000000000000000"}],"modules":[{"name":"disrupt","state":"ready","error":null,"failures":0,"restarts":2,"since_ns":null}]}"#
+            )),
+            "{reply:?}"
         );
     }
 

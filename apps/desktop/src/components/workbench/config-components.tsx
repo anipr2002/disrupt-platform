@@ -1,6 +1,8 @@
 "use client";
 
+import { clsx } from "clsx";
 import { useRef, useState } from "react";
+import type { MachineHealth } from "@/lib/datalink/client";
 import {
   addPart,
   COMPONENT_KINDS,
@@ -9,6 +11,7 @@ import {
   removePart,
   takenNames,
 } from "@/lib/workbench/config-parts";
+import { healthOf, partStateWords } from "@/lib/workbench/health";
 import { kindOf } from "@/lib/workbench/machine";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
 import { FOCUS, PILL_BUTTON } from "../ui/styles";
@@ -26,11 +29,14 @@ const shortModel = (model: string) => model.replace(/^rdk:builtin:/, "");
  */
 export function ConfigComponents({
   text,
+  health = null,
   disabled,
   onChange,
 }: {
   /** The configuration as it is being edited. */
   text: string;
+  /** How each part of the running machine stands, as viam-server last said. */
+  health?: MachineHealth | null;
   disabled: boolean;
   onChange: (text: string) => void;
 }) {
@@ -77,31 +83,54 @@ export function ConfigComponents({
           // keeps its room however many there are.
           className="-mx-1 flex max-h-[154px] flex-col overflow-y-auto"
         >
-          {parts.map((part) => (
-            <li
-              key={part.name}
-              className="group/part flex h-7 shrink-0 items-center gap-2 rounded-lg px-1 hover:bg-zinc-50"
-            >
-              <span className="min-w-0 truncate font-medium tracking-tighter text-zinc-900">
-                {part.name}
-              </span>
-              <span className="ml-auto shrink-0 truncate text-zinc-400">
-                {kindOf(part.api)} · {shortModel(part.model)}
-              </span>
-              <button
-                type="button"
-                aria-label={`Remove ${part.name}`}
-                disabled={disabled}
-                onClick={() => {
-                  const removed = removePart(text, part.name);
-                  if ("text" in removed) onChange(removed.text);
-                }}
-                className={`grid size-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 transition-opacity duration-150 group-focus-within/part:opacity-100 group-hover/part:opacity-100 hover:bg-zinc-200 hover:text-zinc-700 motion-reduce:transition-none ${FOCUS}`}
+          {parts.map((part) => {
+            const stands = healthOf(health, part.api, part.name);
+            const state = stands ? partStateWords(stands) : null;
+            const failed = stands?.state === "unhealthy";
+            return (
+              <li
+                key={part.name}
+                data-part={part.name}
+                data-state={stands?.state ?? "unknown"}
+                className="group/part shrink-0 rounded-lg px-1 hover:bg-zinc-50"
               >
-                <XIcon className="size-3" />
-              </button>
-            </li>
-          ))}
+                <div className="flex h-7 items-center gap-2">
+                  {/* Red, not marked with a dot, so the names stay in line. */}
+                  <span
+                    className={clsx(
+                      "min-w-0 truncate font-medium tracking-tighter",
+                      failed ? "text-red-600" : "text-zinc-900",
+                    )}
+                  >
+                    {part.name}
+                  </span>
+                  {state && !failed && (
+                    <span className="shrink-0 text-zinc-400">{state}</span>
+                  )}
+                  <span className="ml-auto shrink-0 truncate text-zinc-400">
+                    {kindOf(part.api)} · {shortModel(part.model)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${part.name}`}
+                    disabled={disabled}
+                    onClick={() => {
+                      const removed = removePart(text, part.name);
+                      if ("text" in removed) onChange(removed.text);
+                    }}
+                    className={`grid size-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 transition-opacity duration-150 group-focus-within/part:opacity-100 group-hover/part:opacity-100 hover:bg-zinc-200 hover:text-zinc-700 motion-reduce:transition-none ${FOCUS}`}
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                </div>
+                {failed && (
+                  <p className="pb-1.5 text-xs break-words text-red-600 select-text">
+                    {stands?.error ?? "Failed, with no reason given"}
+                  </p>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
 

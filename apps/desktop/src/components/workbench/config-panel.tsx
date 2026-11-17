@@ -2,12 +2,17 @@
 
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
-import type { DataLink, MachineConfig } from "@/lib/datalink/client";
+import type {
+  DataLink,
+  MachineConfig,
+  MachineHealth,
+} from "@/lib/datalink/client";
 import { configProblem, isSaveKey } from "@/lib/workbench/config";
 import { XIcon } from "../icons/bulk.generated";
 import { FOCUS, ICON_BUTTON, NUMBER, PRESS } from "../ui/styles";
 import { ConfigComponents } from "./config-components";
 import { ConfigHistoryView } from "./config-history-view";
+import { HealthList } from "./health-list";
 
 /** The panel's element id, for whatever opens it. */
 export const CONFIG_PANEL_ID = "config-panel";
@@ -21,6 +26,8 @@ interface Props {
    * to read, with nothing to change it.
    */
   editProblem?: string | null;
+  /** How each part of the running machine stands, as viam-server last said. */
+  health?: MachineHealth | null;
   /** Whether ⌘S (macOS) or Ctrl+S saves. */
   mac: boolean;
   onClose: () => void;
@@ -41,6 +48,7 @@ export function ConfigPanel({
   link,
   open,
   editProblem = null,
+  health = null,
   mac,
   onClose,
 }: Props) {
@@ -85,7 +93,8 @@ export function ConfigPanel({
       await link.saveConfig(draft);
       setLoaded((before) => before && { ...before, text: draft });
       setSaid({
-        words: "Saved. viam-server applies it by itself; its log says how.",
+        words:
+          "Saved. viam-server applies it by itself; each part says how it stands.",
         trouble: false,
       });
     } catch (error) {
@@ -168,11 +177,21 @@ export function ConfigPanel({
         <>
           <ConfigComponents
             text={draft}
+            health={health}
             disabled={loaded === null || readOnly}
             onChange={(text) => {
               setDraft(text);
               setSaid(null);
             }}
+          />
+
+          {/* Components say how they stand in their own rows above. */}
+          <HealthList
+            health={health}
+            label="Services and modules failing"
+            title="Failing"
+            components={false}
+            className="max-h-40 shrink-0 overflow-y-auto"
           />
 
           <textarea

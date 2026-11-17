@@ -227,6 +227,12 @@ impl Client {
         Ok(names)
     }
 
+    /// How each component, service and module on the machine stands, as viam-server
+    /// tells it. Fails on a viam-server too old to say.
+    pub async fn health(&self) -> Result<crate::Health, MachineError> {
+        crate::Health::of(self).await
+    }
+
     /// Stops every component on the machine that can move.
     pub async fn stop_all(&self) -> Result<(), MachineError> {
         let _: robot::StopAllResponse = self
