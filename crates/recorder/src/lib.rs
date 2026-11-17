@@ -38,11 +38,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
-use disrupt_agent::Desk;
+use disrupt_agent::{BookedEpisode, Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::Engine;
 use disrupt_machine::{Command, Connector, Image, LogEntry, State};
 
-pub use episodes::{Episode, OpenEpisode};
+pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpisode};
 pub use library::Listing;
 pub use replay::{RecordedPicture, Replay};
 
@@ -143,6 +143,12 @@ pub enum RecordError {
         /// The number asked for.
         id: u64,
     },
+    /// An episode's note is longer than [`LONGEST_NOTE`].
+    #[error("a note is at most {LONGEST_NOTE} characters")]
+    NoteTooLong,
+    /// [`MOST_EPISODES`] are kept already.
+    #[error("{MOST_EPISODES} episodes are kept already: delete some to mark more")]
+    TooManyEpisodes,
 }
 
 impl RecordError {
@@ -369,6 +375,18 @@ impl Recordings {
         self.running()?.episodes.rename(id, name)
     }
 
+    /// Marks `mark` as an episode, with its note and who marked it. Blocks while it is
+    /// written down.
+    pub fn mark_episode_by(&self, mark: Mark) -> Result<Episode, RecordError> {
+        self.running()?.episodes.mark_by(mark)
+    }
+
+    /// Gives episode `id` the note `note`; an empty one takes its note away. Blocks
+    /// while it is written down.
+    pub fn note_episode(&self, id: u64, note: &str) -> Result<Episode, RecordError> {
+        self.running()?.episodes.note(id, note)
+    }
+
     /// Forgets episode `id`. What was recorded over it stays, and may again be deleted
     /// to make room. Blocks while it is written down.
     pub fn delete_episode(&self, id: u64) -> Result<(), RecordError> {
@@ -488,6 +506,40 @@ impl Recordings {
         if let Some(thread) = thread {
             let _ = thread.join();
         }
+    }
+}
+
+/// Agents mark episodes and look them up here, as the operator does.
+impl EpisodeBook for Recordings {
+    fn mark(&self, mark: EpisodeMark) -> Result<BookedEpisode, String> {
+        self.mark_episode_by(Mark {
+            machine: mark.machine,
+            name: mark.name,
+            note: mark.note,
+            by: mark.by,
+            t0_ns: mark.t0_ns,
+            t1_ns: mark.t1_ns,
+        })
+        .map(booked)
+        .map_err(|e| e.to_string())
+    }
+
+    fn within(&self, machine: &str, t0_ns: i64, t1_ns: i64) -> Vec<BookedEpisode> {
+        self.episodes(machine, t0_ns, t1_ns)
+            .into_iter()
+            .map(booked)
+            .collect()
+    }
+}
+
+fn booked(episode: Episode) -> BookedEpisode {
+    BookedEpisode {
+        id: episode.id,
+        name: episode.name,
+        note: episode.note,
+        by: episode.by,
+        t0_ns: episode.t0_ns,
+        t1_ns: episode.t1_ns,
     }
 }
 

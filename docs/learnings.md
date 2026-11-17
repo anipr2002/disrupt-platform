@@ -1611,3 +1611,20 @@ viam-server 1.16.0 and fake components on an M1 Pro.
   `e2e/` with every port moved up by ten, `NEXT_PUBLIC_DISRUPT_DATA_URL` pointing the
   UI at the moved engine, and `CI=1` so nothing listening is reused. If two agents
   working at once becomes usual, the ports should come from one place.
+
+## 2026-11-17: agents' times, and letting agents mark episodes
+
+- **An agent's time cannot go to nanoseconds through one f64.** The tools give and
+  take times as Unix seconds, to the microsecond. `1763400000.25 * 1e9` is
+  `1763400000249999872`: at today's dates an f64 count of nanoseconds is only good to
+  256 ns, so a time an agent hands back would not match the one it was given. Whole
+  seconds and the fraction are taken apart first and the fraction rounded to the
+  microsecond.
+- **The agent crate cannot reach the episodes.** They live with the recordings, and
+  `disrupt-recorder` depends on `disrupt-agent` to record agents' calls. The agent
+  crate declares what it needs (`EpisodeBook`) and the recordings provide it, so the
+  dependency still runs one way.
+- Marking an episode is in the same group as looking, not a group of its own: it
+  reaches nothing on the machine, and an operator who refuses agents a look at the
+  machine would not want them marking its time either. It shows on the timeline like
+  every other call, with the agent's name kept on the episode.

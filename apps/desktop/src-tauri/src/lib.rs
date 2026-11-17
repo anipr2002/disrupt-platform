@@ -18,7 +18,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use disrupt_agent::{Desk, Tools};
+use disrupt_agent::{Desk, EpisodeBook, Tools};
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot};
 use disrupt_machine::{ConfigVersions, Connector, MadeMachines};
@@ -134,7 +134,8 @@ pub fn run() -> tauri::Result<()> {
                     Arc::clone(&engine),
                     Arc::clone(&connector),
                     Arc::clone(&desk),
-                );
+                )
+                .with_episodes(Arc::clone(&recordings) as Arc<dyn EpisodeBook>);
                 let opened = match disrupt_agent::default_socket() {
                     Ok(socket) => {
                         disrupt_agent::open(tools, Arc::clone(&desk), &socket, &program).await

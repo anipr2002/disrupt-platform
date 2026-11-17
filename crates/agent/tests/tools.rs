@@ -9,11 +9,13 @@
 #[path = "../../machine/tests/support/mod.rs"]
 mod support;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
-use disrupt_agent::{CallState, Decider, Desk, Group, Rule, Tools};
+use disrupt_agent::{
+    BookedEpisode, CallState, Decider, Desk, EpisodeBook, EpisodeMark, Group, Rule, Tools,
+};
 use disrupt_engine::Engine;
 use disrupt_machine::{Client, Connector, State};
 use rmcp::ServiceExt;
@@ -32,8 +34,52 @@ struct Bench {
     machine: FakeMachine,
     engine: Arc<Engine>,
     desk: Arc<Desk>,
+    /// What agents marked as episodes.
+    book: Arc<Book>,
     socket: std::path::PathBuf,
     _folder: tempfile::TempDir,
+}
+
+/// Episodes kept in memory, in the order they were marked.
+#[derive(Default)]
+struct Book {
+    marked: Mutex<Vec<EpisodeMark>>,
+}
+
+impl Book {
+    fn marked(&self) -> Vec<EpisodeMark> {
+        self.marked.lock().expect("lock").clone()
+    }
+}
+
+fn booked(id: usize, mark: &EpisodeMark) -> BookedEpisode {
+    BookedEpisode {
+        id: id as u64,
+        name: mark.name.clone(),
+        note: mark.note.clone(),
+        by: mark.by.clone(),
+        t0_ns: mark.t0_ns,
+        t1_ns: mark.t1_ns,
+    }
+}
+
+impl EpisodeBook for Book {
+    fn mark(&self, mark: EpisodeMark) -> Result<BookedEpisode, String> {
+        let mut marked = self.marked.lock().expect("lock");
+        marked.push(mark.clone());
+        Ok(booked(marked.len(), &mark))
+    }
+
+    fn within(&self, machine: &str, t0_ns: i64, t1_ns: i64) -> Vec<BookedEpisode> {
+        self.marked
+            .lock()
+            .expect("lock")
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.machine == machine && m.t0_ns <= t1_ns && m.t1_ns >= t0_ns)
+            .map(|(at, m)| booked(at + 1, m))
+            .collect()
+    }
 }
 
 /// A machine with one of each mover, connected, with tools served on a socket.
@@ -56,16 +102,19 @@ async fn bench_with(components: &str) -> Bench {
     let folder = tempfile::tempdir().expect("a temporary folder");
     let socket = folder.path().join("disrupt").join("agent.sock");
     let listener = disrupt_agent::listen(&socket).await.expect("listens");
+    let book = Arc::new(Book::default());
     let tools = Tools::new(
         Arc::clone(&engine),
         Arc::clone(&connector),
         Arc::clone(&desk),
-    );
+    )
+    .with_episodes(Arc::clone(&book) as Arc<dyn EpisodeBook>);
     tokio::spawn(disrupt_agent::serve(listener, tools, Arc::clone(&desk)));
     Bench {
         machine,
         engine,
         desk,
+        book,
         socket,
         _folder: folder,
     }
@@ -143,6 +192,8 @@ async fn an_agent_should_see_every_tool() {
             "read",
             "log",
             "image",
+            "mark_episode",
+            "episodes",
             "control",
             "do_command",
             "stop"
@@ -606,4 +657,161 @@ async fn do_command_should_refuse_a_command_that_is_not_an_object() {
 
     assert!(failed(&result));
     assert!(bench.desk.asking().is_empty());
+}
+
+/// Now, in nanoseconds since 1970.
+fn now_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_nanos()
+        .try_into()
+        .expect("fits")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_episode_should_mark_the_stretch_given_on_the_machine_connected_as_the_agent() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(
+        &agent,
+        "mark_episode",
+        json!({ "name": "attempt 3", "note": "overshot by 4%", "start": 1_763_400_000.25, "end": 1_763_400_002.5 }),
+    )
+    .await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert_eq!(
+        bench.book.marked(),
+        [EpisodeMark {
+            machine: bench.machine.address.clone(),
+            name: "attempt 3".to_owned(),
+            note: "overshot by 4%".to_owned(),
+            by: "Test agent".to_owned(),
+            t0_ns: 1_763_400_000_250_000_000,
+            t1_ns: 1_763_400_002_500_000_000,
+        }]
+    );
+    let answer = result.structured_content.expect("a structured result");
+    assert_eq!(
+        (&answer["episode"], &answer["start"], &answer["end"]),
+        (&json!(1), &json!(1_763_400_000.25), &json!(1_763_400_002.5))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_episode_by_seconds_should_mark_that_long_ending_now() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let before = now_ns();
+    let result = call(
+        &agent,
+        "mark_episode",
+        json!({ "name": "", "seconds": 2.5 }),
+    )
+    .await;
+    let after = now_ns();
+
+    assert!(!failed(&result), "{}", text(&result));
+    let marked = &bench.book.marked()[0];
+    assert!(
+        (before..=after).contains(&marked.t1_ns),
+        "{marked:?} ends between {before} and {after}"
+    );
+    assert_eq!(marked.t1_ns - marked.t0_ns, 2_500_000_000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_episode_without_a_start_or_a_length_should_mark_nothing() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "mark_episode", json!({ "name": "attempt 3" })).await;
+
+    assert!(failed(&result));
+    assert_eq!(
+        text(&result),
+        "give `start`, or `seconds` to mark that long ending at `end` or now"
+    );
+    assert!(bench.book.marked().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_episode_should_refuse_a_start_that_is_not_a_time() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(
+        &agent,
+        "mark_episode",
+        json!({ "name": "", "start": 12.5e12 }),
+    )
+    .await;
+
+    assert!(failed(&result));
+    assert_eq!(
+        text(&result),
+        "start must be a time in Unix seconds, as `read` gives them"
+    );
+    assert!(bench.book.marked().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn marking_should_follow_the_operators_rule_for_looking() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Read, Rule::Refuse);
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "mark_episode", json!({ "name": "", "seconds": 1 })).await;
+
+    assert!(failed(&result));
+    assert!(bench.book.marked().is_empty());
+    let (calls, _) = bench.desk.calls(0, i64::MAX, 10);
+    assert_eq!(
+        (calls[0].group, calls[0].words.as_str()),
+        (Some(Group::Read), "Mark an episode")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn episodes_should_list_the_machine_connected_in_unix_seconds() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+    let start = now_ns() as f64 / 1e9 - 30.0;
+    call(
+        &agent,
+        "mark_episode",
+        json!({ "name": "grasp", "note": "slipped", "start": start, "seconds": 1 }),
+    )
+    .await;
+    bench
+        .book
+        .mark(EpisodeMark {
+            machine: "elsewhere:8080".to_owned(),
+            name: "another machine".to_owned(),
+            note: String::new(),
+            by: "operator".to_owned(),
+            t0_ns: now_ns() - 1_000_000_000,
+            t1_ns: now_ns(),
+        })
+        .expect("marked");
+
+    let result = call(&agent, "episodes", json!({})).await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    let found = result.structured_content.expect("a structured result");
+    let episodes = found["episodes"].as_array().expect("a list");
+    assert_eq!(episodes.len(), 1, "{found}");
+    assert_eq!(
+        (
+            &episodes[0]["name"],
+            &episodes[0]["note"],
+            &episodes[0]["by"]
+        ),
+        (&json!("grasp"), &json!("slipped"), &json!("Test agent"))
+    );
+    let shown = episodes[0]["start"].as_f64().expect("a time");
+    assert!((shown - start).abs() < 1e-3, "{shown} is {start}");
 }

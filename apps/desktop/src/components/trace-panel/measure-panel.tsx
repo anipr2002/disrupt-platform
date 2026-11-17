@@ -2,6 +2,8 @@
 
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
+import type { Episode } from "@/lib/datalink/client";
+import { LONGEST_NOTE, markedByWords } from "@/lib/workbench/episodes";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import {
   ArrowDown1Icon,
@@ -25,11 +27,12 @@ export interface MeasuredSignal {
 /** Keeping the stretch measured as an episode, to come back to. */
 export interface EpisodeControls {
   /** The episode this stretch is, once it is marked. */
-  marked: { episode: number; name: string } | null;
-  /** Why marking, naming or deleting it failed, when it did. */
+  marked: Pick<Episode, "episode" | "name" | "note" | "by"> | null;
+  /** Why marking, naming, noting or deleting it failed, when it did. */
   problem: string | null;
   onMark: () => void;
   onRename: (name: string) => void;
+  onNote: (note: string) => void;
   onDelete: () => void;
 }
 
@@ -134,6 +137,52 @@ function EpisodeName({
 }
 
 /**
+ * An episode's note, to write or change in place: leaving the field keeps what was
+ * written, and so does ⌘Return; Return starts a new line, and Escape puts back what it
+ * was.
+ */
+function EpisodeNote({
+  episode,
+  onNote,
+}: {
+  /** A fresh object each time the engine answers, even with the same note. */
+  episode: { note: string };
+  onNote: (note: string) => void;
+}) {
+  const note = episode.note;
+  const [draft, setDraft] = useState(note);
+  // The engine trims a note, so what it kept is shown once it answers.
+  useEffect(() => setDraft(episode.note), [episode]);
+  const keep = () => {
+    if (draft.trim() !== note) onNote(draft);
+    else setDraft(note);
+  };
+  return (
+    <textarea
+      aria-label="Note on the episode"
+      placeholder="What happened"
+      rows={3}
+      maxLength={LONGEST_NOTE}
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={keep}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+        if (event.key === "Escape") {
+          // Not the measurement's Escape: this one only gives the note back.
+          event.preventDefault();
+          setDraft(note);
+        }
+      }}
+      className="max-h-40 w-full resize-none rounded-lg bg-zinc-100 px-2 py-1.5 text-[13px] text-zinc-900 outline-none placeholder:text-zinc-400 focus-visible:ring-2 focus-visible:ring-indigo-300"
+    />
+  );
+}
+
+/**
  * What happened between the two ends of a measurement.
  *
  * Ordered by what is read first: how long it lasted, then for each signal how much
@@ -231,6 +280,20 @@ export function MeasurePanel({
                 <FlagIcon className="size-3.5 text-zinc-400" />
                 Mark episode
               </button>
+            )}
+          </div>
+        )}
+        {episode?.marked && (
+          <div className="mt-1.5 grid gap-1.5">
+            <EpisodeNote
+              key={episode.marked.episode}
+              episode={episode.marked}
+              onNote={episode.onNote}
+            />
+            {markedByWords(episode.marked) && (
+              <p data-testid="episode-by" className="text-xs text-zinc-400">
+                {markedByWords(episode.marked)}
+              </p>
             )}
           </div>
         )}

@@ -14,6 +14,7 @@
 //! the robot's data (rule 10).
 
 mod desk;
+mod episodes;
 mod moves;
 pub mod socket;
 pub mod tools;
@@ -22,6 +23,7 @@ pub use desk::{
     ASK_PATIENCE, Call, CallState, Decider, Desk, Group, JOURNAL_CAPACITY, Policy, Present,
     Refusal, Rule,
 };
+pub use episodes::{BookedEpisode, EpisodeBook, EpisodeMark};
 pub use moves::{Move, words};
 pub use socket::{
     AgentError, bridge, default_socket, launch_command, listen, open, run_bridge, serve,

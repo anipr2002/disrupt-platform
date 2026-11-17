@@ -236,6 +236,13 @@ pub(crate) enum Request {
         episode: u64,
         name: String,
     },
+    NoteEpisode {
+        id: u32,
+        /// The episode's number.
+        episode: u64,
+        /// Empty takes its note away.
+        note: String,
+    },
     DeleteEpisode {
         id: u32,
         episode: u64,
@@ -352,6 +359,7 @@ impl Request {
                 | Self::MarkEpisode { .. }
                 | Self::EndEpisode { .. }
                 | Self::RenameEpisode { .. }
+                | Self::NoteEpisode { .. }
                 | Self::DeleteEpisode { .. }
                 | Self::SetGains { .. }
                 | Self::Step { .. }
@@ -689,6 +697,9 @@ struct WireEpisode {
     name: String,
     t0_ns: String,
     t1_ns: String,
+    note: String,
+    /// `operator`, or the agent that marked it.
+    by: String,
 }
 
 impl From<Episode> for WireEpisode {
@@ -698,6 +709,8 @@ impl From<Episode> for WireEpisode {
             name: episode.name,
             t0_ns: episode.t0_ns.to_string(),
             t1_ns: episode.t1_ns.to_string(),
+            note: episode.note,
+            by: episode.by,
         }
     }
 }
@@ -1976,6 +1989,16 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
                 id,
                 recordings,
                 move |recordings| recordings.rename_episode(episode, &name),
+                |episode| episode_reply(id, episode),
+            )
+            .await
+        }
+
+        Request::NoteEpisode { id, episode, note } => {
+            on_files(
+                id,
+                recordings,
+                move |recordings| recordings.note_episode(episode, &note),
                 |episode| episode_reply(id, episode),
             )
             .await
@@ -3797,6 +3820,7 @@ mod tests {
             r#"{"type":"mark_episode","id":1,"t0_ns":"1","t1_ns":"2"}"#,
             r#"{"type":"end_episode","id":1}"#,
             r#"{"type":"rename_episode","id":1,"episode":1,"name":"x"}"#,
+            r#"{"type":"note_episode","id":1,"episode":1,"note":"x"}"#,
             r#"{"type":"delete_episode","id":1,"episode":1}"#,
         ] {
             assert!(parse(request).expect("parses").runs_long(), "{request}");
@@ -3817,6 +3841,9 @@ mod tests {
         ));
         assert!(allowed(
             r#"{"type":"rename_episode","id":1,"episode":1,"name":"x"}"#
+        ));
+        assert!(allowed(
+            r#"{"type":"note_episode","id":1,"episode":1,"note":"x"}"#
         ));
         assert!(allowed(r#"{"type":"delete_episode","id":1,"episode":1}"#));
         assert!(!allowed(r#"{"type":"begin_episode","id":1}"#));

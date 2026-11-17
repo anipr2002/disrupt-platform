@@ -530,6 +530,42 @@ async fn an_episode_should_be_renamed_and_then_deleted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_episode_noted_while_playing_back_should_keep_its_note_and_say_who_marked_it() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut live = open(port, "").await;
+    let (t0, t1) = span_of(&mut live, &file).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+    let marked = exchange(
+        &mut played,
+        &format!(r#"{{"type":"mark_episode","id":3,"t0_ns":"{t0}","t1_ns":"{t1}"}}"#),
+    )
+    .await;
+    let number = marked["episode"]["episode"].as_u64().expect("a number");
+
+    let noted = exchange(
+        &mut played,
+        &format!(
+            r#"{{"type":"note_episode","id":4,"episode":{number},"note":" kd 0.05\nload 2 kg "}}"#
+        ),
+    )
+    .await;
+    let listed = exchange(&mut live, r#"{"type":"recordings","id":5}"#).await;
+
+    assert_eq!(noted["episode"]["note"], "kd 0.05\nload 2 kg", "{noted}");
+    let kept = &listed["files"][0]["episodes"][0];
+    assert_eq!(
+        (&kept["note"], &kept["by"]),
+        (
+            &serde_json::json!("kd 0.05\nload 2 kg"),
+            &serde_json::json!("operator")
+        ),
+        "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_episode_should_not_be_marked_with_no_machine_connected() {
     let folder = tempfile::tempdir().expect("temporary folder");
     let port = start_server(folder.path()).await;

@@ -451,6 +451,10 @@ export interface Episode {
   name: string;
   t0Ns: bigint;
   t1Ns: bigint;
+  /** What happened, in as many lines as it takes; empty until someone writes one. */
+  note: string;
+  /** `operator`, or the name of the agent that marked it. */
+  by: string;
 }
 
 /** An episode begun and not yet ended. */
@@ -1217,6 +1221,15 @@ export class DataLink {
       type: "rename_episode",
       episode,
       name,
+    });
+  }
+
+  /** Gives an episode a note; an empty one takes its note away. */
+  noteEpisode(episode: number, note: string): Promise<Episode> {
+    return this.request(this.episodeReplies, {
+      type: "note_episode",
+      episode,
+      note,
     });
   }
 

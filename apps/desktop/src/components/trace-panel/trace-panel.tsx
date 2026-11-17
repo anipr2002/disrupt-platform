@@ -364,7 +364,7 @@ export function TracePanel({
     if (goTo) showEpisode(goTo.episode, "instant");
   }, [goTo, showEpisode]);
 
-  /** Marks, names or deletes an episode, and says so if it could not be done. */
+  /** Marks, names, notes or deletes an episode, and says so if it could not be done. */
   const changeEpisode = useCallback((work: Promise<Episode | null>) => {
     setEpisodeProblem(null);
     work
@@ -1127,6 +1127,10 @@ export function TracePanel({
                         changeEpisode(
                           link.renameEpisode(episode.episode, name),
                         );
+                    },
+                    onNote: (note) => {
+                      if (episode)
+                        changeEpisode(link.noteEpisode(episode.episode, note));
                     },
                     onDelete: () => {
                       if (episode)

@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use disrupt_agent::{Desk, Tools};
+use disrupt_agent::{Desk, EpisodeBook, Tools};
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot, synthetic};
 use disrupt_machine::{ConfigVersions, Connector, MadeMachines};
@@ -127,26 +127,7 @@ async fn engine() -> Result<()> {
         .with_versions(versions),
     );
     let desk = Arc::new(Desk::default());
-    let (command, problem) = match std::env::var_os("DISRUPT_AGENT_SOCKET") {
-        Some(socket) => {
-            let tools = Tools::new(
-                Arc::clone(&engine),
-                Arc::clone(&connector),
-                Arc::clone(&desk),
-            );
-            let program =
-                std::env::current_exe().context("could not tell where this program is")?;
-            match disrupt_agent::open(tools, Arc::clone(&desk), Path::new(&socket), &program).await
-            {
-                Ok(command) => (Some(command), None),
-                Err(error) => (None, Some(error.to_string())),
-            }
-        }
-        None => (
-            None,
-            Some("this engine was started without DISRUPT_AGENT_SOCKET".to_owned()),
-        ),
-    };
+    // Made before the agents' tools, which mark episodes beside the recordings.
     let recordings = match std::env::var_os("DISRUPT_RECORDINGS") {
         Some(folder) => {
             let gigabytes: f64 = env_or("DISRUPT_RECORDINGS_GB", 10.0)?;
@@ -170,6 +151,27 @@ async fn engine() -> Result<()> {
         None => Recordings::off(),
     };
     let recordings = Arc::new(recordings);
+    let (command, problem) = match std::env::var_os("DISRUPT_AGENT_SOCKET") {
+        Some(socket) => {
+            let tools = Tools::new(
+                Arc::clone(&engine),
+                Arc::clone(&connector),
+                Arc::clone(&desk),
+            )
+            .with_episodes(Arc::clone(&recordings) as Arc<dyn EpisodeBook>);
+            let program =
+                std::env::current_exe().context("could not tell where this program is")?;
+            match disrupt_agent::open(tools, Arc::clone(&desk), Path::new(&socket), &program).await
+            {
+                Ok(command) => (Some(command), None),
+                Err(error) => (None, Some(error.to_string())),
+            }
+        }
+        None => (
+            None,
+            Some("this engine was started without DISRUPT_AGENT_SOCKET".to_owned()),
+        ),
+    };
     let machines = match std::env::var_os("DISRUPT_MACHINES") {
         Some(folder) => MadeMachines::at(Path::new(&folder)),
         None => MadeMachines::off(),

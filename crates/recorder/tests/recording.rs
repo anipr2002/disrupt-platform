@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use disrupt_agent::Desk;
+use disrupt_agent::{Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::{Image, Level, LogEntry, LogFilter};
 use disrupt_recorder::{Listing, Machine, RecordError, Recordings, Replay};
@@ -863,4 +863,48 @@ fn episodes_should_be_refused_while_recording_is_turned_off() {
         Err(RecordError::Off)
     ));
     assert!(off.episodes(BENCH, 0, 10).is_empty());
+}
+
+#[test]
+fn an_agent_should_mark_an_episode_with_a_note_and_find_it_again() {
+    let rig = rig();
+    let book: &dyn EpisodeBook = &rig.recordings;
+
+    let booked = book
+        .mark(EpisodeMark {
+            machine: BENCH.to_owned(),
+            name: "attempt 3".to_owned(),
+            note: "overshot by 4%".to_owned(),
+            by: "Claude Code".to_owned(),
+            t0_ns: 150,
+            t1_ns: 250,
+        })
+        .expect("marked");
+
+    assert_eq!(book.within(BENCH, 0, 1_000), vec![booked.clone()]);
+    let kept = &rig.recordings.episodes(BENCH, 0, 1_000)[0];
+    assert_eq!(
+        (kept.note.as_str(), kept.by.as_str()),
+        ("overshot by 4%", "Claude Code")
+    );
+}
+
+#[test]
+fn an_agent_should_be_told_why_an_episode_was_not_marked() {
+    let rig = rig();
+    let book: &dyn EpisodeBook = &rig.recordings;
+
+    let refused = book.mark(EpisodeMark {
+        machine: BENCH.to_owned(),
+        name: String::new(),
+        note: String::new(),
+        by: "Claude Code".to_owned(),
+        t0_ns: 250,
+        t1_ns: 150,
+    });
+
+    assert_eq!(
+        refused,
+        Err("an episode must end after it begins".to_owned())
+    );
 }

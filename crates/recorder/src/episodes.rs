@@ -11,9 +11,13 @@
 //! ```json
 //! {"next_id": 3, "episodes": [
 //!   {"id": 1, "machine": "bench:8080", "name": "Episode 1",
-//!    "t0_ns": 1763400000000000000, "t1_ns": 1763400004200000000}
+//!    "t0_ns": 1763400000000000000, "t1_ns": 1763400004200000000,
+//!    "note": "after lowering kd to 0.05", "by": "operator"}
 //! ]}
 //! ```
+//!
+//! `note` and `by` came later; an episode written without them has no note and was
+//! marked by the operator, since only the operator could mark one then.
 //!
 //! Times are nanoseconds since 1970 on this computer's clock, as samples are. The file
 //! is small, held whole in memory, and written whole each time something changes.
@@ -31,6 +35,16 @@ const FILE: &str = "episodes.json";
 const UNREADABLE: &str = "episodes.unreadable.json";
 /// The longest name kept, in characters.
 const LONGEST_NAME: usize = 120;
+/// The longest note kept, in characters.
+pub const LONGEST_NOTE: usize = 2_000;
+/// The most episodes kept. An agent marking in a loop stops here, not at a full disk.
+pub const MOST_EPISODES: usize = 10_000;
+/// Who marked an episode when it was the person at this computer.
+pub const OPERATOR: &str = "operator";
+
+fn operator() -> String {
+    OPERATOR.to_owned()
+}
 
 /// A stretch of a machine's time the operator named.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +55,29 @@ pub struct Episode {
     pub machine: String,
     /// What the operator called it, or `Episode <id>`.
     pub name: String,
+    /// When it began, nanoseconds since 1970.
+    pub t0_ns: i64,
+    /// When it ended.
+    pub t1_ns: i64,
+    /// What happened, in as many lines as it takes. Empty until someone writes one.
+    #[serde(default)]
+    pub note: String,
+    /// Who marked it: [`OPERATOR`], or the name an agent gave itself.
+    #[serde(default = "operator")]
+    pub by: String,
+}
+
+/// A stretch to mark as an episode, and by whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    /// The address of the machine it happened on.
+    pub machine: String,
+    /// What to call it; empty names it by its number.
+    pub name: String,
+    /// What happened; may be empty.
+    pub note: String,
+    /// Who is marking it.
+    pub by: String,
     /// When it began, nanoseconds since 1970.
     pub t0_ns: i64,
     /// When it ended.
@@ -94,6 +131,22 @@ fn name_for(typed: &str, id: u64) -> String {
     } else {
         cleaned.to_owned()
     }
+}
+
+/// `typed` as a note: trimmed, with line breaks kept and other control characters made
+/// spaces. Refused rather than cut short when it is too long, so nothing written is lost
+/// without saying so.
+fn note_for(typed: &str) -> Result<String, RecordError> {
+    let cleaned: String = typed
+        .trim()
+        .replace("\r\n", "\n")
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect();
+    if cleaned.chars().count() > LONGEST_NOTE {
+        return Err(RecordError::NoteTooLong);
+    }
+    Ok(cleaned)
 }
 
 impl Episodes {
@@ -192,7 +245,8 @@ impl Episodes {
     }
 
     /// Marks `[t0_ns, t1_ns]` on `machine` as an episode called `name`, or
-    /// `Episode <id>` when the name is empty. Blocks while the file is written.
+    /// `Episode <id>` when the name is empty, as the operator. Blocks while the file is
+    /// written.
     pub(crate) fn mark(
         &self,
         machine: &str,
@@ -200,17 +254,35 @@ impl Episodes {
         t0_ns: i64,
         t1_ns: i64,
     ) -> Result<Episode, RecordError> {
-        if t1_ns <= t0_ns {
+        self.mark_by(Mark {
+            machine: machine.to_owned(),
+            name: name.to_owned(),
+            note: String::new(),
+            by: operator(),
+            t0_ns,
+            t1_ns,
+        })
+    }
+
+    /// Marks `mark`, with its note and who marked it. Blocks while the file is written.
+    pub(crate) fn mark_by(&self, mark: Mark) -> Result<Episode, RecordError> {
+        if mark.t1_ns <= mark.t0_ns {
             return Err(RecordError::EmptyEpisode);
         }
+        let note = note_for(&mark.note)?;
         let mut state = self.state();
+        if state.journal.episodes.len() >= MOST_EPISODES {
+            return Err(RecordError::TooManyEpisodes);
+        }
         let id = state.journal.next_id;
         let episode = Episode {
             id,
-            machine: machine.to_owned(),
-            name: name_for(name, id),
-            t0_ns,
-            t1_ns,
+            machine: mark.machine,
+            name: name_for(&mark.name, id),
+            t0_ns: mark.t0_ns,
+            t1_ns: mark.t1_ns,
+            note,
+            by: mark.by,
         };
         state.journal.next_id = id + 1;
         state.journal.episodes.push(episode.clone());
@@ -235,6 +307,9 @@ impl Episodes {
             return Err(RecordError::EpisodeOpen {
                 name: open.name.clone(),
             });
+        }
+        if state.journal.episodes.len() >= MOST_EPISODES {
+            return Err(RecordError::TooManyEpisodes);
         }
         let id = state.journal.next_id;
         state.journal.next_id = id + 1;
@@ -262,6 +337,8 @@ impl Episodes {
             t0_ns: open.started_ns,
             // A clock set back while it ran must not leave it ending before it began.
             t1_ns: now_ns.max(open.started_ns.saturating_add(1)),
+            note: String::new(),
+            by: operator(),
         };
         state.journal.episodes.push(episode.clone());
         if let Err(error) = self.save(&state.journal) {
@@ -281,6 +358,22 @@ impl Episodes {
         let before = std::mem::replace(&mut state.journal.episodes[at].name, name_for(name, id));
         if let Err(error) = self.save(&state.journal) {
             state.journal.episodes[at].name = before;
+            return Err(error);
+        }
+        Ok(state.journal.episodes[at].clone())
+    }
+
+    /// Gives episode `id` the note `note`; an empty one takes its note away. Blocks while
+    /// the file is written.
+    pub(crate) fn note(&self, id: u64, note: &str) -> Result<Episode, RecordError> {
+        let note = note_for(note)?;
+        let mut state = self.state();
+        let Some(at) = state.journal.episodes.iter().position(|e| e.id == id) else {
+            return Err(RecordError::NoSuchEpisode { id });
+        };
+        let before = std::mem::replace(&mut state.journal.episodes[at].note, note);
+        if let Err(error) = self.save(&state.journal) {
+            state.journal.episodes[at].note = before;
             return Err(error);
         }
         Ok(state.journal.episodes[at].clone())
@@ -512,6 +605,158 @@ mod tests {
                 .within(BENCH, 0, 100)
                 .is_empty()
         );
+    }
+
+    fn by_agent(name: &str, note: &str, t0_ns: i64, t1_ns: i64) -> Mark {
+        Mark {
+            machine: BENCH.to_owned(),
+            name: name.to_owned(),
+            note: note.to_owned(),
+            by: "claude-code".to_owned(),
+            t0_ns,
+            t1_ns,
+        }
+    }
+
+    #[test]
+    fn an_episode_marked_by_the_operator_should_say_so() {
+        let folder = folder();
+        let episodes = Episodes::load(folder.path());
+
+        let marked = episodes.mark(BENCH, "", 10, 20).expect("marked");
+        episodes.begin(BENCH, "", 30).expect("begun");
+        let ended = episodes.end(40).expect("ended");
+
+        assert_eq!(
+            (marked.by.as_str(), ended.by.as_str()),
+            (OPERATOR, OPERATOR)
+        );
+    }
+
+    #[test]
+    fn an_episode_marked_by_an_agent_should_keep_its_note_and_who_marked_it() {
+        let folder = folder();
+        let episodes = Episodes::load(folder.path());
+
+        let marked = episodes
+            .mark_by(by_agent("attempt 3", "overshot by 4%", 10, 20))
+            .expect("marked");
+
+        let kept = Episodes::load(folder.path()).within(BENCH, 0, 100);
+        assert_eq!(kept, vec![marked]);
+        assert_eq!(
+            (kept[0].note.as_str(), kept[0].by.as_str()),
+            ("overshot by 4%", "claude-code")
+        );
+    }
+
+    #[test]
+    fn a_note_should_keep_its_lines_and_lose_the_space_around_it() {
+        let folder = folder();
+        let episodes = Episodes::load(folder.path());
+        let episode = episodes.mark(BENCH, "", 10, 20).expect("marked");
+
+        let noted = episodes
+            .note(episode.id, "  kd 0.05\r\nload 2\tkg\n")
+            .expect("noted");
+
+        assert_eq!(noted.note, "kd 0.05\nload 2 kg");
+        assert_eq!(
+            Episodes::load(folder.path()).within(BENCH, 0, 100)[0].note,
+            "kd 0.05\nload 2 kg"
+        );
+    }
+
+    #[test]
+    fn a_note_longer_than_the_longest_should_be_refused_not_cut() {
+        let folder = folder();
+        let episodes = Episodes::load(folder.path());
+        let episode = episodes.mark(BENCH, "", 10, 20).expect("marked");
+        let long = "é".repeat(LONGEST_NOTE + 1);
+
+        assert!(matches!(
+            episodes.note(episode.id, &long),
+            Err(RecordError::NoteTooLong)
+        ));
+        assert!(matches!(
+            episodes.mark_by(by_agent("", &long, 10, 20)),
+            Err(RecordError::NoteTooLong)
+        ));
+        assert!(episodes.note(episode.id, &long[2..]).is_ok());
+    }
+
+    #[test]
+    fn note_should_refuse_an_episode_that_is_not_there() {
+        let folder = folder();
+        let episodes = Episodes::load(folder.path());
+
+        assert!(matches!(
+            episodes.note(7, "x"),
+            Err(RecordError::NoSuchEpisode { id: 7 })
+        ));
+    }
+
+    #[test]
+    fn a_note_that_cannot_be_written_should_not_be_kept() {
+        let folder = folder();
+        let episodes = Episodes::load(folder.path());
+        let episode = episodes.mark(BENCH, "", 10, 20).expect("marked");
+        std::fs::remove_file(folder.path().join(FILE)).expect("removed");
+        std::fs::create_dir(folder.path().join(FILE)).expect("made");
+
+        assert!(episodes.note(episode.id, "lost").is_err());
+        assert_eq!(episodes.within(BENCH, 0, 100)[0].note, "");
+    }
+
+    #[test]
+    fn an_episode_kept_before_notes_should_read_as_the_operators_with_none() {
+        let folder = folder();
+        std::fs::write(
+            folder.path().join(FILE),
+            r#"{"next_id":2,"episodes":[{"id":1,"machine":"bench:8080","name":"grasp","t0_ns":10,"t1_ns":20}]}"#,
+        )
+        .expect("written");
+
+        let kept = Episodes::load(folder.path()).within(BENCH, 0, 100);
+
+        assert_eq!((kept[0].note.as_str(), kept[0].by.as_str()), ("", OPERATOR));
+    }
+
+    #[test]
+    fn marking_and_beginning_should_stop_once_the_most_are_kept() {
+        let folder = folder();
+        let full: Vec<Episode> = (1..=MOST_EPISODES as u64)
+            .map(|id| Episode {
+                id,
+                machine: BENCH.to_owned(),
+                name: format!("Episode {id}"),
+                t0_ns: 10,
+                t1_ns: 20,
+                note: String::new(),
+                by: operator(),
+            })
+            .collect();
+        std::fs::write(
+            folder.path().join(FILE),
+            serde_json::to_vec(&Journal {
+                next_id: MOST_EPISODES as u64 + 1,
+                episodes: full,
+            })
+            .expect("serialized"),
+        )
+        .expect("written");
+        let episodes = Episodes::load(folder.path());
+
+        assert!(matches!(
+            episodes.mark(BENCH, "", 10, 20),
+            Err(RecordError::TooManyEpisodes)
+        ));
+        assert!(matches!(
+            episodes.begin(BENCH, "", 30),
+            Err(RecordError::TooManyEpisodes)
+        ));
+        episodes.delete(1).expect("deleted");
+        assert!(episodes.mark(BENCH, "", 10, 20).is_ok());
     }
 
     #[test]

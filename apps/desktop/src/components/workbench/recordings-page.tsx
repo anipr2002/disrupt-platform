@@ -7,7 +7,11 @@ import type {
   RecordingFile,
   RecordingStatus,
 } from "@/lib/datalink/client";
-import { episodeCountWords, episodeDetail } from "@/lib/workbench/episodes";
+import {
+  episodeCountWords,
+  episodeDetail,
+  OPERATOR,
+} from "@/lib/workbench/episodes";
 import {
   canPlay,
   defaultRecordingName,
@@ -233,19 +237,30 @@ function RecordingRow({
                 }
                 title={playable ? undefined : "Being recorded now"}
                 onClick={() => onPlay(episode)}
-                className={`flex w-full items-baseline gap-3 rounded-lg px-2 py-1 text-left hover:bg-zinc-50 focus-visible:bg-zinc-50 disabled:hover:bg-transparent ${FOCUS}`}
+                className={`grid w-full rounded-lg px-2 py-1 text-left hover:bg-zinc-50 focus-visible:bg-zinc-50 disabled:hover:bg-transparent ${FOCUS}`}
               >
-                <span
-                  className={clsx(
-                    "min-w-0 flex-1 truncate",
-                    !playable && "text-zinc-500",
-                  )}
-                >
-                  {episode.name}
+                <span className="flex items-baseline gap-3">
+                  <span
+                    className={clsx(
+                      "min-w-0 flex-1 truncate",
+                      !playable && "text-zinc-500",
+                    )}
+                  >
+                    {episode.name}
+                  </span>
+                  <span className="shrink-0 text-xs tabular-nums text-zinc-500">
+                    {episodeDetail(episode)}
+                    {episode.by !== OPERATOR && ` · by ${episode.by}`}
+                  </span>
                 </span>
-                <span className="shrink-0 text-xs tabular-nums text-zinc-500">
-                  {episodeDetail(episode)}
-                </span>
+                {episode.note && (
+                  <span
+                    data-testid="episode-note"
+                    className="truncate text-xs text-zinc-500"
+                  >
+                    {episode.note.split("\n")[0]}
+                  </span>
+                )}
               </button>
             </li>
           ))}

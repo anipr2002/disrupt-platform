@@ -300,3 +300,46 @@ test("show every call on the timeline, with how it ended", async ({ page }) => {
   await expect(refused).toContainText("the operator refused");
   await page.screenshot({ path: "test-results/agent-calls.png" });
 });
+
+test("show an episode an agent marked on the timeline, with its note and who marked it", async ({
+  page,
+}) => {
+  const marked = await agent.call("mark_episode", {
+    name: "attempt 3",
+    note: "overshot by 4%",
+    seconds: 2,
+  });
+  expect(marked.isError ?? false, said(marked)).toBe(false);
+
+  const bar = page
+    .getByTestId("episode-marks")
+    .getByRole("button", { name: "Go to attempt 3" });
+  await expect(bar).toHaveAttribute(
+    "title",
+    /Marked by Test agent\novershot by 4%$/,
+  );
+  // Stepped back in time, so the bar stays put under the pointer.
+  await page.getByTestId("trace-view").focus();
+  await page.keyboard.press("ArrowLeft");
+  await bar.click();
+
+  const measurement = page.getByRole("region", { name: "Measurement" });
+  await expect(measurement.getByLabel("Name of the episode")).toHaveValue(
+    "attempt 3",
+  );
+  await expect(measurement.getByLabel("Note on the episode")).toHaveValue(
+    "overshot by 4%",
+  );
+  await expect(measurement.getByTestId("episode-by")).toHaveText(
+    "Marked by Test agent",
+  );
+  await page.screenshot({ path: "test-results/agent-episode.png" });
+
+  // The agent finds it again, and so would any other.
+  const listed = await agent.call("episodes");
+  expect(
+    (listed.structuredContent?.episodes as { name: string }[]).map(
+      (episode) => episode.name,
+    ),
+  ).toContain("attempt 3");
+});

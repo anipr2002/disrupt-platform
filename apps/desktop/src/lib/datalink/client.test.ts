@@ -1670,12 +1670,16 @@ const WIRE_EPISODE = {
   name: "overshoot",
   t0_ns: "1763000000000000001",
   t1_ns: "1763000000000000009",
+  note: "kd 0.05\nload 2 kg",
+  by: "Claude Code",
 };
 const EPISODE = {
   episode: 3,
   name: "overshoot",
   t0Ns: 1763000000000000001n,
   t1Ns: 1763000000000000009n,
+  note: "kd 0.05\nload 2 kg",
+  by: "Claude Code",
 };
 
 describe("DataLink.episodes", () => {
@@ -1807,6 +1811,22 @@ describe("DataLink.renameEpisode and deleteEpisode", () => {
       "rename_episode",
       3,
       "overshoot",
+      EPISODE,
+    ]);
+  });
+
+  it("sends the episode's number and its note", async () => {
+    const { link, socket } = await connected();
+    const noting = link.noteEpisode(3, "kd 0.05\nload 2 kg");
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({ type: "episode", id: sent.id, episode: WIRE_EPISODE }),
+    );
+
+    expect([sent.type, sent.episode, sent.note, await noting]).toEqual([
+      "note_episode",
+      3,
+      "kd 0.05\nload 2 kg",
       EPISODE,
     ]);
   });

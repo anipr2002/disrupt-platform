@@ -11,3 +11,12 @@ process.env.DISRUPT_E2E_RECORDINGS ??= mkdtempSync(
   path.join(tmpdir(), "disrupt-e2e-recordings-"),
 );
 export const RECORDINGS_FOLDER = process.env.DISRUPT_E2E_RECORDINGS;
+
+/**
+ * Where the agents' engine records, so the episodes agents mark there are kept, apart
+ * from the recordings tests'. Made the same way.
+ */
+process.env.DISRUPT_E2E_AGENT_RECORDINGS ??= mkdtempSync(
+  path.join(tmpdir(), "disrupt-e2e-agent-recordings-"),
+);
+export const AGENT_RECORDINGS_FOLDER = process.env.DISRUPT_E2E_AGENT_RECORDINGS;

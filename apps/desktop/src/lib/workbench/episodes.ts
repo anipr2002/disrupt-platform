@@ -76,7 +76,14 @@ export function episodesKey(page: {
   open: OpenEpisode | null;
 }): string {
   return JSON.stringify([
-    page.episodes.map((e) => [e.episode, e.name, `${e.t0Ns}`, `${e.t1Ns}`]),
+    page.episodes.map((e) => [
+      e.episode,
+      e.name,
+      `${e.t0Ns}`,
+      `${e.t1Ns}`,
+      e.note,
+      e.by,
+    ]),
     page.open && [page.open.episode, page.open.name, `${page.open.startedNs}`],
   ]);
 }
@@ -104,6 +111,32 @@ export function episodeDetail(episode: Episode, timeZone?: string): string {
     parts.find((p) => p.type === type)?.value ?? "";
   const began = `${part("hour")}:${part("minute")}:${part("second")}`;
   return `${began} · ${lengthText(episode.t1Ns - episode.t0Ns)}`;
+}
+
+/** Who marks an episode from this window. */
+export const OPERATOR = "operator";
+
+/** The longest note the engine keeps, in characters (`LONGEST_NOTE` in the recorder). */
+export const LONGEST_NOTE = 2_000;
+
+/**
+ * Who marked an episode, when it was not the person at this computer: `Marked by
+ * Claude Code`. Null for their own, which needs no saying.
+ */
+export function markedByWords(episode: Pick<Episode, "by">): string | null {
+  return episode.by === OPERATOR ? null : `Marked by ${episode.by}`;
+}
+
+/**
+ * What pointing at an episode's bar says: its name, when and how long, who marked it
+ * if an agent did, and its note below.
+ */
+export function episodeTitle(episode: Episode, timeZone?: string): string {
+  const by = markedByWords(episode);
+  const line = [episode.name, episodeDetail(episode, timeZone), by]
+    .filter((part) => part !== null)
+    .join(" · ");
+  return episode.note ? `${line}\n${episode.note}` : line;
 }
 
 /** How many episodes, in words: `1 episode`, `12 episodes`. */

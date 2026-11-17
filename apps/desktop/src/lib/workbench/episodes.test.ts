@@ -5,7 +5,9 @@ import {
   episodeCountWords,
   episodeDetail,
   episodesKey,
+  episodeTitle,
   lengthText,
+  markedByWords,
 } from "./episodes";
 
 const S = 1_000_000_000n;
@@ -17,6 +19,8 @@ const episode = (overrides: Partial<Episode> = {}): Episode => ({
   name: "Episode 1",
   t0Ns: AT + 2n * S,
   t1Ns: AT + 4n * S,
+  note: "",
+  by: "operator",
   ...overrides,
 });
 
@@ -94,16 +98,17 @@ describe("episodesKey", () => {
     );
   });
 
-  it("changes when an episode is renamed, added, or ended", () => {
+  it("changes when an episode is renamed, noted, added, or ended", () => {
     const before = episodesKey({ episodes: [episode()], open: open(AT) });
 
     expect(
       [
         { episodes: [episode({ name: "stall" })], open: open(AT) },
+        { episodes: [episode({ note: "kd 0.05" })], open: open(AT) },
         { episodes: [episode(), episode({ episode: 2 })], open: open(AT) },
         { episodes: [episode()], open: null },
       ].map((page) => episodesKey(page) === before),
-    ).toEqual([false, false, false]);
+    ).toEqual([false, false, false, false]);
   });
 });
 
@@ -124,6 +129,41 @@ describe("lengthText", () => {
 describe("episodeDetail", () => {
   it("says when it began, to the second, and how long it ran", () => {
     expect(episodeDetail(episode(), "UTC")).toBe("14:05:11 · 2.0 s");
+  });
+});
+
+describe("markedByWords", () => {
+  it("says nothing of the operator's own", () => {
+    expect(markedByWords(episode())).toBeNull();
+  });
+
+  it("names the agent that marked one", () => {
+    expect(markedByWords(episode({ by: "Claude Code" }))).toBe(
+      "Marked by Claude Code",
+    );
+  });
+});
+
+describe("episodeTitle", () => {
+  it("gives the name, when and how long, for the operator's own", () => {
+    expect(episodeTitle(episode({ name: "grasp" }), "UTC")).toBe(
+      "grasp · 14:05:11 · 2.0 s",
+    );
+  });
+
+  it("adds who marked it and the note below", () => {
+    expect(
+      episodeTitle(
+        episode({
+          name: "attempt 3",
+          by: "Claude Code",
+          note: "overshot\nby 4%",
+        }),
+        "UTC",
+      ),
+    ).toBe(
+      "attempt 3 · 14:05:11 · 2.0 s · Marked by Claude Code\novershot\nby 4%",
+    );
   });
 });
 

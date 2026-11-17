@@ -421,9 +421,12 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   played back from. Episodes are kept in one file beside the recordings, not inside
   them, so a recording copied elsewhere does not take its episodes with it, and one
   made on its own that holds an episode is never deleted to make room, whatever the
-  size limit. An episode has a name and two times and nothing else: no outcome, no
-  notes. Agents can neither see nor mark episodes, and nothing is made from them yet;
-  datasets are milestone 10. An episode is of the machine at one address, so two
+  size limit. An episode has a name, two times, a note of any length up to 2,000
+  characters, and who marked it, the operator or an agent; there is no outcome field.
+  Agents mark episodes over a stretch they name in Unix seconds and list those of the
+  machine connected, under the same rule as looking; they cannot name, note or delete
+  one afterwards, nor begin one and end it later. At most 10,000 episodes are kept.
+  Nothing is made from them yet; datasets are milestone 10. An episode is of the machine at one address, so two
   machines reached at the same address at different times share their episodes.
 - The demo robot keeps generating while a machine is connected, and its signals stay
   in memory.

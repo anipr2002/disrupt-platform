@@ -48,6 +48,7 @@
 //! | `{"type":"begin_episode","id":42,"name":"grasp"}` | text: a `recording` reply, whose `episode` is the one begun. `name` is optional |
 //! | `{"type":"end_episode","id":43}` | text: an `episode` reply, the one begun, from then to now |
 //! | `{"type":"rename_episode","id":44,"episode":3,"name":"overshoot"}` | text: an `episode` reply |
+//! | `{"type":"note_episode","id":46,"episode":3,"note":"kd 0.05"}` | text: an `episode` reply. An empty `note` takes it away |
 //! | `{"type":"delete_episode","id":45,"episode":3}` | text: `{"type":"episode_deleted","id":45}` |
 //! | `{"type":"gains","id":24,"motor":"motor1"}` | text: `{"type":"gains","id":24,"motor":"motor1","gains":{"p","i","d"}}`; `gains` is null for a motor with no control loop |
 //! | `{"type":"set_gains","id":25,"motor":"motor1","p":0.1,"i":0.5,"d":0}` | text: a `gains` reply, once viam-server has rebuilt the motor with them |
@@ -72,11 +73,14 @@
 //! agent runs to reach this app, ready for a shell, or null with `problem` saying why
 //! none can. A `stop` also refuses every call still asking.
 //!
-//! An episode is a stretch of a machine's time the operator named, to come back to
-//! (see `disrupt_recorder::Episode`): `{"episode","name","t0_ns","t1_ns"}`, where
-//! `episode` is its number. One is marked over a stretch already past, live or while
-//! a recording is played back, on the machine that connection shows; or begun now and
-//! ended later, which only a live connection may do. The one begun and not yet ended
+//! An episode is a named stretch of a machine's time, to come back to (see
+//! `disrupt_recorder::Episode`): `{"episode","name","t0_ns","t1_ns","note","by"}`,
+//! where `episode` is its number, `note` says what happened in as many lines as it
+//! takes, and `by` is `operator` or the name of the agent that marked it (agents mark
+//! them through their own tools, not here). One is marked over a stretch already past,
+//! live or while a recording is played back, on the machine that connection shows; or
+//! begun now and ended later, which only a live connection may do. Naming, noting and
+//! deleting one are as open to a recording played back as marking it. The one begun and not yet ended
 //! is `{"episode","name","machine","started_ns"}`, or null. Each recording is listed
 //! with the episodes that have any part in it, and one made on its own that has any
 //! is not deleted to make room.

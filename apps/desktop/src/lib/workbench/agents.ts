@@ -27,7 +27,7 @@ export function connectedWords(count: number): string {
 
 /** The groups the operator sets a rule for, as they read. Stop is in none. */
 export const GROUPS: { group: AgentGroup; label: string }[] = [
-  { group: "read", label: "Look at the machine" },
+  { group: "read", label: "Look at the machine and mark episodes" },
   { group: "move", label: "Move components" },
 ];
 

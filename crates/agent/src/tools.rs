@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::desk::{Desk, Group, now_ns};
+use crate::episodes::{BookedEpisode, EpisodeBook, EpisodeMark};
 use crate::moves::{Move, words};
 
 /// The most signals one `read` may ask for.
@@ -31,6 +32,11 @@ pub const MAX_SIGNALS_PER_READ: usize = 16;
 pub const MAX_POINTS: u32 = 200;
 /// The longest stretch `read` and `log` look back over, in seconds.
 pub const MAX_SECONDS: f64 = 3_600.0;
+/// How far back `episodes` looks unless told, in seconds: a day.
+const EPISODES_SECONDS: f64 = 86_400.0;
+/// The furthest back `episodes` looks, and the longest episode `mark_episode` marks by
+/// `seconds`: thirty days.
+pub const MAX_EPISODE_SECONDS: f64 = 30.0 * 86_400.0;
 
 /// What an agent is told about this server when it connects.
 const INSTRUCTIONS: &str = "Disrupt is a workbench beside a real robot running viam-server. \
@@ -38,6 +44,8 @@ These tools look at the machine Disrupt is connected to and tell its components 
 Call `machine` first to see what is on it and what is failing, and `signals` to see what Disrupt records from it. \
 `read` gives the recent values of signals, already reduced; it never returns every sample. \
 `image` shows you what a camera sees now. \
+`mark_episode` marks a stretch of time, such as one attempt at a task, with a name and a note, \
+so the operator can find it again and play it back; `episodes` lists those marked, by the operator too. \
 Every call you make is shown to the operator on a timeline beside the robot's data. \
 The operator decides what you may do without asking: by default every move is put to them, \
 and `control` waits until they allow or refuse it, for up to two minutes. \
@@ -49,6 +57,8 @@ pub struct Tools {
     engine: Arc<Engine>,
     connector: Arc<Connector>,
     desk: Arc<Desk>,
+    /// Where episodes are kept, or none when nothing is recorded.
+    episodes: Option<Arc<dyn EpisodeBook>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -112,6 +122,32 @@ struct DoCommandArguments {
     /// A JSON object for the component's `DoCommand`. What it means is up to the
     /// component's driver; its documentation says what it takes.
     command: serde_json::Map<String, Value>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MarkEpisodeArguments {
+    /// What to call it, in a few words, such as `attempt 3: overshoot`. The operator sees
+    /// it on the timeline. Empty names it by its number.
+    name: String,
+    /// What happened, in as many lines as it takes, for whoever looks at it later. At
+    /// most 2000 characters.
+    note: Option<String>,
+    /// When it began, in Unix seconds on this computer's clock, as `read` gives times.
+    start: Option<f64>,
+    /// When it ended, in Unix seconds. Now if left out.
+    end: Option<f64>,
+    /// How long it ran, in seconds, ending at `end`: used when `start` is left out. At
+    /// most thirty days.
+    seconds: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EpisodesArguments {
+    /// How far back to look, in seconds, ending now. A day if left out; at most thirty
+    /// days.
+    seconds: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -220,6 +256,30 @@ pub fn list() -> Vec<Tool> {
              sensor it came from, the camera's other sensors and when it was taken (Unix \
              seconds on this computer's clock).",
         )
+        .annotate(reading.clone()),
+        tool::<MarkEpisodeArguments>(
+            "mark_episode",
+            "Mark an episode",
+            "Mark a stretch of the machine's time as an episode, with a name and a note, \
+             such as one attempt at a task and what came of it. It shows on the operator's \
+             timeline, Disrupt keeps the recording that holds it, and the operator can play \
+             it back from their list of recordings. Give `start`, or `seconds` to mark that \
+             long, ending at `end` or now. Moves nothing.",
+        )
+        .annotate(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .idempotent(false)
+                .open_world(false),
+        ),
+        tool::<EpisodesArguments>(
+            "episodes",
+            "Episodes",
+            "The episodes marked on the machine connected, by the operator or an agent, \
+             oldest first: each one's number, name, note, who marked it, and when it began \
+             and ended (Unix seconds on this computer's clock).",
+        )
         .annotate(reading),
         tool::<ControlArguments>(
             "control",
@@ -295,6 +355,37 @@ fn span_ns(seconds: Option<f64>, default: f64) -> Result<i64, Failure> {
     Ok((seconds.min(MAX_SECONDS) * 1e9) as i64)
 }
 
+/// A time an agent gave in Unix seconds, as nanoseconds since 1970.
+fn unix_ns(name: &str, seconds: f64) -> Result<i64, Failure> {
+    // Up to the year 2286, which covers every clock this runs beside.
+    if !(seconds.is_finite() && seconds > 0.0 && seconds < 1e10) {
+        return Err(format!(
+            "{name} must be a time in Unix seconds, as `read` gives them"
+        ));
+    }
+    // To the microsecond, as the tools give times. Whole seconds and the fraction are
+    // taken apart first: as one count of nanoseconds, an f64 is off by hundreds.
+    let whole = seconds.trunc();
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "checked above to be well inside i64 nanoseconds"
+    )]
+    let (whole, micros) = (whole as i64, ((seconds - whole) * 1e6).round() as i64);
+    Ok(whole * 1_000_000_000 + micros * 1_000)
+}
+
+/// An episode as an agent is told of it, with times in Unix seconds.
+fn episode_value(episode: &BookedEpisode) -> Value {
+    json!({
+        "episode": episode.id,
+        "name": episode.name,
+        "note": episode.note,
+        "by": episode.by,
+        "start": seconds(episode.t0_ns),
+        "end": seconds(episode.t1_ns),
+    })
+}
+
 /// Every part and module that viam-server says has failed, with why.
 fn failing(health: &disrupt_machine::Health) -> Vec<Value> {
     let parts = health
@@ -329,7 +420,16 @@ impl Tools {
             engine,
             connector,
             desk,
+            episodes: None,
         }
+    }
+
+    /// The same tools, marking and looking up episodes in `episodes`. Without it,
+    /// `mark_episode` and `episodes` say that episodes are not kept.
+    #[must_use]
+    pub fn with_episodes(mut self, episodes: Arc<dyn EpisodeBook>) -> Self {
+        self.episodes = Some(episodes);
+        self
     }
 
     /// Runs the tool `name` for `agent`, recording it on the desk. Never fails as a
@@ -376,6 +476,27 @@ impl Tools {
                     agent,
                     name,
                     "Read the log".into(),
+                    shown,
+                    Some(Group::Read),
+                    work,
+                )
+                .await
+            }
+            "mark_episode" => {
+                let words = match parse::<MarkEpisodeArguments>(&arguments) {
+                    Ok(a) if !a.name.trim().is_empty() => format!("Mark episode {}", a.name.trim()),
+                    _ => "Mark an episode".to_owned(),
+                };
+                let work = async { self.mark_episode(agent, parse(&arguments)?).await };
+                self.record(agent, name, words, shown, Some(Group::Read), work)
+                    .await
+            }
+            "episodes" => {
+                let work = async { self.episodes(parse(&arguments)?).await };
+                self.record(
+                    agent,
+                    name,
+                    "List episodes".into(),
                     shown,
                     Some(Group::Read),
                     work,
@@ -688,6 +809,98 @@ impl Tools {
         Ok((json!({ "entries": shown, "total": kept.len() }), summary))
     }
 
+    /// Where episodes are kept, or why there is nowhere.
+    fn book(&self) -> Result<Arc<dyn EpisodeBook>, Failure> {
+        self.episodes
+            .clone()
+            .ok_or_else(|| "episodes are not kept: Disrupt is not recording".to_owned())
+    }
+
+    /// The address of the machine connected, whose episodes these are.
+    fn connected(&self) -> Result<String, Failure> {
+        let status = self.connector.status();
+        match (status.state, status.address) {
+            (State::Idle, _) | (_, None) => Err("Disrupt is not connected to a machine".to_owned()),
+            (_, Some(address)) => Ok(address),
+        }
+    }
+
+    async fn mark_episode(
+        &self,
+        agent: &str,
+        arguments: MarkEpisodeArguments,
+    ) -> Result<Done, Failure> {
+        let book = self.book()?;
+        let machine = self.connected()?;
+        let t1_ns = match arguments.end {
+            Some(end) => unix_ns("end", end)?,
+            None => now_ns(),
+        };
+        let t0_ns = match (arguments.start, arguments.seconds) {
+            (Some(start), _) => unix_ns("start", start)?,
+            (None, Some(seconds)) => {
+                if !(seconds > 0.0 && seconds.is_finite()) {
+                    return Err("seconds must be more than 0".to_owned());
+                }
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "at most thirty days of nanoseconds"
+                )]
+                let span = (seconds.min(MAX_EPISODE_SECONDS) * 1e9) as i64;
+                t1_ns.saturating_sub(span)
+            }
+            (None, None) => {
+                return Err(
+                    "give `start`, or `seconds` to mark that long ending at `end` or now"
+                        .to_owned(),
+                );
+            }
+        };
+        let mark = EpisodeMark {
+            machine,
+            name: arguments.name,
+            note: arguments.note.unwrap_or_default(),
+            by: agent.to_owned(),
+            t0_ns,
+            t1_ns,
+        };
+        let booked = tokio::task::spawn_blocking(move || book.mark(mark))
+            .await
+            .map_err(|_| "marking the episode failed".to_owned())??;
+        let summary = format!("Marked {}", booked.name);
+        Ok((episode_value(&booked), summary))
+    }
+
+    async fn episodes(&self, arguments: EpisodesArguments) -> Result<Done, Failure> {
+        let book = self.book()?;
+        let machine = self.connected()?;
+        let seconds = arguments.seconds.unwrap_or(EPISODES_SECONDS);
+        if !(seconds > 0.0 && seconds.is_finite()) {
+            return Err("seconds must be more than 0".to_owned());
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "at most thirty days of nanoseconds"
+        )]
+        let span = (seconds.min(MAX_EPISODE_SECONDS) * 1e9) as i64;
+        let t1_ns = now_ns();
+        let asked = machine.clone();
+        let found = tokio::task::spawn_blocking(move || book.within(&asked, t1_ns - span, t1_ns))
+            .await
+            .map_err(|_| "looking up the episodes failed".to_owned())?;
+        let summary = match found.len() {
+            1 => "1 episode".to_owned(),
+            n => format!("{n} episodes"),
+        };
+        Ok((
+            json!({
+                "machine": machine,
+                "episodes": found.iter().map(episode_value).collect::<Vec<_>>(),
+            }),
+            summary,
+        ))
+    }
+
     async fn image(&self, arguments: ImageArguments) -> Result<(Picture, String), Failure> {
         let ImageArguments { camera, source } = arguments;
         let snapshot = self
@@ -860,6 +1073,78 @@ mod tests {
             .collect();
 
         assert_eq!(harmful, ["control", "do_command"]);
+    }
+
+    /// A book no test here should reach.
+    struct Untouched;
+
+    impl EpisodeBook for Untouched {
+        fn mark(&self, _: EpisodeMark) -> Result<BookedEpisode, String> {
+            Err("the book was reached".to_owned())
+        }
+
+        fn within(&self, _: &str, _: i64, _: i64) -> Vec<BookedEpisode> {
+            Vec::new()
+        }
+    }
+
+    fn unconnected() -> Tools {
+        let engine = Arc::new(Engine::new(1));
+        let connector = Arc::new(Connector::new(
+            Arc::clone(&engine),
+            std::time::Duration::from_secs(60),
+        ));
+        Tools::new(engine, connector, Arc::new(Desk::default()))
+    }
+
+    fn said(result: &CallToolResult) -> String {
+        result
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_episode_tools_should_say_when_nothing_is_recorded() {
+        let tools = unconnected();
+
+        for (tool, arguments) in [
+            ("mark_episode", json!({ "name": "", "seconds": 1 })),
+            ("episodes", json!({})),
+        ] {
+            let Value::Object(arguments) = arguments else {
+                unreachable!()
+            };
+            let result = tools.call("agent", tool, arguments).await;
+
+            assert_eq!(
+                said(&result),
+                "episodes are not kept: Disrupt is not recording",
+                "{tool}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_episode_tools_should_say_when_no_machine_is_connected() {
+        let tools = unconnected().with_episodes(Arc::new(Untouched));
+
+        for (tool, arguments) in [
+            ("mark_episode", json!({ "name": "", "seconds": 1 })),
+            ("episodes", json!({})),
+        ] {
+            let Value::Object(arguments) = arguments else {
+                unreachable!()
+            };
+            let result = tools.call("agent", tool, arguments).await;
+
+            assert_eq!(
+                said(&result),
+                "Disrupt is not connected to a machine",
+                "{tool}"
+            );
+        }
     }
 
     #[test]

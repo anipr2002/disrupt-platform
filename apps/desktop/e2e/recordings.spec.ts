@@ -279,8 +279,13 @@ async function measureAcross(page: Page, from: number, to: number) {
 /** Connects and waits until the machine's own plots have a few seconds on them. */
 async function connectAndPlot(page: Page) {
   await connect(page);
-  // The machine's signals, not the demo's the page opened on.
+  // The machine's signals, not the demo's the page opened on. Searched for, since the
+  // list draws only the rows in view, and where this one falls depends on the order
+  // the machine's readings first arrived in.
+  const search = page.getByRole("searchbox", { name: "Search signals" });
+  await search.fill("motor1/position");
   await expect(signalOption(page, "motor1/position")).toBeVisible();
+  await search.fill("");
   await expect(plots(page).first()).toBeVisible();
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
   await page.waitForTimeout(2500);
@@ -330,6 +335,54 @@ test.describe("episodes", () => {
     await expect(
       measurement(page).getByRole("button", { name: "Mark episode" }),
     ).toBeVisible();
+  });
+
+  test("writes a note on an episode, which stays with it and shows in the recordings", async ({
+    page,
+  }) => {
+    await connectAndPlot(page);
+    await measureAcross(page, 0.7, 0.85);
+    await measurement(page)
+      .getByRole("button", { name: "Mark episode" })
+      .click();
+    await measurement(page).getByLabel("Name of the episode").fill("overshoot");
+    await measurement(page).getByLabel("Name of the episode").press("Enter");
+
+    const note = measurement(page).getByLabel("Note on the episode");
+    await note.fill("  kd 0.05\nload 2 kg  ");
+    await note.press("ControlOrMeta+Enter");
+    // The engine's trimmed note, once it has kept it.
+    await expect(note).toHaveValue("kd 0.05\nload 2 kg");
+    // Escape gives back what was kept, and leaves the measurement open.
+    await note.fill("not kept");
+    await note.press("Escape");
+    await expect(note).toHaveValue("kd 0.05\nload 2 kg");
+    // The operator's own episode says nothing of who marked it.
+    await expect(measurement(page).getByTestId("episode-by")).toHaveCount(0);
+    await page.screenshot({ path: "test-results/episode-note.png" });
+
+    // Gone to again, it still has its note.
+    await measurement(page)
+      .getByRole("button", { name: "End measurement" })
+      .click();
+    await expect(measurement(page)).toBeHidden();
+    await episodeMarks(page)
+      .getByRole("button", { name: "Go to overshoot" })
+      .click();
+    await expect(
+      measurement(page).getByLabel("Note on the episode"),
+    ).toHaveValue("kd 0.05\nload 2 kg");
+
+    await engine((link) => link.disconnectMachine());
+    await openRecordings(page);
+    const row = page
+      .getByTestId("recording")
+      .filter({ has: page.getByRole("button", { name: /^1 episode in/ }) })
+      .first();
+    await row.getByRole("button", { name: /^1 episode in/ }).click();
+    await expect(
+      row.getByRole("button", { name: "Play back overshoot" }),
+    ).toContainText("kd 0.05");
   });
 
   test("begins an episode from the command palette and ends it from the header", async ({

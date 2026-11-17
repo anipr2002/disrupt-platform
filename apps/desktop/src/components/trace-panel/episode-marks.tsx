@@ -5,8 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import type { DataLink, Episode, EpisodePage } from "@/lib/datalink/client";
 import {
   episodeBars,
-  episodeDetail,
   episodesKey,
+  episodeTitle,
 } from "@/lib/workbench/episodes";
 import { FOCUS } from "../ui/styles";
 import type { ShownWindow } from "./profile-panel";
@@ -26,6 +26,11 @@ interface Props {
 
 /** How often episodes are asked for again while the plots follow new data. */
 const LIVE_EVERY_MS = 1_000;
+/**
+ * How often they are asked for again while the plots stay put, so one an agent marks
+ * shows up without the window moving.
+ */
+const STILL_EVERY_MS = 2_000;
 /** The narrowest an episode is drawn, so a short one can still be seen and pressed. */
 const NARROWEST_PX = 3;
 
@@ -57,7 +62,7 @@ export function EpisodeMarks({
       if (!window || asking) return;
       const key = window.following
         ? `live|${Math.floor(Date.now() / LIVE_EVERY_MS)}|${version}`
-        : `${window.t0Ns}|${window.t1Ns}|${version}`;
+        : `${window.t0Ns}|${window.t1Ns}|${Math.floor(Date.now() / STILL_EVERY_MS)}|${version}`;
       if (key === asked) return;
       asked = key;
       asking = true;
@@ -131,7 +136,7 @@ export function EpisodeMarks({
           data-episode={episode.episode}
           data-selected={episode.episode === selected}
           aria-label={`Go to ${episode.name}`}
-          title={`${episode.name} · ${episodeDetail(episode)}`}
+          title={episodeTitle(episode)}
           // A click with no detail came from Enter or Space, not the pointer.
           onClick={(event) => onPick(episode, event.detail === 0)}
           className={clsx(

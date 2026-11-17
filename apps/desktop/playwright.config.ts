@@ -1,7 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 import { AGENT_SOCKET } from "./e2e/agent-socket";
 import { CONFIG_VERSIONS_FOLDER, MACHINES_FOLDER } from "./e2e/machines-folder";
-import { RECORDINGS_FOLDER } from "./e2e/recordings-folder";
+import {
+  AGENT_RECORDINGS_FOLDER,
+  RECORDINGS_FOLDER,
+} from "./e2e/recordings-folder";
 
 /**
  * End-to-end tests run the real UI in a browser against the real engine, with no
@@ -105,6 +108,8 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_AGENT_SOCKET: AGENT_SOCKET,
+        // Episodes agents mark are kept beside the recordings.
+        DISRUPT_RECORDINGS: AGENT_RECORDINGS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,
