@@ -1657,3 +1657,17 @@ holding the signal asked about.
 - So a recording opened from a search gives the signal searched a plot of its own at
   the top unless some plot already holds it. That changes the machine's arrangement of
   plots, which playback shares with the live view.
+
+## 2026-11-17: what a camera saw, beside the plots
+
+- **A paused live timeline cannot read the recording being written.** An MCAP file has
+  no index until it is finished, and the camera's pictures were reaching the screen
+  and the recording but nowhere a live connection could look back at. So the machine
+  connection now keeps the pictures it hands out, up to 64 MB, about a minute of a
+  640 × 480 camera shown at 30 a second, and forgets them when another machine is
+  connected. A live `image` given `at_ns` answers from them.
+- A recording played back did not say which cameras it holds; `Replay::cameras`
+  existed but no request used it, so the playback view could not offer a camera.
+- One picture is asked for at a time and a moment the pointer passed over while one
+  was coming is skipped, so sweeping across the plots never queues requests behind
+  each other, and a picture already on screen is not decoded again.

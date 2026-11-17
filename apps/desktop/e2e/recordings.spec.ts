@@ -648,3 +648,135 @@ test.describe("finding in recordings", () => {
     await expect(page.getByTestId("find-summary")).toHaveCount(0);
   });
 });
+
+test.describe("a camera beside the plots", () => {
+  const cameraButton = (page: Page) =>
+    page.getByRole("button", { name: "Camera", exact: true });
+  const strip = (page: Page) => page.getByTestId("camera-panel");
+  const picture = (page: Page) => page.getByTestId("camera-panel-picture");
+
+  /** Points at a fraction of the way across the first plot. */
+  async function pointAt(page: Page, across: number) {
+    const box = await plots(page)
+      .first()
+      .getByTestId("plot-body")
+      .boundingBox();
+    if (!box) throw new Error("the plot is not on screen");
+    await page.mouse.move(box.x + box.width * across, box.y + box.height / 2);
+  }
+
+  /** The moment the strip shows, and when the picture on it was taken. */
+  async function shown(page: Page) {
+    const [moment, taken] = await Promise.all([
+      picture(page).getAttribute("data-moment"),
+      picture(page).getAttribute("data-t-ns"),
+    ]);
+    return {
+      atNs: moment?.startsWith("at|") ? BigInt(moment.slice(3)) : null,
+      takenNs: taken ? BigInt(taken) : null,
+    };
+  }
+
+  test("shows the camera live while the plots follow, and what it saw under the pointer", async ({
+    page,
+  }) => {
+    await connectAndPlot(page);
+
+    await cameraButton(page).click();
+
+    await expect(strip(page)).toBeVisible();
+    await expect(picture(page)).toHaveAttribute("data-moment", "live");
+    await expect(picture(page)).toHaveAttribute("data-t-ns", /^\d+$/);
+    await expect(strip(page).getByText("Live", { exact: true })).toBeVisible();
+    // What was shown live is kept, to look back at.
+    await page.waitForTimeout(1500);
+
+    await pointAt(page, 0.97);
+
+    await expect(picture(page)).toHaveAttribute("data-moment", /^at\|\d+$/);
+    await expect(strip(page).getByText("Live", { exact: true })).toBeHidden();
+    await expect
+      .poll(async () => {
+        const { atNs, takenNs } = await shown(page);
+        return atNs !== null && takenNs !== null && takenNs <= atNs;
+      })
+      .toBe(true);
+    await expect(page.getByTestId("camera-missing")).toHaveCount(0);
+    await page.screenshot({ path: "test-results/camera-live.png" });
+
+    // Long before the camera was shown, no picture was taken.
+    await pointAt(page, 0.02);
+
+    await expect(page.getByTestId("camera-missing")).toHaveText(
+      "No picture cam1 took by then is kept: pictures are kept while a camera is shown.",
+    );
+    await expect(picture(page)).toHaveAttribute("data-missing", "");
+  });
+
+  test("shows what a camera saw in a recording played back, in step with the pointer", async ({
+    page,
+  }) => {
+    await connectAndPlot(page);
+    await cameraButton(page).click();
+    await expect(picture(page)).toHaveAttribute("data-t-ns", /^\d+$/);
+    const header = page.locator("header");
+    await header.getByRole("button", { name: "Record", exact: true }).click();
+    await expect(recordingsButton(page)).toHaveAttribute(
+      "data-recording",
+      "named",
+    );
+    // The pictures shown while it records go into the recording.
+    await page.waitForTimeout(2000);
+    await header.getByRole("button", { name: "End recording" }).click();
+    await expect(recordingsButton(page)).toHaveAttribute(
+      "data-recording",
+      "auto",
+    );
+    await openRecordings(page);
+    await page
+      .getByTestId("recording")
+      .filter({ hasNotText: "Recording now" })
+      .filter({ hasText: /^Recording/ })
+      .first()
+      .getByRole("button", { name: /^Play back/ })
+      .click();
+    await expect(page.getByTestId("playback")).toContainText("Playing back");
+
+    await cameraButton(page).click();
+
+    // Played back to its end, the camera shows its last moment, never live.
+    await expect(picture(page)).toHaveAttribute("data-moment", /^at\|\d+$/);
+    await expect(picture(page)).toHaveAttribute("data-t-ns", /^\d+$/);
+    await expect(strip(page).getByText("Live", { exact: true })).toBeHidden();
+    const atEnd = await shown(page);
+
+    // Under the pointer a second before the end, an earlier picture.
+    await pointAt(page, 0.9);
+    await expect
+      .poll(async () => {
+        const { atNs, takenNs } = await shown(page);
+        return (
+          atNs !== null &&
+          takenNs !== null &&
+          takenNs <= atNs &&
+          takenNs < (atEnd.takenNs ?? 0n)
+        );
+      })
+      .toBe(true);
+    await page.screenshot({ path: "test-results/camera-playback.png" });
+
+    // Before the recording began, there is no picture.
+    await pointAt(page, 0.02);
+    await expect(page.getByTestId("camera-missing")).toHaveText(
+      "Cam1 had taken no picture by then.",
+    );
+  });
+
+  test("offers no camera on the demo robot, which has none", async ({
+    page,
+  }) => {
+    await expect(page.getByTestId("trace-view")).toBeVisible();
+
+    await expect(cameraButton(page)).toHaveCount(0);
+  });
+});

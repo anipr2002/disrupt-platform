@@ -447,6 +447,74 @@ async fn image_should_send_a_cameras_picture_as_binary() {
     assert!(bytes[20 + header_len..].starts_with(&[0xff, 0xd8, 0xff]));
 }
 
+/// The next binary message, as a picture's request id and when it was taken.
+async fn picture_reply(socket: &mut Socket) -> (u32, i64) {
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+        .await
+        .expect("a reply arrives in time")
+        .expect("the socket is open")
+        .expect("the reply is a valid message");
+    let Message::Binary(bytes) = reply else {
+        panic!("expected a picture, got {reply:?}");
+    };
+    (
+        u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes")),
+        i64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes")),
+    )
+}
+
+/// A picture asked for at a moment past is the one taken by then, from what the
+/// connection kept, not a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn image_at_a_moment_past_should_give_the_picture_kept_from_then() {
+    let machine = support::FakeMachine::start(support::COMPONENTS);
+    let mut socket = connected_to(&machine).await;
+    socket
+        .send(Message::Text(
+            r#"{"type":"image","id":9,"component":"cam1"}"#.into(),
+        ))
+        .await
+        .expect("request sends");
+    let (_, taken) = picture_reply(&mut socket).await;
+
+    socket
+        .send(Message::Text(
+            format!(
+                r#"{{"type":"image","id":10,"component":"cam1","at_ns":"{}"}}"#,
+                taken + 1_000_000
+            )
+            .into(),
+        ))
+        .await
+        .expect("request sends");
+    let looked_back = picture_reply(&mut socket).await;
+    let before = exchange(
+        &mut socket,
+        &format!(
+            r#"{{"type":"image","id":11,"component":"cam1","at_ns":"{}"}}"#,
+            taken - 1
+        ),
+    )
+    .await;
+
+    assert_eq!(looked_back, (10, taken));
+    assert_eq!(
+        before["message"],
+        "no picture cam1 took by then is kept: pictures are kept while a camera is shown",
+        "{before}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cameras_should_name_the_machines_cameras() {
+    let machine = support::FakeMachine::start(support::COMPONENTS);
+    let mut socket = connected_to(&machine).await;
+
+    let reply = exchange(&mut socket, r#"{"type":"cameras","id":3}"#).await;
+
+    assert_eq!(reply["cameras"], serde_json::json!(["cam1"]), "{reply}");
+}
+
 /// An input controller is told to report an event through `control`.
 #[tokio::test(flavor = "multi_thread")]
 async fn control_should_press_an_input_controllers_button() {

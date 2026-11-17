@@ -227,6 +227,10 @@ pub(crate) enum Request {
     Recordings {
         id: u32,
     },
+    /// The cameras whose pictures this connection can show.
+    Cameras {
+        id: u32,
+    },
     /// Where a signal was above or below a value, in every finished recording.
     Find {
         id: u32,
@@ -1391,6 +1395,11 @@ enum TextReply {
         /// Its name now.
         file: String,
     },
+    Cameras {
+        id: u32,
+        /// By name.
+        cameras: Vec<String>,
+    },
     Found {
         id: u32,
         /// The recordings with at least one stretch, newest first.
@@ -1508,13 +1517,14 @@ pub(crate) fn start(
             let running = link.connector.do_command(&component, &command);
             Box::pin(async move { command_result(id, running.await) })
         }
+        // A picture of a moment past is looked up in `answer`; this one is taken now.
         (
             View::Live(_),
             Request::Image {
                 id,
                 component,
                 source,
-                ..
+                at_ns: None,
             },
         ) => {
             let looking = link.connector.images(&component, source.as_deref());
@@ -1634,6 +1644,37 @@ fn shown(
         link.recordings.picture(camera, snapshot.t_ns, image);
     }
     picture(id, wanted, snapshot)
+}
+
+/// The kind of resource a camera is.
+const CAMERA_API: &str = "rdk:component:camera";
+
+/// The newest picture `camera` took at or before `at_ns` that the machine connection
+/// still keeps.
+fn kept_picture(
+    connector: &Connector,
+    id: u32,
+    camera: &str,
+    source: Option<&str>,
+    at_ns: &str,
+) -> Reply {
+    let Ok(at_ns) = at_ns.parse::<i64>() else {
+        return error(Some(id), "at_ns must be an integer in a string");
+    };
+    match connector.picture_at(camera, source, at_ns) {
+        Some(kept) => Reply::Binary(encode_picture(
+            id,
+            kept.t_ns,
+            &kept.image,
+            kept.sources.iter().map(String::as_str).collect(),
+        )),
+        None => error(
+            Some(id),
+            format!(
+                "no picture {camera} took by then is kept: pictures are kept while a camera is shown"
+            ),
+        ),
+    }
 }
 
 /// The picture `camera` took at or before `at_ns` in a recording, or at its end.
@@ -1966,14 +2007,35 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             source,
             at_ns,
         } => match view {
-            View::Live(_) => {
-                let snapshot = connector.images(&component, source.as_deref()).await;
-                shown(link, id, &component, source.as_deref(), snapshot)
-            }
+            View::Live(_) => match at_ns {
+                None => {
+                    let snapshot = connector.images(&component, source.as_deref()).await;
+                    shown(link, id, &component, source.as_deref(), snapshot)
+                }
+                Some(raw) => kept_picture(connector, id, &component, source.as_deref(), &raw),
+            },
             View::Recording(replay) => {
                 replayed_picture(Arc::clone(replay), id, component, source, at_ns).await
             }
         },
+
+        Request::Cameras { id } => text(&TextReply::Cameras {
+            id,
+            cameras: match view {
+                View::Live(_) => {
+                    let mut cameras: Vec<String> = connector
+                        .status()
+                        .resources
+                        .into_iter()
+                        .filter(|r| r.api == CAMERA_API)
+                        .map(|r| r.name)
+                        .collect();
+                    cameras.sort();
+                    cameras
+                }
+                View::Recording(replay) => replay.cameras(),
+            },
+        }),
 
         Request::Recording { id } => recording_reply(id, recordings),
 

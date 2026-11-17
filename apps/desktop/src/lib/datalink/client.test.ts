@@ -1995,6 +1995,23 @@ describe("DataLink.recordedSignals", () => {
   });
 });
 
+describe("DataLink.cameras", () => {
+  it("reads the cameras there are pictures of", async () => {
+    const { link, socket } = await connected();
+    const listing = link.cameras();
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "cameras",
+        id: sent.id,
+        cameras: ["cam1", "wrist"],
+      }),
+    );
+
+    expect([sent.type, await listing]).toEqual(["cameras", ["cam1", "wrist"]]);
+  });
+});
+
 describe("DataLink.image, played back", () => {
   it("sends the time asked for as a string, digit for digit", async () => {
     const { link, socket } = await connected();

@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
+import { isCamera } from "@/lib/workbench/camera";
 import {
   type PaletteItem,
   type PaletteState,
@@ -151,6 +152,21 @@ export function Workbench() {
     (controllableOf(status.resources).length > 0 || failed.length > 0);
   // The configuration of a machine this app ran.
   const ran = played ? null : (status?.run ?? null);
+  // The cameras whose pictures can be shown beside the plots: a recording's, or the
+  // machine's. Joined, so a new list with the same names changes nothing.
+  const cameraNames = replay
+    ? replay.cameras.join("\n")
+    : !played && status?.state === "connected"
+      ? status.resources
+          .filter(isCamera)
+          .map((resource) => resource.name)
+          .sort()
+          .join("\n")
+      : "";
+  const cameras = useMemo(
+    () => (cameraNames === "" ? [] : cameraNames.split("\n")),
+    [cameraNames],
+  );
   // A log and a configuration: of a machine this app runs, or served by Disrupt's
   // access service on the machine.
   const files = machineFiles(played ? null : status);
@@ -609,6 +625,7 @@ export function Workbench() {
                   }
                   episodesKey={String(openEpisode?.episode ?? "")}
                   goTo={played ? goTo : null}
+                  cameras={cameras}
                 />
               </>
             ) : played ? (

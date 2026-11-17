@@ -38,6 +38,8 @@
 //! | `{"type":"delete_machine","id":31,"name":"bench arm"}` | text: a `machines` reply, once its file is deleted |
 //! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer |
 //! | `{"type":"image","id":18,"component":"cam1","source":"color"}` | binary picture, layout below. `source` is optional |
+//! | `{"type":"image","id":49,"component":"cam1","at_ns":"…"}` | binary picture: the newest one taken by then that is still kept |
+//! | `{"type":"cameras","id":50}` | text: `{"type":"cameras","id":50,"cameras":["cam1"]}`, the cameras this connection can show pictures of, by name |
 //! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem","episode"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
 //! | `{"type":"recordings","id":20}` | text: `{"type":"recordings","id":20,"files":[{"file","name","kept","machine","t0_ns","t1_ns","bytes","writing","problem","episodes"}]}`, newest first |
 //! | `{"type":"record","id":21,"name":"arm test"}` | text: a `recording` reply, once the file is started |
@@ -164,6 +166,13 @@
 //! encoded it, usually JPEG. `sources` names every sensor the camera answered with,
 //! such as `color` and `depth`, so the others can be asked for by name. The layout is
 //! in `picture.rs`, and `fixtures/picture.bin` holds one for the decoder's tests.
+//!
+//! Every picture taken is kept in memory for a while, up to
+//! `disrupt_machine::PICTURE_MEMORY` and only of the machine connected now, so `image`
+//! with `"at_ns":"…"` gives the newest one taken by then instead of asking the camera,
+//! which is how a paused timeline shows what a camera saw. Pictures are taken only
+//! while something asks for them, so a camera nobody was watching has none kept.
+//! `cameras` names the machine's cameras, or a recording's.
 //!
 //! # Recordings
 //!

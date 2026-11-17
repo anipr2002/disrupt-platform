@@ -26,6 +26,7 @@ import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { FOCUS, HAIRLINE, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 import { AgentPanel } from "./agent-panel";
 import { clockTime, type Tick, timeTicks } from "./axis";
+import { CameraPanel } from "./camera-panel";
 import { EpisodeMarks } from "./episode-marks";
 import { HealthMarks } from "./health-marks";
 import { LogPanel } from "./log-panel";
@@ -212,6 +213,8 @@ interface Props {
   episodesKey?: string;
   /** An episode to open on. A new one, by `nonce`, is gone to when it is given. */
   goTo?: (PlayFrom & { nonce: number }) | null;
+  /** The cameras whose pictures can be shown beside the plots, by name. */
+  cameras?: string[];
 }
 
 /**
@@ -235,6 +238,7 @@ export function TracePanel({
   episodes = false,
   episodesKey = "",
   goTo = null,
+  cameras = [],
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
@@ -251,6 +255,7 @@ export function TracePanel({
   const [presetNs, setPresetNs] = useState<number | null>(DEFAULT_SPAN_NS);
   const [diagnostics, setDiagnostics] = useState(false);
   const [profiling, setProfiling] = useState(false);
+  const [watchingCamera, setWatchingCamera] = useState(false);
   const [logging, setLogging] = useState(false);
   const [watchingAgents, setWatchingAgents] = useState(false);
   /** The stretch of time on screen, for the profile, which follows it. */
@@ -264,6 +269,8 @@ export function TracePanel({
   const hintRef = useRef<HTMLSpanElement>(null);
   /** The pointer's distance from the plots' left edge in CSS pixels, or null when away. */
   const pointerRef = useRef<number | null>(null);
+  /** The moment under the pointer, for the camera, which shows what it saw then. */
+  const pointerTimeRef = useRef<bigint | null>(null);
   /** The stretch being marked, in the order it was dragged, while marking or marked. */
   const markRef = useRef<{ fromNs: bigint; toNs: bigint } | null>(null);
   const [measurement, setMeasurement] = useState<Measurement | null>(null);
@@ -642,6 +649,11 @@ export function TracePanel({
       const { t0Ns, t1Ns } = frame;
       const x = pointerRef.current;
 
+      pointerTimeRef.current =
+        x === null
+          ? null
+          : timeAt(t0Ns, t1Ns, Math.min(Math.max(x / width, 0), 1));
+
       const crosshair = crosshairRef.current;
       const label = crosshairTimeRef.current;
       if (crosshair && label) {
@@ -924,6 +936,24 @@ export function TracePanel({
             Profile
           </button>
 
+          {cameras.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={watchingCamera}
+              title="What a camera saw, at the moment under the pointer"
+              onClick={() => setWatchingCamera((shown) => !shown)}
+              className={clsx(
+                PILL_BUTTON,
+                "px-3",
+                watchingCamera
+                  ? "bg-indigo-50 text-indigo-600"
+                  : `text-zinc-700 hover:bg-zinc-50 ${HAIRLINE}`,
+              )}
+            >
+              Camera
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() =>
@@ -1041,6 +1071,15 @@ export function TracePanel({
         )}
         {profiling && (
           <ProfilePanel link={link} windowRef={windowRef} onError={onError} />
+        )}
+        {watchingCamera && cameras.length > 0 && (
+          <CameraPanel
+            link={link}
+            cameras={cameras}
+            windowRef={windowRef}
+            pointerRef={pointerTimeRef}
+            playback={playback}
+          />
         )}
 
         {/*

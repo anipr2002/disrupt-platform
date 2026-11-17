@@ -766,6 +766,7 @@ type TextReply =
       unread: number;
     }
   | { type: "recorded_signals"; id: number; signals: RecordedSignal[] }
+  | { type: "cameras"; id: number; cameras: string[] }
   | { type: "gains"; id: number; motor: string; gains: Gains | null }
   | {
       type: "step";
@@ -821,6 +822,7 @@ export class DataLink {
   private readonly keeps = new Map<number, Pending<string>>();
   private readonly finds = new Map<number, Pending<Found>>();
   private readonly signalLists = new Map<number, Pending<RecordedSignal[]>>();
+  private readonly cameraLists = new Map<number, Pending<string[]>>();
   private readonly episodePages = new Map<number, Pending<EpisodePage>>();
   private readonly episodeReplies = new Map<number, Pending<Episode>>();
   private readonly episodeDeletes = new Map<number, Pending<void>>();
@@ -918,6 +920,7 @@ export class DataLink {
       this.keeps.size +
       this.finds.size +
       this.signalLists.size +
+      this.cameraLists.size +
       this.episodePages.size +
       this.episodeReplies.size +
       this.episodeDeletes.size +
@@ -1246,6 +1249,14 @@ export class DataLink {
   /** The signals the finished recordings hold, by name. */
   recordedSignals(): Promise<RecordedSignal[]> {
     return this.request(this.signalLists, { type: "recorded_signals" });
+  }
+
+  /**
+   * The cameras this link can show pictures of, by name: the machine's, or those a
+   * recording played back has pictures of.
+   */
+  cameras(): Promise<string[]> {
+    return this.request(this.cameraLists, { type: "cameras" });
   }
 
   /**
@@ -1629,6 +1640,8 @@ export class DataLink {
       });
     } else if (reply.type === "recorded_signals") {
       settle(this.signalLists, reply.id, reply.signals);
+    } else if (reply.type === "cameras") {
+      settle(this.cameraLists, reply.id, reply.cameras);
     } else if (reply.type === "gains") {
       settle(this.gainReplies, reply.id, reply.gains);
     } else if (reply.type === "step") {
@@ -1707,6 +1720,7 @@ export class DataLink {
       this.keeps,
       this.finds,
       this.signalLists,
+      this.cameraLists,
       this.episodePages,
       this.episodeReplies,
       this.episodeDeletes,

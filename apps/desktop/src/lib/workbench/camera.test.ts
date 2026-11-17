@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { MachineResource } from "@/lib/datalink/client";
-import { isCamera, PictureRate, rateText, sameSources } from "./camera";
+import {
+  cameraMoment,
+  isCamera,
+  PictureRate,
+  pictureLag,
+  rateText,
+  sameSources,
+} from "./camera";
 
 const resource = (api: string): MachineResource => ({
   api,
@@ -74,5 +81,54 @@ describe("sameSources", () => {
 
   it("tells apart a list with another sensor", () => {
     expect(sameSources(["color"], ["color", "depth"])).toBe(false);
+  });
+});
+
+describe("cameraMoment", () => {
+  const S = 1_000_000_000n;
+  const end = 1_794_924_309n * S;
+
+  it("shows the moment under the pointer, whatever the plots are doing", () => {
+    expect(
+      [
+        { following: true, playback: false },
+        { following: false, playback: false },
+        { following: true, playback: true },
+      ].map((view) => cameraMoment({ ...view, t1Ns: end }, end - 3n * S)),
+    ).toEqual([
+      { kind: "at", tNs: end - 3n * S },
+      { kind: "at", tNs: end - 3n * S },
+      { kind: "at", tNs: end - 3n * S },
+    ]);
+  });
+
+  it("shows the camera live while the plots follow live data", () => {
+    expect(
+      cameraMoment({ following: true, playback: false, t1Ns: end }, null),
+    ).toEqual({ kind: "live" });
+  });
+
+  it("shows the right-hand edge while the plots stay put", () => {
+    expect(
+      cameraMoment({ following: false, playback: false, t1Ns: end }, null),
+    ).toEqual({ kind: "at", tNs: end });
+  });
+
+  it("shows the end of a recording played back to its end, not the camera now", () => {
+    expect(
+      cameraMoment({ following: true, playback: true, t1Ns: end }, null),
+    ).toEqual({ kind: "at", tNs: end });
+  });
+});
+
+describe("pictureLag", () => {
+  const S = 1_000_000_000n;
+
+  it("says nothing of a picture taken close to the moment", () => {
+    expect(pictureLag(10n * S, 10n * S - 400_000_000n)).toBeNull();
+  });
+
+  it("says how long before a picture taken well before it", () => {
+    expect(pictureLag(10n * S, 8n * S - 400_000_000n)).toBe("2.4 s before");
   });
 });

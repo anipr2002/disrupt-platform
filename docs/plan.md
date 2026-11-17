@@ -192,7 +192,7 @@ A machine's pages:
 
 | Page | What it holds | Milestone |
 |---|---|---|
-| Timeline | The machine's signals, its log and what agents did, on one time axis with one cursor, so "what else happened at that moment" is answered by looking up or down. Reading values, measuring, playing a recording back, and the flame graph of where the robot's software spends its time. A machine opens here | 1, 3, 4, 5 |
+| Timeline | The machine's signals, its log, what agents did and what its cameras saw, on one time axis with one cursor, so "what else happened at that moment" is answered by looking up or down. Reading values, measuring, playing a recording back, and the flame graph of where the robot's software spends its time. A machine opens here | 1, 3, 4, 5 |
 | Control | A control surface for each component, camera views, a DoCommand for anything, operator workspaces, positions on a map. The shell on the machine is a drawer under every page of it | 2 |
 | Configure | The configuration with its components, services and modules; what hardware is attached; earlier versions, to compare and restore; parts | 2 |
 | Logs | The whole log, filtered by level and source, and debug logging | 2 |
@@ -412,9 +412,15 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   operator like a move, since a driver may move something in answer.
 - A connected machine is recorded on its own, and the operator can record by hand,
   keep a recording, and play one back in place of the live view. Not built: alerts,
-  deleting a recording or setting the size limit from the app, and showing a camera's
-  recorded pictures during playback (they are in the file and open in Foxglove).
-  Recordings are kept in the app's data folder.
+  and deleting a recording or setting the size limit from the app. Recordings are kept
+  in the app's data folder.
+- A camera is shown under the plots, live while they follow live data and otherwise
+  at the moment under the pointer or at the right-hand edge, from a recording played
+  back or from the last 64 MB of pictures kept in memory. Pictures are taken, kept and
+  recorded only while a camera is shown, here or on Control, at the rate it answers:
+  a camera nobody was watching has nothing to show for that time. One camera at a
+  time; a picture is at most as close to the moment as the camera's rate allows, and
+  says how much earlier it was taken when that is half a second or more.
 - The finished recordings can be searched for the stretches during which one signal
   was above or below a value; a stretch found opens its recording there, measured,
   with that signal plotted, ready to mark as an episode. One signal against one value

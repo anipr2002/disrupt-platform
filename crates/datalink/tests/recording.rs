@@ -224,6 +224,18 @@ async fn a_recording_should_show_the_picture_the_operator_was_shown() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_recording_should_name_the_cameras_it_has_pictures_of() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+
+    let reply = exchange(&mut played, r#"{"type":"cameras","id":8}"#).await;
+
+    assert_eq!(reply["cameras"], serde_json::json!(["cam1"]), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_recording_played_back_should_refuse_to_move_anything() {
     let machine = support::FakeMachine::start(support::MOVERS);
     let folder = tempfile::tempdir().expect("temporary folder");

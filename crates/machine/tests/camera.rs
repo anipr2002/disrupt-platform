@@ -101,3 +101,31 @@ async fn connector_images_should_need_a_machine() {
 
     assert_eq!(error, Some(MachineError::NotConnected));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_taken_should_be_kept_to_look_back_at() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let connector = connected(&machine).await;
+
+    let snapshot = connector.images("cam1", None).await.expect("answers");
+
+    let kept = connector
+        .picture_at("cam1", None, snapshot.t_ns)
+        .expect("kept");
+    assert_eq!(
+        (kept.t_ns, &kept.image, kept.sources.len()),
+        (snapshot.t_ns, &snapshot.images[0], snapshot.images.len())
+    );
+    assert_eq!(connector.picture_at("cam1", None, snapshot.t_ns - 1), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_kept_should_be_forgotten_when_another_connection_starts() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let connector = connected(&machine).await;
+    let snapshot = connector.images("cam1", None).await.expect("answers");
+
+    connector.connect(&machine.address, None);
+
+    assert_eq!(connector.picture_at("cam1", None, snapshot.t_ns), None);
+}

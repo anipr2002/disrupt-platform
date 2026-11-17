@@ -16,6 +16,7 @@ use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
 use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
+use crate::pictures::{KeptPicture, PictureBook};
 use crate::shell::{SHELL, Shell, TermSize};
 use crate::versions::{ConfigVersion, ConfigVersions, Source};
 use crate::watch::{self, Kind};
@@ -200,6 +201,9 @@ struct Shared {
     /// written to far more often, and shared with the tasks reading viam-server's
     /// output, which must not keep the rest alive.
     log: Arc<Mutex<LogBook>>,
+    /// The pictures the cameras took recently. Apart from `inner`, as copying a picture
+    /// in should not hold up everything else.
+    pictures: Mutex<PictureBook>,
     /// Counts the stops asked for, so a command can tell whether one came after it
     /// was sent.
     stops: tokio::sync::watch::Sender<Stops>,
@@ -293,6 +297,7 @@ impl Connector {
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
+                pictures: Mutex::new(PictureBook::default()),
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
             }),
             task: Mutex::new(None),
@@ -335,6 +340,12 @@ impl Connector {
             let key = inner.keys.get(&address).cloned();
             inner.generation += 1;
             inner.health.clear();
+            // A new machine's cameras are not the last one's, whatever their names.
+            self.shared
+                .pictures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             inner.status = Status {
                 state: State::Connecting,
                 address: Some(address.clone()),
@@ -793,6 +804,8 @@ impl Connector {
         });
         let component = component.to_owned();
         let source = source.map(str::to_owned);
+        let shared = Arc::clone(&self.shared);
+        let generation = shared.lock().generation;
         async move {
             let client = found?;
             let asked = now_ns();
@@ -803,11 +816,34 @@ impl Connector {
                     what: format!("{component} sent no pictures"),
                 });
             }
-            Ok(Snapshot {
-                t_ns: asked + (answered - asked) / 2,
-                images,
-            })
+            let t_ns = asked + (answered - asked) / 2;
+            // Kept for looking back, unless the machine changed while it was taken.
+            if shared.lock().generation == generation {
+                shared
+                    .pictures
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .add(&component, t_ns, &images);
+            }
+            Ok(Snapshot { t_ns, images })
         }
+    }
+
+    /// The newest picture `camera` took at or before `at_ns` that is still kept, from
+    /// the sensor called `source` when it has one, else its first. Pictures are kept as
+    /// they are taken, by [`Connector::images`], up to [`crate::PICTURE_MEMORY`], and
+    /// forgotten when another machine is connected to.
+    pub fn picture_at(
+        &self,
+        camera: &str,
+        source: Option<&str>,
+        at_ns: i64,
+    ) -> Option<KeptPicture> {
+        self.shared
+            .pictures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .at(camera, source, at_ns)
     }
 
     /// Opens a shell on the machine through its shell service called `service`, in a

@@ -144,7 +144,14 @@ export function useRecordings(
 /** A recording being played back, as the workbench needs it. */
 export type Playback =
   | { state: "opening"; file: RecordingFile }
-  | { state: "open"; file: RecordingFile; link: DataLink; catalog: Catalog }
+  | {
+      state: "open";
+      file: RecordingFile;
+      link: DataLink;
+      catalog: Catalog;
+      /** The cameras it has pictures of, by name. */
+      cameras: string[];
+    }
   | { state: "failed"; file: RecordingFile; problem: string };
 
 /**
@@ -169,9 +176,12 @@ export function usePlayback(file: RecordingFile | null): Playback | null {
         file.file,
       );
       opened = link;
-      const catalog = await link.catalog();
+      const [catalog, cameras] = await Promise.all([
+        link.catalog(),
+        link.cameras(),
+      ]);
       if (!given.signal.aborted) {
-        setPlayback({ state: "open", file, link, catalog });
+        setPlayback({ state: "open", file, link, catalog, cameras });
       }
     };
     open().catch((error: unknown) => {

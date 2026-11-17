@@ -80,6 +80,7 @@ mod connector;
 mod health;
 mod local;
 mod made;
+mod pictures;
 mod proto;
 mod reach;
 mod readings;
@@ -100,6 +101,7 @@ pub use health::{
 };
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
+pub use pictures::{KeptPicture, PICTURE_MEMORY};
 pub use reach::{ANSWER_WITHIN, answers};
 pub use shell::{SHELL, Shell, ShellOutput, TermSize};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};

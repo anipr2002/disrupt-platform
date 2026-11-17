@@ -5,6 +5,7 @@
  */
 
 import type { MachineResource } from "@/lib/datalink/client";
+import { lengthText } from "./episodes";
 import { kindOf } from "./machine";
 
 /** Whether `resource` is a camera, whose pictures the control panel shows. */
@@ -66,4 +67,36 @@ export function sameSources(
   b: readonly string[],
 ): boolean {
   return a.length === b.length && a.every((source, i) => source === b[i]);
+}
+
+/** What the camera beside the plots shows: the camera now, or what it saw at a moment. */
+export type CameraMoment = { kind: "live" } | { kind: "at"; tNs: bigint };
+
+/**
+ * The moment the camera beside the plots shows, so it matches the plots: the moment
+ * under the pointer while it is over them; else the camera live, while the plots follow
+ * live data; else the right-hand edge of what the plots show, which for a recording
+ * played back to its end is its last moment.
+ */
+export function cameraMoment(
+  view: { following: boolean; t1Ns: bigint; playback: boolean },
+  pointerNs: bigint | null,
+): CameraMoment {
+  if (pointerNs !== null) return { kind: "at", tNs: pointerNs };
+  if (view.following && !view.playback) return { kind: "live" };
+  return { kind: "at", tNs: view.t1Ns };
+}
+
+/** How far before the moment asked for a picture may be taken without saying so. */
+const LAG_UNSAID_NS = 500_000_000n;
+
+/**
+ * How long before the moment asked for a picture was taken, when that is long enough
+ * that it might be taken for the moment itself: `1.6 s before`. Null when it is close.
+ * A camera answers only so often, so the picture shown is always a little older.
+ */
+export function pictureLag(askedNs: bigint, takenNs: bigint): string | null {
+  const lag = askedNs - takenNs;
+  if (lag < LAG_UNSAID_NS) return null;
+  return `${lengthText(lag)} before`;
 }
