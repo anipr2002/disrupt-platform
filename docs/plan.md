@@ -294,7 +294,7 @@ may change. Whoever picks one up decides how to break it down.
 | 1 | A trace viewer worth using: pan, zoom, pick signals, read values, and hold frame rate over long histories | In progress |
 | 2 | Connect to a real machine: add it on the home screen and find it there again, list what is on it, control each kind of component, edit its configuration and see its history, see its logs, and troubleshoot it | In progress |
 | 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | Done |
-| 4 | Record a session and replay it later, including what agents did; mark episodes in it and query it | In progress |
+| 4 | Record a session and replay it later, including what agents did; mark episodes in it and query it | Done |
 | 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | In progress |
 | 6 | 3D scenes and video on the same timeline as the traces: frames, obstacles, point clouds, vision results, and a preview of planned motion before it runs | |
 | 7 | The rest of the harness: memory, skills, a built-in assistant, a place to write and run control code, a simulated machine | |
@@ -413,7 +413,9 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - A connected machine is recorded on its own, and the operator can record by hand,
   keep a recording, and play one back in place of the live view. Not built: deleting
   a recording or setting the size limit from the app. Recordings are kept in the app's
-  data folder.
+  data folder. A recording with no samples in it, such as one started and ended by
+  hand within a quarter of a second, opens but shows none of the agents' calls it
+  holds.
 - An alert watches one signal of the machine connected for going above or below a
   value, and marks an episode each time it does, named after what was watched, with
   the peak in its note. That is all it does: nothing sounds or pops up, the app must
