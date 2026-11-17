@@ -191,6 +191,48 @@ export function removePart(text: string, name: string): Changed {
   };
 }
 
+/** viam-server's own shell service, which it runs only when its configuration lists it. */
+export const SHELL_SERVICE = {
+  api: "rdk:service:shell",
+  model: "rdk:builtin:builtin",
+} as const;
+
+/** Whether a configuration's service entry is a shell service, as either form writes it. */
+const isShellEntry = (entry: unknown): entry is { name?: unknown } =>
+  typeof entry === "object" &&
+  entry !== null &&
+  ((entry as { api?: unknown }).api === SHELL_SERVICE.api ||
+    (entry as { type?: unknown }).type === "shell");
+
+/**
+ * `text` with viam-server's shell service added after the other services, called
+ * `shell` unless something already is. Refused when the file has one already.
+ */
+export function addShellService(text: string): Changed {
+  const got = read(text);
+  if ("problem" in got) return got;
+  const { config } = got;
+  if (config.services !== undefined && !Array.isArray(config.services)) {
+    return { problem: "Fix the file first: services is not a list" };
+  }
+  const services = entriesOf(config, "services");
+  const existing = services.find(isShellEntry);
+  if (existing) {
+    const name = typeof existing.name === "string" ? existing.name : "";
+    return {
+      problem: `The configuration has a shell service already${name ? `, ${name}` : ""}; see whether it failed to start`,
+    };
+  }
+  const taken = namesIn(config);
+  const name = taken.includes("shell") ? nextPartName("shell", taken) : "shell";
+  return {
+    text: write(
+      { ...config, services: [...services, { name, ...SHELL_SERVICE }] },
+      text,
+    ),
+  };
+}
+
 /**
  * The logger viam-server writes a line to for every call it answers, at debug. This
  * app reads each component up to 50 times a second, so with debug logging on, that

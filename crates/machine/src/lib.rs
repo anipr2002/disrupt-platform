@@ -43,6 +43,10 @@
 //! recovery, and each module restarted, which is how a module that crashes once
 //! running shows, since viam-server restarts it at once.
 //!
+//! [`Connector::open_shell`] opens a [`Shell`] on the machine through viam-server's own
+//! shell service, when its configuration has one: a terminal on the robot, reached the
+//! same way as everything else, which ends when the connection does.
+//!
 //! [`Client`] is one plain connection, for calls the connector does not make itself.
 //! [`answers`] says whether anything answers at an address without connecting, so the
 //! machines connected to before can be shown as up or not.
@@ -79,6 +83,7 @@ mod made;
 mod proto;
 mod reach;
 mod readings;
+mod shell;
 mod tune;
 mod versions;
 mod watch;
@@ -96,6 +101,7 @@ pub use health::{
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use reach::{ANSWER_WITHIN, answers};
+pub use shell::{SHELL, Shell, ShellOutput, TermSize};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
 pub use versions::{ConfigVersion, ConfigVersions, MOST_VERSIONS, Source};
 
@@ -208,4 +214,7 @@ pub enum MachineError {
         /// The command's method, such as `GoFor`.
         method: String,
     },
+    /// The shell typed into has ended.
+    #[error("the shell has ended")]
+    ShellEnded,
 }

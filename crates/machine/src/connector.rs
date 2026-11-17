@@ -16,6 +16,7 @@ use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
 use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
+use crate::shell::{SHELL, Shell, TermSize};
 use crate::versions::{ConfigVersion, ConfigVersions, Source};
 use crate::watch::{self, Kind};
 
@@ -806,6 +807,46 @@ impl Connector {
                 t_ns: asked + (answered - asked) / 2,
                 images,
             })
+        }
+    }
+
+    /// Opens a shell on the machine through its shell service called `service`, in a
+    /// terminal of `size`. Answers once viam-server has started it. The shell ends by
+    /// itself when the machine is lost or let go of.
+    ///
+    /// Not placed among stops: a stop moves nothing in a shell, and what runs there is
+    /// the operator's own.
+    pub fn open_shell(
+        &self,
+        service: &str,
+        size: TermSize,
+    ) -> impl Future<Output = Result<Shell, MachineError>> + Send + 'static {
+        let found = {
+            let inner = self.shared.lock();
+            inner
+                .client
+                .clone()
+                .ok_or(MachineError::NotConnected)
+                .and_then(|client| {
+                    let offered = inner
+                        .status
+                        .resources
+                        .iter()
+                        .any(|r| r.api == SHELL && r.name == service);
+                    if offered {
+                        // Subscribed under the lock, so a loss after this cannot be missed.
+                        Ok((client, self.shared.connection.subscribe()))
+                    } else {
+                        Err(MachineError::InvalidCommand {
+                            reason: format!("the machine has no shell service called {service}"),
+                        })
+                    }
+                })
+        };
+        let service = service.to_owned();
+        async move {
+            let (client, connection) = found?;
+            Shell::open(&client, &service, size, connection).await
         }
     }
 

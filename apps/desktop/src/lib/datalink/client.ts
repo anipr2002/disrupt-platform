@@ -163,6 +163,17 @@ export interface HealthChangePage {
   total: number;
 }
 
+/** What a shell on the machine wrote since it was last read. */
+export interface ShellOutput {
+  /** The text, with the escape sequences a terminal acts on. */
+  data: string;
+  /**
+   * How the shell ended, once it has: `the shell exited`, `lost the machine`,
+   * `closed`, or what viam-server said. Null while it runs.
+   */
+  ended: string | null;
+}
+
 /** What Disrupt's access service on a machine serves, and why not when it cannot. */
 export interface MachineAccess {
   /** The service's name in the machine's configuration. */
@@ -640,6 +651,11 @@ type TextReply =
       settling_ms: number | null;
       steady_error: number | null;
     }
+  | { type: "shell_opened"; id: number; shell: number }
+  | { type: "shell_written"; id: number }
+  | { type: "shell_resized"; id: number }
+  | { type: "shell_output"; id: number; data: string; ended: string | null }
+  | { type: "shell_closed"; id: number }
   | { type: "error"; id: number | null; message: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
@@ -682,6 +698,10 @@ export class DataLink {
   private readonly mades = new Map<number, Pending<MadeMachine>>();
   private readonly versionLists = new Map<number, Pending<ConfigVersionList>>();
   private readonly versionTexts = new Map<number, Pending<string>>();
+  private readonly shellOpens = new Map<number, Pending<number>>();
+  /** Typing, changes of size and closing, which only say they were done. */
+  private readonly shellDones = new Map<number, Pending<void>>();
+  private readonly shellReads = new Map<number, Pending<ShellOutput>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -770,6 +790,9 @@ export class DataLink {
       this.mades.size +
       this.versionLists.size +
       this.versionTexts.size +
+      this.shellOpens.size +
+      this.shellDones.size +
+      this.shellReads.size +
       this.catalogs.length
     );
   }
@@ -1124,6 +1147,51 @@ export class DataLink {
     });
   }
 
+  /**
+   * Opens a shell on the connected machine through its shell service `service`, in a
+   * terminal `cols` characters across and `rows` down, and gives back its number.
+   * Shells belong to this link and close with it.
+   */
+  openShell(service: string, cols: number, rows: number): Promise<number> {
+    return this.request(this.shellOpens, {
+      type: "shell_open",
+      service,
+      cols,
+      rows,
+    });
+  }
+
+  /**
+   * Types `data` into shell `shell`, as a terminal sends keys. Answered in the order
+   * sent, so what is typed arrives as typed.
+   */
+  writeShell(shell: number, data: string): Promise<void> {
+    return this.request(this.shellDones, { type: "shell_write", shell, data });
+  }
+
+  /** Tells shell `shell` its terminal is now `cols` across and `rows` down. */
+  resizeShell(shell: number, cols: number, rows: number): Promise<void> {
+    return this.request(this.shellDones, {
+      type: "shell_resize",
+      shell,
+      cols,
+      rows,
+    });
+  }
+
+  /**
+   * What shell `shell` writes next: answered once it has written something, with all
+   * it has written by then. Ask again as each answer arrives, until one says it ended.
+   */
+  readShell(shell: number): Promise<ShellOutput> {
+    return this.request(this.shellReads, { type: "shell_read", shell });
+  }
+
+  /** Ends shell `shell`, and what runs in it. */
+  closeShell(shell: number): Promise<void> {
+    return this.request(this.shellDones, { type: "shell_close", shell });
+  }
+
   close(): void {
     this.socket.close();
   }
@@ -1328,6 +1396,19 @@ export class DataLink {
         settlingMs: reply.settling_ms,
         steadyError: reply.steady_error,
       });
+    } else if (reply.type === "shell_opened") {
+      settle(this.shellOpens, reply.id, reply.shell);
+    } else if (
+      reply.type === "shell_written" ||
+      reply.type === "shell_resized" ||
+      reply.type === "shell_closed"
+    ) {
+      settle(this.shellDones, reply.id, undefined);
+    } else if (reply.type === "shell_output") {
+      settle(this.shellReads, reply.id, {
+        data: reply.data,
+        ended: reply.ended,
+      });
     } else if (reply.type === "controlled") {
       const pending = this.controls.get(reply.id);
       this.controls.delete(reply.id);
@@ -1385,6 +1466,9 @@ export class DataLink {
       this.mades,
       this.versionLists,
       this.versionTexts,
+      this.shellOpens,
+      this.shellDones,
+      this.shellReads,
     ] as Map<number, Pending<never>>[];
   }
 

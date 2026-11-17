@@ -1,5 +1,6 @@
 "use client";
 
+import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
@@ -39,6 +40,7 @@ import {
   ROUTE_TITLES,
   type Route,
 } from "@/lib/workbench/route";
+import { addShellProblem, isShellKey } from "@/lib/workbench/shell";
 import {
   openMachine,
   shownPage,
@@ -57,7 +59,7 @@ import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
 import { SquareListIcon } from "../icons/bulk.generated";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
-import { ICON_BUTTON } from "../ui/styles";
+import { ICON_BUTTON, PILL_BUTTON } from "../ui/styles";
 import { AgentRequests } from "./agent-requests";
 import { AgentsPage } from "./agents-page";
 import { CommandPalette } from "./command-palette";
@@ -71,6 +73,7 @@ import { Page } from "./page";
 import { PlaybackBar } from "./playback-bar";
 import { RecordButton } from "./record-button";
 import { RecordingsPage } from "./recordings-page";
+import { SHELL_DRAWER_ID, ShellDrawer } from "./shell-drawer";
 import { Sidebar } from "./sidebar";
 import { SIGNAL_LIST_ID, SignalList } from "./signal-list";
 import { StopButton } from "./stop-button";
@@ -246,6 +249,47 @@ export function Workbench() {
 
   const listLabel = listShown ? "Hide signal list" : "Show signal list";
 
+  // A shell on the open machine, in a drawer under its pages. It lives while the
+  // machine is open, shown or not, so going to another page keeps it.
+  const shellAlive =
+    live !== null && status !== null && status.state !== "idle";
+  const shellOffered = shellAlive && page !== null && !played;
+  const [shellShown, setShellShown] = useState(false);
+  const [shellRunning, setShellRunning] = useState(false);
+  const [shellFocus, setShellFocus] = useState(0);
+  const shellToggle = useRef<HTMLButtonElement>(null);
+  const toggleShell = useCallback(() => {
+    setShellShown((shown) => {
+      if (shown) {
+        // Focus inside a drawer about to vanish would be lost; keep it nearby.
+        if (document.activeElement?.closest(`#${SHELL_DRAWER_ID}`)) {
+          shellToggle.current?.focus();
+        }
+      } else {
+        // Opened to be typed into.
+        setShellFocus((n) => n + 1);
+      }
+      return !shown;
+    });
+  }, []);
+  // Another machine starts with its shell hidden: nothing is started on a machine
+  // until asked for there.
+  const shellMachine = shellAlive ? status.address : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: hidden whenever the machine changes
+  useEffect(() => {
+    setShellShown(false);
+  }, [shellMachine]);
+  useEffect(() => {
+    if (!shellOffered) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isShellKey(event)) return;
+      event.preventDefault();
+      toggleShell();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shellOffered, toggleShell]);
+
   const [controlled, setControlled] = useState<string | null>(null);
   const [tuned, setTuned] = useState<string | null>(null);
   const control = (name: string) => {
@@ -309,6 +353,7 @@ export function Workbench() {
       drivable,
       playing: played !== null,
       canMake,
+      shell: shellOffered ? (shellShown ? "shown" : "hidden") : null,
       mac,
     }),
     [
@@ -323,6 +368,8 @@ export function Workbench() {
       drivable,
       played,
       canMake,
+      shellOffered,
+      shellShown,
       mac,
     ],
   );
@@ -347,6 +394,7 @@ export function Workbench() {
       go,
       backToLive: () => setPlayed(null),
       toggleList: () => toggleList("instant"),
+      toggleShell,
       stop: () => stopButton.current?.stop(),
       newId: () => crypto.randomUUID(),
     });
@@ -433,6 +481,33 @@ export function Workbench() {
             <RecordButton status={recordings.status} controls={recordings} />
           )}
           <div className="ml-auto flex shrink-0 items-center gap-3">
+            {shellOffered && (
+              <button
+                ref={shellToggle}
+                type="button"
+                aria-expanded={shellShown}
+                aria-controls={SHELL_DRAWER_ID}
+                aria-keyshortcuts="Control+`"
+                title={`${shellShown ? "Hide" : "Show"} a shell on the machine (${mac ? "⌃`" : "Ctrl+`"})`}
+                onClick={toggleShell}
+                className={clsx(
+                  PILL_BUTTON,
+                  "gap-1.5 px-2.5",
+                  shellShown
+                    ? "bg-indigo-50 text-indigo-600 hover:bg-indigo-100"
+                    : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
+                )}
+              >
+                {shellRunning && (
+                  <span
+                    aria-hidden
+                    data-testid="shell-running"
+                    className="size-1.5 rounded-full bg-indigo-500"
+                  />
+                )}
+                Shell
+              </button>
+            )}
             {live && <CommandPalette state={paletteState} onRun={runItem} />}
             {status?.state === "connected" && canMove(status.resources) && (
               <StopButton ref={stopButton} onStop={stopAll} mac={mac} />
@@ -616,6 +691,22 @@ export function Workbench() {
               {null}
             </Page>
           ))}
+
+        {shellAlive && live && status && (
+          <ShellDrawer
+            // A fresh shell for each machine. Logs beside it is keyed by the
+            // machine too, so this key says what it is.
+            key={`shell:${status.address ?? ""}`}
+            link={live.link}
+            status={status}
+            shown={shellShown && shellOffered}
+            focusAsk={shellFocus}
+            onHide={toggleShell}
+            onRunning={setShellRunning}
+            addProblem={addShellProblem(machineFiles(status))}
+            mac={mac}
+          />
+        )}
 
         {agents.status && agents.status.asking.length > 0 && (
           <AgentRequests

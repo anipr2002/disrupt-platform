@@ -8,12 +8,13 @@ use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window,
 use disrupt_machine::{
     ANSWER_WITHIN, ApiKey, Change, Command, ConfigVersion, Connector, Gains, Health, HealthChange,
     KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine, MadeMachines, ModuleState,
-    Outcome, PartState, Parts, Pose, Snapshot, State, Status, StepRun, Subject,
+    Outcome, PartState, Parts, Pose, Snapshot, State, Status, StepRun, Subject, TermSize,
 };
 use disrupt_recorder::{Active, Listing, Recordings, Replay};
 use serde::{Deserialize, Serialize};
 
 use crate::picture::{choose, encode_picture, sources_of};
+use crate::shells::{MOST_SHELLS, Shells};
 
 /// Everything the data link answers from.
 pub struct Link {
@@ -32,8 +33,9 @@ pub struct Link {
 /// What one renderer connection shows: the machine as it is now, or a recording.
 #[derive(Clone)]
 pub(crate) enum View {
-    /// The live engine, machine and agents.
-    Live,
+    /// The live engine, machine and agents, and the shells this connection has open
+    /// on the machine.
+    Live(Shells),
     /// A recording, played back. Plots, logs, agent calls and pictures come from it;
     /// nothing that would change the machine is accepted, except Stop, which always
     /// reaches the live machine.
@@ -250,7 +252,36 @@ pub(crate) enum Request {
         group: Group,
         rule: Rule,
     },
+    ShellOpen {
+        id: u32,
+        /// The machine's shell service to open it through.
+        service: String,
+        cols: u16,
+        rows: u16,
+    },
+    ShellWrite {
+        id: u32,
+        shell: u32,
+        data: String,
+    },
+    ShellResize {
+        id: u32,
+        shell: u32,
+        cols: u16,
+        rows: u16,
+    },
+    ShellRead {
+        id: u32,
+        shell: u32,
+    },
+    ShellClose {
+        id: u32,
+        shell: u32,
+    },
 }
+
+/// The most of what a shell wrote sent back in one reply, about.
+const MOST_SHELL_READ: usize = 64 * 1024;
 
 fn default_log_limit() -> usize {
     500
@@ -297,6 +328,9 @@ impl Request {
                 | Self::ConfigVersion { .. }
                 | Self::NewMachine { .. }
                 | Self::DeleteMachine { .. }
+                // Waits for viam-server to start the shell, and for the shell to write.
+                | Self::ShellOpen { .. }
+                | Self::ShellRead { .. }
         )
     }
 
@@ -322,7 +356,11 @@ impl Request {
             | Self::DeleteMachine { id, .. }
             | Self::SetGains { id, .. }
             | Self::Step { id, .. }
-            | Self::AutoTune { id, .. } => Some(*id),
+            | Self::AutoTune { id, .. }
+            | Self::ShellOpen { id, .. }
+            | Self::ShellWrite { id, .. }
+            | Self::ShellResize { id, .. }
+            | Self::ShellClose { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -1140,6 +1178,27 @@ enum TextReply {
         gains: Option<WireGains>,
     },
     Step(WireStep),
+    ShellOpened {
+        id: u32,
+        /// The number every other request about it names it by.
+        shell: u32,
+    },
+    ShellWritten {
+        id: u32,
+    },
+    ShellResized {
+        id: u32,
+    },
+    ShellOutput {
+        id: u32,
+        /// What the shell wrote, escape sequences and all.
+        data: String,
+        /// How it ended, once it has; null while it runs.
+        ended: Option<String>,
+    },
+    ShellClosed {
+        id: u32,
+    },
     Error {
         /// The request id, when the request got far enough to have one.
         id: Option<u32>,
@@ -1172,7 +1231,7 @@ pub(crate) fn parse(request_json: &str) -> Result<Request, Reply> {
 #[cfg(test)]
 pub(crate) async fn handle(link: &Link, request_json: &str) -> Reply {
     match parse(request_json) {
-        Ok(request) => answer(link, &View::Live, request).await,
+        Ok(request) => answer(link, &View::Live(Shells::default()), request).await,
         Err(reply) => reply,
     }
 }
@@ -1191,7 +1250,7 @@ pub(crate) fn start(
     }
     match (view, request) {
         (
-            View::Live,
+            View::Live(_),
             Request::Control {
                 id,
                 component,
@@ -1204,7 +1263,7 @@ pub(crate) fn start(
             Box::pin(async move { controlled(id, running.await) })
         }
         (
-            View::Live,
+            View::Live(_),
             Request::DoCommand {
                 id,
                 component,
@@ -1216,7 +1275,7 @@ pub(crate) fn start(
             Box::pin(async move { command_result(id, running.await) })
         }
         (
-            View::Live,
+            View::Live(_),
             Request::Image {
                 id,
                 component,
@@ -1229,7 +1288,7 @@ pub(crate) fn start(
             Box::pin(async move { shown(&link, id, &component, source.as_deref(), looking.await) })
         }
         (
-            View::Live,
+            View::Live(_),
             Request::Step {
                 id,
                 motor,
@@ -1251,6 +1310,47 @@ pub(crate) fn start(
                 }
             })
         }
+        (
+            View::Live(shells),
+            Request::ShellOpen {
+                id,
+                service,
+                cols,
+                rows,
+            },
+        ) => {
+            let opening = link.connector.open_shell(&service, TermSize { cols, rows });
+            let shells = shells.clone();
+            Box::pin(async move {
+                match opening.await {
+                    Ok(shell) => match shells.add(shell) {
+                        Some(shell) => text(&TextReply::ShellOpened { id, shell }),
+                        None => error(
+                            Some(id),
+                            format!("at most {MOST_SHELLS} shells can be open at once"),
+                        ),
+                    },
+                    Err(e) => error(Some(id), e.to_string()),
+                }
+            })
+        }
+        (View::Live(shells), Request::ShellRead { id, shell }) => {
+            let shells = shells.clone();
+            Box::pin(async move {
+                let Some(open) = shells.get(shell) else {
+                    return no_shell(id, shell);
+                };
+                let read = open.read(MOST_SHELL_READ).await;
+                if read.ended.is_some() {
+                    shells.remove(shell);
+                }
+                text(&TextReply::ShellOutput {
+                    id,
+                    data: read.text,
+                    ended: read.ended,
+                })
+            })
+        }
         (view, request) => {
             let link = Arc::clone(link);
             let view = view.clone();
@@ -1259,11 +1359,23 @@ pub(crate) fn start(
     }
 }
 
+fn no_shell(id: u32, shell: u32) -> Reply {
+    error(Some(id), format!("no shell {shell} is open"))
+}
+
+/// The shell numbered `shell` this connection has open, if any.
+fn open_shell(view: &View, shell: u32) -> Option<Arc<disrupt_machine::Shell>> {
+    match view {
+        View::Live(shells) => shells.get(shell),
+        View::Recording(_) => None,
+    }
+}
+
 /// The refusal of a request that would change something, on a connection that plays
 /// back a recording.
 fn refused(view: &View, request: &Request) -> Option<Reply> {
     match view {
-        View::Live => None,
+        View::Live(_) => None,
         View::Recording(_) => request.changes_something().map(|id| {
             error(
                 Some(id),
@@ -1438,7 +1550,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         machines,
     } = link;
     let engine = match view {
-        View::Live => live,
+        View::Live(_) => live,
         View::Recording(replay) => replay.engine(),
     };
     match request {
@@ -1594,7 +1706,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             source,
             at_ns,
         } => match view {
-            View::Live => {
+            View::Live(_) => {
                 let snapshot = connector.images(&component, source.as_deref()).await;
                 shown(link, id, &component, source.as_deref(), snapshot)
             }
@@ -1775,7 +1887,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
                 text: wanted,
             };
             let (entries, total) = match view {
-                View::Live => connector.logs_matching(t0_ns, t1_ns, limit, &filter),
+                View::Live(_) => connector.logs_matching(t0_ns, t1_ns, limit, &filter),
                 View::Recording(replay) => replay.logs_matching(t0_ns, t1_ns, limit, &filter),
             };
             text(&TextReply::Logs {
@@ -1796,7 +1908,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             };
             // A recording keeps no health changes, so playing one back shows none.
             let (changes, total) = match view {
-                View::Live => connector.health_changes(t0_ns, t1_ns, limit),
+                View::Live(_) => connector.health_changes(t0_ns, t1_ns, limit),
                 View::Recording(_) => (Vec::new(), 0),
             };
             text(&TextReply::HealthChanges {
@@ -1834,7 +1946,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
                 return error(Some(id), "t0_ns and t1_ns must be integers in strings");
             };
             let (calls, total) = match view {
-                View::Live => agents.desk.calls(t0_ns, t1_ns, limit),
+                View::Live(_) => agents.desk.calls(t0_ns, t1_ns, limit),
                 View::Recording(replay) => replay.calls(t0_ns, t1_ns, limit),
             };
             text(&TextReply::Calls {
@@ -1852,6 +1964,40 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         Request::Rule { id, group, rule } => {
             agents.desk.set_rule(group, rule);
             agents_reply(id, agents)
+        }
+
+        Request::ShellWrite { id, shell, data } => match open_shell(view, shell) {
+            Some(open) => match open.write(&data) {
+                Ok(()) => text(&TextReply::ShellWritten { id }),
+                Err(e) => error(Some(id), e.to_string()),
+            },
+            None => no_shell(id, shell),
+        },
+
+        Request::ShellResize {
+            id,
+            shell,
+            cols,
+            rows,
+        } => match open_shell(view, shell) {
+            Some(open) => {
+                open.resize(TermSize { cols, rows });
+                text(&TextReply::ShellResized { id })
+            }
+            None => no_shell(id, shell),
+        },
+
+        // Kept until a read sees it end, so the renderer reading it learns that it did.
+        Request::ShellClose { id, shell } => {
+            if let Some(open) = open_shell(view, shell) {
+                open.close();
+            }
+            text(&TextReply::ShellClosed { id })
+        }
+
+        // Answered by `start` on a live connection; a recording's has no shells.
+        Request::ShellOpen { id, .. } | Request::ShellRead { id, .. } => {
+            error(Some(id), "a recording has no shells")
         }
 
         Request::Config { id } => match connector.config().await {
@@ -3152,6 +3298,81 @@ mod tests {
         ] {
             assert!(parse(request).is_ok_and(|r| r.runs_long()), "{request}");
         }
+    }
+
+    #[test]
+    fn shell_requests_that_change_something_should_be_refused_on_a_recording() {
+        for request in [
+            r#"{"type":"shell_open","id":1,"service":"shell","cols":80,"rows":24}"#,
+            r#"{"type":"shell_write","id":1,"shell":1,"data":"ls\r"}"#,
+            r#"{"type":"shell_resize","id":1,"shell":1,"cols":80,"rows":24}"#,
+            r#"{"type":"shell_close","id":1,"shell":1}"#,
+        ] {
+            let parsed = parse(request).expect("a request");
+
+            assert_eq!(parsed.changes_something(), Some(1), "{request}");
+        }
+    }
+
+    #[test]
+    fn opening_and_reading_a_shell_should_run_long_so_they_hold_nothing_up() {
+        for request in [
+            r#"{"type":"shell_open","id":1,"service":"shell","cols":80,"rows":24}"#,
+            r#"{"type":"shell_read","id":1,"shell":1}"#,
+        ] {
+            assert!(parse(request).is_ok_and(|r| r.runs_long()), "{request}");
+        }
+    }
+
+    #[test]
+    fn typing_into_a_shell_should_be_answered_in_order() {
+        for request in [
+            r#"{"type":"shell_write","id":1,"shell":1,"data":"ls\r"}"#,
+            r#"{"type":"shell_resize","id":1,"shell":1,"cols":80,"rows":24}"#,
+        ] {
+            assert!(parse(request).is_ok_and(|r| !r.runs_long()), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_write_should_say_no_shell_is_open_by_that_number() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"shell_write","id":4,"shell":3,"data":"ls\r"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"error","id":4,"message":"no shell 3 is open"}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_close_should_be_done_for_a_shell_already_gone() {
+        let reply = ask(&engine(), r#"{"type":"shell_close","id":5,"shell":3}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"shell_closed","id":5}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_open_should_say_no_machine_is_connected() {
+        let link = Arc::new(link(&engine()));
+        let request =
+            parse(r#"{"type":"shell_open","id":6,"service":"shell","cols":80,"rows":24}"#)
+                .expect("a request");
+
+        let reply = start(&link, &View::Live(Shells::default()), request).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":6,"message":"not connected to a machine"}"#.to_owned()
+            )
+        );
     }
 
     fn json(reply: Reply) -> serde_json::Value {

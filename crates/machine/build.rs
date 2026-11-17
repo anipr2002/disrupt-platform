@@ -20,6 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "viam/component/sensor/v1/sensor.proto",
         "viam/component/servo/v1/servo.proto",
         "viam/component/switch/v1/switch.proto",
+        "viam/service/shell/v1/shell.proto",
     ];
     let descriptors = protox::compile(files, ["proto/viam", "proto"])?;
     prost_build::Config::new()

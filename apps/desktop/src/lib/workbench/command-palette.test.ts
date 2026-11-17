@@ -110,6 +110,7 @@ const state = (change: Partial<PaletteState> = {}): PaletteState => ({
   drivable: false,
   playing: false,
   canMake: true,
+  shell: null,
   mac: true,
   ...change,
 });
@@ -280,6 +281,25 @@ describe("paletteItems", () => {
     expect(labelsOn("timeline")).toContain("Hide signal list");
     expect(labelsOn("control")).not.toContain("Hide signal list");
     expect(labelsOn("machines")).not.toContain("Hide signal list");
+  });
+
+  it("names the shell's toggle for what it will do, with the same key everywhere", () => {
+    const shown = find(paletteItems(state({ shell: "shown" })), "Hide shell");
+    const hidden = find(
+      paletteItems(state({ shell: "hidden", mac: false })),
+      "Show shell",
+    );
+
+    expect(shown.shortcut).toBe("⌃`");
+    expect(hidden.shortcut).toBe("Ctrl+`");
+  });
+
+  it("offers the shell only where one can be", () => {
+    const items = paletteItems(state({ shell: null }));
+
+    expect(items.some((item) => item.command.kind === "toggle-shell")).toBe(
+      false,
+    );
   });
 
   it("offers to go to each place in the sidebar but the one shown", () => {
@@ -655,6 +675,7 @@ describe("runCommand", () => {
       go: vi.fn(),
       backToLive: vi.fn(),
       toggleList: vi.fn(),
+      toggleShell: vi.fn(),
       stop: vi.fn(),
       newId: vi.fn(() => "fresh"),
     } satisfies Handlers;
@@ -709,6 +730,7 @@ describe("runCommand", () => {
     [{ kind: "go", route: "agents" }, "go", ["agents"]],
     [{ kind: "back-to-live" }, "backToLive", []],
     [{ kind: "toggle-list" }, "toggleList", []],
+    [{ kind: "toggle-shell" }, "toggleShell", []],
     [{ kind: "stop" }, "stop", []],
   ])("runs %o through %s", (command, handler, args) => {
     const { on } = handlers();

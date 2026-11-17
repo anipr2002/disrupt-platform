@@ -151,4 +151,11 @@ pub mod viam {
             }
         }
     }
+    pub mod service {
+        pub mod shell {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/viam.service.shell.v1.rs"));
+            }
+        }
+    }
 }

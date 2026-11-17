@@ -69,6 +69,8 @@ pub struct FakeMachine {
     module: bool,
     /// The configuration's `modules`, as JSON, when a test gives its own.
     modules: Option<String>,
+    /// The configuration's `services`, as JSON, when a test gives its own.
+    services: Option<String>,
     /// Where viam-server writes its log, and whether Disrupt's access service, which
     /// serves that log and the configuration, runs beside it.
     pub log_file: Option<PathBuf>,
@@ -104,11 +106,16 @@ impl FakeMachine {
 
     /// Starts viam-server with `components` and the modules `modules` (a JSON list).
     pub fn start_with_modules(modules: &str, components: &str) -> Self {
-        Self::start_from(components, None, false, Some(modules.to_owned()))
+        Self::start_from(components, None, false, Some(modules.to_owned()), None)
+    }
+
+    /// Starts viam-server with `components` and the services `services` (a JSON list).
+    pub fn start_with_services(services: &str, components: &str) -> Self {
+        Self::start_from(components, None, false, None, Some(services.to_owned()))
     }
 
     fn start_with(components: &str, auth: Option<String>, module: bool) -> Self {
-        Self::start_from(components, auth, module, None)
+        Self::start_from(components, auth, module, None, None)
     }
 
     fn start_from(
@@ -116,6 +123,7 @@ impl FakeMachine {
         auth: Option<String>,
         module: bool,
         modules: Option<String>,
+        services: Option<String>,
     ) -> Self {
         let port = free_port();
         let config = std::env::temp_dir().join(format!("disrupt-fake-machine-{port}.json"));
@@ -126,6 +134,7 @@ impl FakeMachine {
             auth,
             module,
             modules,
+            services,
             log_file: None,
             process: None,
         };
@@ -151,10 +160,12 @@ impl FakeMachine {
         } else {
             String::new()
         };
-        let services = if self.log_file.is_some() {
-            r#""services": [ { "name": "disrupt", "api": "rdk:service:generic", "model": "disrupt:robot:access" } ], "#
+        let services = if let Some(services) = &self.services {
+            format!(r#""services": {services}, "#)
+        } else if self.log_file.is_some() {
+            r#""services": [ { "name": "disrupt", "api": "rdk:service:generic", "model": "disrupt:robot:access" } ], "#.to_owned()
         } else {
-            ""
+            String::new()
         };
         let config = format!(
             r#"{{ "network": {{ "bind_address": "localhost:{}" }}, {auth}{modules}{services}"components": {components} }}"#,
@@ -197,6 +208,9 @@ impl FakeMachine {
         let program = std::env::var("VIAM_SERVER").unwrap_or_else(|_| "viam-server".to_owned());
         let mut command = Command::new(&program);
         command.arg("-config").arg(&self.config);
+        // The shell service starts $SHELL; the plain one, rather than whatever the person
+        // running the tests has set up.
+        command.env("SHELL", "/bin/sh");
         if let Some(log) = &self.log_file {
             command.arg("-log-file").arg(log);
         }

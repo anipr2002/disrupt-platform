@@ -11,6 +11,8 @@ disrupt-engine.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "process"] }
+# Turns the queue of what is typed into a shell into the stream gRPC sends.
+tokio-stream = "0.1"
 tracing.workspace = true
 viam-rust-utils = "0.6.2"
 # These must match what viam-rust-utils 0.6.2 was built against: its channel is a tower

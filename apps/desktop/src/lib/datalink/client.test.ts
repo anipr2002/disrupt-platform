@@ -587,6 +587,70 @@ describe("DataLink, machine requests", () => {
     });
   });
 
+  it("opens a shell and gives back its number", async () => {
+    const { link, socket } = await connected();
+    const opening = link.openShell("shell", 80, 24);
+
+    socket.reply(JSON.stringify({ type: "shell_opened", id: 1, shell: 3 }));
+
+    expect(socket.sent).toEqual([
+      { type: "shell_open", id: 1, service: "shell", cols: 80, rows: 24 },
+    ]);
+    await expect(opening).resolves.toBe(3);
+  });
+
+  it("types into a shell, resizes it and closes it", async () => {
+    const { link, socket } = await connected();
+    const typed = link.writeShell(3, "ls\r");
+    const resized = link.resizeShell(3, 120, 40);
+    const closed = link.closeShell(3);
+
+    socket.reply(JSON.stringify({ type: "shell_written", id: 1 }));
+    socket.reply(JSON.stringify({ type: "shell_resized", id: 2 }));
+    socket.reply(JSON.stringify({ type: "shell_closed", id: 3 }));
+
+    expect(socket.sent).toEqual([
+      { type: "shell_write", id: 1, shell: 3, data: "ls\r" },
+      { type: "shell_resize", id: 2, shell: 3, cols: 120, rows: 40 },
+      { type: "shell_close", id: 3, shell: 3 },
+    ]);
+    await expect(Promise.all([typed, resized, closed])).resolves.toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("reads what a shell wrote, and how it ended", async () => {
+    const { link, socket } = await connected();
+    const reading = link.readShell(3);
+
+    socket.reply(
+      JSON.stringify({
+        type: "shell_output",
+        id: 1,
+        data: "logout\r\n",
+        ended: "the shell exited",
+      }),
+    );
+
+    await expect(reading).resolves.toEqual({
+      data: "logout\r\n",
+      ended: "the shell exited",
+    });
+  });
+
+  it("fails a shell request the engine refused", async () => {
+    const { link, socket } = await connected();
+    const typed = link.writeShell(9, "ls\r");
+
+    socket.reply(
+      JSON.stringify({ type: "error", id: 1, message: "no shell 9 is open" }),
+    );
+
+    await expect(typed).rejects.toThrow("no shell 9 is open");
+  });
+
   it("reads what the machine's access service serves", async () => {
     const { link, socket } = await connected();
     const asking = link.machine();

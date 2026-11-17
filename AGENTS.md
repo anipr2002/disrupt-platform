@@ -172,8 +172,9 @@ The references and house style:
   it to that one place. Diffs are drawn by `@pierre/diffs` (diffs.com, Apache-2.0;
   the owner's choice), which colours them with Shiki: load it with `next/dynamic` so
   it stays off the main screen, and ask for the `shiki-js` highlighter, since the
-  window's security policy allows no WebAssembly. Use what is
-  installed before adding another. Motion is CSS transitions only; there is no
+  window's security policy allows no WebAssembly. The shell's terminal is xterm.js
+  (`@xterm/xterm`, MIT), also loaded with `next/dynamic` the first time the shell is
+  shown. Use what is installed before adding another. Motion is CSS transitions only; there is no
   animation library, and one should be added only for what CSS cannot do, such as
   animating an element out after it is removed, or drag with momentum.
 - `src/app/design/` holds mock-ups of screens that are not built yet, with made-up

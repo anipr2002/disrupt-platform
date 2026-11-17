@@ -86,6 +86,9 @@ export default defineConfig({
         DISRUPT_HISTORY_S: "60",
         DISRUPT_MACHINES: MACHINES_FOLDER,
         DISRUPT_CONFIG_VERSIONS: CONFIG_VERSIONS_FOLDER,
+        // The viam-servers it runs start $SHELL for a shell on the machine: the plain
+        // one, rather than whatever the person running the tests has set up.
+        SHELL: "/bin/sh",
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

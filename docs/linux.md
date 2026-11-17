@@ -36,6 +36,23 @@ in WebKitGTK or the desktop takes it first: Ctrl+K (palette), Ctrl+S (save on
 Configure), Ctrl+. (Stop), Ctrl+B (signal list), Ctrl+Enter (send a DoCommand), and
 Ctrl with the wheel to zoom a plot.
 
+In the shell's terminal (`shell-terminal.tsx`), check the same keys from inside it:
+Ctrl+. still reaches Stop, Ctrl+` hides the shell, and Ctrl+K goes to the shell (it
+cuts to the end of the line there), not to the palette. On a Mac xterm.js passes the
+⌘ keys on; check WebKitGTK does not hand Ctrl+. to the terminal instead.
+
+## A shell on the machine (`crates/machine/src/shell.rs`)
+
+- **Closing a shell.** On macOS a shell whose call is cancelled can never finish
+  exiting (`learnings.md`), which is why closing types Ctrl-C, then ends the input and
+  reads to the end. On Linux run `cargo test -p disrupt-machine --test shell` against a
+  Linux viam-server and check the shell and a `sleep` in it both end.
+- **The shell viam-server starts** is `$SHELL` of viam-server's own environment. Under
+  systemd or viam-agent that may be unset, which gives `/bin/sh`; check what a robot
+  set up through Viam actually starts, and as which user.
+- **The terminal in WebKitGTK**: xterm.js's DOM renderer, Geist Mono measured before
+  it opens, and resizing with the window.
+
 ## Machines this app runs (`crates/machine/src/local.rs`, `made.rs`)
 
 - **viam-server never outlives the app.** It is started under `sh` and stopped with

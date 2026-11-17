@@ -179,7 +179,8 @@ the design principles are in `AGENTS.md`.
   is built, so the sidebar never leads to an empty page.
 - **Some things follow the person to every page.** Stop is always in the same place
   whenever the open machine can move. An agent waiting for approval shows on every
-  page, not only under Agents.
+  page, not only under Agents. A shell on the open machine opens in a drawer under
+  whichever of its pages is shown, and keeps running while hidden.
 - **The keyboard reaches everything.** The command palette goes to any page and runs
   any action without the sidebar.
 - **Inside a page, the design rules in `AGENTS.md` hold.** The robot's data is the
@@ -192,7 +193,7 @@ A machine's pages:
 | Page | What it holds | Milestone |
 |---|---|---|
 | Timeline | The machine's signals, its log and what agents did, on one time axis with one cursor, so "what else happened at that moment" is answered by looking up or down. Reading values, measuring, playing a recording back, and the flame graph of where the robot's software spends its time. A machine opens here | 1, 3, 4, 5 |
-| Control | A control surface for each component, camera views, a DoCommand for anything, a shell on the machine, operator workspaces, positions on a map | 2 |
+| Control | A control surface for each component, camera views, a DoCommand for anything, operator workspaces, positions on a map. The shell on the machine is a drawer under every page of it | 2 |
 | Configure | The configuration with its components, services and modules; what hardware is attached; earlier versions, to compare and restore; parts | 2 |
 | Logs | The whole log, filtered by level and source, and debug logging | 2 |
 | Tuning | Control loops: step responses, gains, auto-tune, runs compared | 5 |
@@ -351,6 +352,14 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   and a restart for a changed configuration counts the same. Changes are kept only
   while connected, by the machine's clock, and recordings do not keep them, so a
   recording played back shows none.
+- The shell on a machine is viam-server's own shell service, which the configuration
+  must list; the drawer offers to add it to a configuration this app can change. One
+  shell at a time in the drawer, through the first shell service by name. It has been
+  tried only against viam-server on this computer. viam-server never ends a shell
+  itself, so closing one types Ctrl-C and then ends it; a program that ignores both,
+  such as an editor, keeps running on the machine. Stop does not reach programs
+  started in the shell. Agents have no shell. Copying files to and from the machine,
+  which the same service offers, is not built. The drawer has one height.
 - Configure lists a machine's components and adds one by its kind, as viam-server's
   fake or any model typed, or takes one out; the change is saved with the file. A
   component's attributes, services and modules are edited as text, and multi-part

@@ -556,6 +556,55 @@ impl Client {
         self.unary(path, request).await
     }
 
+    /// Starts a call that streams both ways: `requests` are sent as they come, and the
+    /// replies are read from what this gives back. Only starting is limited by the
+    /// timeout; the call lasts until either side ends it, and dropping the replies
+    /// ends it.
+    pub(crate) async fn streaming<Req, Resp>(
+        &self,
+        path: &'static str,
+        requests: impl tonic::codegen::futures_core::Stream<Item = Req> + Send + 'static,
+    ) -> Result<tonic::Streaming<Resp>, MachineError>
+    where
+        Req: prost::Message + Send + Sync + 'static,
+        Resp: prost::Message + Default + Send + Sync + 'static,
+    {
+        let method = path.rsplit('/').next().unwrap_or_default().to_owned();
+        let failed = |status: tonic::Status| match status.code() {
+            tonic::Code::Unauthenticated => MachineError::NeedsKey {
+                address: self.address.clone(),
+            },
+            _ => MachineError::Call {
+                method: method.clone(),
+                reason: if status.message().is_empty() {
+                    status.code().description().to_owned()
+                } else {
+                    status.message().to_owned()
+                },
+            },
+        };
+        let call = async {
+            let mut grpc = tonic::client::Grpc::new(self.channel.clone());
+            grpc.ready().await.map_err(|error| MachineError::Call {
+                method: method.clone(),
+                reason: error.to_string(),
+            })?;
+            grpc.streaming(
+                tonic::Request::new(requests),
+                http::uri::PathAndQuery::from_static(path),
+                tonic::codec::ProstCodec::default(),
+            )
+            .await
+            .map(tonic::Response::into_inner)
+            .map_err(failed)
+        };
+        tokio::time::timeout(self.timeout, call)
+            .await
+            .map_err(|_| MachineError::TimedOut {
+                what: format!("starting {method} ({} ms)", self.timeout.as_millis()),
+            })?
+    }
+
     async fn unary<Req, Resp>(
         &self,
         path: http::uri::PathAndQuery,

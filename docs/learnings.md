@@ -1534,3 +1534,44 @@ by reading viam-server's log.
 - So the app asks for the status every two seconds while connected and keeps what
   changed, at viam-server's times, which are by the machine's clock. Recordings do not
   keep these changes yet.
+
+## 2026-11-17: viam-server's shell service, and closing a shell on macOS
+
+Tried against viam-server v1.16.0's built-in shell service on this Mac, through the
+gRPC `Shell` stream, with tests that read the shell's process ids and check them after
+closing. Read in the RDK's `services/shell` and in `charmbracelet/x/xpty` v0.1.2.
+
+- **It runs only when the configuration lists it**: a service with API
+  `rdk:service:shell` and model `rdk:builtin:builtin`. It starts `$SHELL -i` (or
+  `/bin/sh`) as the user viam-server runs as, often root on a robot, in a terminal of
+  its own, with only `TERM=xterm-256color` in its environment: no `PATH`, no `HOME`.
+  Anyone who can reach the machine with its key can open one.
+- **The terminal's size travels in `extra`**: the first message's
+  `{"messages":[{"message":"window-change","cols","rows"}]}` sets it before the shell
+  starts, and later `{"message":"window-change",…}` change it. viam-server drops a
+  change that comes within 200 ms of the one before, rather than holding it: with
+  three changes sent at once, `stty size` never showed the last in 20 s. The app
+  spaces changes 300 ms apart and sends the last one twice.
+- **It never ends a shell.** On macOS and Linux xpty's `WaitProcess` is a plain
+  `cmd.Wait()`, which nothing cancels. When the call ends, viam-server types Ctrl-D
+  into the shell, and when the call is cancelled it keeps typing Ctrl-D. A shell at
+  its prompt exits on that; a program in the foreground does not, and keeps running.
+- **On macOS a cancelled call leaves the shell stuck exiting.** Once the call is
+  cancelled, viam-server stops reading the terminal. The shell then exits with output
+  nobody reads, and macOS keeps it in `?Es` state for good, since viam-server closes
+  the terminal only after the shell has exited. Seen on every run before the change
+  below. So the app closes a
+  shell by typing Ctrl-C, ending its input 200 ms later (viam-server then types Ctrl-D
+  at the prompt), and reading what it writes until it has gone. It cancels the call
+  only after 3 s. With that, the shell and a `sleep 300` in it both end. A program
+  that ignores Ctrl-C and Ctrl-D, such as an editor, is still left running.
+- **A machine that dies mid-shell breaks the stream before the connection is seen
+  lost**, with a transport error (`h2 protocol error … broken pipe`). An error that
+  comes with a cause beneath it is from the connection, not from viam-server, and the
+  app says the machine was lost.
+- **xterm.js passes on keys it has no use for.** Ctrl+`, ⌘. and ⌘K pressed in the
+  terminal reach the window (checked in WebKit), so Stop, the palette and the shell's
+  own toggle work from inside it with no filtering.
+- So a shell is opened only when asked for, belongs to the window that opened it, and
+  closes with it. Agents get no shell: it would run anything on the robot, outside
+  every rule the operator sets.

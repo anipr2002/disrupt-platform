@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addPart,
+  addShellService,
   COMPONENT_KINDS,
   isDebug,
   modelFor,
@@ -255,6 +256,62 @@ describe("debug logging", () => {
   it("says why it cannot change text that is not a configuration", () => {
     expect(setDebug("nope", true)).toEqual({
       problem: expect.stringMatching(/^Fix the file first/),
+    });
+  });
+});
+
+describe("addShellService", () => {
+  const services = (text: string) =>
+    (JSON.parse(text) as { services: unknown[] }).services;
+
+  it("adds viam-server's own shell after the other services", () => {
+    const motion = { name: "planner", api: "rdk:service:motion", model: "x" };
+    const changed = addShellService(config([], { services: [motion] }));
+
+    expect("text" in changed && services(changed.text)).toEqual([
+      motion,
+      { name: "shell", api: "rdk:service:shell", model: "rdk:builtin:builtin" },
+    ]);
+  });
+
+  it("starts the list of services when there is none", () => {
+    const changed = addShellService(config([MOTOR]));
+
+    expect("text" in changed && services(changed.text)).toEqual([
+      { name: "shell", api: "rdk:service:shell", model: "rdk:builtin:builtin" },
+    ]);
+  });
+
+  it("names it apart from a part already called shell", () => {
+    const changed = addShellService(config([{ ...MOTOR, name: "shell" }]));
+
+    expect("text" in changed && services(changed.text)).toEqual([
+      expect.objectContaining({ name: "shell-1" }),
+    ]);
+  });
+
+  it("refuses a second shell, saying which is there, as either form writes it", () => {
+    for (const entry of [
+      { name: "term", api: "rdk:service:shell", model: "rdk:builtin:builtin" },
+      { name: "term", type: "shell", model: "builtin" },
+    ]) {
+      expect(addShellService(config([], { services: [entry] }))).toEqual({
+        problem:
+          "The configuration has a shell service already, term; see whether it failed to start",
+      });
+    }
+  });
+
+  it("keeps the file's indentation and last line break", () => {
+    const changed = addShellService(config([]));
+
+    expect("text" in changed && changed.text).toMatch(/\n {2}"services": \[\n/);
+    expect("text" in changed && changed.text.endsWith("}\n")).toBe(true);
+  });
+
+  it("refuses a file that is not a configuration", () => {
+    expect(addShellService("{")).toEqual({
+      problem: expect.stringContaining("Fix the file first"),
     });
   });
 });

@@ -51,6 +51,11 @@
 //! | `{"type":"rule","id":14,"group":"move","rule":"allow"}` | text: an `agents` reply. Groups `read`, `move`; rules `allow`, `ask`, `refuse` |
 //! | `{"type":"decide","id":15,"call":3,"allow":true}` | text: `{"type":"decided","id":15,"found":true}`; `found` is false when nothing was waiting |
 //! | `{"type":"calls","id":16,"t0_ns":"…","t1_ns":"…","limit":500}` | text: `{"type":"calls","id":16,"calls":[call…],"total":n}` |
+//! | `{"type":"shell_open","id":35,"service":"shell","cols":80,"rows":24}` | text: `{"type":"shell_opened","id":35,"shell":1}`, once viam-server has started it |
+//! | `{"type":"shell_write","id":36,"shell":1,"data":"ls\r"}` | text: `{"type":"shell_written","id":36}` |
+//! | `{"type":"shell_resize","id":37,"shell":1,"cols":120,"rows":40}` | text: `{"type":"shell_resized","id":37}` |
+//! | `{"type":"shell_read","id":38,"shell":1}` | text: `{"type":"shell_output","id":38,"data":"…","ended":null}`, once the shell has written something |
+//! | `{"type":"shell_close","id":39,"shell":1}` | text: `{"type":"shell_closed","id":39}` |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
@@ -231,6 +236,28 @@
 //! is why it failed, for a failure. A recording keeps none, so one played back answers
 //! with none.
 //!
+//! # A shell on the machine
+//!
+//! `shell_open` starts a shell on the machine through its shell service called
+//! `service` (`rdk:service:shell`, which viam-server has built in but runs only when
+//! its configuration lists it), in a terminal `cols` characters across and `rows`
+//! down (see `disrupt_machine::Shell`). `shell_write` types `data` into it as a
+//! terminal sends keys: `\r` for Return, `\u0003` for Ctrl-C, escape sequences for
+//! the arrows. `shell_resize` says the terminal's size changed. `shell_read` is
+//! answered once the shell has written something, with all it has written by then,
+//! escape sequences and all, so a renderer asks again as each answer arrives, as for a
+//! camera; `ended` then says how the shell ended (`the shell exited`, `lost the
+//! machine`, `closed`, or what viam-server said), and the shell is gone. Opening and
+//! reading are answered out of order; typing is answered in order, so it arrives as
+//! typed.
+//!
+//! Shells belong to the connection that opened them, at most eight at once, and close
+//! when it does, so a window that closes or reloads leaves none running. `shell_close`
+//! types Ctrl-C into it, to stop what runs in the foreground, then ends it, since
+//! viam-server never ends a shell by itself; reads go on giving what it writes until
+//! one says it ended, `closed`. Typing into it is refused from the moment it is closed. Nothing typed is recorded or logged: it may hold a
+//! password. A recording's connection has no shells.
+//!
 //! # Machines this app made
 //!
 //! The home screen can make a machine to run on this computer: a configuration file
@@ -249,6 +276,7 @@
 
 mod picture;
 mod protocol;
+mod shells;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -356,8 +384,11 @@ async fn handle_connection(
     let mut socket = tokio_tungstenite::accept_hdr_async(stream, authorise).await?;
     tracing::debug!(?peer, "renderer connected");
 
+    // Every shell this connection opens is closed when it ends, however it ends.
+    let shells = shells::Shells::default();
+    let _closing = shells::CloseOnDrop(shells.clone());
     let view = match recording {
-        None => View::Live,
+        None => View::Live(shells),
         Some(file) => {
             let recordings = Arc::clone(&link.recordings);
             let opened = tokio::task::spawn_blocking(move || {

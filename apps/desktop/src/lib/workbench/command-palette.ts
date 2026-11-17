@@ -28,6 +28,7 @@ export type Command =
   /** Goes to a place in the sidebar. */
   | { kind: "go"; route: Route }
   | { kind: "toggle-list" }
+  | { kind: "toggle-shell" }
   | { kind: "add-plot" }
   | { kind: "back-to-live" }
   | { kind: "stop" };
@@ -100,6 +101,11 @@ export interface PaletteState {
   playing: boolean;
   /** Whether this app keeps a folder of machines it makes, and so can make one. */
   canMake: boolean;
+  /**
+   * Whether the shell on the machine is shown, or null where none can be: no
+   * machine open, or a recording being played back.
+   */
+  shell: "shown" | "hidden" | null;
   mac: boolean;
 }
 
@@ -158,6 +164,20 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
         state.listShown ? "Hide signal list" : "Show signal list",
         { kind: "toggle-list" },
         { shortcut: shortcutWords("B", mac) },
+      ),
+    );
+  }
+  if (state.shell) {
+    items.push(
+      action(
+        "toggle-shell",
+        state.shell === "shown" ? "Hide shell" : "Show shell",
+        { kind: "toggle-shell" },
+        {
+          // The same key on every platform, as in most editors' terminals.
+          shortcut: mac ? "⌃`" : "Ctrl+`",
+          keywords: "terminal console command line ssh",
+        },
       ),
     );
   }
@@ -400,6 +420,7 @@ export interface Handlers {
   go: (route: Route) => void;
   backToLive: () => void;
   toggleList: () => void;
+  toggleShell: () => void;
   stop: () => void;
   /** A fresh id for a plot. */
   newId: () => string;
@@ -438,6 +459,9 @@ export function runCommand(command: Command, on: Handlers): void {
       break;
     case "toggle-list":
       on.toggleList();
+      break;
+    case "toggle-shell":
+      on.toggleShell();
       break;
     case "add-plot": {
       const id = on.newId();

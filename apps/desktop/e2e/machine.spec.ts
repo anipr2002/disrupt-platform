@@ -2165,3 +2165,217 @@ test.describe("code for Viam's SDKs on Connect", () => {
     expect(runGo(go, key)).toContain("rdk:component:sensor/sensor1");
   });
 });
+
+test.describe("a shell on the machine", () => {
+  const SHELL = {
+    name: "shell",
+    api: "rdk:service:shell",
+    model: "rdk:builtin:builtin",
+  };
+  const MOTOR = {
+    name: "motor1",
+    api: "rdk:component:motor",
+    model: "rdk:builtin:fake",
+  };
+
+  /** A machine with viam-server's shell service and `components`. */
+  function shellFile(components: object[] = SENSOR_ONLY): string {
+    const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-"));
+    const file = path.join(dir, "machine.json");
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          network: { bind_address: "localhost:18085" },
+          services: [SHELL],
+          components,
+        },
+        null,
+        2,
+      ),
+    );
+    return file;
+  }
+
+  const shellButton = (page: Page) =>
+    page.getByRole("button", { name: "Shell", exact: true });
+  const drawer = (page: Page) => page.getByRole("region", { name: "Shell" });
+  /** What the terminal shows, as text. */
+  const screen = (page: Page) =>
+    page.getByTestId("terminal").locator(".xterm-rows");
+
+  /** Runs `file`, shows the shell, and waits for its prompt. */
+  async function openShell(page: Page, file: string) {
+    await run(page, file);
+    await page.keyboard.press("Escape");
+    await shellButton(page).click();
+    await expect(drawer(page)).toBeVisible();
+    await expect(screen(page)).toContainText("$", { timeout: 15_000 });
+  }
+
+  test("run what is typed, and keep the shell going between pages and while hidden", async ({
+    page,
+  }) => {
+    await openShell(page, shellFile());
+
+    // The keyboard is in the terminal once it opens. The sum is the shell's own work,
+    // so this is its output, not what was typed.
+    await page.keyboard.type("echo dis$((1+1))rupt");
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText("dis2rupt");
+    await expect(page.getByTestId("shell-running")).toBeVisible();
+    await page.screenshot({ path: "test-results/shell.png" });
+
+    await page.keyboard.press("Control+Backquote");
+    await expect(drawer(page)).toBeHidden();
+    await expect(shellButton(page)).toBeFocused();
+    await expect(page.getByTestId("shell-running")).toBeVisible();
+    await place(page, "Logs").click();
+    await page.keyboard.press("Control+Backquote");
+
+    await expect(drawer(page)).toBeVisible();
+    await expect(screen(page)).toContainText("dis2rupt");
+    await page.keyboard.type("echo again$((2+2))");
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText("again4");
+  });
+
+  test("end a shell and what runs in it, say so, and start another with Return", async ({
+    page,
+  }) => {
+    await openShell(page, shellFile());
+    await page.keyboard.type("sleep 300");
+    await page.keyboard.press("Enter");
+
+    await drawer(page).getByRole("button", { name: "End shell" }).click();
+
+    await expect(screen(page)).toContainText(
+      "The shell was ended. Press Return for a new shell.",
+    );
+    await expect(page.getByTestId("shell-running")).toBeHidden();
+    await expect(
+      drawer(page).getByRole("button", { name: "New shell" }),
+    ).toBeVisible();
+
+    await page.getByTestId("terminal").click();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("shell-running")).toBeVisible();
+    await page.keyboard.type("echo dis$((1+1))rupt");
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText("dis2rupt");
+  });
+
+  test("keep what the shell showed when the machine is lost, and say so", async ({
+    page,
+  }) => {
+    const file = shellFile();
+    await openShell(page, file);
+    await page.keyboard.type("echo dis$((1+1))rupt");
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText("dis2rupt");
+
+    // As a crash or a pulled cable would.
+    execFileSync("pkill", ["-9", "-f", file]);
+
+    await expect(screen(page)).toContainText(
+      "Lost the machine, and the shell with it. Press Return for a new shell.",
+      { timeout: 15_000 },
+    );
+    // Still there once the app knows the machine is gone.
+    await expect(machineButton(page)).not.toHaveAttribute(
+      "data-state",
+      "connected",
+      { timeout: 15_000 },
+    );
+    await expect(screen(page)).toContainText("dis2rupt");
+    await expect(page.getByTestId("shell-running")).toBeHidden();
+  });
+
+  test("start with the shell hidden on another machine", async ({ page }) => {
+    await openShell(page, shellFile());
+
+    await switchTo(page, MACHINE);
+
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      { timeout: 20_000 },
+    );
+    await expect(machineButton(page)).toHaveText(MACHINE);
+    await expect(shellButton(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(drawer(page)).toBeHidden();
+    // No shell runs on this one yet.
+    await expect(page.getByTestId("shell-running")).toBeHidden();
+  });
+
+  test("leave Stop to the app while typing in the shell", async ({ page }) => {
+    await openShell(page, shellFile([MOTOR]));
+    await expect(page.getByRole("button", { name: /^Stop/ })).toBeVisible();
+    await page.getByTestId("terminal").click();
+
+    await page.keyboard.press("Meta+Period");
+
+    await expect(page.getByTestId("stop-said")).toHaveText("Stopped");
+  });
+
+  test("add viam-server's shell service to a machine Disrupt runs without one", async ({
+    page,
+  }) => {
+    const file = machineFile(18085);
+    await run(page, file);
+    await page.keyboard.press("Escape");
+    await shellButton(page).click();
+    await expect(page.getByTestId("no-shell")).toContainText(
+      "This machine runs no shell service.",
+    );
+    await page.screenshot({ path: "test-results/no-shell.png" });
+
+    await drawer(page)
+      .getByRole("button", { name: "Add the shell service" })
+      .click();
+
+    await expect(screen(page)).toContainText("$", { timeout: 15_000 });
+    expect(JSON.parse(readFileSync(file, "utf8")).services).toEqual([SHELL]);
+    await page.getByTestId("terminal").click();
+    await page.keyboard.type("echo dis$((1+1))rupt");
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText("dis2rupt");
+  });
+
+  test("say what to add to a machine whose configuration Disrupt cannot change", async ({
+    page,
+  }) => {
+    await connect(page, MACHINE);
+    await page.keyboard.press("Escape");
+    await shellButton(page).click();
+
+    await expect(page.getByTestId("no-shell")).toContainText(
+      "This app changes the configuration only of a machine it runs",
+    );
+    await expect(page.getByTestId("no-shell").locator("code")).toHaveText(
+      JSON.stringify(SHELL),
+    );
+    await expect(
+      drawer(page).getByRole("button", { name: "Add the shell service" }),
+    ).toHaveCount(0);
+  });
+
+  test("show and hide the shell from the command palette, even from inside it", async ({
+    page,
+  }) => {
+    await run(page, shellFile());
+    await page.keyboard.press("Escape");
+
+    await page.keyboard.press("Meta+k");
+    await page.keyboard.type("show shell");
+    await page.keyboard.press("Enter");
+
+    await expect(drawer(page)).toBeVisible();
+    await expect(screen(page)).toContainText("$", { timeout: 15_000 });
+    await page.getByTestId("terminal").click();
+    await page.keyboard.press("Meta+k");
+    await page.keyboard.type("hide shell");
+    await page.keyboard.press("Enter");
+    await expect(drawer(page)).toBeHidden();
+  });
+});
