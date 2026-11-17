@@ -19,9 +19,13 @@
 //! ([`Connector::run`]). Only then is the machine's log available, because
 //! viam-server's API has no way to read it, and only then can its configuration be
 //! edited ([`Connector::save_config`]). A viam-server started this way stops when the
-//! app does, even if the app dies without warning.
+//! app does, even if the app dies without warning. [`Connector::logs_matching`] reads
+//! only the entries a [`LogFilter`] lets through, so a search of the whole log never
+//! has to send it all.
 //!
 //! [`Client`] is one plain connection, for calls the connector does not make itself.
+//! [`answers`] says whether anything answers at an address without connecting, so the
+//! machines connected to before can be shown as up or not.
 //!
 //! # What is read
 //!
@@ -50,6 +54,7 @@ mod command;
 mod connector;
 mod local;
 mod proto;
+mod reach;
 mod readings;
 mod tune;
 mod watch;
@@ -59,7 +64,8 @@ pub use command::{Command, Outcome, Pose, can_move};
 pub use connector::{
     Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, Snapshot, State, Status,
 };
-pub use local::{LOG_CAPACITY, Level, LogEntry, address_of, find_viam_server};
+pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
+pub use reach::{ANSWER_WITHIN, answers};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
 
 /// Why talking to a machine failed.

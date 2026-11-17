@@ -18,13 +18,26 @@ import {
 } from "@/lib/workbench/layout";
 import {
   canMove,
+  componentsOf,
   DEMO_SOURCE,
   describeMachine,
+  kindOf,
   layoutKeyFor,
   signalsFrom,
   viewedSource,
 } from "@/lib/workbench/machine";
 import { recordingTitle as recordingTitleOf } from "@/lib/workbench/recordings";
+import {
+  isMachinePage,
+  type MachinePage,
+  ROUTE_TITLES,
+  type Route,
+} from "@/lib/workbench/route";
+import {
+  openMachine,
+  shownPage,
+  sidebarSections,
+} from "@/lib/workbench/sidebar";
 import {
   isToggleListKey,
   parseListShown,
@@ -34,26 +47,49 @@ import { useAgents } from "@/lib/workbench/use-agents";
 import { useEngine } from "@/lib/workbench/use-engine";
 import { useMachine } from "@/lib/workbench/use-machine";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
-import { GamingControllerIcon, SquareListIcon } from "../icons/bulk.generated";
+import { useRoute } from "@/lib/workbench/use-route";
+import { SquareListIcon } from "../icons/bulk.generated";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON } from "../ui/styles";
-import { AgentMenu } from "./agent-menu";
 import { AgentRequests } from "./agent-requests";
+import { AgentsPage } from "./agents-page";
 import { CommandPalette } from "./command-palette";
 import { ConfigPanel } from "./config-panel";
-import { CONTROL_PANEL_ID, ControlPanel } from "./control-panel";
-import { MachineMenu, type MachineMenuHandle } from "./machine-menu";
+import { ConnectPage } from "./connect-page";
+import { ControlPanel } from "./control-panel";
+import { LogsPage } from "./logs-page";
+import { MachineMenu } from "./machine-menu";
+import { MachinesPage } from "./machines-page";
+import { Page } from "./page";
 import { PlaybackBar } from "./playback-bar";
-import { RecordingsMenu } from "./recordings-menu";
+import { RecordButton } from "./record-button";
+import { RecordingsPage } from "./recordings-page";
+import { Sidebar } from "./sidebar";
 import { SIGNAL_LIST_ID, SignalList } from "./signal-list";
 import { StopButton } from "./stop-button";
+import { TuningPanel } from "./tuning-panel";
+
+/**
+ * The machine's pages drawn beside its plots, which they share; the rest take the
+ * whole width.
+ */
+const BESIDE_PLOTS = new Set<MachinePage>([
+  "timeline",
+  "control",
+  "tuning",
+  "configure",
+]);
 
 /** Where the choice to hide the signal list is kept between runs. */
 const LIST_KEY = "disrupt.signal-list.v1";
 
 /**
- * The whole window: the signal list, the plots, and the line at the top saying what
- * the app is connected to.
+ * The whole window: the sidebar down the left, and beside it the place it leads to.
+ * The app opens on its machines. Most of a machine's pages share one set of plots and
+ * differ in what sits beside them: the signal list on the timeline, the controls on
+ * Control, a motor's loop on Tuning, the configuration file on Configure. Logs and
+ * Connect take the whole width. Stop and the command palette stay in the same corner
+ * on every page.
  */
 export function Workbench() {
   const [engine, fail] = useEngine();
@@ -61,6 +97,7 @@ export function Workbench() {
   const machine = useMachine(live?.link ?? null, live?.signals ?? null, fail);
   const agents = useAgents(live?.link ?? null, fail);
   const recordings = useRecordings(live?.link ?? null, fail);
+  const [route, go] = useRoute();
 
   // A recording being played back takes the place of the live view; the machine
   // stays connected, and Stop still reaches it.
@@ -74,11 +111,72 @@ export function Workbench() {
   }, []);
   const replay = playback?.state === "open" ? playback : null;
 
+  const status = machine.status;
+  // There is something to control: connected, with a component, each of which takes
+  // at least a DoCommand.
+  const drivable =
+    !played &&
+    status?.state === "connected" &&
+    controllableOf(status.resources).length > 0;
+  // The configuration of a machine this app ran.
+  const ran = played ? null : (status?.run ?? null);
+  const configurable = ran !== null;
+  // The motors of a machine this app runs, whose loops' gains are in its file.
+  const motorNames =
+    configurable && status?.state === "connected"
+      ? componentsOf(status.resources)
+          .filter((component) => kindOf(component.api) === "motor")
+          .map((component) => component.name)
+          .join("\n")
+      : "";
+  const motors = useMemo(
+    () => (motorNames === "" ? [] : motorNames.split("\n")),
+    [motorNames],
+  );
+  const tunable = motors.length > 0;
+  // A recording played back has the log of the machine it recorded, if any.
+  const logged = played !== null || configurable;
+  const reachable =
+    !played &&
+    status !== null &&
+    status.state !== "idle" &&
+    status.address !== null;
+  const abilities = useMemo(
+    () => ({ drivable, tunable, logged, configurable, reachable }),
+    [drivable, tunable, logged, configurable, reachable],
+  );
+  const open = openMachine({
+    status,
+    route,
+    recording: played ? recordingTitleOf(played) : null,
+  });
+  const page: MachinePage | null = isMachinePage(route)
+    ? shownPage(route, abilities)
+    : null;
+  const here: Route = page ?? route;
+  const recordingsKept = recordings.status?.folder != null;
+  // The open machine is a fresh object each time; what it says is what matters.
+  const openKind = open?.kind ?? null;
+  const openTitle = open?.title ?? "";
+  const sections = useMemo(
+    () =>
+      sidebarSections({
+        open: openKind && { kind: openKind, title: openTitle },
+        abilities,
+        recordings: recordingsKept,
+      }),
+    [openKind, openTitle, abilities, recordingsKept],
+  );
+  const places = useMemo(
+    () => sections.flatMap((section) => section.entries.map((e) => e.route)),
+    [sections],
+  );
+
   // The machine asked for, once there is one; until then the demo. While playing
   // back, the machine recorded, so its plots are arranged as they are live.
   const source = played
     ? (played.machine ?? DEMO_SOURCE)
-    : viewedSource(machine.status);
+    : viewedSource(status);
   const signals = useMemo(() => {
     if (played) return replay ? replay.catalog.signals : null;
     return live ? signalsFrom(machine.signals, source) : null;
@@ -93,100 +191,114 @@ export function Workbench() {
 
   // Hiding the signal list gives the plots the whole window.
   const [listShown, setListShown] = useState(true);
-  // Nothing slides on the first paint, whatever was saved.
-  const [listMotion, setListMotion] = useState<PanelMotion>("instant");
+  // How the list last moved, and on which page; going to another page moves nothing.
+  const [listMotion, setListMotion] = useState<{
+    motion: PanelMotion;
+    page: MachinePage | null;
+  }>({ motion: "instant", page: null });
   const listToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     setListShown(parseListShown(localStorage.getItem(LIST_KEY)));
   }, []);
 
-  const toggleList = useCallback((motion: PanelMotion) => {
-    setListMotion(motion);
-    setListShown((shown) => {
-      localStorage.setItem(LIST_KEY, serializeListShown(!shown));
-      return !shown;
-    });
-    // Focus inside a list that is about to vanish would be lost; keep it nearby.
-    if (document.activeElement?.closest(`#${SIGNAL_LIST_ID}`)) {
-      listToggle.current?.focus();
-    }
-  }, []);
+  const toggleList = useCallback(
+    (motion: PanelMotion) => {
+      setListMotion({ motion, page });
+      setListShown((shown) => {
+        localStorage.setItem(LIST_KEY, serializeListShown(!shown));
+        return !shown;
+      });
+      // Focus inside a list that is about to vanish would be lost; keep it nearby.
+      if (document.activeElement?.closest(`#${SIGNAL_LIST_ID}`)) {
+        listToggle.current?.focus();
+      }
+    },
+    [page],
+  );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isToggleListKey(event, mac)) return;
+      if (page !== "timeline" || !isToggleListKey(event, mac)) return;
       event.preventDefault();
       toggleList("instant");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mac, toggleList]);
+  }, [mac, page, toggleList]);
 
   const listLabel = listShown ? "Hide signal list" : "Show signal list";
 
-  // The control panel, for a machine with any component on it: each takes at least a
-  // DoCommand.
-  const status = machine.status;
-  const drivable =
-    !played &&
-    status?.state === "connected" &&
-    controllableOf(status.resources).length > 0;
-  const [controlShown, setControlShown] = useState(false);
-  const [controlMotion, setControlMotion] = useState<PanelMotion>("instant");
   const [controlled, setControlled] = useState<string | null>(null);
-  const controlToggle = useRef<HTMLButtonElement>(null);
-  const toggleControl = (motion: PanelMotion) => {
-    setControlMotion(motion);
-    setControlShown((shown) => !shown);
-    if (document.activeElement?.closest(`#${CONTROL_PANEL_ID}`)) {
-      controlToggle.current?.focus();
-    }
-  };
-  const control = (name: string, motion: PanelMotion = "slide") => {
+  const [tuned, setTuned] = useState<string | null>(null);
+  const control = (name: string) => {
     setControlled(name);
-    setControlMotion(motion);
-    setControlShown(true);
+    go("control");
   };
-  // Counts presses of Stop, so the panel stops calling an ended move running.
+  // Counts presses of Stop, so the controls stop calling an ended move running.
   const [stops, setStops] = useState(0);
   const stopAll = useCallback(() => {
     setStops((n) => n + 1);
     return machine.stop();
   }, [machine.stop]);
-  const controlLabel = controlShown ? "Hide controls" : "Show controls";
 
-  // The configuration of a machine this app ran, opened from the machine popover.
-  const ran = played ? null : (status?.run ?? null);
-  const [configShown, setConfigShown] = useState(false);
+  // A machine asked for on the home screen opens once it is connected, unless the
+  // person has gone somewhere else in the meantime.
+  const [wantOpen, setWantOpen] = useState(false);
+  useEffect(() => {
+    if (wantOpen && status?.state === "connected") {
+      setWantOpen(false);
+      go("timeline");
+    }
+  }, [wantOpen, status?.state, go]);
+  useEffect(() => {
+    if (route !== "machines") setWantOpen(false);
+  }, [route]);
 
-  // The command palette reaches what the header and its popovers offer.
-  const machineMenu = useRef<MachineMenuHandle>(null);
-  const agentMenu = useRef<{ open: () => void }>(null);
-  const recordingsMenu = useRef<{ open: () => void }>(null);
-  const recordingsKept = recordings.status?.folder != null;
+  const openDemo = async () => {
+    setPlayed(null);
+    if (status && status.state !== "idle") await machine.disconnect();
+    go("timeline");
+  };
+  // Letting go of a machine goes back to the list of them.
+  const letGo = async () => {
+    await machine.disconnect();
+    go("machines");
+  };
+
+  // The command palette reaches what the sidebar, the header and the popover offer.
+  const home = useRef<{ focusAddress: () => void }>(null);
+  const liveLink = live?.link ?? null;
+  const probe = useCallback(
+    (addresses: string[]) =>
+      liveLink ? liveLink.probe(addresses) : Promise.resolve([]),
+    [liveLink],
+  );
+  // A machine to reach on the home screen, asked for from the palette.
+  const [asked, setAsked] = useState<{ to: string } | null>(null);
   const stopButton = useRef<{ stop: () => void }>(null);
   const paletteState = useMemo<PaletteState>(
     () => ({
       status,
       recent: machine.recent,
-      signals: signals ?? [],
-      layout,
+      signals: page ? (signals ?? []) : [],
+      layout: page ? layout : null,
+      here,
+      places,
       listShown,
-      controlShown,
       drivable,
-      recordings: recordingsKept,
       playing: played !== null,
       mac,
     }),
     [
       status,
       machine.recent,
+      page,
       signals,
       layout,
+      here,
+      places,
       listShown,
-      controlShown,
       drivable,
-      recordingsKept,
       played,
       mac,
     ],
@@ -194,200 +306,267 @@ export function Workbench() {
   // Chosen from the keyboard as often as not, so no panel slides.
   const runItem = (item: PaletteItem) =>
     runCommand(item.command, {
-      control: (name) => control(name, "instant"),
+      control,
       changeLayout,
-      connect: (to) => machineMenu.current?.connect(to),
-      openMachine: (switching) => machineMenu.current?.open(switching),
-      disconnect: () => void machine.disconnect(),
-      editConfig: () => setConfigShown(true),
-      openAgents: () => agentMenu.current?.open(),
-      openRecordings: () => recordingsMenu.current?.open(),
+      connect: (to) => {
+        setAsked({ to });
+        go("machines");
+      },
+      openMachine: () => {
+        go("machines");
+        home.current?.focusAddress();
+      },
+      disconnect: () => void letGo(),
+      go,
       backToLive: () => setPlayed(null),
       toggleList: () => toggleList("instant"),
-      toggleControls: () => toggleControl("instant"),
       stop: () => stopButton.current?.stop(),
       newId: () => crypto.randomUUID(),
     });
 
+  const effectiveListMotion =
+    listMotion.page === page ? listMotion.motion : "instant";
+
   return (
-    <main className="relative flex h-dvh flex-col bg-white tracking-tight text-zinc-900">
-      {/* The window already says "Disrupt". This line says what it is connected to. */}
-      <header className="flex h-11 shrink-0 items-center gap-2 px-4">
-        <h1 className="sr-only">Disrupt</h1>
-        {live && layout && (
-          <button
-            ref={listToggle}
-            type="button"
-            aria-label={listLabel}
-            aria-expanded={listShown}
-            aria-controls={SIGNAL_LIST_ID}
-            aria-keyshortcuts={mac ? "Meta+B" : "Control+B"}
-            title={`${listLabel} (${mac ? "⌘B" : "Ctrl+B"})`}
-            // A click with no detail came from Enter or Space, not the pointer.
-            onClick={(event) =>
-              toggleList(event.detail === 0 ? "instant" : "slide")
-            }
-            // Pulled left so the icon lines up with the list's own left edge.
-            className={`-ml-1.5 ${ICON_BUTTON}`}
-          >
-            <SquareListIcon className="size-4" />
-          </button>
-        )}
-        {live && played ? (
-          <PlaybackBar
-            file={played}
-            problem={
-              playback?.state === "failed" ? playback.problem : playProblem
-            }
-            onBack={() => setPlayed(null)}
+    <div className="flex h-dvh bg-white tracking-tight text-zinc-900">
+      <Sidebar
+        sections={sections}
+        here={here}
+        agents={agents.status?.connected ?? 0}
+        recording={recordings.status}
+      />
+      <main className="relative flex min-w-0 flex-1 flex-col">
+        <header className="flex h-11 shrink-0 items-center gap-2 px-4">
+          {/* Connect is a page with its own title; the rest are named here. */}
+          {page && page !== "connect" && (
+            <h1 className="sr-only">{ROUTE_TITLES[page]}</h1>
+          )}
+          {live && page === "timeline" && layout && (
+            <button
+              ref={listToggle}
+              type="button"
+              aria-label={listLabel}
+              aria-expanded={listShown}
+              aria-controls={SIGNAL_LIST_ID}
+              aria-keyshortcuts={mac ? "Meta+B" : "Control+B"}
+              title={`${listLabel} (${mac ? "⌘B" : "Ctrl+B"})`}
+              // A click with no detail came from Enter or Space, not the pointer.
+              onClick={(event) =>
+                toggleList(event.detail === 0 ? "instant" : "slide")
+              }
+              // Pulled left so the icon lines up with the list's own left edge.
+              className={`-ml-1.5 ${ICON_BUTTON}`}
+            >
+              <SquareListIcon className="size-4" />
+            </button>
+          )}
+          {!live ? (
+            <p
+              data-testid="status"
+              data-status={engine.status}
+              className="flex items-center gap-2 text-[13px] font-medium tracking-tighter text-zinc-900"
+            >
+              <span
+                aria-hidden
+                className={
+                  engine.status === "error"
+                    ? "size-1.5 rounded-full bg-red-500"
+                    : "size-1.5 rounded-full bg-zinc-300"
+                }
+              />
+              {engine.status === "connecting" && "Connecting…"}
+              {engine.status === "error" &&
+                `Engine unavailable: ${engine.message}`}
+            </p>
+          ) : page && played ? (
+            <PlaybackBar
+              file={played}
+              problem={
+                playback?.state === "failed" ? playback.problem : playProblem
+              }
+              onBack={() => setPlayed(null)}
+            />
+          ) : page ? (
+            <MachineMenu
+              status={status}
+              recent={machine.recent}
+              onConnect={machine.connect}
+              onRun={machine.run}
+              onDisconnect={letGo}
+              onEditConfig={() => go("configure")}
+              onForget={machine.forgetMachine}
+              onControl={drivable ? control : undefined}
+            />
+          ) : null}
+          {live && page && !played && recordings.status?.auto && (
+            <RecordButton status={recordings.status} controls={recordings} />
+          )}
+          <div className="ml-auto flex shrink-0 items-center gap-3">
+            {live && <CommandPalette state={paletteState} onRun={runItem} />}
+            {status?.state === "connected" && canMove(status.resources) && (
+              <StopButton ref={stopButton} onStop={stopAll} mac={mac} />
+            )}
+          </div>
+        </header>
+
+        {live &&
+          page &&
+          BESIDE_PLOTS.has(page) &&
+          shownLink &&
+          signals &&
+          layout && (
+            <div className="flex min-h-0 flex-1">
+              <SidePanel
+                name="signals"
+                open={listShown && page === "timeline"}
+                motion={effectiveListMotion}
+                side="left"
+                width="w-64"
+              >
+                <SignalList
+                  signals={signals}
+                  layout={layout}
+                  onToggle={(name) =>
+                    changeLayout((current) =>
+                      toggleSignal(current, name, crypto.randomUUID()),
+                    )
+                  }
+                />
+              </SidePanel>
+              {/* A fresh panel per machine and per recording: a place in time on one
+                means nothing on another. The same one across a machine's pages. */}
+              <TracePanel
+                key={played ? `played:${played.file}` : source}
+                link={shownLink}
+                signals={signals}
+                layout={layout}
+                onLayout={changeLayout}
+                onError={played ? setPlayProblem : fail}
+                log={played !== null || ran !== null}
+                playback={played !== null}
+              />
+              <SidePanel
+                name="config"
+                open={page === "configure"}
+                motion="instant"
+                side="right"
+                width="w-96"
+              >
+                {ran && (
+                  <ConfigPanel
+                    link={live.link}
+                    open={page === "configure"}
+                    mac={mac}
+                    onClose={() => go("timeline")}
+                  />
+                )}
+              </SidePanel>
+              <SidePanel
+                name="tuning"
+                open={page === "tuning"}
+                motion="instant"
+                side="right"
+                width="w-80"
+              >
+                {tunable && (
+                  <TuningPanel
+                    link={live.link}
+                    motors={motors}
+                    selected={tuned}
+                    onSelect={setTuned}
+                    stops={stops}
+                  />
+                )}
+              </SidePanel>
+              <SidePanel
+                name="control"
+                open={page === "control"}
+                motion="instant"
+                side="right"
+                width="w-80"
+              >
+                {status && drivable && (
+                  <ControlPanel
+                    link={live.link}
+                    status={status}
+                    signals={signals}
+                    selected={controlled}
+                    onSelect={setControlled}
+                    stops={stops}
+                  />
+                )}
+              </SidePanel>
+            </div>
+          )}
+        {live && page === "logs" && shownLink && (
+          <LogsPage
+            // A fresh search per machine and per recording.
+            key={played ? `played:${played.file}` : source}
+            link={shownLink}
+            onError={played ? setPlayProblem : fail}
           />
-        ) : live ? (
-          <MachineMenu
-            ref={machineMenu}
-            status={machine.status}
+        )}
+        {live && page === "connect" && status && (
+          <ConnectPage status={status} agents={agents.status} />
+        )}
+        {live && page && played && playback?.state === "opening" && (
+          <Waiting title={recordingTitleOf(played)} verb="Opening" />
+        )}
+        {live &&
+          page &&
+          BESIDE_PLOTS.has(page) &&
+          !played &&
+          source !== DEMO_SOURCE &&
+          !layout && <Waiting title={describeMachine(status).title} />}
+
+        {live && route === "machines" && (
+          <MachinesPage
+            ref={home}
+            status={status}
             recent={machine.recent}
             onConnect={machine.connect}
             onRun={machine.run}
+            onAsked={() => setWantOpen(true)}
+            onOpen={() => go("timeline")}
+            onOpenDemo={() => void openDemo()}
             onDisconnect={machine.disconnect}
-            onEditConfig={() => setConfigShown(true)}
             onForget={machine.forgetMachine}
-            onControl={drivable ? control : undefined}
-          />
-        ) : (
-          <p
-            data-testid="status"
-            data-status={engine.status}
-            className="flex items-center gap-2 text-[13px] font-medium tracking-tighter text-zinc-900"
-          >
-            <span
-              aria-hidden
-              className={
-                engine.status === "error"
-                  ? "size-1.5 rounded-full bg-red-500"
-                  : "size-1.5 rounded-full bg-zinc-300"
-              }
-            />
-            {engine.status === "connecting" && "Connecting…"}
-            {engine.status === "error" &&
-              `Engine unavailable: ${engine.message}`}
-          </p>
-        )}
-        {live && !played && recordings.status?.folder && (
-          <RecordingsMenu
-            ref={recordingsMenu}
-            status={recordings.status}
-            controls={recordings}
-            onPlay={setPlayed}
+            onProbe={probe}
+            asked={asked?.to ?? null}
+            onAskedTaken={() => setAsked(null)}
           />
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-3">
-          {live && <CommandPalette state={paletteState} onRun={runItem} />}
-          {live && (
-            <AgentMenu
-              ref={agentMenu}
-              status={agents.status}
-              onRule={agents.setRule}
+        {live && route === "agents" && (
+          <AgentsPage status={agents.status} onRule={agents.setRule} />
+        )}
+        {live &&
+          route === "recordings" &&
+          (recordings.status?.folder ? (
+            <RecordingsPage
+              status={recordings.status}
+              controls={recordings}
+              onPlay={(file) => {
+                setPlayed(file);
+                go("timeline");
+              }}
             />
-          )}
-          {drivable && (
-            <button
-              ref={controlToggle}
-              type="button"
-              aria-label={controlLabel}
-              aria-expanded={controlShown}
-              aria-controls={CONTROL_PANEL_ID}
-              title={controlLabel}
-              onClick={(event) =>
-                toggleControl(event.detail === 0 ? "instant" : "slide")
-              }
-              className={ICON_BUTTON}
+          ) : (
+            <Page
+              title="Recordings"
+              description="This engine was started with recording turned off."
             >
-              <GamingControllerIcon className="size-4" />
-            </button>
-          )}
-          {status?.state === "connected" && canMove(status.resources) && (
-            <StopButton ref={stopButton} onStop={stopAll} mac={mac} />
-          )}
-        </div>
-      </header>
+              {null}
+            </Page>
+          ))}
 
-      {live && shownLink && signals && layout && (
-        <div className="flex min-h-0 flex-1">
-          <SidePanel
-            name="signals"
-            open={listShown}
-            motion={listMotion}
-            side="left"
-            width="w-64"
-          >
-            <SignalList
-              signals={signals}
-              layout={layout}
-              onToggle={(name) =>
-                changeLayout((current) =>
-                  toggleSignal(current, name, crypto.randomUUID()),
-                )
-              }
-            />
-          </SidePanel>
-          {/* A fresh panel per machine and per recording: a place in time on one
-              means nothing on another. */}
-          <TracePanel
-            key={played ? `played:${played.file}` : source}
-            link={shownLink}
-            signals={signals}
-            layout={layout}
-            onLayout={changeLayout}
-            onError={played ? setPlayProblem : fail}
-            log={played !== null || ran !== null}
-            playback={played !== null}
+        {agents.status && agents.status.asking.length > 0 && (
+          <AgentRequests
+            asking={agents.status.asking}
+            onDecide={agents.decide}
           />
-          <SidePanel
-            name="config"
-            open={configShown && ran !== null}
-            motion="slide"
-            side="right"
-            width="w-96"
-          >
-            {ran && (
-              <ConfigPanel
-                link={live.link}
-                open={configShown}
-                mac={mac}
-                onClose={() => setConfigShown(false)}
-              />
-            )}
-          </SidePanel>
-          <SidePanel
-            name="control"
-            open={controlShown && drivable}
-            motion={controlMotion}
-            side="right"
-            width="w-80"
-          >
-            {status && drivable && (
-              <ControlPanel
-                link={live.link}
-                status={status}
-                signals={signals}
-                selected={controlled}
-                onSelect={setControlled}
-                stops={stops}
-              />
-            )}
-          </SidePanel>
-        </div>
-      )}
-      {live && played && playback?.state === "opening" && (
-        <Waiting title={recordingTitleOf(played)} verb="Opening" />
-      )}
-      {live && !played && source !== DEMO_SOURCE && !layout && (
-        <Waiting title={describeMachine(machine.status).title} />
-      )}
-      {agents.status && agents.status.asking.length > 0 && (
-        <AgentRequests asking={agents.status.asking} onDecide={agents.decide} />
-      )}
-    </main>
+        )}
+      </main>
+    </div>
   );
 }
 

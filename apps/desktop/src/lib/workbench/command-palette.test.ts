@@ -102,10 +102,10 @@ const state = (change: Partial<PaletteState> = {}): PaletteState => ({
   recent: [],
   signals: [signal("synthetic/0"), signal("synthetic/1")],
   layout: layout(["synthetic/0"]),
+  here: "timeline",
+  places: ["machines", "timeline", "agents"],
   listShown: true,
-  controlShown: false,
   drivable: false,
-  recordings: false,
   playing: false,
   mac: true,
   ...change,
@@ -181,7 +181,7 @@ describe("paletteItems", () => {
     );
   });
 
-  it("says Shut down for a machine this app ran, and offers its configuration", () => {
+  it("says Shut down for a machine this app ran", () => {
     const items = paletteItems(
       state({
         status: connected({
@@ -191,7 +191,6 @@ describe("paletteItems", () => {
     );
 
     expect(labels(items)).toContain("Shut down bench:8080");
-    expect(labels(items)).toContain("Edit configuration");
     expect(labels(items)).not.toContain("Run again /robot.json");
   });
 
@@ -208,12 +207,6 @@ describe("paletteItems", () => {
       kind: "run-again",
       config: "/robot.json",
     });
-  });
-
-  it("offers no configuration for a machine this app did not run", () => {
-    const items = paletteItems(state({ status: connected() }));
-
-    expect(labels(items)).not.toContain("Edit configuration");
   });
 
   it("lists Stop, with its shortcut, while connected to something that can move", () => {
@@ -264,18 +257,31 @@ describe("paletteItems", () => {
     expect(hidden.shortcut).toBe("Ctrl+B");
   });
 
-  it("offers the controls only when there is something to control", () => {
-    expect(labels(paletteItems(state()))).not.toContain("Show controls");
-    expect(
-      labels(paletteItems(state({ status: connected(), drivable: true }))),
-    ).toContain("Show controls");
-    expect(
-      labels(
-        paletteItems(
-          state({ status: connected(), drivable: true, controlShown: true }),
-        ),
-      ),
-    ).toContain("Hide controls");
+  it("offers the signal list's toggle only where the list is", () => {
+    const labelsOn = (here: PaletteState["here"]) =>
+      labels(paletteItems(state({ here })));
+
+    expect(labelsOn("timeline")).toContain("Hide signal list");
+    expect(labelsOn("control")).not.toContain("Hide signal list");
+    expect(labelsOn("machines")).not.toContain("Hide signal list");
+  });
+
+  it("offers to go to each place in the sidebar but the one shown", () => {
+    const items = paletteItems(
+      state({
+        here: "control",
+        places: ["machines", "timeline", "control", "agents", "recordings"],
+      }),
+    );
+    const places = items.filter((item) => item.group === "places");
+
+    expect(labels(places)).toEqual([
+      "Go to Machines",
+      "Go to Timeline",
+      "Go to Agents",
+      "Go to Recordings",
+    ]);
+    expect(places[0].command).toEqual({ kind: "go", route: "machines" });
   });
 
   it("lists each component to control, with its kind, and no services", () => {
@@ -385,25 +391,11 @@ describe("paletteItems", () => {
 });
 
 describe("paletteItems, with recordings", () => {
-  it("offers to open the recordings when they are kept", () => {
-    expect(labels(paletteItems(state({ recordings: true })))).toContain(
-      "Open recordings",
+  it("offers to go back to live only while playing back", () => {
+    expect(labels(paletteItems(state({ playing: true })))).toContain(
+      "Back to live",
     );
-  });
-
-  it("offers no recordings when recording is turned off", () => {
-    expect(labels(paletteItems(state()))).not.toContain("Open recordings");
-  });
-
-  it("offers to go back to live while playing back", () => {
-    const shown = labels(
-      paletteItems(state({ recordings: true, playing: true })),
-    );
-
-    expect([
-      shown.includes("Back to live"),
-      shown.includes("Open recordings"),
-    ]).toEqual([true, false]);
+    expect(labels(paletteItems(state()))).not.toContain("Back to live");
   });
 
   it("leaves the machine alone while playing back, but not Stop", () => {
@@ -439,9 +431,10 @@ describe("arrange", () => {
     }),
   );
 
-  it("lists actions, then components, then recent machines, before anything is typed", () => {
+  it("lists actions, places, components, then recent machines, before anything is typed", () => {
     expect(arrange(items, "").map((section) => section.group)).toEqual([
       "actions",
+      "places",
       "components",
       "machines",
     ]);
@@ -454,7 +447,10 @@ describe("arrange", () => {
   });
 
   it("leaves out a group with nothing in it", () => {
-    const groups = arrange(paletteItems(state()), "").map((s) => s.group);
+    const groups = arrange(
+      paletteItems(state({ places: ["timeline"] })),
+      "",
+    ).map((s) => s.group);
 
     expect(groups).toEqual(["actions"]);
   });
@@ -517,7 +513,7 @@ describe("arrange", () => {
   it("finds an item by words it does not show", () => {
     const [section] = arrange(items, "rules");
 
-    expect(labels(section.items)).toEqual(["Open agent access"]);
+    expect(labels(section.items)).toEqual(["Go to Agents"]);
   });
 
   it("finds a component by its kind", () => {
@@ -639,12 +635,9 @@ describe("runCommand", () => {
       connect: vi.fn(),
       openMachine: vi.fn(),
       disconnect: vi.fn(),
-      editConfig: vi.fn(),
-      openAgents: vi.fn(),
-      openRecordings: vi.fn(),
+      go: vi.fn(),
       backToLive: vi.fn(),
       toggleList: vi.fn(),
-      toggleControls: vi.fn(),
       stop: vi.fn(),
       newId: vi.fn(() => "fresh"),
     } satisfies Handlers;
@@ -693,15 +686,11 @@ describe("runCommand", () => {
   });
 
   it.each<[Command, keyof Handlers, unknown[]]>([
-    [{ kind: "open-machine", switching: true }, "openMachine", [true]],
-    [{ kind: "open-machine", switching: false }, "openMachine", [false]],
+    [{ kind: "open-machine" }, "openMachine", []],
     [{ kind: "disconnect" }, "disconnect", []],
-    [{ kind: "edit-config" }, "editConfig", []],
-    [{ kind: "agents" }, "openAgents", []],
-    [{ kind: "recordings" }, "openRecordings", []],
+    [{ kind: "go", route: "agents" }, "go", ["agents"]],
     [{ kind: "back-to-live" }, "backToLive", []],
     [{ kind: "toggle-list" }, "toggleList", []],
-    [{ kind: "toggle-controls" }, "toggleControls", []],
     [{ kind: "stop" }, "stop", []],
   ])("runs %o through %s", (command, handler, args) => {
     const { on } = handlers();

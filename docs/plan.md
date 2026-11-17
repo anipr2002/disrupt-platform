@@ -154,23 +154,62 @@ documentation, with where each area runs for us. It is a map, not a schedule.
 
 ## Shape of the interface
 
-Proposed, and shown as mock-ups under `apps/desktop/src/app/design/`; not yet agreed
-by the owner. Who it is for and the principles behind it are in `AGENTS.md`.
+The app is organised the way Viam's own app is, so a person who has used Viam finds
+each thing where they expect it. The structure and what each place does follow Viam;
+the look is ours. This is the owner's decision (2026-11-17). It replaces an earlier
+proposal of one screen about one machine, with everything else summoned from menus,
+which made the app feel like a single plot rather than an app. Who the app is for and
+the design principles are in `AGENTS.md`.
 
-- **One workspace, no navigation.** There are no sections to move between. The app is
-  one screen about one machine.
-- **Left: what is on the machine.** Its components, and under each the signals it
-  produces. This is where things are picked from.
-- **Centre: one timeline.** Signals, the log and what agents did all share one time
-  axis and one cursor, so "what else happened at that moment" is always answered by
-  looking up or down.
-- **Right: whatever is selected.** A panel that appears only when something is
-  selected: a component with its controls, or an agent's step with what it wants to
-  do. Acting there shows its effect in the timeline beside it.
-- **Everything else is summoned.** Configuration, recordings and switching machine
-  are reached from the command palette and the machine's name, not from permanent
-  buttons.
-- **Stop is always in the same corner** whenever the machine can move.
+- **It opens on Machines, the home screen.** It lists every machine this app knows,
+  each with how it is reached and whether it is up. A person adds a machine here by
+  connecting to one at an address, with an API key if it wants one, by running one
+  from a configuration file on this computer, or by starting a simulated one. Setting
+  up a new device starts here too. The list is kept between launches. The demo robot
+  is one entry on it, there to try the app on, and the app never opens straight into
+  it. Once the cloud exists, an organisation's machines appear here as well, grouped
+  by location as Viam groups them.
+- **Opening a machine connects to it and shows its pages.** One machine is open at a
+  time, for now.
+- **One sidebar reaches everything.** It is always on screen. It lists the app's
+  areas and, while a machine is open, that machine's pages. Every row of the feature
+  table above has a place in it, given below. An entry appears once the work behind it
+  is built, so the sidebar never leads to an empty page.
+- **Some things follow the person to every page.** Stop is always in the same place
+  whenever the open machine can move. An agent waiting for approval shows on every
+  page, not only under Agents.
+- **The keyboard reaches everything.** The command palette goes to any page and runs
+  any action without the sidebar.
+- **Inside a page, the design rules in `AGENTS.md` hold.** The robot's data is the
+  interface, and things used rarely are summoned. The mock-ups under
+  `apps/desktop/src/app/design/` predate this structure; what they show belongs inside
+  the Timeline and Control pages.
+
+A machine's pages:
+
+| Page | What it holds | Milestone |
+|---|---|---|
+| Timeline | The machine's signals, its log and what agents did, on one time axis with one cursor, so "what else happened at that moment" is answered by looking up or down. Reading values, measuring, playing a recording back, and the flame graph of where the robot's software spends its time. A machine opens here | 1, 3, 4, 5 |
+| Control | A control surface for each component, camera views, a DoCommand for anything, a shell on the machine, operator workspaces, positions on a map | 2 |
+| Configure | The configuration with its components, services and modules; what hardware is attached; earlier versions, to compare and restore; parts | 2 |
+| Logs | The whole log, filtered by level and source, and debug logging | 2 |
+| Tuning | Control loops: step responses, gains, auto-tune, runs compared | 5 |
+| Scene | The 3D scene, motion planning and vision results, sharing the timeline's cursor | 6 |
+| Code | Control code written and run against this machine | 7 |
+| Connect | How to reach this machine from elsewhere: its address, API keys, code for Viam's SDKs, and how to point an agent at it | 2, 3 |
+
+The app's areas:
+
+| Area | What it holds | Milestone |
+|---|---|---|
+| Machines | The home screen | 2 |
+| Agents | How to point an agent at this app, the operator's rules for each group of tools, every call agents made on any machine, memory and skills, and the built-in assistant, which also opens beside any page | 3, 7 |
+| Recordings | Every recording on this computer, to open, keep, mark episodes in, query and set alerts on | 4 |
+| Modules | Modules to write, run and update, from Viam's registry and ours | 7, 9 |
+| Data | Datasets made from recordings, and their annotation; in the cloud, capture, sync, query and pipelines | 10 |
+| Models | Training, evaluation, and deploying a model to a machine | 10 |
+| Fleet | Reusable configuration, provisioning, staged rollouts, scheduled jobs and alerts across machines | 9 |
+| Settings | This app; once signed in, the account, organisation, members, roles, keys, billing and customer apps | 8, 11 |
 
 ## Decisions already made
 
@@ -195,6 +234,7 @@ by the owner. Who it is for and the principles behind it are in `AGENTS.md`.
 | Modules and skills come from both Viam's registry and our own | Owner's decision |
 | Stay on Tauri and Next.js; do not move the UI to GPUI Kit | Owner's decision after it was looked into. It would not speed up the engine query, which is where the time goes, and it makes 3D and video harder |
 | The UI follows the references in `inspo/`: light, airy, Inter | Owner's decision |
+| The app is organised like Viam's: it opens on a home screen of machines, and one sidebar reaches every area of the app and every page of the open machine | Owner's decision, 2026-11-17. One screen about one machine felt like a single plot, not an app. Following Viam's structure puts each feature where people who know Viam look for it; the look stays ours |
 | The built-in assistant in the free app drives the user's installed agent program; our app has no provider sign-in | Owner's decision. People use the subscription they already pay for, and we never hold their credentials |
 | In the paid cloud we host the model and charge for it | Owner's decision |
 | The app profiles the robot's software and shows where its time goes as a flame graph, over the same stretch of time as the plots | Owner's decision. Slow control loops are a common reason a robot misbehaves, and seeing the planner run exactly while a joint moves answers "why" next to "what" |
@@ -249,7 +289,7 @@ may change. Whoever picks one up decides how to break it down.
 |---|---|---|
 | 0 | A skeleton that runs end to end: synthetic signals flow through the engine and data link into a live plot, in the desktop window and in tests | Done |
 | 1 | A trace viewer worth using: pan, zoom, pick signals, read values, and hold frame rate over long histories | In progress |
-| 2 | Connect to a real machine: find it, list what is on it, control each kind of component, edit its configuration and see its history, see its logs, and troubleshoot it | In progress |
+| 2 | Connect to a real machine: add it on the home screen and find it there again, list what is on it, control each kind of component, edit its configuration and see its history, see its logs, and troubleshoot it | In progress |
 | 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | Done |
 | 4 | Record a session and replay it later, including what agents did; mark episodes in it and query it | In progress |
 | 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | In progress |
@@ -259,6 +299,10 @@ may change. Whoever picks one up decides how to break it down.
 | 9 | Fleet: reusable configuration, provisioning, staged rollouts, scheduled jobs, alerts, a registry | |
 | 10 | Data and machine learning. On this computer: datasets made from recordings, annotation, training when the computer can, evaluation, deploying a model to a machine. In the cloud: capture and sync at scale, query, pipelines, training for computers that cannot, deploying to a fleet | |
 | 11 | Customer apps and admin: other people's software on our platform, roles, keys, billing | |
+
+The home screen and the sidebar are built, and what existed before them has moved into
+its place there. Each later milestone adds its work as a page or an area, not as
+another menu on the timeline.
 
 Milestone 2 can start before milestone 1 is finished; they touch different parts.
 Milestone 3 needs milestone 2. Milestone 10 needs milestone 4 for its recordings.
@@ -279,6 +323,20 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   nearly flat for a while after zooming in.
 - Measuring a stretch scans every sample in it: about 1.6 ms for eight signals over
   ten minutes at 1 kHz. Fine for one measurement; not for hours of high-rate data.
+- The sidebar so far lists Machines; a machine's Timeline, Control, Tuning, Logs,
+  Configure and Connect; and Agents and Recordings. The pages of later milestones
+  (Scene, Code, Modules, Data, Models, Fleet, Settings) appear as they are built.
+- Connect shows a machine's address, the ID of the key it was reached with, and how
+  an agent reaches it. It shows no code for Viam's SDKs: which dial options each SDK
+  needs for a machine on this network without TLS has not been tried.
+- The Logs page lists the newest 500 entries that match what is asked; older matches
+  are counted but cannot be paged back to. Turning viam-server's debug logging on from
+  the app is not built.
+- On the home screen, a machine is up when anything accepts a TCP connection at its
+  address within 0.8 s, asked every 5 s while the page shows. Something else on that
+  port counts as up, and a machine run from a file is not asked about, since it runs
+  only while this app runs it. The machines remembered, at most 24, are kept in the
+  window's local storage, on one computer.
 - A plot holds at most eight signals, one per colour. Plots are reordered with
   buttons, not by dragging, and all have the same height.
 - The arrangement of plots is kept in the window's local storage: one arrangement,

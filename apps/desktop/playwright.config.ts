@@ -9,13 +9,20 @@ import { RECORDINGS_FOLDER } from "./e2e/recordings-folder";
  *
  * WebKit is the engine under test because Tauri uses WebKit on both macOS and Linux.
  */
+/**
+ * Where the UI's dev server listens. Other projects' dev servers on this computer may
+ * hold the usual port, and one reused by mistake fails every test with a stranger's
+ * page, so `DISRUPT_E2E_PORT` can pick another.
+ */
+const UI_PORT = Number(process.env.DISRUPT_E2E_PORT ?? 3100);
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
   fullyParallel: true,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:3100",
+    baseURL: `http://localhost:${UI_PORT}`,
     trace: "retain-on-failure",
   },
   projects: [
@@ -127,10 +134,10 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
-      command: "pnpm exec next dev --port 3100",
+      command: `pnpm exec next dev --port ${UI_PORT}`,
       // Its own build folder, so it does not collide with a desktop app left open.
       env: { DISRUPT_NEXT_DIST_DIR: ".next-e2e" },
-      url: "http://localhost:3100",
+      url: `http://localhost:${UI_PORT}`,
       timeout: 120_000,
       reuseExistingServer: !process.env.CI,
     },

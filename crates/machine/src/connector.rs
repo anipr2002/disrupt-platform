@@ -13,7 +13,7 @@ use tokio::time::MissedTickBehavior;
 use crate::MachineError;
 use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
-use crate::local::{self, LogBook, LogEntry};
+use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::watch::{self, Kind};
 
 /// The kind of resource a camera is.
@@ -440,6 +440,22 @@ impl Connector {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .window(t0_ns, t1_ns, limit)
+    }
+
+    /// As [`Connector::logs`], with only the entries `filter` lets through, and the
+    /// total counting only those.
+    pub fn logs_matching(
+        &self,
+        t0_ns: i64,
+        t1_ns: i64,
+        limit: usize,
+        filter: &LogFilter,
+    ) -> (Vec<LogEntry>, usize) {
+        self.shared
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .matching(t0_ns, t1_ns, limit, filter)
     }
 
     /// The configuration file of the viam-server this app started, and what it says.

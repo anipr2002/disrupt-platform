@@ -71,6 +71,22 @@ export function isConfigPath(typed: string): boolean {
   return /^(\/|~\/|\.{1,2}\/)/.test(text) || /\.json$/i.test(text);
 }
 
+/** What reaching what was typed means: running a file, connecting, or nothing yet. */
+export type Reach =
+  | { kind: "run"; config: string }
+  | { kind: "connect"; address: string }
+  | { kind: "nothing" };
+
+/** How to reach what was typed where an address goes. */
+export function reachFor(typed: string): Reach {
+  if (isConfigPath(typed)) return { kind: "run", config: typed.trim() };
+  const address = normalizeAddress(typed);
+  return address === "" ? { kind: "nothing" } : { kind: "connect", address };
+}
+
+/** What is said when the address field is empty and a machine is asked for. */
+export const NO_ADDRESS = "Type the machine's address, like 192.168.1.42:8080";
+
 /** What the machine popover says about a machine this app ran, when it says anything. */
 export function runWords(status: MachineStatus | null): string | null {
   const run = status?.run;

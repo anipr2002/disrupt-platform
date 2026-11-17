@@ -49,13 +49,18 @@ export function Tuning({
   link,
   motor,
   stops,
+  empty = null,
 }: {
   link: DataLink;
   motor: string;
   /** Counts presses of Stop. */
   stops: number;
+  /** Shown once it is known the motor has no loop to tune. */
+  empty?: React.ReactNode;
 }) {
   const [saved, setSaved] = useState<Gains | null>(null);
+  // Whether the engine has said what the gains are, or that there are none.
+  const [read, setRead] = useState(false);
   const [typed, setTyped] = useState({ p: "", i: "", d: "" });
   const [rpm, setRpm] = useState("60");
   const [seconds, setSeconds] = useState("2");
@@ -71,10 +76,15 @@ export function Tuning({
       .then((gains) => {
         if (!current) return;
         setSaved(gains);
+        setRead(true);
         if (gains) setTyped(asText(gains));
       })
       // A machine this app did not run has no configuration to tune from.
-      .catch(() => current && setSaved(null));
+      .catch(() => {
+        if (!current) return;
+        setSaved(null);
+        setRead(true);
+      });
     return () => {
       current = false;
     };
@@ -86,7 +96,7 @@ export function Tuning({
     if (busy === "stepping") setBusy(null);
   }, [stops]);
 
-  if (!saved) return null;
+  if (!saved) return read ? empty : null;
 
   const gains = parseGains(typed);
   const changed = gains !== null && !sameGains(gains, saved);

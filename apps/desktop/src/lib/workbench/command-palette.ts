@@ -10,6 +10,7 @@ import { addPlot, type Layout, toggleSignal } from "./layout";
 import { canMove, kindOf } from "./machine";
 import { MAX_SIGNALS_PER_PLOT } from "./palette";
 import { type RecentMachine, recentId } from "./recent-machines";
+import { ROUTE_TITLES, type Route } from "./route";
 import { searchSignals } from "./search";
 import type { KeyPress } from "./signal-list-toggle";
 
@@ -19,27 +20,44 @@ export type Command =
   | { kind: "plot"; signal: string }
   /** Connects to a machine used before, or runs it again from its configuration. */
   | { kind: "connect"; to: string }
-  /** Opens the machine popover, at the place to type an address. */
-  | { kind: "open-machine"; switching: boolean }
+  /** Goes to the home screen, at the place to type an address. */
+  | { kind: "open-machine" }
   | { kind: "disconnect" }
   | { kind: "run-again"; config: string }
-  | { kind: "edit-config" }
-  | { kind: "agents" }
+  /** Goes to a place in the sidebar. */
+  | { kind: "go"; route: Route }
   | { kind: "toggle-list" }
-  | { kind: "toggle-controls" }
   | { kind: "add-plot" }
-  | { kind: "recordings" }
   | { kind: "back-to-live" }
   | { kind: "stop" };
 
 /** The kinds of item, in the order they are listed before anything is typed. */
-export type Group = "actions" | "components" | "machines" | "signals";
+export type Group =
+  | "actions"
+  | "places"
+  | "components"
+  | "machines"
+  | "signals";
 
 export const GROUP_TITLES: Record<Group, string> = {
   actions: "Actions",
+  places: "Go to",
   components: "Components",
   machines: "Recent machines",
   signals: "Signals",
+};
+
+/** Words that find a place by what is done there, not only by its name. */
+const PLACE_KEYWORDS: Record<Route, string> = {
+  machines: "home connect add switch address",
+  timeline: "plots signals traces log",
+  control: "controls drive move components",
+  tuning: "pid gains control loop step auto-tune motor",
+  logs: "log errors warnings viam-server output search",
+  configure: "edit configuration config json",
+  connect: "address api key code sdk python go typescript",
+  agents: "agent access rules allow ask refuse mcp",
+  recordings: "record replay playback keep mcap",
 };
 
 export interface PaletteItem {
@@ -63,15 +81,17 @@ export interface PaletteItem {
 export interface PaletteState {
   status: MachineStatus | null;
   recent: readonly RecentMachine[];
-  /** The signals on screen: the connected machine's, or the demo's. */
+  /** The signals of the plots on screen; none on a page without plots. */
   signals: readonly SignalInfo[];
+  /** The plots on screen; null on a page without them. */
   layout: Layout | null;
+  /** Where the person is, as the sidebar marks it. */
+  here: Route;
+  /** Every place the sidebar lists, in its order. */
+  places: readonly Route[];
   listShown: boolean;
-  controlShown: boolean;
-  /** Whether the control panel can be opened: connected, with a component. */
+  /** Whether there is something to control: connected, with a component. */
   drivable: boolean;
-  /** Whether recordings are kept, so there is a list of them to open. */
-  recordings: boolean;
   /**
    * Whether a recording is being played back. The machine is then out of reach of
    * the palette, except for Stop.
@@ -128,31 +148,16 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
 
   if (layout)
     items.push(action("add-plot", "Add a plot", { kind: "add-plot" }));
-  items.push(
-    action(
-      "toggle-list",
-      state.listShown ? "Hide signal list" : "Show signal list",
-      { kind: "toggle-list" },
-      { shortcut: shortcutWords("B", mac) },
-    ),
-  );
-  if (state.drivable) {
+  if (state.here === "timeline") {
     items.push(
       action(
-        "toggle-controls",
-        state.controlShown ? "Hide controls" : "Show controls",
-        { kind: "toggle-controls" },
+        "toggle-list",
+        state.listShown ? "Hide signal list" : "Show signal list",
+        { kind: "toggle-list" },
+        { shortcut: shortcutWords("B", mac) },
       ),
     );
   }
-  items.push(
-    action(
-      "agents",
-      "Open agent access",
-      { kind: "agents" },
-      { keywords: "agents rules allow ask refuse mcp" },
-    ),
-  );
   if (state.playing) {
     items.push(
       action(
@@ -162,25 +167,8 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
         { keywords: "recording playback stop playing" },
       ),
     );
-  } else if (state.recordings) {
-    items.push(
-      action(
-        "recordings",
-        "Open recordings",
-        { kind: "recordings" },
-        { keywords: "record replay playback keep mcap" },
-      ),
-    );
   }
   if (run && !state.playing) {
-    items.push(
-      action(
-        "edit-config",
-        "Edit configuration",
-        { kind: "edit-config" },
-        { keywords: "config json" },
-      ),
-    );
     if (!run.running) {
       items.push(
         action(
@@ -198,13 +186,13 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
         ? action(
             "connect",
             "Connect to a machine…",
-            { kind: "open-machine", switching: false },
+            { kind: "open-machine" },
             { keywords: "address viam-server" },
           )
         : action(
             "switch",
             "Switch machine…",
-            { kind: "open-machine", switching: true },
+            { kind: "open-machine" },
             { keywords: "connect address" },
           ),
     );
@@ -229,6 +217,20 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
         { shortcut: shortcutWords(".", mac) },
       ),
     );
+  }
+
+  for (const place of state.places) {
+    if (place === state.here) continue;
+    items.push({
+      id: `place:${place}`,
+      group: "places",
+      verb: "Go to",
+      subject: ROUTE_TITLES[place],
+      detail: null,
+      shortcut: null,
+      keywords: PLACE_KEYWORDS[place],
+      command: { kind: "go", route: place },
+    });
   }
 
   if (state.drivable && status) {
@@ -302,13 +304,13 @@ export interface Section {
   items: PaletteItem[];
 }
 
-const LISTED_UNTYPED: Group[] = ["actions", "components", "machines"];
+const LISTED_UNTYPED: Group[] = ["actions", "places", "components", "machines"];
 
 /**
  * What the palette lists for `query`.
  *
- * With nothing typed: the actions, then the components, then the machines used
- * before, under their titles. Signals wait to be typed for; a machine can have
+ * With nothing typed: the actions, then the places to go, then the components, then
+ * the machines used before, under their titles. Signals wait to be typed for; a machine can have
  * thousands. Once something is typed: one list of everything that matches, best
  * first, at most `MOST_SHOWN` long.
  */
@@ -374,17 +376,15 @@ export interface Handlers {
   changeLayout: (edit: (layout: Layout) => Layout) => void;
   /**
    * Connects to a machine used before, by its `recentId`, or runs one from its
-   * configuration file, showing how that goes in the machine popover.
+   * configuration file, showing how that goes on the home screen.
    */
   connect: (to: string) => void;
-  openMachine: (switching: boolean) => void;
+  /** Goes to the home screen, with the keyboard in the address field. */
+  openMachine: () => void;
   disconnect: () => void;
-  editConfig: () => void;
-  openAgents: () => void;
-  openRecordings: () => void;
+  go: (route: Route) => void;
   backToLive: () => void;
   toggleList: () => void;
-  toggleControls: () => void;
   stop: () => void;
   /** A fresh id for a plot. */
   newId: () => string;
@@ -404,7 +404,7 @@ export function runCommand(command: Command, on: Handlers): void {
       on.connect(command.to);
       break;
     case "open-machine":
-      on.openMachine(command.switching);
+      on.openMachine();
       break;
     case "disconnect":
       on.disconnect();
@@ -412,23 +412,14 @@ export function runCommand(command: Command, on: Handlers): void {
     case "run-again":
       on.connect(command.config);
       break;
-    case "edit-config":
-      on.editConfig();
-      break;
-    case "agents":
-      on.openAgents();
-      break;
-    case "recordings":
-      on.openRecordings();
+    case "go":
+      on.go(command.route);
       break;
     case "back-to-live":
       on.backToLive();
       break;
     case "toggle-list":
       on.toggleList();
-      break;
-    case "toggle-controls":
-      on.toggleControls();
       break;
     case "add-plot": {
       const id = on.newId();

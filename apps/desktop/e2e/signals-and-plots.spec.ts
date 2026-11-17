@@ -91,15 +91,22 @@ test.describe("hiding the signal list", () => {
     await expect(showButton(page)).toHaveAttribute("aria-expanded", "false");
   });
 
-  test("gives the plots the whole width of the window once hidden", async ({
+  test("gives the plots everything beside the sidebar once hidden", async ({
     page,
   }) => {
     await openPlot(page);
-    const width = page.viewportSize()?.width;
+    const window = page.viewportSize()?.width ?? 0;
+    const sidebar = await page
+      .getByRole("navigation", { name: "Places" })
+      .boundingBox();
+    if (!sidebar) throw new Error("the sidebar is not on screen");
+    const besideSidebar = sidebar.x + sidebar.width;
 
     await hideButton(page).click();
 
-    await expect.poll(() => plotArea(page)).toEqual({ x: 0, width });
+    await expect
+      .poll(() => plotArea(page))
+      .toEqual({ x: besideSidebar, width: window - besideSidebar });
   });
 
   test("draws the traces across the whole width once hidden", async ({

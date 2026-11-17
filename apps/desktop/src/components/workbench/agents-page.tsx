@@ -1,0 +1,123 @@
+"use client";
+
+import { clsx } from "clsx";
+import type {
+  AgentGroup,
+  AgentRule,
+  AgentsStatus,
+} from "@/lib/datalink/client";
+import {
+  connectedWords,
+  connectLines,
+  GROUPS,
+  RULES,
+} from "@/lib/workbench/agents";
+import { CopyLine } from "./copy-line";
+import { Page, PartTitle } from "./page";
+
+interface Props {
+  status: AgentsStatus | null;
+  onRule: (group: AgentGroup, rule: AgentRule) => Promise<void>;
+}
+
+/**
+ * Agent access: how to connect an agent on this computer, and what agents may do
+ * without asking. What they did shows on each machine's timeline; a move waiting to be
+ * let through is put to the person on whatever page they are on.
+ */
+export function AgentsPage({ status, onRule }: Props) {
+  const connected = status?.connected ?? 0;
+  return (
+    <Page
+      title="Agents"
+      description={
+        <p data-testid="agents-connected">{connectedWords(connected)}</p>
+      }
+    >
+      <section className="mt-8">
+        <PartTitle>Connect an agent</PartTitle>
+        {status?.command ? (
+          <ul className="mt-2 flex flex-col gap-3">
+            {connectLines(status.command).map(({ agent, line }) => (
+              <li key={agent}>
+                <p>{agent}</p>
+                <CopyLine line={line} label={`Copy the line for ${agent}`} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p
+            data-testid="agents-problem"
+            className="mt-2 text-pretty text-zinc-500"
+          >
+            Agents cannot reach this app: {status?.problem ?? "still starting"}.
+          </p>
+        )}
+      </section>
+
+      <section className="mt-8">
+        <PartTitle>What agents may do without asking</PartTitle>
+        <div className="mt-2 flex flex-col gap-2">
+          {GROUPS.map(({ group, label }) => (
+            <RulePicker
+              key={group}
+              group={group}
+              label={label}
+              rule={status?.policy[group] ?? null}
+              onPick={(rule) => void onRule(group, rule)}
+            />
+          ))}
+        </div>
+        <p className="mt-3 text-zinc-500">
+          Stop is always allowed, and refuses every move still waiting.
+        </p>
+      </section>
+    </Page>
+  );
+}
+
+/** Allow, Ask or Refuse for one group of calls. */
+function RulePicker({
+  group,
+  label,
+  rule,
+  onPick,
+}: {
+  group: AgentGroup;
+  label: string;
+  rule: AgentRule | null;
+  onPick: (rule: AgentRule) => void;
+}) {
+  return (
+    <fieldset className="flex items-center gap-3">
+      {/* A legend will not sit in a row; it names the group for screen readers. */}
+      <legend className="sr-only">{label}</legend>
+      <span aria-hidden className="flex-1">
+        {label}
+      </span>
+      <div className="flex rounded-full bg-zinc-100 p-0.5">
+        {RULES.map((option) => (
+          <label
+            key={option.rule}
+            className={clsx(
+              "relative flex h-6 cursor-default items-center rounded-full px-2.5 text-xs has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
+              option.rule === rule
+                ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.06)]"
+                : "text-zinc-500 hover:text-zinc-900",
+            )}
+          >
+            <input
+              type="radio"
+              name={`agent-rule-${group}`}
+              value={option.rule}
+              checked={option.rule === rule}
+              onChange={() => onPick(option.rule)}
+              className="sr-only"
+            />
+            {option.label}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}

@@ -9,7 +9,7 @@ import { frameCount } from "./helpers";
  */
 
 async function openRobot(page: Page) {
-  await page.goto("/?port=4781&token=robot");
+  await page.goto("/?port=4781&token=robot#/timeline");
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
 }
 
@@ -121,7 +121,7 @@ test.describe("where the time goes", () => {
 
   test("says so when nothing was sampled", async ({ page }) => {
     // The plain sine waves come with no profiler.
-    await page.goto("/");
+    await page.goto("/#/timeline");
     await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
 
     await toggle(page).click();

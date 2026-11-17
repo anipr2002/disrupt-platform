@@ -848,6 +848,43 @@ describe("DataLink, machines this app runs", () => {
     ]);
   });
 
+  it("asks for only the log entries wanted, by level and text", async () => {
+    const { link, socket } = await connected();
+    void link.logs({ t0Ns: 0n, t1Ns: 1n, minLevel: "warn", text: "motor" });
+
+    expect(socket.sent).toEqual([
+      {
+        type: "logs",
+        id: 1,
+        t0_ns: "0",
+        t1_ns: "1",
+        min_level: "warn",
+        text: "motor",
+      },
+    ]);
+  });
+
+  it("asks whether machines answer, and reads the answers in the order asked", async () => {
+    const { link, socket } = await connected();
+    const probing = link.probe(["a:8080", "b:8080"]);
+
+    socket.reply(JSON.stringify({ type: "probed", id: 1, up: [false, true] }));
+
+    expect(socket.sent).toEqual([
+      { type: "probe", id: 1, addresses: ["a:8080", "b:8080"] },
+    ]);
+    await expect(probing).resolves.toEqual([false, true]);
+  });
+
+  it("fails a probe the engine refuses", async () => {
+    const { link, socket } = await connected();
+    const probing = link.probe([]);
+
+    socket.reply(JSON.stringify({ type: "error", id: 1, message: "too many" }));
+
+    await expect(probing).rejects.toThrow("too many");
+  });
+
   it("reads log times as bigints, digit for digit", async () => {
     const { link, socket } = await connected();
     const reading = link.logs({ t0Ns: 0n, t1Ns: 1n });

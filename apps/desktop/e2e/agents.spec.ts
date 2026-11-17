@@ -155,7 +155,7 @@ let agent: Agent;
 test.beforeEach(async ({ page }) => {
   await engine((link) => link.setRule("move", "ask"));
   agent = await Agent.connect();
-  await page.goto(PAGE);
+  await page.goto(`${PAGE}#/timeline`);
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
 });
 
@@ -174,12 +174,15 @@ test("show how to connect an agent, and that one is", async ({ page }) => {
   await expect(page.getByTestId("agents-connected")).toHaveText(
     "1 agent connected",
   );
-  const lines = page.getByRole("dialog", { name: "Agents" }).locator("code");
+  await expect(
+    page.getByRole("heading", { name: "Agents", level: 1 }),
+  ).toBeVisible();
+  const lines = page.locator("code");
   await expect(lines.first()).toHaveText(
     new RegExp(`^claude mcp add disrupt -- \\S+ mcp --socket ${AGENT_SOCKET}$`),
   );
   await expect(lines.nth(1)).toHaveText(/^codex mcp add disrupt -- /);
-  await page.screenshot({ path: "test-results/agents-menu.png" });
+  await page.screenshot({ path: "test-results/agents-page.png" });
 });
 
 test("put a move to the operator, and run it once allowed", async ({

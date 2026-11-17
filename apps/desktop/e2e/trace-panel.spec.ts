@@ -5,7 +5,7 @@ test("the plots draw live data from the engine", async ({ page }, info) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
-  await page.goto("/");
+  await page.goto("/#/timeline");
 
   // Connected to the engine, which shows the demo while no machine is asked for.
   await expect(page.getByTestId("machine")).toHaveAttribute(

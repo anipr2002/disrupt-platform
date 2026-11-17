@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use disrupt_agent::Call;
 use disrupt_engine::Engine;
-use disrupt_machine::{Image, LogEntry};
+use disrupt_machine::{Image, LogEntry, LogFilter};
 use mcap::Summary;
 use mcap::records::Record;
 use mcap::sans_io::indexed_reader::{
@@ -289,6 +289,23 @@ impl Replay {
         let total = end.saturating_sub(start);
         let first = end.saturating_sub(limit).max(start);
         (self.log[first..end.max(first)].to_vec(), total)
+    }
+
+    /// As [`Replay::logs`], with only the entries `filter` lets through, and the total
+    /// counting only those. The same as the live `Connector::logs_matching`.
+    pub fn logs_matching(
+        &self,
+        t0_ns: i64,
+        t1_ns: i64,
+        limit: usize,
+        filter: &LogFilter,
+    ) -> (Vec<LogEntry>, usize) {
+        if filter.is_everything() {
+            return self.logs(t0_ns, t1_ns, limit);
+        }
+        let start = self.log.partition_point(|e| e.t_ns < t0_ns);
+        let end = self.log.partition_point(|e| e.t_ns <= t1_ns);
+        filter.newest(self.log[start..end.max(start)].iter(), limit)
     }
 
     /// The cameras with pictures in the recording, by name.

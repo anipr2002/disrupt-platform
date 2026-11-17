@@ -406,6 +406,7 @@ type TextReply =
       entries: (Omit<LogEntry, "tNs"> & { t_ns: string })[];
       total: number;
     }
+  | { type: "probed"; id: number; up: boolean[] }
   | { type: "config"; id: number; path: string; text: string }
   | { type: "config_saved"; id: number }
   | {
@@ -478,6 +479,7 @@ export class DataLink {
   private readonly keeps = new Map<number, Pending<string>>();
   private readonly gainReplies = new Map<number, Pending<Gains | null>>();
   private readonly steps = new Map<number, Pending<StepRun>>();
+  private readonly probes = new Map<number, Pending<boolean[]>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -560,6 +562,7 @@ export class DataLink {
       this.keeps.size +
       this.gainReplies.size +
       this.steps.size +
+      this.probes.size +
       this.catalogs.length
     );
   }
@@ -708,13 +711,27 @@ export class DataLink {
     t0Ns: bigint;
     t1Ns: bigint;
     limit?: number;
+    /** The least serious level wanted; every level when absent. */
+    minLevel?: LogLevel;
+    /** Text an entry must mention, whatever its case; anything when absent. */
+    text?: string;
   }): Promise<LogPage> {
     return this.request(this.logPages, {
       type: "logs",
       t0_ns: request.t0Ns.toString(),
       t1_ns: request.t1Ns.toString(),
       limit: request.limit,
+      min_level: request.minLevel,
+      text: request.text,
     });
+  }
+
+  /**
+   * Whether anything answers at each of `addresses`, in the same order, without
+   * connecting to them. The engine gives each a moment before counting it as down.
+   */
+  probe(addresses: readonly string[]): Promise<boolean[]> {
+    return this.request(this.probes, { type: "probe", addresses });
   }
 
   /** The configuration file of the machine this app started, and what it says. */
@@ -965,6 +982,8 @@ export class DataLink {
           tNs: BigInt(t_ns),
         })),
       });
+    } else if (reply.type === "probed") {
+      settle(this.probes, reply.id, reply.up);
     } else if (reply.type === "config") {
       settle(this.configs, reply.id, { path: reply.path, text: reply.text });
     } else if (reply.type === "config_saved") {
@@ -1069,6 +1088,7 @@ export class DataLink {
       this.keeps,
       this.gainReplies,
       this.steps,
+      this.probes,
     ] as Map<number, Pending<never>>[];
   }
 

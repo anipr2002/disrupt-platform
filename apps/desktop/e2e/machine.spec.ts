@@ -31,7 +31,7 @@ async function engine<T>(ask: (link: DataLink) => Promise<T>): Promise<T> {
 
 test.beforeEach(async ({ page }) => {
   await engine((link) => link.disconnectMachine());
-  await page.goto("/?port=4782&token=machine");
+  await page.goto("/?port=4782&token=machine#/timeline");
   // Each test starts from the demo, with no arrangement of plots saved.
   await page.evaluate(() => localStorage.clear());
   await page.reload();
@@ -43,6 +43,18 @@ test.afterAll(async () => {
 });
 
 const machineButton = (page: Page) => page.getByTestId("machine");
+/** The home screen's list of machines, the demo last. */
+const machineList = (page: Page) =>
+  page.getByRole("list", { name: "Machines" });
+/** A link in the sidebar, by the name of the place. */
+const place = (page: Page, name: string) =>
+  page
+    .getByRole("navigation", { name: "Places" })
+    .getByRole("link", { name, exact: true });
+const atHome = (page: Page) =>
+  expect(
+    page.getByRole("heading", { name: "Machines", level: 1 }),
+  ).toBeVisible();
 
 /** Opens the machine popover, unless it is already open. */
 async function openMenu(page: Page) {
@@ -129,6 +141,108 @@ test("plots the machine's numbers as they arrive", async ({ page }) => {
   await expect(page.getByTestId("plot-readout").first()).not.toHaveText("");
 });
 
+test("connects from the machines, and opens the machine once connected", async ({
+  page,
+}) => {
+  await place(page, "Machines").click();
+  await page.getByLabel("Machine address").fill(MACHINE);
+
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(page).toHaveURL(/#\/timeline$/);
+  await expect(page.getByTestId("sidebar-machine")).toHaveText(MACHINE);
+});
+
+test("lists the connected machine first, with where it stands", async ({
+  page,
+}) => {
+  await connect(page, MACHINE);
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await page.keyboard.press("Escape");
+
+  await place(page, "Machines").click();
+
+  const first = machineList(page).getByRole("listitem").first();
+  await expect(first).toContainText(MACHINE);
+  await expect(first.getByTestId("machine-row-state")).toHaveText("Connected");
+  await page.screenshot({ path: "test-results/home-connected.png" });
+  // Pressing it goes back to its pages, still connected.
+  await first.getByRole("button", { name: new RegExp(`^${MACHINE}`) }).click();
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+});
+
+test("keeps Stop in the same corner on every page", async ({ page }) => {
+  await connect(page, MACHINE);
+  await page.keyboard.press("Escape");
+  // The one that stops everything, not a component's own Stop on Control.
+  const stop = page.locator("header").getByRole("button", { name: /^Stop/ });
+  const corner = async () => {
+    const box = await stop.boundingBox();
+    return box && { x: Math.round(box.x), y: Math.round(box.y) };
+  };
+  await expect(stop).toBeVisible();
+  const onTimeline = await corner();
+
+  for (const name of ["Machines", "Agents", "Control"]) {
+    await place(page, name).click();
+    await expect(place(page, name)).toHaveAttribute("aria-current", "page");
+    expect(await corner()).toEqual(onTimeline);
+  }
+});
+
+test("says how to reach the machine, on Connect", async ({ page }) => {
+  await connect(page, MACHINE);
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await page.keyboard.press("Escape");
+
+  await place(page, "Connect").click();
+
+  await expect(
+    page.getByRole("heading", { name: "Connect", level: 1 }),
+  ).toBeVisible();
+  await expect(page.locator("code").first()).toHaveText(MACHINE);
+  await expect(page.getByTestId("connect-no-key")).toHaveText(
+    "It asks for no API key.",
+  );
+  await page.screenshot({ path: "test-results/connect-page.png" });
+});
+
+test("says which machines answer, on the machines", async ({ page }) => {
+  await page.evaluate(
+    ([up, down]) =>
+      localStorage.setItem(
+        "disrupt.machines.v1",
+        JSON.stringify(
+          [up, down].map((address) => ({
+            address,
+            keyId: null,
+            components: [],
+            seenAt: Date.now(),
+            config: null,
+          })),
+        ),
+      ),
+    [MACHINE, "localhost:1"],
+  );
+
+  await page.goto("/?port=4782&token=machine");
+
+  const row = (address: string) =>
+    machineList(page)
+      .getByRole("listitem")
+      .filter({ has: page.getByText(address, { exact: true }) });
+  await expect(row(MACHINE).getByTestId("machine-row-up")).toHaveAttribute(
+    "data-up",
+    "true",
+  );
+  await expect(
+    row("localhost:1").getByTestId("machine-row-up"),
+  ).toHaveAttribute("data-up", "false");
+  await expect(row("localhost:1")).toContainText("Not answering");
+  await page.screenshot({ path: "test-results/home-answering.png" });
+});
+
 test("adds a port when none is typed", async ({ page }) => {
   await connect(page, "nothing-here.invalid");
 
@@ -186,7 +300,7 @@ test("stops the machine from the keyboard, even while typing", async ({
   await expect(page.getByTestId("stop-said")).toHaveText("Stopped");
 });
 
-test("goes back to the demo, and its plots, on disconnecting", async ({
+test("goes back to the machines on disconnecting, and the demo is as it was", async ({
   page,
 }) => {
   const demoPlots = await plotSignals(page);
@@ -196,6 +310,10 @@ test("goes back to the demo, and its plots, on disconnecting", async ({
   await openMenu(page);
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
 
+  await atHome(page);
+  await machineList(page)
+    .getByRole("button", { name: /^Demo signals/ })
+    .click();
   await expect(machineButton(page)).toHaveText("Demo signals");
   await expect.poll(() => plotSignals(page)).toEqual(demoPlots);
 });
@@ -243,6 +361,24 @@ test("asks for an API key when the machine wants one", async ({ page }) => {
   await expect(page.getByLabel("API key ID")).toBeFocused();
 });
 
+test("asks for an API key in the machine's row on the machines", async ({
+  page,
+}) => {
+  await place(page, "Machines").click();
+  await page.getByLabel("Machine address").fill(LOCKED);
+
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+
+  const row = machineList(page).getByRole("listitem").first();
+  await expect(row.getByTestId("key-problem")).toHaveText(
+    "Needs an API key to connect.",
+  );
+  await expect(row.getByLabel("API key ID")).toBeFocused();
+  // It waits here for the key rather than opening.
+  await expect(page).not.toHaveURL(/#\/timeline$/);
+  await page.screenshot({ path: "test-results/home-key.png" });
+});
+
 test("says when a machine refuses the API key, and asks again", async ({
   page,
 }) => {
@@ -270,6 +406,19 @@ test("connects to a machine with its API key", async ({ page }) => {
   await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
   await expect(machineButton(page)).toHaveText(LOCKED);
   await expect(signalOption(page, "sensor1/a")).toBeVisible();
+});
+
+test("names the key's ID on Connect, never the key", async ({ page }) => {
+  await engine((link) =>
+    link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
+  );
+  await page.reload();
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+
+  await place(page, "Connect").click();
+
+  await expect(page.locator("code").nth(1)).toHaveText("e2e-key-id");
+  await expect(page.getByText("e2e-secret")).toHaveCount(0);
 });
 
 test("offers the key id used last time when the machine asks again", async ({
@@ -305,7 +454,7 @@ test("asks for both parts of an API key", async ({ page }) => {
   );
 });
 
-test("goes back to the demo when asking for a key is cancelled", async ({
+test("goes back to the machines when asking for a key is cancelled", async ({
   page,
 }) => {
   await engine((link) => link.connectMachine(LOCKED, { id: "x", key: "y" }));
@@ -314,7 +463,10 @@ test("goes back to the demo when asking for a key is cancelled", async ({
 
   await page.getByRole("button", { name: "Cancel" }).click();
 
-  await expect(machineButton(page)).toHaveText("Demo signals");
+  await atHome(page);
+  await expect(machineList(page).getByTestId("machine-row-state")).toHaveCount(
+    0,
+  );
 });
 
 test("connects with the address and key in code pasted from the Viam app", async ({
@@ -384,10 +536,7 @@ test("shows what was on a recent machine and when it was used", async ({
   await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
 
-  await openMenu(page);
-
-  const row = page
-    .getByRole("list", { name: "Recent machines" })
+  const row = machineList(page)
     .getByRole("listitem")
     .filter({ hasText: MACHINE });
   await expect(row).toContainText(
@@ -405,12 +554,13 @@ test("narrows the recent machines to what is typed", async ({ page }) => {
   await switchTo(page, MACHINE);
   await expect(machineButton(page)).toHaveText(MACHINE);
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
-  const recent = page.getByRole("list", { name: "Recent machines" });
-  await expect(recent.getByRole("listitem")).toHaveCount(2);
+  const rows = machineList(page).getByRole("listitem");
+  // The two machines, then the demo.
+  await expect(rows).toHaveCount(3);
 
   await page.getByLabel("Machine address").fill("motor");
 
-  await expect(recent.getByRole("listitem")).toHaveText([new RegExp(MACHINE)]);
+  await expect(rows).toHaveText([new RegExp(MACHINE)]);
 });
 
 test("goes back to the machine from switching", async ({ page }) => {
@@ -428,13 +578,15 @@ test("moves from the address field into the recent machines with the arrow keys"
   await connect(page, MACHINE);
   await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await openMenu(page);
+  await atHome(page);
   await expect(page.getByLabel("Machine address")).toBeFocused();
 
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
 
+  // Its pages open once it is connected.
   await expect(machineButton(page)).toHaveText(MACHINE);
+  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
 });
 
 test("never keeps an API key in the page's storage", async ({ page }) => {
@@ -454,13 +606,17 @@ test("forgets a recent machine when asked", async ({ page }) => {
   await connect(page, MACHINE);
   await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await openMenu(page);
-  const recent = page.getByRole("list", { name: "Recent machines" });
-  await recent.getByRole("listitem").filter({ hasText: MACHINE }).hover();
+  const row = machineList(page)
+    .getByRole("listitem")
+    .filter({ hasText: MACHINE });
+  await row.hover();
 
-  await recent.getByRole("button", { name: `Forget ${MACHINE}` }).click();
+  await row.getByRole("button", { name: `Forget ${MACHINE}` }).click();
 
-  await expect(recent).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  await expect(machineList(page).getByRole("listitem")).toHaveText([
+    /^Demo signals/,
+  ]);
 });
 
 test("pulses the popover's edge only while connected", async ({ page }) => {
@@ -560,7 +716,7 @@ test.describe("controls", () => {
   test("are offered once a machine is connected, even one with only a sensor", async ({
     page,
   }) => {
-    const toggle = page.getByRole("button", { name: "Show controls" });
+    const toggle = place(page, "Control");
     await expect(toggle).toHaveCount(0);
 
     await connect(page, MACHINE);
@@ -594,16 +750,26 @@ test.describe("controls", () => {
     ).toBeVisible();
   });
 
-  test("open and shut from the header", async ({ page }) => {
+  test("open on their page in the sidebar, beside the same plots", async ({
+    page,
+  }) => {
     await connect(page, MACHINE);
     await page.keyboard.press("Escape");
-    const toggle = page.getByRole("button", { name: "Show controls" });
+    await expect.poll(() => plotSignals(page)).not.toEqual([]);
+    const plotted = await plotSignals(page);
 
-    await toggle.click();
+    await place(page, "Control").click();
     await expect(controls(page)).toBeVisible();
-    await page.getByRole("button", { name: "Hide controls" }).click();
+    await expect(place(page, "Control")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(await plotSignals(page)).toEqual(plotted);
+    await page.screenshot({ path: "test-results/machine-control-page.png" });
+    await place(page, "Timeline").click();
 
     await expect(controls(page)).toBeHidden();
+    await expect(page.getByRole("listbox", { name: "Signals" })).toBeVisible();
   });
 
   test("run a motor at the power typed, from the keyboard", async ({
@@ -1040,6 +1206,38 @@ test.describe("machines Disrupt runs", () => {
     ).toBeVisible();
   });
 
+  test("list the whole log on its own page, narrowed by level and text", async ({
+    page,
+  }) => {
+    await run(page, machineFile(18085));
+    await page.keyboard.press("Escape");
+
+    await place(page, "Logs").click();
+
+    const entries = page.getByRole("list", { name: "Log entries" });
+    const count = page.getByTestId("logs-count");
+    await expect(
+      entries.getByText("viam-server", { exact: false }).first(),
+    ).toBeVisible();
+    await expect(count).toHaveText(/^\d[\d,]* entr(y|ies)$/);
+    // The plots give way to the log.
+    await expect(page.getByTestId("trace-view")).toHaveCount(0);
+    await page.screenshot({ path: "test-results/machine-logs-page.png" });
+
+    await page.getByText("Warnings", { exact: true }).click();
+    await expect(count).toHaveText(/match|Nothing matches/);
+    await expect(
+      entries.locator('li[data-level="info"], li[data-level="debug"]'),
+    ).toHaveCount(0);
+
+    await page.getByText("All", { exact: true }).click();
+    await page
+      .getByRole("searchbox", { name: "Search the log" })
+      .fill("nothing-says-this-zq");
+    await expect(count).toHaveText("Nothing matches");
+    await expect(entries.getByRole("listitem")).toHaveCount(0);
+  });
+
   test("offer no log for a machine Disrupt did not start", async ({ page }) => {
     await connect(page, MACHINE);
     await expect(machineButton(page)).toHaveAttribute(
@@ -1053,6 +1251,9 @@ test.describe("machines Disrupt runs", () => {
     await expect(
       page.getByRole("button", { name: "Edit configuration" }),
     ).toHaveCount(0);
+    await expect(place(page, "Configure")).toHaveCount(0);
+    await expect(place(page, "Logs")).toHaveCount(0);
+    await expect(place(page, "Tuning")).toHaveCount(0);
   });
 
   test("edit the configuration, and viam-server applies it", async ({
@@ -1117,7 +1318,7 @@ test.describe("machines Disrupt runs", () => {
 
     await page.getByRole("button", { name: "Shut down" }).click();
 
-    await expect(machineButton(page)).toHaveText("Demo signals");
+    await atHome(page);
     await expect.poll(() => listening(18085), { timeout: 15_000 }).toBe(false);
   });
 
@@ -1125,11 +1326,9 @@ test.describe("machines Disrupt runs", () => {
     const file = machineFile(18085);
     await run(page, file);
     await page.getByRole("button", { name: "Shut down" }).click();
-    await expect(machineButton(page)).toHaveText("Demo signals");
+    await atHome(page);
 
-    await openMenu(page);
-    await page
-      .getByRole("list", { name: "Recent machines" })
+    await machineList(page)
       .getByRole("button", {
         name: new RegExp(`^${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
       })
@@ -1142,6 +1341,7 @@ test.describe("machines Disrupt runs", () => {
         timeout: 20_000,
       },
     );
+    await openMenu(page);
     await expect(page.getByTestId("machine-run")).toContainText(file);
   });
 

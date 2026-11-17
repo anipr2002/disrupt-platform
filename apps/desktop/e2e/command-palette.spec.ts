@@ -203,16 +203,23 @@ test("gives the keyboard back to its button when opened from it", async ({
   await expect(button).toBeFocused();
 });
 
-test("opens the machine popover at the address field", async ({ page }) => {
+test("goes to the machines, ready to type an address", async ({ page }) => {
   await runFromPalette(page, "connect", "Connect to a machine…");
 
+  await expect(
+    page.getByRole("heading", { name: "Machines", level: 1 }),
+  ).toBeVisible();
   await expect(page.getByLabel("Machine address")).toBeFocused();
 });
 
-test("opens agent access", async ({ page }) => {
-  await runFromPalette(page, "rules", "Open agent access");
+test("goes to a place in the sidebar, found by what is done there", async ({
+  page,
+}) => {
+  await runFromPalette(page, "rules", "Go to Agents");
 
-  await expect(page.getByRole("dialog", { name: "Agents" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Agents", level: 1 }),
+  ).toBeVisible();
 });
 
 test("leaves a measurement alone when Escape closes it", async ({ page }) => {

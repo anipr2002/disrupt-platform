@@ -12,6 +12,7 @@ import {
   layoutKeyFor,
   menuView,
   normalizeAddress,
+  reachFor,
   runWords,
   signalsFrom,
   viewedSource,
@@ -342,5 +343,25 @@ describe("runWords", () => {
         }),
       ),
     ).toBe("viam-server stopped (exit status: 1). Its log says why.");
+  });
+});
+
+describe("reachFor", () => {
+  it("runs a configuration file", () => {
+    expect(reachFor("  ~/robots/arm.json ")).toEqual({
+      kind: "run",
+      config: "~/robots/arm.json",
+    });
+  });
+
+  it("connects to an address, with the usual port when none is typed", () => {
+    expect(reachFor("bench")).toEqual({
+      kind: "connect",
+      address: "bench:8080",
+    });
+  });
+
+  it("asks for nothing when nothing was typed", () => {
+    expect(reachFor("   ")).toEqual({ kind: "nothing" });
   });
 });

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use disrupt_agent::Desk;
 use disrupt_engine::{Engine, SignalId};
-use disrupt_machine::{Image, Level, LogEntry};
+use disrupt_machine::{Image, Level, LogEntry, LogFilter};
 use disrupt_recorder::{Listing, Machine, RecordError, Recordings, Replay};
 
 const BENCH: &str = "bench:8080";
@@ -436,6 +436,38 @@ fn the_machines_log_should_be_played_back() {
         (total, entries[0].message.as_str(), entries[0].level),
         (1, "motor1 is hot", Level::Warn)
     );
+}
+
+#[test]
+fn a_played_back_log_should_be_searched_like_a_live_one() {
+    let rig = rig();
+    rig.connect();
+    {
+        let mut log = rig.bench.log.lock().expect("lock");
+        for (level, message) in [
+            (Level::Info, "built motor1"),
+            (Level::Warn, "motor1 is hot"),
+            (Level::Error, "board gone"),
+        ] {
+            log.push(LogEntry {
+                t_ns: now_ns(),
+                level,
+                logger: "rdk".to_owned(),
+                caller: "motor.go:10".to_owned(),
+                message: message.to_owned(),
+                fields: None,
+            });
+        }
+    }
+
+    rig.disconnect();
+
+    let filter = LogFilter {
+        min_level: Some(Level::Warn),
+        text: "MOTOR".to_owned(),
+    };
+    let (entries, total) = rig.only_recording().logs_matching(0, i64::MAX, 10, &filter);
+    assert_eq!((total, entries[0].message.as_str()), (1, "motor1 is hot"));
 }
 
 fn picture(source: &str, bytes: &[u8]) -> Image {

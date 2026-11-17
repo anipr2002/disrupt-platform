@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+import type { MachineStatus } from "@/lib/datalink/client";
+import {
+  type MachineAbilities,
+  machinePages,
+  ONLY_TIMELINE,
+  openMachine,
+  shownPage,
+  sidebarSections,
+} from "./sidebar";
+
+const status = (more: Partial<MachineStatus>): MachineStatus => ({
+  state: "connected",
+  address: "localhost:18080",
+  problem: null,
+  keyProblem: null,
+  keyId: null,
+  session: true,
+  resources: [],
+  run: null,
+  ...more,
+});
+
+const NOTHING = ONLY_TIMELINE;
+const able = (more: Partial<MachineAbilities>): MachineAbilities => ({
+  ...ONLY_TIMELINE,
+  ...more,
+});
+
+describe("openMachine", () => {
+  it("is nothing at home with no machine connected", () => {
+    expect(
+      openMachine({ status: null, route: "machines", recording: null }),
+    ).toBeNull();
+    expect(
+      openMachine({
+        status: status({ state: "idle", address: null }),
+        route: "agents",
+        recording: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("is the demo while one of its pages is shown", () => {
+    expect(
+      openMachine({ status: null, route: "timeline", recording: null }),
+    ).toEqual({ kind: "demo", title: "Demo signals" });
+  });
+
+  it("is the connected machine anywhere in the app", () => {
+    for (const route of ["machines", "timeline", "agents"] as const) {
+      expect(
+        openMachine({ status: status({}), route, recording: null }),
+      ).toEqual({ kind: "machine", title: "localhost:18080" });
+    }
+  });
+
+  it("is a machine still being reached", () => {
+    expect(
+      openMachine({
+        status: status({ state: "connecting" }),
+        route: "machines",
+        recording: null,
+      }),
+    ).toEqual({ kind: "machine", title: "localhost:18080" });
+  });
+
+  it("is the recording being played back, ahead of the machine", () => {
+    expect(
+      openMachine({
+        status: status({}),
+        route: "timeline",
+        recording: "bench run",
+      }),
+    ).toEqual({ kind: "recording", title: "bench run" });
+  });
+});
+
+describe("machinePages", () => {
+  it("always has the timeline", () => {
+    expect(machinePages(NOTHING)).toEqual(["timeline"]);
+  });
+
+  it("adds each page once there is something behind it, in the sidebar's order", () => {
+    expect(
+      machinePages({
+        drivable: true,
+        tunable: true,
+        logged: true,
+        configurable: true,
+        reachable: true,
+      }),
+    ).toEqual([
+      "timeline",
+      "control",
+      "tuning",
+      "logs",
+      "configure",
+      "connect",
+    ]);
+    expect(machinePages(able({ configurable: true }))).toEqual([
+      "timeline",
+      "configure",
+    ]);
+    expect(machinePages(able({ logged: true, reachable: true }))).toEqual([
+      "timeline",
+      "logs",
+      "connect",
+    ]);
+  });
+});
+
+describe("shownPage", () => {
+  it("shows the page asked for when the machine offers it", () => {
+    expect(shownPage("control", able({ drivable: true }))).toBe("control");
+    expect(shownPage("logs", able({ logged: true }))).toBe("logs");
+  });
+
+  it("falls back to the timeline for a page the machine cannot offer now", () => {
+    expect(shownPage("control", NOTHING)).toBe("timeline");
+    expect(shownPage("configure", NOTHING)).toBe("timeline");
+    expect(shownPage("tuning", able({ drivable: true }))).toBe("timeline");
+    expect(shownPage("connect", NOTHING)).toBe("timeline");
+  });
+});
+
+describe("sidebarSections", () => {
+  const titles = (sections: ReturnType<typeof sidebarSections>) =>
+    sections.map((section) => [
+      section.title,
+      section.entries.map((entry) => entry.title),
+    ]);
+
+  it("lists the home screen and the app's areas when no machine is open", () => {
+    expect(
+      titles(
+        sidebarSections({ open: null, abilities: NOTHING, recordings: true }),
+      ),
+    ).toEqual([
+      [null, ["Machines"]],
+      [null, ["Agents", "Recordings"]],
+    ]);
+  });
+
+  it("lists the open machine's pages under its name", () => {
+    expect(
+      titles(
+        sidebarSections({
+          open: { kind: "machine", title: "localhost:18080" },
+          abilities: able({ drivable: true }),
+          recordings: false,
+        }),
+      ),
+    ).toEqual([
+      [null, ["Machines"]],
+      ["localhost:18080", ["Timeline", "Control"]],
+      [null, ["Agents"]],
+    ]);
+  });
+});

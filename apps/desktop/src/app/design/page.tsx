@@ -1,5 +1,4 @@
 const SCREENS = [
-  ["connect", "Connect", "Before the app is connected to anything"],
   [
     "workspace",
     "Workspace",

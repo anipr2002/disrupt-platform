@@ -27,7 +27,7 @@ test.beforeEach(async ({ page }) => {
     await link.endRecording();
     await link.disconnectMachine();
   });
-  await page.goto("/?port=4784&token=recordings");
+  await page.goto("/?port=4784&token=recordings#/timeline");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
@@ -40,7 +40,10 @@ test.afterAll(async () => {
   });
 });
 
+/** The sidebar's way to the recordings, which also says whether one is going. */
 const recordingsButton = (page: Page) => page.getByTestId("recordings");
+const recordingsHeading = (page: Page) =>
+  page.getByRole("heading", { name: "Recordings", level: 1 });
 const machineButton = (page: Page) => page.getByTestId("machine");
 
 async function connect(page: Page) {
@@ -56,12 +59,12 @@ async function connect(page: Page) {
   );
 }
 
-/** Opens the recordings popover, unless it is already open. */
+/** Goes to the recordings, unless they are already shown. */
 async function openRecordings(page: Page) {
-  if ((await recordingsButton(page).getAttribute("data-popup-open")) === null) {
+  if ((await recordingsButton(page).getAttribute("aria-current")) !== "page") {
     await recordingsButton(page).click();
   }
-  await expect(page.getByRole("dialog", { name: "Recordings" })).toBeVisible();
+  await expect(recordingsHeading(page)).toBeVisible();
 }
 
 /** Records by hand for a moment, under `name`, and ends it. */
@@ -128,7 +131,36 @@ test("lists a recording by hand under its name once it ends", async ({
   // One line, cut short, however long the folder's path.
   const folder = await page.getByTestId("recordings-folder").boundingBox();
   expect(folder?.height).toBeLessThan(20);
-  await page.screenshot({ path: "test-results/recordings-menu.png" });
+  await page.screenshot({ path: "test-results/recordings-page.png" });
+});
+
+test("records by hand from beside the plots", async ({ page }) => {
+  await connect(page);
+  const header = page.locator("header");
+
+  await header.getByRole("button", { name: "Record", exact: true }).click();
+
+  await expect(recordingsButton(page)).toHaveAttribute(
+    "data-recording",
+    "named",
+  );
+  await expect(page.getByTestId("trace-view")).toBeVisible();
+  await page.waitForTimeout(1000);
+  await header.getByRole("button", { name: "End recording" }).click();
+  await expect(recordingsButton(page)).toHaveAttribute(
+    "data-recording",
+    "auto",
+  );
+  await openRecordings(page);
+  // Named for when it started, and kept.
+  const made = page
+    .getByTestId("recording")
+    .filter({ hasNotText: "Recording now" })
+    .filter({ hasText: /^Recording/ });
+  await expect(made.first()).toBeVisible();
+  await expect(made.first().getByRole("button", { name: /^Keep/ })).toHaveCount(
+    0,
+  );
 });
 
 test("plays a recording back in place of the live view, and goes back", async ({
@@ -155,9 +187,12 @@ test("plays a recording back in place of the live view, and goes back", async ({
   await expect(
     page.getByRole("button", { name: "End", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Show controls" })).toHaveCount(
-    0,
-  );
+  // The past cannot be driven: the machine's other pages wait for live.
+  await expect(
+    page.getByRole("navigation", { name: "Places" }).getByRole("link", {
+      name: "Control",
+    }),
+  ).toHaveCount(0);
   await page.screenshot({ path: "test-results/recording-playback.png" });
 
   await page.getByRole("button", { name: "Back to live" }).click();
@@ -203,9 +238,9 @@ async function runFromPalette(page: Page, typed: string, expected: string) {
 }
 
 test("opens the recordings from the command palette", async ({ page }) => {
-  await runFromPalette(page, "recordings", "Open recordings");
+  await runFromPalette(page, "recordings", "Go to Recordings");
 
-  await expect(page.getByRole("dialog", { name: "Recordings" })).toBeVisible();
+  await expect(recordingsHeading(page)).toBeVisible();
 });
 
 test("goes back to live from the command palette", async ({ page }) => {

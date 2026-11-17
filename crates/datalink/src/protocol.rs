@@ -6,8 +6,8 @@ use std::sync::Arc;
 use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
-    ApiKey, Command, Connector, Gains, KeyProblem, Level, LogEntry, MachineError, Outcome, Pose,
-    Snapshot, State, Status, StepRun,
+    ANSWER_WITHIN, ApiKey, Command, Connector, Gains, KeyProblem, Level, LogEntry, LogFilter,
+    MachineError, Outcome, Pose, Snapshot, State, Status, StepRun,
 };
 use disrupt_recorder::{Active, Listing, Recordings, Replay};
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,17 @@ pub(crate) enum Request {
         t1_ns: String,
         #[serde(default = "default_log_limit")]
         limit: usize,
+        /// The least serious level wanted; absent means every level.
+        #[serde(default)]
+        min_level: Option<WireLevel>,
+        /// Text an entry must mention, whatever its case; absent or blank means any.
+        #[serde(default)]
+        text: String,
+    },
+    /// Whether anything answers at each of `addresses`, without connecting to them.
+    Probe {
+        id: u32,
+        addresses: Vec<String>,
     },
     Config {
         id: u32,
@@ -212,6 +223,9 @@ fn default_log_limit() -> usize {
     500
 }
 
+/// The most addresses one probe may ask about; the home screen lists at most 24.
+const MOST_PROBED: usize = 64;
+
 /// `path` with a leading `~/` read as the home folder, as a person types it.
 fn expand_home(path: &str) -> std::path::PathBuf {
     let path = path.trim();
@@ -242,6 +256,8 @@ impl Request {
                 | Self::SetGains { .. }
                 | Self::Step { .. }
                 | Self::AutoTune { .. }
+                // Waits for each address to answer or give up.
+                | Self::Probe { .. }
         )
     }
 
@@ -615,13 +631,24 @@ struct WireRun {
     exit: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum WireLevel {
+pub(crate) enum WireLevel {
     Debug,
     Info,
     Warn,
     Error,
+}
+
+impl From<WireLevel> for Level {
+    fn from(level: WireLevel) -> Self {
+        match level {
+            WireLevel::Debug => Self::Debug,
+            WireLevel::Info => Self::Info,
+            WireLevel::Warn => Self::Warn,
+            WireLevel::Error => Self::Error,
+        }
+    }
 }
 
 /// One log entry, its time as a decimal string. See `disrupt_machine::LogEntry`.
@@ -769,6 +796,11 @@ enum TextReply {
         entries: Vec<WireLogEntry>,
         /// How many entries the window holds in all, of which the newest were sent.
         total: usize,
+    },
+    Probed {
+        id: u32,
+        /// Whether each address asked about answered, in the order asked.
+        up: Vec<bool>,
     },
     Config {
         id: u32,
@@ -1368,19 +1400,41 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             t0_ns,
             t1_ns,
             limit,
+            min_level,
+            text: wanted,
         } => {
             let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
                 return error(Some(id), "t0_ns and t1_ns must be integers in strings");
             };
+            let filter = LogFilter {
+                min_level: min_level.map(Level::from),
+                text: wanted,
+            };
             let (entries, total) = match view {
-                View::Live => connector.logs(t0_ns, t1_ns, limit),
-                View::Recording(replay) => replay.logs(t0_ns, t1_ns, limit),
+                View::Live => connector.logs_matching(t0_ns, t1_ns, limit, &filter),
+                View::Recording(replay) => replay.logs_matching(t0_ns, t1_ns, limit, &filter),
             };
             text(&TextReply::Logs {
                 id,
                 entries: entries.into_iter().map(WireLogEntry::from).collect(),
                 total,
             })
+        }
+
+        Request::Probe { id, addresses } => {
+            if addresses.len() > MOST_PROBED {
+                return error(
+                    Some(id),
+                    format!("at most {MOST_PROBED} addresses can be asked about at once"),
+                );
+            }
+            let up = futures_util::future::join_all(
+                addresses
+                    .iter()
+                    .map(|address| disrupt_machine::answers(address, ANSWER_WITHIN)),
+            )
+            .await;
+            text(&TextReply::Probed { id, up })
         }
 
         Request::Agents { id } => agents_reply(id, agents),
@@ -1937,6 +1991,89 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    #[test]
+    fn logs_should_take_a_level_and_text_to_look_for() {
+        let request = parse(
+            r#"{"type":"logs","id":3,"t0_ns":"0","t1_ns":"1","min_level":"warn","text":"motor"}"#,
+        );
+
+        assert!(matches!(
+            request,
+            Ok(Request::Logs { min_level: Some(WireLevel::Warn), ref text, .. }) if text == "motor"
+        ));
+    }
+
+    #[test]
+    fn logs_should_refuse_a_level_it_does_not_know() {
+        let request = parse(r#"{"type":"logs","id":3,"t0_ns":"0","t1_ns":"1","min_level":"loud"}"#);
+
+        assert!(matches!(request, Err(Reply::Text(json)) if json.contains(r#""type":"error""#)));
+    }
+
+    #[tokio::test]
+    async fn logs_should_be_empty_whatever_is_looked_for_on_a_machine_this_app_did_not_start() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"logs","id":3,"t0_ns":"0","t1_ns":"100","min_level":"error","text":"x"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"logs","id":3,"entries":[],"total":0}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_should_say_which_addresses_answer_in_the_order_asked() {
+        let listening = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free port");
+        let up = listening.local_addr().expect("bound");
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free port");
+        let down = closed.local_addr().expect("bound");
+        drop(closed);
+
+        let reply = ask(
+            &engine(),
+            &format!(r#"{{"type":"probe","id":4,"addresses":["{down}","{up}",""]}}"#),
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"probed","id":4,"up":[false,true,false]}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_should_refuse_more_addresses_than_a_list_can_hold() {
+        let addresses = vec![r#""localhost:1""#; MOST_PROBED + 1].join(",");
+
+        let reply = ask(
+            &engine(),
+            &format!(r#"{{"type":"probe","id":4,"addresses":[{addresses}]}}"#),
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":4,"message":"at most 64 addresses can be asked about at once"}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn probe_should_run_long_so_a_stop_is_not_held_up() {
+        let probe = parse(r#"{"type":"probe","id":1,"addresses":[]}"#);
+
+        assert!(probe.is_ok_and(|r| r.runs_long()));
     }
 
     #[test]

@@ -26,7 +26,8 @@
 //! | `{"type":"stop","id":7}` | text: `{"type":"stopped","id":7}` once everything that can move was told to stop |
 //! | `{"type":"control","id":8,"component":"motor1","command":{"do":"motor_power","power":0.3}}` | text: `{"type":"controlled","id":8,"holding":null}` once the component has done it |
 //! | `{"type":"run","id":9,"config":"~/robot/machine.json"}` | text: a `machine` reply, once viam-server has been started from that file |
-//! | `{"type":"logs","id":10,"t0_ns":"…","t1_ns":"…","limit":500}` | text: `{"type":"logs","id":10,"entries":[{"t_ns","level","logger","caller","message","fields"}],"total":n}` |
+//! | `{"type":"logs","id":10,"t0_ns":"…","t1_ns":"…","limit":500,"min_level":"warn","text":"motor"}` | text: `{"type":"logs","id":10,"entries":[{"t_ns","level","logger","caller","message","fields"}],"total":n}`. `min_level` and `text` are optional; `total` counts only the entries they let through |
+//! | `{"type":"probe","id":28,"addresses":["192.168.1.42:8080"]}` | text: `{"type":"probed","id":28,"up":[true]}`, whether anything answers at each address, without connecting to it; at most 64 |
 //! | `{"type":"config","id":11}` | text: `{"type":"config","id":11,"path":"…","text":"…"}` |
 //! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
 //! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer |

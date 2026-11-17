@@ -1362,3 +1362,28 @@ benchmark.
   behind it could otherwise reach the machine before its speed did. The data link
   marks where the stops stand as the request arrives; a stop after that ends the step,
   and the motor is told to stop again in case the speed got there second.
+
+## 2026-11-17: a home screen and a sidebar
+
+**Trust level.** Built and tried in WebKit through the end-to-end tests on an M1 Pro.
+
+- **The place shown lives in the address's fragment** (`#/timeline`). Changing it
+  loads nothing, so the link to the engine stays open and the app keeps its state, and
+  the `?port=…&token=…` query that points a test's page at its own engine is left
+  alone. Next's own routes would have needed every link to carry that query, and the
+  static export can serve them only as separate files.
+- **A machine's pages share one plot area.** Timeline, Control and Configure differ
+  only in the panel beside the plots, so going between them keeps the plots, their
+  place in time and their zoom, instead of opening a fresh view each time.
+- **A search of the log runs in the engine.** viam-server's log is held in memory,
+  up to 20,000 entries. The Logs page asks the engine for the newest 500 that match a
+  level and some text, and for how many match in all, so a search covers every entry
+  without sending them all to the window.
+- **Whether a machine is up is a TCP connection, not a session.** Opening a
+  viam-server session to each machine on the home screen would be slow and would show
+  as a client on each one. Accepting a connection at the address within 0.8 s is what
+  the home screen calls up.
+- **Another project's dev server can answer the tests.** Playwright reuses whatever
+  already listens on the UI's port outside CI. A dev server from another project held
+  3100, and every test failed against a page that was not ours, with timeouts rather
+  than any sign of the cause. `DISRUPT_E2E_PORT` now picks another port.

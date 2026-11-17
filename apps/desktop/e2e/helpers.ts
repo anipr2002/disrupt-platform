@@ -8,9 +8,15 @@ export const frameCount = async (page: Page) =>
 export const signalsRequested = async (page: Page) =>
   Number(await page.getByTestId("hud-signals").textContent());
 
-/** Opens the app with nothing saved and waits until the plots are drawing live data. */
+/**
+ * The demo's timeline, with the engine's `?port=` query when one is given: the app
+ * opens on its machines, and this goes straight to the plots.
+ */
+export const TIMELINE = "/#/timeline";
+
+/** Opens the demo's plots and waits until they are drawing live data. */
 export async function openPlot(page: Page) {
-  await page.goto("/");
+  await page.goto(TIMELINE);
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
 }
 

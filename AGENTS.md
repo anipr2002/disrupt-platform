@@ -58,7 +58,7 @@ the module asks for by itself).
 | Ingest benchmark | `cargo run --release -p disrupt-engine --example ingest_bench` |
 | Frame benchmark (production build, own engine; workload settings in `apps/desktop/playwright.bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:frames` |
 | Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
-| End-to-end tests | `pnpm test:e2e` (first time: `pnpm --filter @disrupt/desktop exec playwright install webkit`) |
+| End-to-end tests | `pnpm test:e2e` (first time: `pnpm --filter @disrupt/desktop exec playwright install webkit`; if another project's dev server holds port 3100, set `DISRUPT_E2E_PORT` to a free one) |
 
 The end-to-end tests start the headless engine and a dev server themselves, drive the
 real UI in WebKit, and need no Tauri window.
@@ -114,7 +114,9 @@ What follows from that. The owner's brief is "extremely minimal and very intenti
 - **The robot's data is the interface.** Everything else is quiet: grey on white, no
   boxes around things, no decoration.
 - **Every element must change what this person does next.** If it does not, remove
-  it. Things used rarely are summoned, not shown.
+  it. Within a page, things used rarely are summoned, not shown. Where to go is always
+  shown: the app opens on a home screen of machines and one sidebar reaches every
+  area, as `docs/plan.md` describes under "Shape of the interface".
 - **Colour means something.** Indigo marks what is live or selected. Red is for
   stopping and danger, with one exception the owner asked for: a change badge is
   tinted green when a value rose and red when it fell, always with an arrow saying

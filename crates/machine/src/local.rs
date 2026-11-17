@@ -182,8 +182,82 @@ impl LogBook {
         )
     }
 
+    /// The newest `limit` entries written from `t0_ns` to `t1_ns` that `filter` lets
+    /// through, oldest first, and how many in that stretch it lets through in all.
+    pub(crate) fn matching(
+        &self,
+        t0_ns: i64,
+        t1_ns: i64,
+        limit: usize,
+        filter: &LogFilter,
+    ) -> (Vec<LogEntry>, usize) {
+        if filter.is_everything() {
+            return self.window(t0_ns, t1_ns, limit);
+        }
+        let start = self.entries.partition_point(|e| e.t_ns < t0_ns);
+        let end = self.entries.partition_point(|e| e.t_ns <= t1_ns);
+        filter.newest(self.entries.range(start..end.max(start)), limit)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+    }
+}
+
+/// Which entries of a log a person asked to see: those at least as serious as a level,
+/// and those that mention some text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogFilter {
+    /// The least serious level let through; `None` lets every level through.
+    pub min_level: Option<Level>,
+    /// Text that the message, the fields or the logger's name must contain, whatever
+    /// its case. Blank lets everything through.
+    pub text: String,
+}
+
+impl LogFilter {
+    /// Whether it lets every entry through, so there is nothing to look at.
+    pub fn is_everything(&self) -> bool {
+        self.min_level.is_none() && self.text.trim().is_empty()
+    }
+
+    /// Whether `entry` is one asked for.
+    pub fn matches(&self, entry: &LogEntry) -> bool {
+        if self.min_level.is_some_and(|least| entry.level < least) {
+            return false;
+        }
+        let wanted = self.text.trim().to_lowercase();
+        wanted.is_empty()
+            || [
+                Some(entry.message.as_str()),
+                entry.fields.as_deref(),
+                Some(entry.logger.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(&wanted))
+    }
+
+    /// The newest `limit` of `entries` it lets through, in the order given, and how many
+    /// it lets through in all.
+    pub fn newest<'a>(
+        &self,
+        entries: impl Iterator<Item = &'a LogEntry>,
+        limit: usize,
+    ) -> (Vec<LogEntry>, usize) {
+        let mut kept: VecDeque<LogEntry> = VecDeque::new();
+        let mut total = 0;
+        for entry in entries.filter(|entry| self.matches(entry)) {
+            total += 1;
+            if limit == 0 {
+                continue;
+            }
+            if kept.len() == limit {
+                kept.pop_front();
+            }
+            kept.push_back(entry.clone());
+        }
+        (kept.into(), total)
     }
 }
 
@@ -430,6 +504,138 @@ mod tests {
         let (entries, _) = book.window(50, 50, 10);
 
         assert_eq!(entries.len(), 2);
+    }
+
+    fn with(t_ns: i64, level: Level, logger: &str, message: &str, fields: Option<&str>) -> Line {
+        Line::Entry(LogEntry {
+            t_ns,
+            level,
+            logger: logger.to_owned(),
+            caller: "a.go:1".to_owned(),
+            message: message.to_owned(),
+            fields: fields.map(str::to_owned),
+        })
+    }
+
+    fn messages(entries: &[LogEntry]) -> Vec<&str> {
+        entries.iter().map(|e| e.message.as_str()).collect()
+    }
+
+    /// A small log: one entry of each level, with different loggers and fields.
+    fn mixed() -> LogBook {
+        let mut book = LogBook::default();
+        book.add(with(10, Level::Debug, "rdk.net", "dialing", None));
+        book.add(with(
+            20,
+            Level::Info,
+            "rdk.resource_manager",
+            "built motor1",
+            None,
+        ));
+        book.add(with(
+            30,
+            Level::Warn,
+            "rdk.components.motor",
+            "slow read",
+            Some(r#"{"component":"Motor1"}"#),
+        ));
+        book.add(with(40, Level::Error, "rdk", "board gone", None));
+        book
+    }
+
+    #[test]
+    fn log_filter_should_let_through_only_entries_as_serious_as_the_level() {
+        let filter = LogFilter {
+            min_level: Some(Level::Warn),
+            text: String::new(),
+        };
+
+        let (entries, total) = mixed().matching(0, i64::MAX, 10, &filter);
+
+        assert_eq!(
+            (messages(&entries), total),
+            (vec!["slow read", "board gone"], 2)
+        );
+    }
+
+    #[test]
+    fn log_filter_should_find_text_in_the_message_the_fields_or_the_logger_whatever_its_case() {
+        let find = |text: &str| {
+            let filter = LogFilter {
+                min_level: None,
+                text: text.to_owned(),
+            };
+            let (entries, _) = mixed().matching(0, i64::MAX, 10, &filter);
+            messages(&entries)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(find("MOTOR1"), vec!["built motor1", "slow read"]);
+        assert_eq!(find("resource_manager"), vec!["built motor1"]);
+        assert_eq!(find("  gone "), vec!["board gone"]);
+    }
+
+    #[test]
+    fn log_filter_should_give_the_newest_matches_and_count_them_all() {
+        let filter = LogFilter {
+            min_level: Some(Level::Info),
+            text: String::new(),
+        };
+
+        let (entries, total) = mixed().matching(0, i64::MAX, 2, &filter);
+
+        assert_eq!(
+            (messages(&entries), total),
+            (vec!["slow read", "board gone"], 3)
+        );
+    }
+
+    #[test]
+    fn log_filter_should_keep_to_the_stretch_of_time_asked_for() {
+        let filter = LogFilter {
+            min_level: Some(Level::Debug),
+            text: String::new(),
+        };
+
+        let (entries, total) = mixed().matching(15, 35, 10, &filter);
+
+        assert_eq!(
+            (messages(&entries), total),
+            (vec!["built motor1", "slow read"], 2)
+        );
+    }
+
+    #[test]
+    fn log_filter_should_count_matches_even_when_none_are_asked_for() {
+        let filter = LogFilter {
+            min_level: Some(Level::Error),
+            text: String::new(),
+        };
+
+        let (entries, total) = mixed().matching(0, i64::MAX, 0, &filter);
+
+        assert_eq!((entries.len(), total), (0, 1));
+    }
+
+    #[test]
+    fn log_filter_should_let_everything_through_when_blank() {
+        assert!(LogFilter::default().is_everything());
+        assert!(
+            LogFilter {
+                min_level: None,
+                text: "  ".to_owned()
+            }
+            .is_everything()
+        );
+        assert!(
+            !LogFilter {
+                min_level: Some(Level::Debug),
+                text: String::new()
+            }
+            .is_everything()
+        );
     }
 
     #[test]

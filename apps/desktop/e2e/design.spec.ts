@@ -3,7 +3,6 @@ import { expect, test } from "@playwright/test";
 // The mock-ups have nothing behind them, so all there is to check is that each one
 // still renders. They are deleted as their screens are built for real.
 const SCREENS = [
-  ["connect", "Connect to a machine"],
   ["workspace", "Workspace"],
   ["control", "Control a component"],
   ["agent", "An agent at work"],

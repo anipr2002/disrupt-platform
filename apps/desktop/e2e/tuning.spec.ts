@@ -28,8 +28,16 @@ async function engine<T>(ask: (link: DataLink) => Promise<T>): Promise<T> {
   }
 }
 
-/** A machine whose motor has the gains `p`, `i` and `d`, in a fresh folder. */
-function machineFile(p: number, i: number, d = 0): string {
+/**
+ * A machine whose motor has the gains `p`, `i` and `d`, in a fresh folder, with any
+ * `more` components after it.
+ */
+function machineFile(
+  p: number,
+  i: number,
+  d = 0,
+  more: Record<string, unknown>[] = [],
+): string {
   const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-tuning-"));
   const file = path.join(dir, "machine.json");
   const pins = { dir: "11", pwm: "13" };
@@ -65,6 +73,7 @@ function machineFile(p: number, i: number, d = 0): string {
           control_parameters: { p, i, d },
         },
       },
+      ...more,
     ],
   };
   writeFileSync(file, JSON.stringify(config, null, 2));
@@ -80,7 +89,7 @@ test.beforeAll(() => {
 
 test.beforeEach(async ({ page }) => {
   await engine((link) => link.disconnectMachine());
-  await page.goto("/?port=4785&token=tuning");
+  await page.goto("/?port=4785&token=tuning#/timeline");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
@@ -96,7 +105,13 @@ const runs = (page: Page) => page.getByTestId("step-run");
 const gain = (page: Page, term: string) =>
   tuning(page).getByRole("textbox", { name: `${term} gain` });
 
-/** Runs the machine in `file` and opens the controls of its motor. */
+/** The sidebar's link to the machine's Tuning page. */
+const tuningPage = (page: Page) =>
+  page
+    .getByRole("navigation", { name: "Places" })
+    .getByRole("link", { name: "Tuning", exact: true });
+
+/** Runs the machine in `file` and opens Tuning, at its motor. */
 async function tuneMotorOf(page: Page, file: string) {
   await machineButton(page).click();
   await page.getByLabel("Machine address").fill(file);
@@ -104,11 +119,11 @@ async function tuneMotorOf(page: Page, file: string) {
   await expect(machineButton(page)).toHaveAttribute("data-state", "connected", {
     timeout: 30_000,
   });
-  // viam-server answers before its module has built the motor's encoder.
-  await expect(
-    page.getByRole("button", { name: "Control motor1" }),
-  ).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Control motor1" }).click();
+  // viam-server answers before its module has built the motor, and Tuning is offered
+  // once there is a motor.
+  await expect(tuningPage(page)).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press("Escape");
+  await tuningPage(page).click();
   await expect(tuning(page)).toBeVisible();
 }
 
@@ -205,4 +220,31 @@ test("auto-tune puts the gains viam-server found in the fields and the file", as
   const p = saved.components[2].attributes.control_parameters.p;
   expect(p).toBeGreaterThan(0.001);
   await expect(gain(page, "P")).toHaveValue(String(Number(p.toPrecision(6))));
+});
+
+test("offers each motor, and says which has no loop to tune", async ({
+  page,
+}) => {
+  const file = machineFile(0.09, 0.6, 0, [
+    { name: "motor2", api: "rdk:component:motor", model: "rdk:builtin:fake" },
+  ]);
+  await machineButton(page).click();
+  await page.getByLabel("Machine address").fill(file);
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await tuningPage(page).click({ timeout: 30_000 });
+  const motors = page.getByRole("list", { name: "Motors" });
+  // The simulated motor comes once the module has built it.
+  await expect(motors.getByRole("button", { name: "motor1" })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(motors.getByRole("button")).toHaveCount(2);
+
+  await motors.getByRole("button", { name: "motor2" }).click();
+
+  await expect(page.getByTestId("tuning-none")).toContainText(
+    "motor2 has no control loop",
+  );
+  await motors.getByRole("button", { name: "motor1" }).click();
+  await expect(tuning(page)).toBeVisible();
 });

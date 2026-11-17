@@ -13,7 +13,7 @@ import {
  */
 
 async function openRobot(page: Page) {
-  await page.goto("/?port=4781&token=robot");
+  await page.goto("/?port=4781&token=robot#/timeline");
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
 }
 

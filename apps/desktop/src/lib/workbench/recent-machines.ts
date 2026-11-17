@@ -28,8 +28,11 @@ export function recentId(machine: RecentMachine): string {
 /** Where the list is kept between runs. */
 export const RECENT_KEY = "disrupt.machines.v1";
 
-/** How many machines are remembered. */
-export const MOST_RECENT = 6;
+/**
+ * How many machines are remembered. Enough for a bench's worth, listed on the home
+ * screen; the oldest is let go beyond it.
+ */
+export const MOST_RECENT = 24;
 
 /** Puts `machine` first, dropping an older entry for the same machine and the oldest beyond the limit. */
 export function remember(

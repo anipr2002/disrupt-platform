@@ -3,26 +3,15 @@
 import { Popover } from "@base-ui/react/popover";
 import { BorderBeam } from "border-beam";
 import { clsx } from "clsx";
-import {
-  type ClipboardEvent,
-  type KeyboardEvent,
-  type Ref,
-  type RefObject,
-  useEffect,
-  useImperativeHandle,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import type { ApiKey, MachineStatus } from "@/lib/datalink/client";
-import { readConnectCode } from "@/lib/workbench/connect-code";
 import {
   componentsOf,
   describeMachine,
-  isConfigPath,
-  keyProblemWords,
   kindOf,
   menuView,
-  normalizeAddress,
+  NO_ADDRESS,
+  reachFor,
   runWords,
 } from "@/lib/workbench/machine";
 import {
@@ -34,6 +23,13 @@ import {
 } from "@/lib/workbench/recent-machines";
 import { KeyIcon, XIcon } from "../icons/bulk.generated";
 import { FLOATING, FOCUS, PRESS } from "../ui/styles";
+import {
+  AddressForm,
+  KeyForm,
+  moveThroughRecent,
+  PRIMARY,
+  SECONDARY,
+} from "./connect-form";
 
 interface Props {
   status: MachineStatus | null;
@@ -47,27 +43,7 @@ interface Props {
   onForget: (address: string) => void;
   /** Opens the controls for a component; absent while nothing can be driven. */
   onControl?: (component: string) => void;
-  /** For opening the popover from elsewhere, such as the command palette. */
-  ref?: Ref<MachineMenuHandle>;
 }
-
-/** What can be asked of the machine popover from outside it. */
-export interface MachineMenuHandle {
-  /** Opens it at the place to type an address: to connect, or to switch machines. */
-  open: (switching: boolean) => void;
-  /**
-   * Opens it and connects to `to`, an address or a configuration file to run, as
-   * choosing a recent machine in it does.
-   */
-  connect: (to: string) => void;
-}
-
-const FIELD =
-  "h-8 min-w-0 flex-1 rounded-lg bg-zinc-100 px-2.5 text-[13px] text-zinc-900 outline-none placeholder:text-zinc-400 focus-visible:ring-2 focus-visible:ring-indigo-300";
-
-const PRIMARY = `h-8 shrink-0 rounded-full bg-zinc-900 px-3.5 font-medium text-white hover:bg-zinc-700 ${PRESS} ${FOCUS}`;
-
-const SECONDARY = `h-8 rounded-full bg-zinc-100 px-3.5 text-zinc-700 hover:bg-zinc-200 ${PRESS} ${FOCUS}`;
 
 /** What the popover says about where the connection stands. */
 const STATE_WORDS = {
@@ -94,7 +70,6 @@ export function MachineMenu({
   onEditConfig,
   onForget,
   onControl,
-  ref,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -121,14 +96,15 @@ export function MachineMenu({
   }, [open, view, status?.keyProblem]);
 
   const connect = async (to: string, key?: ApiKey) => {
-    const config = isConfigPath(to) ? to.trim() : null;
-    const normalized = config ?? normalizeAddress(to);
-    if (normalized === "") {
-      setProblem("Type the machine's address, like 192.168.1.42:8080");
+    const reach = reachFor(to);
+    if (reach.kind === "nothing") {
+      setProblem(NO_ADDRESS);
       return false;
     }
     try {
-      await (config ? onRun(config) : onConnect(normalized, key));
+      await (reach.kind === "run"
+        ? onRun(reach.config)
+        : onConnect(reach.address, key));
       setSwitching(false);
       setProblem(null);
       return true;
@@ -137,21 +113,6 @@ export function MachineMenu({
       return false;
     }
   };
-
-  useImperativeHandle(ref, () => ({
-    open: (switchingTo) => {
-      setProblem(null);
-      setSwitching(switchingTo);
-      setNow(Date.now());
-      setOpen(true);
-    },
-    connect: (to) => {
-      setProblem(null);
-      setNow(Date.now());
-      setOpen(true);
-      void connect(to);
-    },
-  }));
 
   const giveKey = async (key: ApiKey) => {
     if (key.id === "" || key.key === "") {
@@ -232,8 +193,9 @@ export function MachineMenu({
                   />
                 )}
                 {view === "key" && (
-                  <KeyView
-                    first={first}
+                  <KeyForm
+                    firstRef={first as RefObject<HTMLInputElement>}
+                    Title={Popover.Title}
                     status={status}
                     knownId={knownKeyId(
                       recent,
@@ -281,20 +243,8 @@ export function MachineMenu({
 
 type FirstRef = RefObject<HTMLInputElement | HTMLButtonElement | null>;
 
-/** Moves the keyboard between the address field and the recent machines below it. */
-function moveThroughRecent(event: KeyboardEvent<HTMLElement>) {
-  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-  const view = event.currentTarget.closest("[data-connect-view]");
-  if (!view) return;
-  const stops = [
-    ...view.querySelectorAll<HTMLElement>("[data-address], [data-recent]"),
-  ];
-  const at = stops.indexOf(document.activeElement as HTMLElement);
-  const next = at + (event.key === "ArrowDown" ? 1 : -1);
-  if (at === -1 || next < 0 || next >= stops.length) return;
-  event.preventDefault();
-  stops[next].focus();
-}
+/** How many recent machines the popover lists. */
+const IN_POPOVER = 6;
 
 function ConnectView({
   first,
@@ -314,17 +264,8 @@ function ConnectView({
   onForget: (address: string) => void;
 }) {
   const [address, setAddress] = useState("");
-  // A key that came with code pasted from the Viam app, given with the address.
-  const [codeKey, setCodeKey] = useState<ApiKey | null>(null);
-  const shown = matchRecent(recent, address);
-
-  const takeCode = (text: string) => {
-    const code = readConnectCode(text);
-    if (!code) return false;
-    if (code.address) setAddress(code.address);
-    if (code.key) setCodeKey(code.key);
-    return true;
-  };
+  // The home screen lists them all; a popover holds the few used last.
+  const shown = matchRecent(recent, address).slice(0, IN_POPOVER);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: arrow keys only move focus between controls inside, each reachable by Tab
@@ -348,57 +289,13 @@ function ConnectView({
         to run. Code pasted from the Viam app brings its key too.
       </Popover.Description>
 
-      <form
-        className="mt-3 flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void onConnect(address, codeKey ?? undefined).then((sent) => {
-            if (sent) {
-              setAddress("");
-              setCodeKey(null);
-            }
-          });
-        }}
-      >
-        <input
-          ref={first as RefObject<HTMLInputElement>}
-          data-address
-          aria-label="Machine address"
-          placeholder="Address, code from Viam, or config file"
-          autoComplete="off"
-          spellCheck={false}
-          value={address}
-          onPaste={(event: ClipboardEvent<HTMLInputElement>) => {
-            if (takeCode(event.clipboardData.getData("text"))) {
-              event.preventDefault();
-            }
-          }}
-          onChange={(event) => {
-            if (!takeCode(event.target.value)) setAddress(event.target.value);
-          }}
-          className={FIELD}
-        />
-        <button type="submit" className={PRIMARY}>
-          {isConfigPath(address) ? "Run" : "Connect"}
-        </button>
-      </form>
-
-      {codeKey && (
-        <div className="mt-2 flex h-7 items-center gap-1.5 rounded-lg bg-indigo-50 pr-1 pl-2 text-indigo-900">
-          <KeyIcon className="size-3.5 shrink-0 text-indigo-400" />
-          <span className="min-w-0 truncate">
-            With API key <span className="font-medium">{codeKey.id}</span>
-          </span>
-          <button
-            type="button"
-            aria-label="Leave the API key out"
-            onClick={() => setCodeKey(null)}
-            className={`ml-auto grid size-5 shrink-0 place-items-center rounded text-indigo-400 hover:bg-indigo-100 hover:text-indigo-700 ${PRESS} ${FOCUS}`}
-          >
-            <XIcon className="size-3" />
-          </button>
-        </div>
-      )}
+      <AddressForm
+        className="mt-3"
+        inputRef={first as RefObject<HTMLInputElement>}
+        address={address}
+        onAddress={setAddress}
+        onConnect={onConnect}
+      />
 
       {shown.length > 0 && (
         <section className="mt-3">
@@ -470,96 +367,6 @@ function RecentRow({
         <XIcon className="size-3" />
       </button>
     </li>
-  );
-}
-
-function KeyView({
-  first,
-  status,
-  knownId,
-  trying,
-  onGiveKey,
-  onCancel,
-}: {
-  first: FirstRef;
-  status: MachineStatus | null;
-  knownId: string;
-  trying: boolean;
-  onGiveKey: (key: ApiKey) => Promise<boolean>;
-  onCancel: () => void;
-}) {
-  const [keyId, setKeyId] = useState(knownId);
-  const [key, setKey] = useState("");
-  const refused = status?.keyProblem === "refused";
-
-  // Both halves pasted at once, from the Viam app or the CLI, fill both fields.
-  const takeCode = (event: ClipboardEvent<HTMLInputElement>) => {
-    const code = readConnectCode(event.clipboardData.getData("text"));
-    if (!code?.key) return;
-    event.preventDefault();
-    setKeyId(code.key.id);
-    setKey(code.key.key);
-  };
-
-  // The keyboard starts where typing is needed: the key, once its id is known.
-  const startAtKey = keyId !== "";
-
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        // Cleared once sent, so a refused key's next try starts from an empty field.
-        void onGiveKey({ id: keyId.trim(), key }).then((sent) => {
-          if (sent) setKey("");
-        });
-      }}
-    >
-      <Popover.Title className="truncate font-semibold tracking-tighter">
-        {status?.address}
-      </Popover.Title>
-      <p
-        data-testid="key-problem"
-        className={clsx("mt-0.5", refused ? "text-red-600" : "text-zinc-500")}
-      >
-        {keyProblemWords(status)}
-      </p>
-      <div className="mt-3 grid gap-2">
-        <input
-          ref={startAtKey ? undefined : (first as RefObject<HTMLInputElement>)}
-          aria-label="API key ID"
-          placeholder="API key ID"
-          autoComplete="off"
-          spellCheck={false}
-          value={keyId}
-          onPaste={takeCode}
-          onChange={(event) => setKeyId(event.target.value)}
-          className={FIELD}
-        />
-        <input
-          ref={startAtKey ? (first as RefObject<HTMLInputElement>) : undefined}
-          aria-label="API key"
-          placeholder="API key"
-          type="password"
-          autoComplete="off"
-          value={key}
-          onPaste={takeCode}
-          onChange={(event) => setKey(event.target.value)}
-          className={FIELD}
-        />
-      </div>
-      <p className="mt-2 text-pretty text-xs text-zinc-500">
-        Both are under Connect, then API keys, in the Viam app. Kept until this
-        app closes, never written to disk.
-      </p>
-      <div className="mt-3 flex gap-2">
-        <button type="submit" className={`${PRIMARY} flex-1`}>
-          {trying ? "Checking…" : "Connect"}
-        </button>
-        <button type="button" onClick={onCancel} className={SECONDARY}>
-          Cancel
-        </button>
-      </div>
-    </form>
   );
 }
 
