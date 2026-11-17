@@ -357,7 +357,11 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   shell at a time in the drawer, through the first shell service by name. It has been
   tried only against viam-server on this computer. viam-server never ends a shell
   itself, so closing one types Ctrl-C and then ends it; a program that ignores both,
-  such as an editor, keeps running on the machine. Stop does not reach programs
+  such as an editor, keeps running on the machine. The app types a line into each shell
+  as it opens, giving it a prompt of the app's own: who and where, the directory, git,
+  the Python environment, the machine's time and how the last command failed, in the
+  owner's own starship colours. A shell
+  other than zsh, bash or sh keeps its own prompt. Stop does not reach programs
   started in the shell. Agents have no shell. Copying files to and from the machine,
   which the same service offers, is not built. The drawer has one height.
 - Configure lists a machine's components and adds one by its kind, as viam-server's

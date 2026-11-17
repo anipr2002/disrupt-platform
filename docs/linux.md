@@ -52,6 +52,18 @@ cuts to the end of the line there), not to the palette. On a Mac xterm.js passes
   set up through Viam actually starts, and as which user.
 - **The terminal in WebKitGTK**: xterm.js's DOM renderer, Geist Mono measured before
   it opens, and resizing with the window.
+- **The prompt's setup** (`src/lib/workbench/shell-prompt.ts`) was run only in this
+  Mac's zsh, bash 3.2 and dash. On a robot, check the shell viam-server starts shows
+  the prompt within a second: dash older than 0.5.11 (Debian buster) does not expand
+  `$(…)` in `PS1`, and busybox `ash` was not tried; either leaves the shell as it is
+  after 6 s. Check bash 5's `history -d` removes the setup and nothing else, that
+  `uname -n` gives the name people know the robot by, and how long the prompt's
+  `git status` takes in a large repository on a Raspberry Pi. Run
+  `pnpm --filter @disrupt/desktop exec vitest run shell-prompt` there.
+- **The prompt's shapes** (`scripts/prompt-glyphs.py`) are sized to fill a terminal
+  row as WebKit on macOS lays it out: 20 px, with the baseline 14 px down. In
+  WebKitGTK, look at the prompt's bar closely for a light line above or below the
+  half-circles and arrows, or arrows whose points sit off the middle of the row.
 
 ## Machines this app runs (`crates/machine/src/local.rs`, `made.rs`)
 

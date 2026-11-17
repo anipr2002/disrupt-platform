@@ -1629,6 +1629,53 @@ viam-server 1.16.0 and fake components on an M1 Pro.
   machine would not want them marking its time either. It shows on the timeline like
   every other call, with the agent's name kept on the episode.
 
+## 2026-11-17: Giving a machine's shell a prompt of the app's own
+
+Tried by typing the setup into zsh 5.9, bash 3.2, bash 3.2 as `/bin/sh` and dash on
+this Mac, in a terminal with only `TERM` set, as viam-server starts them, and through
+viam-server v1.16.0 in the end-to-end tests.
+
+- **The person's own prompt does not load.** With no `PATH` beyond the shell's
+  default, `.zshrc` fails to find starship, fzf and zoxide, prints errors, and zsh
+  falls back to `%n@%m %1~ %#`. bash and dash get no `HOME` at all. On a robot under
+  systemd the shell is often a bare `/bin/sh` as root.
+- So the app types one line into each shell as it opens, setting a prompt that
+  reports exact facts in an escape sequence (OSC 7707): exit status, the machine's time,
+  user id and name, host, `HOME`, `VIRTUAL_ENV`, `git status --porcelain=v2 --branch
+  -uno`'s headers and whether a tracked file changed, and the directory. The terminal
+  draws the line from those facts, so it looks the same on every machine and fits the
+  terminal's width. The output before the shell's second prompt is held back, so the
+  terminal starts at a clean prompt.
+- **A line typed before the shell reads it is kept to 1,024 bytes on macOS**
+  (`MAX_CANON`; 4,096 on Linux), so the setup is 879 bytes.
+- **History.** A line starting with a space stays out of zsh's history only with
+  `HIST_IGNORE_SPACE`, and even then stays until the next line is entered, so an empty
+  line follows the setup. bash adds the line before running it, so the setup deletes
+  it with `history -d` when it is there. `/bin/sh` and bash here keep history in the
+  person's own `~/.bash_history`, which the end-to-end tests write to.
+- **bash keeps `$?` across `PROMPT_COMMAND`**, and a theme that sets `PS1` there
+  (starship's bash setup does) would replace the app's, so setting it is appended to
+  `PROMPT_COMMAND`. zsh runs every `precmd` hook with the same `$?`.
+- **zsh's `PROMPT_SUBST` would run a directory's name.** A directory called
+  `$(touch ran)` put into a prompt as text runs it. The report reaches zsh's prompt
+  through a variable instead, whose value is not expanded again, with `%` doubled.
+- Geist Mono has `…`, `↑`, `↓` and box drawing, but no powerline or Nerd Font glyphs and
+  no `❯`, and the shell's locale is C, where a multibyte prompt character is counted
+  as three columns.
+- **The owner asked for their own starship colours**: a Catppuccin Mocha bar capped
+  with half-circles and joined with arrows, then `❯`, green or red. In their Ghostty
+  theme starship's `purple` is the pink `#f5c2e7`. Each part keeps its arrow even with
+  nothing to say, as starship's does. The shapes come from an 816-byte font the app
+  makes (`scripts/prompt-glyphs.py`), at the Powerline code points, because xterm.js
+  leaves cells at those code points out of its minimum contrast, which would otherwise
+  repaint each arrow to stand out from the part it points into. The DOM renderer clips
+  each row, and in WebKit a row of 12 px Geist Mono at line height 1.25 is 20 px with
+  its baseline 14 px down, so the shapes are drawn a little taller than that and fill
+  it without a seam. The shell never writes `❯`: its last line is a space, an escape
+  asking for it and a space, two columns by its count, and the app writes a backspace
+  and `❯` over the first. The chevron and the failure, pale on white, are darkened by
+  the terminal's minimum contrast.
+
 ## 2026-11-17: finding where a signal crossed a value, in the recordings
 
 Decided while building the search on the Recordings page, and measured on an M1 Pro

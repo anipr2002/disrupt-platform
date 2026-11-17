@@ -1,7 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
@@ -2203,6 +2203,19 @@ test.describe("a shell on the machine", () => {
   /** What the terminal shows, as text. */
   const screen = (page: Page) =>
     page.getByTestId("terminal").locator(".xterm-rows");
+  /** What the app puts at the start of the line where the typing goes. */
+  const CHEVRON = "❯";
+  /** The arrow between parts of the prompt's bar, from the app's own font. */
+  const ARROW = "\u{E0B0}";
+
+  /** The colour the terminal shows the last chevron in, as [red, green, blue]. */
+  async function chevronColour(page: Page): Promise<number[]> {
+    const colour = await screen(page)
+      .locator("span", { hasText: CHEVRON })
+      .last()
+      .evaluate((span) => getComputedStyle(span).color);
+    return (colour.match(/\d+/g) ?? []).slice(0, 3).map(Number);
+  }
 
   /** Runs `file`, shows the shell, and waits for its prompt. */
   async function openShell(page: Page, file: string) {
@@ -2210,7 +2223,7 @@ test.describe("a shell on the machine", () => {
     await page.keyboard.press("Escape");
     await shellButton(page).click();
     await expect(drawer(page)).toBeVisible();
-    await expect(screen(page)).toContainText("$", { timeout: 15_000 });
+    await expect(screen(page)).toContainText(CHEVRON, { timeout: 15_000 });
   }
 
   test("run what is typed, and keep the shell going between pages and while hidden", async ({
@@ -2238,6 +2251,71 @@ test.describe("a shell on the machine", () => {
     await page.keyboard.type("echo again$((2+2))");
     await page.keyboard.press("Enter");
     await expect(screen(page)).toContainText("again4");
+  });
+
+  test("say in each prompt who and where the shell is, its git, the time, and how the last command ended", async ({
+    page,
+  }) => {
+    await openShell(page, shellFile());
+    const host = execFileSync("uname", ["-n"]).toString().trim().split(".")[0];
+
+    await expect(screen(page)).toContainText(`${userInfo().username}@${host}`);
+    await expect(screen(page)).toContainText(/\d\d:\d\d:\d\d/);
+    // Nothing of the setup typed into the shell shows.
+    await expect(screen(page)).not.toContainText("__d");
+    const [red, green] = await chevronColour(page);
+    expect(green).toBeGreaterThan(red);
+
+    await page.keyboard.type(
+      'cd "$(mktemp -d)" && git init -q -b robot && echo 1 > a && git add a',
+    );
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText(`${ARROW} robot* ${ARROW}`);
+    await page.keyboard.type("false");
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText("exit 1");
+    const [redAfter, greenAfter] = await chevronColour(page);
+    expect(redAfter).toBeGreaterThan(greenAfter);
+    await drawer(page).screenshot({ path: "test-results/shell-prompt.png" });
+
+    // Nor is it in the shell's history, which ends with what was typed. That history
+    // is the person's own, kept between shells.
+    await page.keyboard.type(
+      "echo \"setup $(history | grep -c pri[n]tf), last $(history 2 | sed -n '1s/^ *[0-9]* *//p')\"",
+    );
+    await page.keyboard.press("Enter");
+    await expect(screen(page)).toContainText("setup 0, last false");
+  });
+
+  test("draw the prompt's shapes from the app's font, each one character wide", async ({
+    page,
+  }) => {
+    await openShell(page, shellFile());
+
+    const widths = await page.evaluate(async () => {
+      const face = [...document.fonts].find(
+        (each) => each.family.replaceAll('"', "") === "Disrupt Prompt",
+      );
+      await face?.loaded;
+      const pen = document.createElement("canvas").getContext("2d");
+      if (!pen) return null;
+      pen.font = '12px "Geist Mono Variable"';
+      const cell = pen.measureText("W").width;
+      pen.font = '12px "Disrupt Prompt"';
+      return {
+        loaded: face?.status,
+        cell,
+        shapes: [..."\u{E0B6}\u{E0B0}\u{E0B4}❯"].map(
+          (shape) => pen.measureText(shape).width,
+        ),
+      };
+    });
+
+    expect(widths?.loaded).toBe("loaded");
+    expect(widths?.cell).toBeCloseTo(7.2, 1);
+    for (const width of widths?.shapes ?? []) {
+      expect(width).toBeCloseTo(widths?.cell ?? 0, 2);
+    }
   });
 
   test("end a shell and what runs in it, say so, and start another with Return", async ({
@@ -2334,7 +2412,7 @@ test.describe("a shell on the machine", () => {
       .getByRole("button", { name: "Add the shell service" })
       .click();
 
-    await expect(screen(page)).toContainText("$", { timeout: 15_000 });
+    await expect(screen(page)).toContainText(CHEVRON, { timeout: 15_000 });
     expect(JSON.parse(readFileSync(file, "utf8")).services).toEqual([SHELL]);
     await page.getByTestId("terminal").click();
     await page.keyboard.type("echo dis$((1+1))rupt");
@@ -2371,7 +2449,7 @@ test.describe("a shell on the machine", () => {
     await page.keyboard.press("Enter");
 
     await expect(drawer(page)).toBeVisible();
-    await expect(screen(page)).toContainText("$", { timeout: 15_000 });
+    await expect(screen(page)).toContainText(CHEVRON, { timeout: 15_000 });
     await page.getByTestId("terminal").click();
     await page.keyboard.press("Meta+k");
     await page.keyboard.type("hide shell");
