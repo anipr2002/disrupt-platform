@@ -1975,6 +1975,114 @@ describe("DataLink.find", () => {
   });
 });
 
+describe("DataLink alerts", () => {
+  it("reads the alerts set, and since when each is past its value", async () => {
+    const { link, socket } = await connected();
+    const listing = link.alerts();
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "alerts",
+        id: sent.id,
+        alerts: [
+          {
+            alert: 3,
+            signal: "motor1/current",
+            side: "above",
+            value: 2,
+            since_ns: "1763000000123456789",
+          },
+          {
+            alert: 4,
+            signal: "battery",
+            side: "below",
+            value: 11.5,
+            since_ns: null,
+          },
+        ],
+      }),
+    );
+
+    expect([sent.type, await listing]).toEqual([
+      "alerts",
+      [
+        {
+          alert: 3,
+          signal: "motor1/current",
+          side: "above",
+          value: 2,
+          sinceNs: 1763000000123456789n,
+        },
+        {
+          alert: 4,
+          signal: "battery",
+          side: "below",
+          value: 11.5,
+          sinceNs: null,
+        },
+      ],
+    ]);
+  });
+
+  it("sends what to watch for and reads the alert set", async () => {
+    const { link, socket } = await connected();
+    const setting = link.setAlert({
+      signal: "motor1/current",
+      side: "above",
+      value: 2,
+    });
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "alert",
+        id: sent.id,
+        alert: {
+          alert: 3,
+          signal: "motor1/current",
+          side: "above",
+          value: 2,
+          since_ns: null,
+        },
+      }),
+    );
+
+    expect([sent.type, sent.signal, sent.side, sent.value]).toEqual([
+      "set_alert",
+      "motor1/current",
+      "above",
+      2,
+    ]);
+    expect((await setting).alert).toBe(3);
+  });
+
+  it("sends the number of the alert to delete", async () => {
+    const { link, socket } = await connected();
+    const deleting = link.deleteAlert(3);
+    const sent = socket.sent[0];
+    socket.reply(JSON.stringify({ type: "alert_deleted", id: sent.id }));
+
+    expect([sent.type, sent.alert, await deleting]).toEqual([
+      "delete_alert",
+      3,
+      undefined,
+    ]);
+  });
+
+  it("fails with the engine's words when no machine is connected", async () => {
+    const { link, socket } = await connected();
+    const setting = link.setAlert({ signal: "a", side: "above", value: 2 });
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: socket.sent[0].id,
+        message: "connect to a machine first",
+      }),
+    );
+
+    await expect(setting).rejects.toThrow("connect to a machine first");
+  });
+});
+
 describe("DataLink.recordedSignals", () => {
   it("reads the signals the recordings hold", async () => {
     const { link, socket } = await connected();

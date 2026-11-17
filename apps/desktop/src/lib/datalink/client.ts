@@ -515,6 +515,17 @@ export interface Found {
   unread: number;
 }
 
+/**
+ * A signal of the machine connected, watched for going above or below a value; an
+ * episode is marked each time it does. See `disrupt_recorder::Alert`.
+ */
+export interface Alert extends Wanted {
+  /** Its number, never given to another. */
+  alert: number;
+  /** When the signal went past the value, if it is there now. */
+  sinceNs: bigint | null;
+}
+
 /** A signal some recording holds. */
 export interface RecordedSignal {
   name: string;
@@ -679,6 +690,15 @@ interface WireReading {
 const sample = (wire: WireSample | null): Sample | null =>
   wire && { tNs: BigInt(wire.t_ns), value: wire.value ?? Number.NaN };
 
+interface WireAlert extends Wanted {
+  alert: number;
+  since_ns: string | null;
+}
+
+function alert({ since_ns, ...wire }: WireAlert): Alert {
+  return { ...wire, sinceNs: since_ns === null ? null : BigInt(since_ns) };
+}
+
 type TextReply =
   | { type: "catalog"; signals: SignalInfo[]; latest_ns: string | null }
   | { type: "reading"; id: number; readings: WireReading[] }
@@ -767,6 +787,9 @@ type TextReply =
     }
   | { type: "recorded_signals"; id: number; signals: RecordedSignal[] }
   | { type: "cameras"; id: number; cameras: string[] }
+  | { type: "alerts"; id: number; alerts: WireAlert[] }
+  | { type: "alert"; id: number; alert: WireAlert }
+  | { type: "alert_deleted"; id: number }
   | { type: "gains"; id: number; motor: string; gains: Gains | null }
   | {
       type: "step";
@@ -823,6 +846,9 @@ export class DataLink {
   private readonly finds = new Map<number, Pending<Found>>();
   private readonly signalLists = new Map<number, Pending<RecordedSignal[]>>();
   private readonly cameraLists = new Map<number, Pending<string[]>>();
+  private readonly alertLists = new Map<number, Pending<Alert[]>>();
+  private readonly alertReplies = new Map<number, Pending<Alert>>();
+  private readonly alertDeletes = new Map<number, Pending<void>>();
   private readonly episodePages = new Map<number, Pending<EpisodePage>>();
   private readonly episodeReplies = new Map<number, Pending<Episode>>();
   private readonly episodeDeletes = new Map<number, Pending<void>>();
@@ -921,6 +947,9 @@ export class DataLink {
       this.finds.size +
       this.signalLists.size +
       this.cameraLists.size +
+      this.alertLists.size +
+      this.alertReplies.size +
+      this.alertDeletes.size +
       this.episodePages.size +
       this.episodeReplies.size +
       this.episodeDeletes.size +
@@ -1249,6 +1278,24 @@ export class DataLink {
   /** The signals the finished recordings hold, by name. */
   recordedSignals(): Promise<RecordedSignal[]> {
     return this.request(this.signalLists, { type: "recorded_signals" });
+  }
+
+  /** The alerts set on the machine this link shows, oldest first. */
+  alerts(): Promise<Alert[]> {
+    return this.request(this.alertLists, { type: "alerts" });
+  }
+
+  /**
+   * Watches a signal of the machine connected from now on, and marks an episode each
+   * time it goes past the value and has come back.
+   */
+  setAlert(wanted: Wanted): Promise<Alert> {
+    return this.request(this.alertReplies, { type: "set_alert", ...wanted });
+  }
+
+  /** Stops watching. A stretch under way is not marked. */
+  deleteAlert(alert: number): Promise<void> {
+    return this.request(this.alertDeletes, { type: "delete_alert", alert });
   }
 
   /**
@@ -1642,6 +1689,12 @@ export class DataLink {
       settle(this.signalLists, reply.id, reply.signals);
     } else if (reply.type === "cameras") {
       settle(this.cameraLists, reply.id, reply.cameras);
+    } else if (reply.type === "alerts") {
+      settle(this.alertLists, reply.id, reply.alerts.map(alert));
+    } else if (reply.type === "alert") {
+      settle(this.alertReplies, reply.id, alert(reply.alert));
+    } else if (reply.type === "alert_deleted") {
+      settle(this.alertDeletes, reply.id, undefined);
     } else if (reply.type === "gains") {
       settle(this.gainReplies, reply.id, reply.gains);
     } else if (reply.type === "step") {
@@ -1721,6 +1774,9 @@ export class DataLink {
       this.finds,
       this.signalLists,
       this.cameraLists,
+      this.alertLists,
+      this.alertReplies,
+      this.alertDeletes,
       this.episodePages,
       this.episodeReplies,
       this.episodeDeletes,

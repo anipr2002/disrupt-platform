@@ -16,6 +16,7 @@ use std::fs::File;
 use std::path::Path;
 
 use mcap::sans_io::indexed_reader::{IndexedReader, IndexedReaderOptions, ReadOrder};
+use serde::{Deserialize, Serialize};
 
 use crate::RecordError;
 use crate::format::{SIGNALS, SampleMessage, from_log_time};
@@ -23,7 +24,8 @@ use crate::library::{self, Listing};
 use crate::replay::{Index, read_index, read_messages};
 
 /// Which side of the value to look for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Side {
     /// Greater than the value.
     Above,
@@ -45,7 +47,7 @@ pub struct Wanted {
 
 impl Wanted {
     /// Whether a sample of `value` is on the wanted side. A gap never is.
-    fn holds(&self, value: f64) -> bool {
+    pub(crate) fn holds(&self, value: f64) -> bool {
         match self.side {
             Side::Above => value > self.value,
             Side::Below => value < self.value,
@@ -53,7 +55,7 @@ impl Wanted {
     }
 
     /// The one of two samples that is further on the wanted side.
-    fn further(&self, a: f64, b: f64) -> f64 {
+    pub(crate) fn further(&self, a: f64, b: f64) -> f64 {
         match self.side {
             Side::Above => a.max(b),
             Side::Below => a.min(b),

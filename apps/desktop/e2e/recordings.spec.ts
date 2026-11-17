@@ -780,3 +780,98 @@ test.describe("a camera beside the plots", () => {
     await expect(cameraButton(page)).toHaveCount(0);
   });
 });
+
+test.describe("alerts", () => {
+  const SIGNAL = "motor1/position";
+  const findSection = (page: Page) => page.getByTestId("find-recordings");
+  const alertRows = (page: Page) => page.getByTestId("alert");
+
+  // An alert is kept with its machine and can only be listed while that machine is
+  // connected, so each one set is remembered and deleted by its number afterwards:
+  // one left behind would mark an episode in every later test that connects.
+  let set: number[] = [];
+  test.afterEach(async () => {
+    await engine(async (link) => {
+      for (const alert of set) {
+        await link.deleteAlert(alert).catch(() => {});
+      }
+    });
+    set = [];
+  });
+
+  async function watch(page: Page, side: "above" | "below", value: string) {
+    const section = findSection(page);
+    await section.getByLabel("Signal to look in").selectOption(SIGNAL);
+    await section.getByLabel("Side of the value").selectOption(side);
+    await section.getByLabel("Value", { exact: true }).fill(value);
+    await section.getByRole("button", { name: "Watch", exact: true }).click();
+    await expect(alertRows(page)).toHaveCount(1);
+    set = (await engine((link) => link.alerts())).map((alert) => alert.alert);
+  }
+
+  test("watches a signal, says when it is past the value, and marks an episode of it", async ({
+    page,
+  }) => {
+    await connectAndPlot(page);
+    await openRecordings(page);
+
+    // A fake motor's position never comes near this, so the alert trips at once.
+    await watch(page, "below", "1000000");
+
+    const row = alertRows(page);
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(`${SIGNAL} below 1000000`);
+    await expect(row).toHaveAttribute("data-tripped", "true");
+    await expect(row).toContainText(/Past it since \d\d:\d\d:\d\d/);
+    await page.screenshot({ path: "test-results/alert-tripped.png" });
+
+    // Letting go of the machine ends the stretch under way, which is marked.
+    await engine((link) => link.disconnectMachine());
+    await expect(recordingsButton(page)).toHaveAttribute(
+      "data-recording",
+      "none",
+    );
+    const recording = page
+      .getByTestId("recording")
+      .filter({ has: page.getByRole("button", { name: /^1 episode in/ }) })
+      .first();
+    await recording.getByRole("button", { name: /^1 episode in/ }).click();
+    await expect(
+      recording.getByRole("button", {
+        name: new RegExp(`^Play back ${SIGNAL} below 1000000`),
+      }),
+    ).toBeVisible();
+    await page.screenshot({ path: "test-results/alert-episode.png" });
+  });
+
+  test("stops watching when the alert is deleted", async ({ page }) => {
+    await connectAndPlot(page);
+    await openRecordings(page);
+    await watch(page, "above", "1000000");
+    const row = alertRows(page);
+    await expect(row).toContainText("Marks an episode each time");
+    await expect(row).toHaveAttribute("data-tripped", "false");
+
+    await row.getByRole("button", { name: /^Stop watching / }).click();
+
+    await expect(alertRows(page)).toHaveCount(0);
+    expect(await engine((link) => link.alerts())).toEqual([]);
+  });
+
+  test("offers no watching with no machine connected", async ({ page }) => {
+    await connectAndPlot(page);
+    await engine((link) => link.disconnectMachine());
+    await expect(recordingsButton(page)).toHaveAttribute(
+      "data-recording",
+      "none",
+    );
+    await openRecordings(page);
+
+    await expect(
+      findSection(page).getByLabel("Signal to look in"),
+    ).toBeVisible();
+    await expect(
+      findSection(page).getByRole("button", { name: "Watch", exact: true }),
+    ).toHaveCount(0);
+  });
+});

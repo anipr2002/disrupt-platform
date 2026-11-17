@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
+  Alert,
   Found,
   RecordedSignal,
   RecordingFile,
@@ -9,16 +10,22 @@ import type {
 } from "@/lib/datalink/client";
 import { episodeDetail } from "@/lib/workbench/episodes";
 import {
+  alertsKey,
+  alertText,
   extremeWord,
+  type FindSignal,
   type FindState,
+  findSignals,
   foundSummary,
   type PlayFrom,
   parseValue,
+  trippedText,
   unreadText,
 } from "@/lib/workbench/find";
 import { canPlay, recordingTitle } from "@/lib/workbench/recordings";
+import { TrashIcon } from "../icons/bulk.generated";
 import { formatNumber } from "../trace-panel/readout";
-import { FOCUS, NUMBER } from "../ui/styles";
+import { FOCUS, ICON_BUTTON, NUMBER } from "../ui/styles";
 import { FIELD, SECONDARY } from "./connect-form";
 import { PartTitle } from "./page";
 
@@ -32,12 +39,23 @@ interface Props {
   find: (wanted: Wanted) => Promise<Found>;
   /** Plays a recording back from one of the stretches found. */
   onPlay: (file: RecordingFile, from: PlayFrom) => void;
+  /** The machine connected and its signals, or null with none. */
+  machine: { address: string; signals: readonly FindSignal[] } | null;
+  alerts: () => Promise<Alert[]>;
+  setAlert: (wanted: Wanted) => Promise<Alert | null>;
+  deleteAlert: (alert: number) => Promise<void>;
 }
+
+/** How often the alerts are asked about, to say which are past their value. */
+const ALERTS_EVERY_MS = 1000;
 
 /**
  * Finds where a signal went above or below a value, in every finished recording:
  * pick the signal, the side and the value, and each stretch found is listed under
- * its recording, to play back from. Shows nothing until some recording is finished.
+ * its recording, to play back from. With a machine connected, the same three can be
+ * watched from now on instead: an episode is marked each time the signal goes past
+ * the value, and what is watched is listed with whether it is past it now. Shows
+ * nothing until a recording is finished or a machine is connected.
  */
 export function FindRecordings({
   files,
@@ -46,8 +64,13 @@ export function FindRecordings({
   signals: readSignals,
   find,
   onPlay,
+  machine,
+  alerts: readAlerts,
+  setAlert,
+  deleteAlert,
 }: Props) {
-  const [signals, setSignals] = useState<RecordedSignal[]>([]);
+  const [recorded, setSignals] = useState<RecordedSignal[]>([]);
+  const [watching, setWatching] = useState<Alert[]>([]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -68,11 +91,64 @@ export function FindRecordings({
     };
   }, [readSignals, listed]);
 
+  // Asked about while a machine is connected, since only then can one trip. Kept
+  // out of the render unless something the screen shows has changed.
+  const address = machine?.address ?? null;
+  const refreshAlerts = useCallback(async () => {
+    try {
+      const read = await readAlerts();
+      setWatching((current) =>
+        alertsKey(current) === alertsKey(read) ? current : read,
+      );
+    } catch {
+      // Asked again in a second.
+    }
+  }, [readAlerts]);
+  useEffect(() => {
+    if (address === null) {
+      setWatching([]);
+      return;
+    }
+    void refreshAlerts();
+    const timer = setInterval(() => void refreshAlerts(), ALERTS_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [address, refreshAlerts]);
+
+  const signals = findSignals(recorded, machine?.signals ?? []);
   if (signals.length === 0) return null;
 
   const picked =
     signals.find((signal) => signal.name === state.signal) ?? signals[0];
   const result = state.result;
+  const unitOf = (name: string) =>
+    signals.find((signal) => signal.name === name)?.unit ?? "";
+  // Only a signal the machine connected has can be watched.
+  const watchable =
+    machine?.signals.some((signal) => signal.name === picked.name) ?? false;
+
+  const watch = async () => {
+    const value = parseValue(state.value);
+    if (value === null) {
+      setProblem("Type a number to compare with.");
+      return;
+    }
+    setProblem(null);
+    try {
+      await setAlert({ signal: picked.name, side: state.side, value });
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+    }
+    await refreshAlerts();
+  };
+  const stopWatching = async (alert: number) => {
+    setProblem(null);
+    try {
+      await deleteAlert(alert);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+    }
+    await refreshAlerts();
+  };
 
   const run = async () => {
     const value = parseValue(state.value);
@@ -153,12 +229,62 @@ export function FindRecordings({
         <button type="submit" disabled={busy} className={SECONDARY}>
           Find
         </button>
+        {watchable && (
+          <button
+            type="button"
+            title={`Marks an episode each time ${picked.name} goes ${state.side} the value on ${address}`}
+            onClick={() => void watch()}
+            className={SECONDARY}
+          >
+            Watch
+          </button>
+        )}
       </form>
 
       {problem && (
         <p role="alert" className="mt-2 text-xs text-red-600">
           {problem}
         </p>
+      )}
+
+      {watching.length > 0 && (
+        <>
+          <p className="mt-3 text-xs text-zinc-500">Watching {address}</p>
+          <ul aria-label="Watching" className="-mx-2">
+            {watching.map((alert) => {
+              const text = alertText(alert, unitOf(alert.signal));
+              const tripped = trippedText(alert);
+              return (
+                <li
+                  key={alert.alert}
+                  data-testid="alert"
+                  data-tripped={tripped !== null}
+                  className="flex items-center gap-3 px-2 py-0.5"
+                >
+                  <span className="min-w-0 flex-1 truncate">{text}</span>
+                  <span
+                    className={
+                      tripped
+                        ? "shrink-0 text-xs tabular-nums text-indigo-600"
+                        : "shrink-0 text-xs text-zinc-500"
+                    }
+                  >
+                    {tripped ?? "Marks an episode each time"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Stop watching ${text}`}
+                    title="Stop watching. Episodes already marked stay."
+                    onClick={() => void stopWatching(alert.alert)}
+                    className={ICON_BUTTON}
+                  >
+                    <TrashIcon className="size-4" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
 
       {result && (

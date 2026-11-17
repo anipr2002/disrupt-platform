@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  type Alert,
   type Catalog,
   DataLink,
   type Episode,
@@ -42,6 +43,12 @@ export interface RecordingControls {
   find: (wanted: Wanted) => Promise<Found>;
   /** The signals the finished recordings hold, by name. */
   recordedSignals: () => Promise<RecordedSignal[]>;
+  /** The alerts set on the machine connected. */
+  alerts: () => Promise<Alert[]>;
+  /** Watches a signal of the machine connected for going past a value. */
+  setAlert: (wanted: Wanted) => Promise<Alert | null>;
+  /** Stops watching. */
+  deleteAlert: (alert: number) => Promise<void>;
   /** Begins an episode now, on the machine connected. */
   beginEpisode: () => Promise<void>;
   /** Ends the episode begun; resolves with it, or null with no engine to ask. */
@@ -99,6 +106,17 @@ export function useRecordings(
     async () => (link ? link.recordedSignals() : []),
     [link],
   );
+  const alerts = useCallback(async () => (link ? link.alerts() : []), [link]);
+  const setAlert = useCallback(
+    async (wanted: Wanted) => (link ? link.setAlert(wanted) : null),
+    [link],
+  );
+  const deleteAlert = useCallback(
+    async (alert: number) => {
+      if (link) await link.deleteAlert(alert);
+    },
+    [link],
+  );
   const record = useCallback(
     async (name: string) => {
       if (link) take(await link.record(name));
@@ -133,6 +151,9 @@ export function useRecordings(
     list,
     find,
     recordedSignals,
+    alerts,
+    setAlert,
+    deleteAlert,
     record,
     end,
     keep,

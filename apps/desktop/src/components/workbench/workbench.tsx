@@ -762,6 +762,11 @@ export function Workbench() {
               }}
               find={sought}
               onFind={setSought}
+              liveSignals={
+                recordings.status.auto
+                  ? signalsFrom(machine.signals, recordings.status.auto.machine)
+                  : []
+              }
             />
           ) : (
             <Page

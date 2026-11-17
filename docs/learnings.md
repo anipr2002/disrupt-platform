@@ -1671,3 +1671,26 @@ holding the signal asked about.
 - One picture is asked for at a time and a moment the pointer passed over while one
   was coming is skipped, so sweeping across the plots never queues requests behind
   each other, and a picture already on screen is not decoded again.
+
+## 2026-11-17: alerts that mark episodes
+
+Decided while building alerts, and tried in Rust tests and end-to-end tests with
+viam-server 1.16.0 and fake components on an M1 Pro.
+
+- An alert makes an episode and nothing else. Episodes already show on the time axis
+  and on Recordings, keep their recording from being deleted, and reach agents, so an
+  alert that marks one needed no list, mark or rule of its own. The cost is that
+  nothing calls for attention as it happens: no sound, no system notification, which
+  on macOS would need a notification permission the app does not ask for.
+- A stretch is not ended until the signal has stayed back on the other side for a
+  second. Without that, a current hovering at its limit marked an episode per sample
+  in the unit tests' chatter case; with it, one. The episode still ends at the first
+  sample back, so its length is true and only its appearing is late.
+- An alert starts from the samples that arrive after it is set, never the ones already
+  in memory, so setting one does not mark the past; finding does that. It is set on
+  the recorder's own thread, which looks at where each signal has got to before
+  answering, so no sample between setting and the next tick is missed.
+- Alerts are kept with the machine's address and can be listed only while that
+  machine is connected. An end-to-end test that leaves one set makes every later test
+  that connects mark an episode when it disconnects, so each test deletes the alerts
+  it set, by number, which works with no machine connected.

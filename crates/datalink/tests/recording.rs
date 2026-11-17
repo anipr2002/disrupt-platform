@@ -707,3 +707,79 @@ async fn find_should_search_the_recordings_while_one_is_played_back() {
         "{found}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alert_should_be_set_listed_as_tripped_and_deleted() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let port = start_server(folder.path()).await;
+    let mut live = open(port, "").await;
+    connect(&mut live, &machine).await;
+    // The machine's signals are known once each component has been read once.
+    let position = |catalog: &serde_json::Value| {
+        catalog["signals"].as_array().and_then(|signals| {
+            signals
+                .iter()
+                .filter_map(|signal| signal["name"].as_str())
+                .find(|name| name.ends_with("/position"))
+                .map(str::to_owned)
+        })
+    };
+    let catalog = until(&mut live, r#"{"type":"catalog"}"#, |reply| {
+        position(reply).is_some()
+    })
+    .await;
+    let signal = position(&catalog).expect("a position is read");
+
+    // Nothing a fake component reports comes near this, so the alert trips at once
+    // and stays tripped.
+    let set = exchange(
+        &mut live,
+        &format!(
+            r#"{{"type":"set_alert","id":31,"signal":"{signal}","side":"below","value":1e12}}"#
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        (set["type"].as_str(), set["alert"]["signal"].as_str()),
+        (Some("alert"), Some(signal.as_str())),
+        "{set}"
+    );
+    let tripped = until(&mut live, r#"{"type":"alerts","id":32}"#, |reply| {
+        reply["alerts"][0]["since_ns"].is_string()
+    })
+    .await;
+    assert_eq!(
+        tripped["alerts"][0]["alert"], set["alert"]["alert"],
+        "{tripped}"
+    );
+
+    let deleted = exchange(
+        &mut live,
+        &format!(
+            r#"{{"type":"delete_alert","id":33,"alert":{}}}"#,
+            set["alert"]["alert"]
+        ),
+    )
+    .await;
+    assert_eq!(deleted["type"].as_str(), Some("alert_deleted"), "{deleted}");
+    let listed = exchange(&mut live, r#"{"type":"alerts","id":34}"#).await;
+    assert_eq!(listed["alerts"], serde_json::json!([]), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alert_should_not_be_set_on_a_recording_played_back() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+
+    let refused = exchange(
+        &mut played,
+        r#"{"type":"set_alert","id":31,"signal":"a","side":"above","value":2}"#,
+    )
+    .await;
+
+    assert_eq!(refused["type"].as_str(), Some("error"), "{refused}");
+}

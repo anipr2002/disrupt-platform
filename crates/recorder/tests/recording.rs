@@ -10,7 +10,7 @@ use disrupt_agent::{Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::{Image, Level, LogEntry, LogFilter};
 use disrupt_recorder::{
-    Listing, Machine, RecordError, RecordedSignal, Recordings, Replay, Side, Stretch, Wanted,
+    ALERT, Listing, Machine, RecordError, RecordedSignal, Recordings, Replay, Side, Stretch, Wanted,
 };
 
 const BENCH: &str = "bench:8080";
@@ -1065,4 +1065,131 @@ fn the_signals_recorded_should_be_named_with_their_units() {
             unit: "rev".to_owned()
         }]
     );
+}
+
+/// One second, in the nanoseconds samples are timed in.
+const S: i64 = 1_000_000_000;
+
+impl Rig {
+    fn append_all(&self, samples: &[(i64, f64)]) {
+        for &(t_ns, value) in samples {
+            self.append(t_ns, value);
+        }
+    }
+
+    /// Every episode of the machine.
+    fn episodes(&self) -> Vec<disrupt_recorder::Episode> {
+        self.recordings.episodes(BENCH, 0, i64::MAX)
+    }
+}
+
+#[test]
+fn an_alert_should_mark_an_episode_once_the_signal_has_come_back_for_a_second() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.add_alert(BENCH, &above(2.0)).expect("set");
+
+    rig.append_all(&[
+        (S, 1.0),
+        (2 * S, 3.0),
+        (3 * S, 4.0),
+        (4 * S, 1.0),
+        (6 * S, 1.0),
+    ]);
+
+    wait_for("the alert to mark an episode", || {
+        !rig.episodes().is_empty()
+    });
+    let episode = &rig.episodes()[0];
+    assert_eq!(
+        (
+            episode.name.as_str(),
+            episode.note.as_str(),
+            episode.by.as_str(),
+            episode.t0_ns,
+            episode.t1_ns
+        ),
+        (
+            "motor1/position above 2 rev",
+            "peak 4 rev",
+            ALERT,
+            2 * S,
+            4 * S
+        )
+    );
+}
+
+#[test]
+fn an_alert_should_say_since_when_its_signal_has_been_past_the_value() {
+    let rig = rig();
+    rig.connect();
+    let alert = rig.recordings.add_alert(BENCH, &above(2.0)).expect("set");
+
+    rig.append_all(&[(S, 1.0), (2 * S, 3.0)]);
+
+    wait_for("the alert to trip", || {
+        rig.recordings.alerts(BENCH)[0].since_ns.is_some()
+    });
+    let watching = &rig.recordings.alerts(BENCH)[0];
+    assert_eq!((&watching.alert, watching.since_ns), (&alert, Some(2 * S)));
+}
+
+#[test]
+fn an_alert_should_not_look_at_samples_from_before_it_was_set() {
+    let rig = rig();
+    rig.connect();
+    rig.append_all(&[(S, 3.0), (2 * S, 1.0), (4 * S, 1.0)]);
+
+    rig.recordings.add_alert(BENCH, &above(2.0)).expect("set");
+    rig.append_all(&[(5 * S, 1.0), (7 * S, 1.0)]);
+
+    // Several ticks of the recorder, which would have marked it by now.
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(rig.episodes(), Vec::new());
+}
+
+#[test]
+fn an_alert_should_mark_the_stretch_under_way_when_the_machine_disconnects() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.add_alert(BENCH, &above(2.0)).expect("set");
+    rig.append_all(&[(S, 3.0), (2 * S, 4.0)]);
+    wait_for("the alert to trip", || {
+        rig.recordings.alerts(BENCH)[0].since_ns.is_some()
+    });
+
+    rig.disconnect();
+
+    wait_for("the alert to mark an episode", || {
+        !rig.episodes().is_empty()
+    });
+    let episode = &rig.episodes()[0];
+    assert_eq!((episode.t0_ns, episode.t1_ns), (S, 2 * S));
+    assert_eq!(rig.recordings.alerts(BENCH)[0].since_ns, None);
+}
+
+#[test]
+fn an_alert_deleted_should_mark_nothing_more() {
+    let rig = rig();
+    rig.connect();
+    let alert = rig.recordings.add_alert(BENCH, &above(2.0)).expect("set");
+
+    rig.recordings.delete_alert(alert.id).expect("deleted");
+    rig.append_all(&[(S, 3.0), (2 * S, 1.0), (4 * S, 1.0)]);
+
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        (rig.episodes(), rig.recordings.alerts(BENCH)),
+        (Vec::new(), Vec::new())
+    );
+}
+
+#[test]
+fn an_alert_should_not_be_set_with_recording_turned_off() {
+    let off = Recordings::off();
+
+    let result = off.add_alert(BENCH, &above(2.0));
+
+    assert!(matches!(result, Err(RecordError::Off)), "{result:?}");
+    assert!(off.alerts(BENCH).is_empty());
 }

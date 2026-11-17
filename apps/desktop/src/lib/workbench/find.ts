@@ -1,4 +1,4 @@
-import type { Episode, Found, Wanted } from "@/lib/datalink/client";
+import type { Alert, Episode, Found, Wanted } from "@/lib/datalink/client";
 
 /**
  * The rules of finding where a signal crossed a value in the recordings: reading the
@@ -90,4 +90,53 @@ export function unreadText(found: Found): string | null {
 /** The word before a stretch's furthest sample: the highest above, the lowest below. */
 export function extremeWord(side: Wanted["side"]): string {
   return side === "above" ? "peak" : "lowest";
+}
+
+/** A signal to pick in the find row, and its unit. */
+export interface FindSignal {
+  name: string;
+  unit: string;
+}
+
+/**
+ * The signals to pick from: those the recordings hold and those the machine
+ * connected has, each once, by name. A signal in both keeps the machine's unit.
+ */
+export function findSignals(
+  recorded: readonly FindSignal[],
+  live: readonly FindSignal[],
+): FindSignal[] {
+  const units = new Map<string, string>();
+  for (const signal of recorded) units.set(signal.name, signal.unit);
+  for (const signal of live) units.set(signal.name, signal.unit);
+  return [...units]
+    .map(([name, unit]) => ({ name, unit }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** What an alert watches for: `motor1/current above 2 A`. */
+export function alertText(alert: Wanted, unit: string): string {
+  return `${alert.signal} ${wantedText(alert, unit)}`;
+}
+
+/** Since when an alert's signal has been past its value, or null when it is not. */
+export function trippedText(alert: Alert, timeZone?: string): string | null {
+  if (alert.sinceNs === null) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZone,
+  }).formatToParts(new Date(Number(alert.sinceNs / 1_000_000n)));
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  return `Past it since ${part("hour")}:${part("minute")}:${part("second")}`;
+}
+
+/** What changes in the alerts that the screen shows; equal keys need no new render. */
+export function alertsKey(alerts: readonly Alert[]): string {
+  return alerts
+    .map((alert) => `${alert.alert}:${alert.sinceNs ?? ""}`)
+    .join(",");
 }

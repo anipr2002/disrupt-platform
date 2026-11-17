@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { Found, Wanted } from "@/lib/datalink/client";
+import type { Alert, Found, Wanted } from "@/lib/datalink/client";
 import {
+  alertsKey,
+  alertText,
   extremeWord,
+  findSignals,
   foundSummary,
   parseValue,
   stretchCount,
+  trippedText,
   unreadText,
   wantedText,
 } from "./find";
@@ -119,5 +123,58 @@ describe("extremeWord", () => {
       "peak",
       "lowest",
     ]);
+  });
+});
+
+const ALERT: Alert = { ...WANTED, alert: 3, sinceNs: null };
+
+describe("findSignals", () => {
+  it("lists a signal the recordings and the machine both have once, by name", () => {
+    const signals = findSignals(
+      [
+        { name: "motor1/current", unit: "A" },
+        { name: "arm1/joint0", unit: "deg" },
+      ],
+      [
+        { name: "motor1/current", unit: "mA" },
+        { name: "battery", unit: "V" },
+      ],
+    );
+
+    expect(signals).toEqual([
+      { name: "arm1/joint0", unit: "deg" },
+      { name: "battery", unit: "V" },
+      { name: "motor1/current", unit: "mA" },
+    ]);
+  });
+});
+
+describe("alertText", () => {
+  it("says the signal, the side, the value and the unit", () => {
+    expect(alertText(ALERT, "A")).toBe("motor1/current above 2 A");
+  });
+});
+
+describe("trippedText", () => {
+  it("says nothing while the signal is not past the value", () => {
+    expect(trippedText(ALERT)).toBeNull();
+  });
+
+  it("says since when it has been, to the second", () => {
+    const since = BigInt(Date.UTC(2026, 10, 17, 14, 5, 11)) * 1_000_000n;
+
+    expect(trippedText({ ...ALERT, sinceNs: since }, "UTC")).toBe(
+      "Past it since 14:05:11",
+    );
+  });
+});
+
+describe("alertsKey", () => {
+  it("changes when an alert trips", () => {
+    expect(alertsKey([ALERT])).not.toBe(alertsKey([{ ...ALERT, sinceNs: 5n }]));
+  });
+
+  it("is the same for the same alerts read again", () => {
+    expect(alertsKey([{ ...ALERT }])).toBe(alertsKey([ALERT]));
   });
 });

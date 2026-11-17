@@ -12,7 +12,7 @@ import {
   episodeDetail,
   OPERATOR,
 } from "@/lib/workbench/episodes";
-import type { FindState, PlayFrom } from "@/lib/workbench/find";
+import type { FindSignal, FindState, PlayFrom } from "@/lib/workbench/find";
 import {
   canPlay,
   defaultRecordingName,
@@ -36,6 +36,8 @@ interface Props {
   /** What the find row holds, kept by the workbench while a recording is played. */
   find: FindState;
   onFind: (state: FindState) => void;
+  /** The signals of the machine connected, which can be watched. */
+  liveSignals: readonly FindSignal[];
 }
 
 /**
@@ -52,6 +54,7 @@ export function RecordingsPage({
   onPlay,
   find,
   onFind,
+  liveSignals,
 }: Props) {
   const [files, setFiles] = useState<RecordingFile[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -154,6 +157,14 @@ export function RecordingsPage({
           signals={controls.recordedSignals}
           find={controls.find}
           onPlay={onPlay}
+          machine={
+            status.auto
+              ? { address: status.auto.machine, signals: liveSignals }
+              : null
+          }
+          alerts={controls.alerts}
+          setAlert={controls.setAlert}
+          deleteAlert={controls.deleteAlert}
         />
       )}
 

@@ -411,9 +411,18 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   all of it too, and look through a camera; a DoCommand from an agent is put to the
   operator like a move, since a driver may move something in answer.
 - A connected machine is recorded on its own, and the operator can record by hand,
-  keep a recording, and play one back in place of the live view. Not built: alerts,
-  and deleting a recording or setting the size limit from the app. Recordings are kept
-  in the app's data folder.
+  keep a recording, and play one back in place of the live view. Not built: deleting
+  a recording or setting the size limit from the app. Recordings are kept in the app's
+  data folder.
+- An alert watches one signal of the machine connected for going above or below a
+  value, and marks an episode each time it does, named after what was watched, with
+  the peak in its note. That is all it does: nothing sounds or pops up, the app must
+  be open and connected, and nothing is sent anywhere. What is watched is listed on
+  Recordings with whether it is past its value now, but only while that machine is
+  connected, since an alert is kept with its machine's address. A stretch ends once
+  the signal has stayed back for a second, so chatter around the value is one episode
+  and the episode appears a second late. One signal against one value, as with
+  finding; at most 50 alerts; agents cannot set them, though they see the episodes.
 - A camera is shown under the plots, live while they follow live data and otherwise
   at the moment under the pointer or at the right-hand edge, from a recording played
   back or from the last 64 MB of pictures kept in memory. Pictures are taken, kept and

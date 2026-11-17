@@ -12,7 +12,7 @@ use disrupt_machine::{
 };
 use disrupt_recorder::{
     Active, Episode, Found, Listing, OpenEpisode, RecordedSignal, Recordings, Replay, Search, Side,
-    Stretch, Wanted,
+    Stretch, Wanted, Watching,
 };
 use serde::{Deserialize, Serialize};
 
@@ -76,11 +76,20 @@ fn default_find_limit() -> usize {
 }
 
 /// Which side of the value a `find` request looks on.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WireSide {
     Above,
     Below,
+}
+
+impl From<Side> for WireSide {
+    fn from(side: Side) -> Self {
+        match side {
+            Side::Above => Self::Above,
+            Side::Below => Self::Below,
+        }
+    }
 }
 
 impl From<WireSide> for Side {
@@ -245,6 +254,22 @@ pub(crate) enum Request {
     RecordedSignals {
         id: u32,
     },
+    /// The alerts set on the machine shown.
+    Alerts {
+        id: u32,
+    },
+    /// Watch a signal of the machine connected for going above or below a value.
+    SetAlert {
+        id: u32,
+        signal: String,
+        side: WireSide,
+        value: f64,
+    },
+    DeleteAlert {
+        id: u32,
+        /// The alert's number.
+        alert: u64,
+    },
     Record {
         id: u32,
         name: String,
@@ -402,6 +427,9 @@ impl Request {
                 // Read through every recording that holds the signal.
                 | Self::Find { .. }
                 | Self::RecordedSignals { .. }
+                // Write the alerts down.
+                | Self::SetAlert { .. }
+                | Self::DeleteAlert { .. }
                 | Self::Record { .. }
                 | Self::EndRecording { .. }
                 | Self::Keep { .. }
@@ -451,6 +479,8 @@ impl Request {
             | Self::Record { id, .. }
             | Self::EndRecording { id }
             | Self::Keep { id, .. }
+            | Self::SetAlert { id, .. }
+            | Self::DeleteAlert { id, .. }
             | Self::BeginEpisode { id, .. }
             | Self::EndEpisode { id }
             | Self::NewMachine { id, .. }
@@ -776,6 +806,30 @@ impl From<Found> for WireFound {
             unit: found.unit,
             stretches: found.stretches.into_iter().map(Into::into).collect(),
             more: found.more,
+        }
+    }
+}
+
+/// An alert, and since when its signal has been past the value.
+#[derive(Serialize)]
+struct WireAlert {
+    /// Its number.
+    alert: u64,
+    signal: String,
+    side: WireSide,
+    value: f64,
+    /// Null unless the signal is past the value now.
+    since_ns: Option<String>,
+}
+
+impl From<Watching> for WireAlert {
+    fn from(watching: Watching) -> Self {
+        Self {
+            alert: watching.alert.id,
+            signal: watching.alert.signal,
+            side: watching.alert.side.into(),
+            value: watching.alert.value,
+            since_ns: watching.since_ns.map(|ns| ns.to_string()),
         }
     }
 }
@@ -1413,6 +1467,18 @@ enum TextReply {
         id: u32,
         /// By name.
         signals: Vec<WireRecordedSignal>,
+    },
+    Alerts {
+        id: u32,
+        /// Oldest first.
+        alerts: Vec<WireAlert>,
+    },
+    Alert {
+        id: u32,
+        alert: WireAlert,
+    },
+    AlertDeleted {
+        id: u32,
     },
     Gains {
         id: u32,
@@ -2144,6 +2210,59 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
                     signals: signals.into_iter().map(Into::into).collect(),
                 })
             })
+            .await
+        }
+
+        Request::Alerts { id } => {
+            let alerts = machine_shown(view, connector)
+                .map(|machine| recordings.alerts(&machine))
+                .unwrap_or_default();
+            text(&TextReply::Alerts {
+                id,
+                alerts: alerts.into_iter().map(Into::into).collect(),
+            })
+        }
+
+        Request::SetAlert {
+            id,
+            signal,
+            side,
+            value,
+        } => {
+            let machine = machine_shown(view, connector);
+            let wanted = Wanted {
+                signal,
+                side: side.into(),
+                value,
+            };
+            on_files(
+                id,
+                recordings,
+                move |recordings| {
+                    let machine = machine.ok_or(disrupt_recorder::RecordError::NoMachine)?;
+                    recordings.add_alert(&machine, &wanted)
+                },
+                |alert| {
+                    text(&TextReply::Alert {
+                        id,
+                        alert: Watching {
+                            alert,
+                            since_ns: None,
+                        }
+                        .into(),
+                    })
+                },
+            )
+            .await
+        }
+
+        Request::DeleteAlert { id, alert } => {
+            on_files(
+                id,
+                recordings,
+                move |recordings| recordings.delete_alert(alert),
+                |()| text(&TextReply::AlertDeleted { id }),
+            )
             .await
         }
 
@@ -4030,6 +4149,32 @@ mod tests {
             assert_eq!(
                 (reply["type"].as_str(), reply["id"].as_u64()),
                 (Some("error"), Some(8)),
+                "{request}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn alerts_should_be_none_while_recording_is_turned_off() {
+        let reply = json(ask(&engine(), r#"{"type":"alerts","id":8}"#).await);
+
+        assert_eq!(
+            (reply["type"].as_str(), &reply["alerts"]),
+            (Some("alerts"), &serde_json::json!([]))
+        );
+    }
+
+    #[test]
+    fn setting_and_deleting_an_alert_should_run_long_and_count_as_a_change() {
+        for request in [
+            r#"{"type":"set_alert","id":4,"signal":"a","side":"above","value":2}"#,
+            r#"{"type":"delete_alert","id":4,"alert":1}"#,
+        ] {
+            let parsed = serde_json::from_str::<Request>(request).expect("parses");
+
+            assert_eq!(
+                (parsed.runs_long(), parsed.changes_something()),
+                (true, Some(4)),
                 "{request}"
             );
         }

@@ -12,6 +12,10 @@
 //! from the list of recordings, and never deleted to make room. Episodes are kept
 //! beside the recordings, not in them; the `episodes` module says why.
 //!
+//! A signal of the machine connected can be watched for going above or below a value
+//! ([`Recordings::add_alert`]); each time it does, an episode is marked. The `alerts`
+//! module says when.
+//!
 //! The recordings can be searched for where a signal went above or below a value
 //! ([`Recordings::find`]); the `find` module says what counts as a stretch.
 //!
@@ -27,6 +31,7 @@
 //! All file work happens on a thread of its own or in calls that say they block, never
 //! on an async thread.
 
+mod alerts;
 mod episodes;
 mod find;
 mod format;
@@ -46,11 +51,13 @@ use disrupt_agent::{BookedEpisode, Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::Engine;
 use disrupt_machine::{Command, Connector, Image, LogEntry, State};
 
+pub use alerts::{ALERT, Alert, MOST_ALERTS, QUIET_NS, Watching};
 pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpisode};
 pub use find::{Found, RecordedSignal, Search, Side, Stretch, Wanted};
 pub use library::Listing;
 pub use replay::{RecordedPicture, Replay};
 
+use alerts::Alerts;
 use episodes::Episodes;
 use format::CommandMessage;
 use recorder::{Context, Note, Now};
@@ -154,6 +161,18 @@ pub enum RecordError {
     /// [`MOST_EPISODES`] are kept already.
     #[error("{MOST_EPISODES} episodes are kept already: delete some to mark more")]
     TooManyEpisodes,
+    /// An alert was asked for with no signal, or a value that is not a number.
+    #[error("an alert watches a named signal for going above or below a number")]
+    NoAlert,
+    /// [`MOST_ALERTS`] are set already.
+    #[error("{MOST_ALERTS} alerts are set already: delete some to set more")]
+    TooManyAlerts,
+    /// No alert has this number.
+    #[error("there is no alert {id}")]
+    NoSuchAlert {
+        /// The number asked for.
+        id: u64,
+    },
 }
 
 impl RecordError {
@@ -203,6 +222,7 @@ pub struct Status {
 struct Running {
     folder: PathBuf,
     episodes: Arc<Episodes>,
+    alerts: Arc<Alerts>,
     notes: Sender<Note>,
     now: Arc<Mutex<Now>>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -243,6 +263,7 @@ impl Recordings {
             }
         }
         let episodes = Arc::new(Episodes::load(folder));
+        let alerts = Arc::new(Alerts::load(folder));
         if let Err(error) = library::prune(folder, limit_bytes, &[], &|path| episodes.marks(path)) {
             tracing::warn!(%error, "could not make room for recordings");
         }
@@ -255,6 +276,7 @@ impl Recordings {
             desk,
             machine,
             episodes: Arc::clone(&episodes),
+            alerts: Arc::clone(&alerts),
         };
         let shared = Arc::clone(&now);
         let thread = std::thread::Builder::new()
@@ -265,6 +287,7 @@ impl Recordings {
             running: Some(Running {
                 folder: folder.to_owned(),
                 episodes,
+                alerts,
                 notes,
                 now,
                 thread: Mutex::new(Some(thread)),
@@ -454,6 +477,31 @@ impl Recordings {
         let running = self.running()?;
         let listed = self.list()?;
         Ok(find::search(&running.folder, &listed, wanted, limit))
+    }
+
+    /// The alerts set on `machine`, oldest first, each with whether its signal is past
+    /// the value now. None while recording is turned off.
+    pub fn alerts(&self, machine: &str) -> Vec<Watching> {
+        self.running
+            .as_ref()
+            .map_or_else(Vec::new, |running| running.alerts.of(machine))
+    }
+
+    /// Watches a signal of `machine` for going above or below a value, from the
+    /// samples that arrive after this returns, and marks an episode each time it does.
+    /// Blocks while the alert is written down.
+    pub fn add_alert(&self, machine: &str, wanted: &Wanted) -> Result<Alert, RecordError> {
+        let (machine, wanted) = (machine.to_owned(), wanted.clone());
+        self.ask(|reply| Note::Watch {
+            machine,
+            wanted,
+            reply,
+        })
+    }
+
+    /// Deletes an alert. Blocks while that is written down.
+    pub fn delete_alert(&self, id: u64) -> Result<(), RecordError> {
+        self.running()?.alerts.delete(id)
     }
 
     /// Every signal the finished recordings hold, by name. Reads the end of each

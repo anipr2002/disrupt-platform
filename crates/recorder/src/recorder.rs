@@ -11,11 +11,12 @@ use disrupt_agent::{CallState, Desk, JOURNAL_CAPACITY};
 use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::{Image, LOG_CAPACITY};
 
+use crate::alerts::Alerts;
 use crate::episodes::Episodes;
 use crate::format::CommandMessage;
 use crate::library::{self, AUTO, KEPT};
 use crate::writer::{About, FileWriter};
-use crate::{Active, Machine, RecordError};
+use crate::{Active, Alert, Machine, RecordError, Wanted};
 
 /// How often new samples, calls and log entries are written.
 const TICK: Duration = Duration::from_millis(250);
@@ -58,6 +59,13 @@ pub(crate) enum Note {
         path: PathBuf,
         reply: Sender<Result<String, RecordError>>,
     },
+    /// Set an alert on a machine, watched from the samples that arrive from now on.
+    /// Answers with the alert.
+    Watch {
+        machine: String,
+        wanted: Wanted,
+        reply: Sender<Result<Alert, RecordError>>,
+    },
     /// Finish every file and end the thread.
     Finish,
 }
@@ -78,6 +86,7 @@ pub(crate) struct Context {
     pub(crate) desk: Arc<Desk>,
     pub(crate) machine: Arc<dyn Machine>,
     pub(crate) episodes: Arc<Episodes>,
+    pub(crate) alerts: Arc<Alerts>,
 }
 
 /// One file being written, and how far into each source it has got.
@@ -309,6 +318,16 @@ impl Recorder {
         }
     }
 
+    /// Has the alerts look at what arrived, and marks an episode for each stretch one
+    /// saw end. With no machine, or another, the stretches under way end.
+    fn watch(&mut self, machine: Option<&str>) {
+        for mark in self.ctx.alerts.observe(&self.ctx.engine, machine) {
+            if let Err(error) = self.ctx.episodes.mark_by(mark) {
+                tracing::warn!(%error, "could not mark the episode an alert found");
+            }
+        }
+    }
+
     fn close_auto(&mut self) {
         if let Some(session) = self.auto.take() {
             if let Err(error) = session.finish(&self.ctx) {
@@ -379,6 +398,7 @@ impl Recorder {
                 self.fail(&error);
             }
         }
+        self.watch(machine.as_deref());
         if self.pruned_at.elapsed() >= PRUNE_EVERY {
             self.prune();
         }
@@ -394,6 +414,18 @@ impl Recorder {
             }
             Note::Keep { path, reply } => {
                 let _ = reply.send(self.keep(&path));
+            }
+            Note::Watch {
+                machine,
+                wanted,
+                reply,
+            } => {
+                let set = self.ctx.alerts.add(&machine, &wanted);
+                // Looked at once now, so the alert starts from the samples after this
+                // answer, not from the next tick.
+                let connected = self.ctx.machine.address();
+                self.watch(connected.as_deref());
+                let _ = reply.send(set);
             }
             Note::Finish => {}
             note => {
@@ -496,6 +528,7 @@ pub(crate) fn run(ctx: Context, notes: &Receiver<Note>, now: Arc<Mutex<Now>>) {
         recorder.publish();
     }
     recorder.end_episode_unless_of(None);
+    recorder.watch(None);
     recorder.close_auto();
     if let Err(error) = recorder.close_named() {
         recorder.fail(&error);
