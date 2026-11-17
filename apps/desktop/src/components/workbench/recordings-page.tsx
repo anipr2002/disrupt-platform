@@ -12,6 +12,7 @@ import {
   episodeDetail,
   OPERATOR,
 } from "@/lib/workbench/episodes";
+import type { FindState, PlayFrom } from "@/lib/workbench/find";
 import {
   canPlay,
   defaultRecordingName,
@@ -21,16 +22,20 @@ import {
 import type { RecordingControls } from "@/lib/workbench/use-recordings";
 import { FOCUS, PRESS } from "../ui/styles";
 import { FIELD, PRIMARY, SECONDARY } from "./connect-form";
+import { FindRecordings } from "./find-recordings";
 import { Page, PartTitle } from "./page";
 
 interface Props {
   status: RecordingStatus;
   controls: RecordingControls;
   /**
-   * Opens a recording to play back in place of the live view, at one of its episodes
-   * when one is given.
+   * Opens a recording to play back in place of the live view, at a stretch of it
+   * when one is given: an episode, or one a search found.
    */
-  onPlay: (file: RecordingFile, episode?: Episode) => void;
+  onPlay: (file: RecordingFile, from?: PlayFrom) => void;
+  /** What the find row holds, kept by the workbench while a recording is played. */
+  find: FindState;
+  onFind: (state: FindState) => void;
 }
 
 /**
@@ -38,9 +43,16 @@ interface Props {
  * connected, keep one made on its own, and pick one to play back. While a recording of
  * your own is going, the sidebar says so and counts how long. A recording with
  * episodes marked in it says how many, and lists them when asked, each to play back
- * from.
+ * from. Once a recording is finished, the page also finds where a signal went above
+ * or below a value in any of them.
  */
-export function RecordingsPage({ status, controls, onPlay }: Props) {
+export function RecordingsPage({
+  status,
+  controls,
+  onPlay,
+  find,
+  onFind,
+}: Props) {
   const [files, setFiles] = useState<RecordingFile[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -134,6 +146,17 @@ export function RecordingsPage({ status, controls, onPlay }: Props) {
         </p>
       )}
 
+      {files !== null && (
+        <FindRecordings
+          files={files}
+          state={find}
+          onState={onFind}
+          signals={controls.recordedSignals}
+          find={controls.find}
+          onPlay={onPlay}
+        />
+      )}
+
       <section className="mt-8">
         <PartTitle>Recent</PartTitle>
         {files === null ? (
@@ -146,7 +169,16 @@ export function RecordingsPage({ status, controls, onPlay }: Props) {
               <RecordingRow
                 key={file.file}
                 file={file}
-                onPlay={(episode) => onPlay(file, episode)}
+                onPlay={(episode) =>
+                  onPlay(
+                    file,
+                    episode && {
+                      t0Ns: episode.t0Ns,
+                      t1Ns: episode.t1Ns,
+                      episode,
+                    },
+                  )
+                }
                 onKeep={() => void act(() => controls.keep(file.file))}
               />
             ))}

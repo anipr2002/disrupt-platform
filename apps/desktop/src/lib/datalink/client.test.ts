@@ -1902,6 +1902,99 @@ describe("DataLink.keep", () => {
   });
 });
 
+describe("DataLink.find", () => {
+  it("sends what to look for and reads each stretch's times digit for digit", async () => {
+    const { link, socket } = await connected();
+    const finding = link.find({
+      signal: "motor1/current",
+      side: "above",
+      value: 2,
+    });
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "found",
+        id: sent.id,
+        recordings: [
+          {
+            file: "auto/a.mcap",
+            unit: "A",
+            stretches: [
+              {
+                t0_ns: "1763000000123456789",
+                t1_ns: "1763000002123456789",
+                extreme: 2.41,
+              },
+            ],
+            more: 3,
+          },
+        ],
+        searched: 2,
+        unread: 1,
+      }),
+    );
+
+    expect([sent.type, sent.signal, sent.side, sent.value]).toEqual([
+      "find",
+      "motor1/current",
+      "above",
+      2,
+    ]);
+    expect(await finding).toEqual({
+      recordings: [
+        {
+          file: "auto/a.mcap",
+          unit: "A",
+          stretches: [
+            {
+              t0Ns: 1763000000123456789n,
+              t1Ns: 1763000002123456789n,
+              extreme: 2.41,
+            },
+          ],
+          more: 3,
+        },
+      ],
+      searched: 2,
+      unread: 1,
+    });
+  });
+
+  it("fails with the engine's words when recording is off", async () => {
+    const { link, socket } = await connected();
+    const finding = link.find({ signal: "a", side: "below", value: 0 });
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: socket.sent[0].id,
+        message: "recording is turned off",
+      }),
+    );
+
+    await expect(finding).rejects.toThrow("recording is turned off");
+  });
+});
+
+describe("DataLink.recordedSignals", () => {
+  it("reads the signals the recordings hold", async () => {
+    const { link, socket } = await connected();
+    const listing = link.recordedSignals();
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "recorded_signals",
+        id: sent.id,
+        signals: [{ name: "motor1/current", unit: "A" }],
+      }),
+    );
+
+    expect([sent.type, await listing]).toEqual([
+      "recorded_signals",
+      [{ name: "motor1/current", unit: "A" }],
+    ]);
+  });
+});
+
 describe("DataLink.image, played back", () => {
   it("sends the time asked for as a string, digit for digit", async () => {
     const { link, socket } = await connected();

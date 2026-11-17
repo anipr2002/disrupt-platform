@@ -3,13 +3,18 @@
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
-import type { Episode, RecordingFile, SignalInfo } from "@/lib/datalink/client";
+import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import {
   type PaletteItem,
   type PaletteState,
   runCommand,
 } from "@/lib/workbench/command-palette";
 import { controllableOf } from "@/lib/workbench/controls";
+import {
+  type FindState,
+  NOTHING_SOUGHT,
+  type PlayFrom,
+} from "@/lib/workbench/find";
 import {
   failingComponents,
   failingCount,
@@ -20,6 +25,7 @@ import {
   type Layout,
   parseLayout,
   serializeLayout,
+  showSignal,
   toggleSignal,
 } from "@/lib/workbench/layout";
 import {
@@ -118,17 +124,20 @@ export function Workbench() {
   // Why the recording stopped playing, such as its link closing.
   const [playProblem, setPlayProblem] = useState<string | null>(null);
   // The episode a recording was opened at, for the plots to go to.
-  const [goTo, setGoTo] = useState<{ episode: Episode; nonce: number } | null>(
-    null,
-  );
+  const [goTo, setGoTo] = useState<(PlayFrom & { nonce: number }) | null>(null);
   const setPlayed = useCallback(
-    (file: RecordingFile | null, episode?: Episode) => {
+    (file: RecordingFile | null, from?: PlayFrom) => {
       setPlayProblem(null);
       setPlayedFile(file);
-      setGoTo(file && episode ? { episode, nonce: Date.now() } : null);
+      setGoTo(file && from ? { ...from, nonce: Date.now() } : null);
+      setToPlot((file && from?.signal) || null);
     },
     [],
   );
+  // The signal a search found the stretch in, until it has been made sure of a plot.
+  const [toPlot, setToPlot] = useState<string | null>(null);
+  // What the Recordings page was last asked to find, kept while one is played back.
+  const [sought, setSought] = useState<FindState>(NOTHING_SOUGHT);
   const replay = playback?.state === "open" ? playback : null;
 
   const status = machine.status;
@@ -213,6 +222,13 @@ export function Workbench() {
   }, [played, replay, live, machine.signals, source]);
   const shownLink = played ? (replay?.link ?? null) : (live?.link ?? null);
   const [layout, changeLayout] = useLayout(source, signals);
+  // A recording opened from a search shows the signal searched, whatever was plotted.
+  const arranged = layout !== null;
+  useEffect(() => {
+    if (!toPlot || !replay || !arranged) return;
+    changeLayout((current) => showSignal(current, toPlot, crypto.randomUUID()));
+    setToPlot(null);
+  }, [toPlot, replay, arranged, changeLayout]);
 
   const [mac, setMac] = useState(true);
   useEffect(() => {
@@ -723,10 +739,12 @@ export function Workbench() {
             <RecordingsPage
               status={recordings.status}
               controls={recordings}
-              onPlay={(file, episode) => {
-                setPlayed(file, episode);
+              onPlay={(file, from) => {
+                setPlayed(file, from);
                 go("timeline");
               }}
+              find={sought}
+              onFind={setSought}
             />
           ) : (
             <Page

@@ -10,7 +10,10 @@ use disrupt_machine::{
     KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine, MadeMachines, ModuleState,
     Outcome, PartState, Parts, Pose, Snapshot, State, Status, StepRun, Subject, TermSize,
 };
-use disrupt_recorder::{Active, Episode, Listing, OpenEpisode, Recordings, Replay};
+use disrupt_recorder::{
+    Active, Episode, Found, Listing, OpenEpisode, RecordedSignal, Recordings, Replay, Search, Side,
+    Stretch, Wanted,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::picture::{choose, encode_picture, sources_of};
@@ -61,6 +64,32 @@ pub(crate) enum Reply {
     Text(String),
     /// An encoded frame or picture.
     Binary(Vec<u8>),
+}
+
+/// The most stretches given of each recording when a `find` request does not say.
+const FIND_LIMIT: usize = 20;
+/// The most stretches of each recording a `find` request may ask for.
+const MOST_FOUND: usize = 200;
+
+fn default_find_limit() -> usize {
+    FIND_LIMIT
+}
+
+/// Which side of the value a `find` request looks on.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireSide {
+    Above,
+    Below,
+}
+
+impl From<WireSide> for Side {
+    fn from(side: WireSide) -> Self {
+        match side {
+            WireSide::Above => Self::Above,
+            WireSide::Below => Self::Below,
+        }
+    }
 }
 
 /// One request from a renderer.
@@ -196,6 +225,20 @@ pub(crate) enum Request {
         id: u32,
     },
     Recordings {
+        id: u32,
+    },
+    /// Where a signal was above or below a value, in every finished recording.
+    Find {
+        id: u32,
+        signal: String,
+        side: WireSide,
+        value: f64,
+        /// The most stretches to give of each recording.
+        #[serde(default = "default_find_limit")]
+        limit: usize,
+    },
+    /// The signals the finished recordings hold.
+    RecordedSignals {
         id: u32,
     },
     Record {
@@ -352,6 +395,9 @@ impl Request {
                 | Self::Run { .. }
                 | Self::SaveConfig { .. }
                 | Self::Recordings { .. }
+                // Read through every recording that holds the signal.
+                | Self::Find { .. }
+                | Self::RecordedSignals { .. }
                 | Self::Record { .. }
                 | Self::EndRecording { .. }
                 | Self::Keep { .. }
@@ -686,6 +732,61 @@ impl From<Active> for WireActive {
             name: active.name,
             machine: active.machine,
             started_ns: active.started_ns.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireStretch {
+    t0_ns: String,
+    t1_ns: String,
+    /// The sample furthest on the side looked for.
+    extreme: f64,
+}
+
+impl From<Stretch> for WireStretch {
+    fn from(stretch: Stretch) -> Self {
+        Self {
+            t0_ns: stretch.t0_ns.to_string(),
+            t1_ns: stretch.t1_ns.to_string(),
+            extreme: stretch.extreme,
+        }
+    }
+}
+
+/// The stretches found in one recording.
+#[derive(Serialize)]
+struct WireFound {
+    file: String,
+    unit: String,
+    /// Oldest first.
+    stretches: Vec<WireStretch>,
+    /// How many more there were past the limit.
+    more: usize,
+}
+
+impl From<Found> for WireFound {
+    fn from(found: Found) -> Self {
+        Self {
+            file: found.file,
+            unit: found.unit,
+            stretches: found.stretches.into_iter().map(Into::into).collect(),
+            more: found.more,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireRecordedSignal {
+    name: String,
+    unit: String,
+}
+
+impl From<RecordedSignal> for WireRecordedSignal {
+    fn from(signal: RecordedSignal) -> Self {
+        Self {
+            name: signal.name,
+            unit: signal.unit,
         }
     }
 }
@@ -1290,6 +1391,20 @@ enum TextReply {
         /// Its name now.
         file: String,
     },
+    Found {
+        id: u32,
+        /// The recordings with at least one stretch, newest first.
+        recordings: Vec<WireFound>,
+        /// How many recordings hold the signal and were read through.
+        searched: usize,
+        /// How many could not be searched: being written, unfinished or unreadable.
+        unread: usize,
+    },
+    RecordedSignals {
+        id: u32,
+        /// By name.
+        signals: Vec<WireRecordedSignal>,
+    },
     Gains {
         id: u32,
         motor: String,
@@ -1578,6 +1693,15 @@ fn episode_reply(id: u32, episode: Episode) -> Reply {
     text(&TextReply::Episode {
         id,
         episode: episode.into(),
+    })
+}
+
+fn found_reply(id: u32, search: Search) -> Reply {
+    text(&TextReply::Found {
+        id,
+        recordings: search.found.into_iter().map(Into::into).collect(),
+        searched: search.searched,
+        unread: search.unread,
     })
 }
 
@@ -1923,6 +2047,41 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
                 move |recordings| recordings.keep(&file),
                 |file| text(&TextReply::Kept { id, file }),
             )
+            .await
+        }
+
+        Request::Find {
+            id,
+            signal,
+            side,
+            value,
+            limit,
+        } => {
+            if signal.is_empty() {
+                return error(Some(id), "name the signal to look in");
+            }
+            let wanted = Wanted {
+                signal,
+                side: side.into(),
+                value,
+            };
+            let limit = limit.clamp(1, MOST_FOUND);
+            on_files(
+                id,
+                recordings,
+                move |recordings| recordings.find(&wanted, limit),
+                |search| found_reply(id, search),
+            )
+            .await
+        }
+
+        Request::RecordedSignals { id } => {
+            on_files(id, recordings, Recordings::recorded_signals, |signals| {
+                text(&TextReply::RecordedSignals {
+                    id,
+                    signals: signals.into_iter().map(Into::into).collect(),
+                })
+            })
             .await
         }
 
@@ -3780,6 +3939,73 @@ mod tests {
             )
         );
         assert!(call["t_end_ns"].is_string(), "{call}");
+    }
+
+    #[tokio::test]
+    async fn find_should_refuse_a_request_that_names_no_signal() {
+        let reply = json(
+            ask(
+                &engine(),
+                r#"{"type":"find","id":8,"signal":"","side":"above","value":2}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(
+            (reply["type"].as_str(), reply["message"].as_str()),
+            (Some("error"), Some("name the signal to look in"))
+        );
+    }
+
+    #[tokio::test]
+    async fn find_should_say_recording_is_off_when_it_is() {
+        for request in [
+            r#"{"type":"find","id":8,"signal":"motor1/position","side":"below","value":2.5}"#,
+            r#"{"type":"recorded_signals","id":8}"#,
+        ] {
+            let reply = json(ask(&engine(), request).await);
+
+            assert_eq!(
+                (reply["type"].as_str(), reply["id"].as_u64()),
+                (Some("error"), Some(8)),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn find_should_refuse_a_side_that_is_neither_above_nor_below() {
+        let request = r#"{"type":"find","id":8,"signal":"a","side":"near","value":2}"#;
+
+        assert!(serde_json::from_str::<Request>(request).is_err());
+    }
+
+    #[test]
+    fn find_should_give_twenty_stretches_of_each_recording_unless_told() {
+        let request = r#"{"type":"find","id":8,"signal":"a","side":"above","value":2}"#;
+
+        let parsed = serde_json::from_str::<Request>(request).expect("parses");
+
+        assert!(
+            matches!(parsed, Request::Find { limit: 20, .. }),
+            "{parsed:?}"
+        );
+    }
+
+    #[test]
+    fn searching_recordings_should_run_long_and_change_nothing() {
+        for request in [
+            r#"{"type":"find","id":1,"signal":"a","side":"above","value":2}"#,
+            r#"{"type":"recorded_signals","id":1}"#,
+        ] {
+            let parsed = serde_json::from_str::<Request>(request).expect("parses");
+
+            assert_eq!(
+                (parsed.runs_long(), parsed.changes_something()),
+                (true, None),
+                "{request}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@ import type {
   SignalInfo,
 } from "@/lib/datalink/client";
 import type { Frame } from "@/lib/datalink/frame";
+import type { PlayFrom } from "@/lib/workbench/find";
 import {
   addPlot,
   type Layout,
@@ -210,7 +211,7 @@ interface Props {
   /** Changes when an episode is begun or ended elsewhere, to show it here. */
   episodesKey?: string;
   /** An episode to open on. A new one, by `nonce`, is gone to when it is given. */
-  goTo?: { episode: Episode; nonce: number } | null;
+  goTo?: (PlayFrom & { nonce: number }) | null;
 }
 
 /**
@@ -341,14 +342,22 @@ export function TracePanel({
     setMeasurement(null);
   }, []);
 
-  /** Goes to an episode: the view shows the whole of it, measured. */
-  const showEpisode = useCallback(
-    (shown: Episode, motion: PanelMotion) => {
+  /**
+   * Goes to a stretch, an episode or one a search found: the view shows the whole of
+   * it, measured. One with no length, a single sample, is shown and not measured.
+   */
+  const showStretch = useCallback(
+    (shown: PlayFrom, motion: PanelMotion) => {
       const view = around(shown.t0Ns, shown.t1Ns, shownRef.current);
       setView(view);
-      markRef.current = { fromNs: shown.t0Ns, toNs: shown.t1Ns };
-      setEpisode(shown);
+      setEpisode(shown.episode ?? null);
       setEpisodeProblem(null);
+      if (shown.t1Ns <= shown.t0Ns) {
+        markRef.current = null;
+        setMeasurement(null);
+        return;
+      }
+      markRef.current = { fromNs: shown.t0Ns, toNs: shown.t1Ns };
       setMeasureMotion(motion);
       setMeasurement({
         t0Ns: shown.t0Ns,
@@ -359,10 +368,18 @@ export function TracePanel({
     },
     [setView],
   );
+  const showEpisode = useCallback(
+    (shown: Episode, motion: PanelMotion) =>
+      showStretch(
+        { t0Ns: shown.t0Ns, t1Ns: shown.t1Ns, episode: shown },
+        motion,
+      ),
+    [showStretch],
+  );
 
   useEffect(() => {
-    if (goTo) showEpisode(goTo.episode, "instant");
-  }, [goTo, showEpisode]);
+    if (goTo) showStretch(goTo, "instant");
+  }, [goTo, showStretch]);
 
   /** Marks, names, notes or deletes an episode, and says so if it could not be done. */
   const changeEpisode = useCallback((work: Promise<Episode | null>) => {

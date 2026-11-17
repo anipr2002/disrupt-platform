@@ -43,6 +43,8 @@
 //! | `{"type":"record","id":21,"name":"arm test"}` | text: a `recording` reply, once the file is started |
 //! | `{"type":"end_recording","id":22}` | text: a `recording` reply, once the file is finished |
 //! | `{"type":"keep","id":23,"file":"auto/…"}` | text: `{"type":"kept","id":23,"file":"kept/…"}`, its new name |
+//! | `{"type":"find","id":47,"signal":"motor1/current","side":"above","value":2,"limit":20}` | text: `{"type":"found","id":47,"recordings":[{"file":"auto/….mcap","unit":"A","stretches":[{"t0_ns":"…","t1_ns":"…","extreme":2.41}],"more":0}],"searched":3,"unread":1}`: the stretches during which the signal was above (or `"below"`) the value, in every finished recording, newest recording first and oldest stretch first, at most `limit` of each (20 unless told, 200 at most) with `more` counting the rest. A stretch runs from the first sample on that side to the first one back, or a gap; `extreme` is the sample furthest on that side. `searched` recordings hold the signal; `unread` could not be searched, being written or unreadable |
+//! | `{"type":"recorded_signals","id":48}` | text: `{"type":"recorded_signals","id":48,"signals":[{"name":"motor1/current","unit":"A"}]}`: the signals the finished recordings hold, by name |
 //! | `{"type":"episodes","id":40,"t0_ns":"…","t1_ns":"…"}` | text: `{"type":"episodes","id":40,"episodes":[episode…],"open"}`, those of the machine shown with any part in the stretch, oldest first |
 //! | `{"type":"mark_episode","id":41,"name":"stall","t0_ns":"…","t1_ns":"…"}` | text: `{"type":"episode","id":41,"episode":{…}}`, once it is written down. `name` is optional |
 //! | `{"type":"begin_episode","id":42,"name":"grasp"}` | text: a `recording` reply, whose `episode` is the one begun. `name` is optional |

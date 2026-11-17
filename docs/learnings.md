@@ -1628,3 +1628,32 @@ viam-server 1.16.0 and fake components on an M1 Pro.
   reaches nothing on the machine, and an operator who refuses agents a look at the
   machine would not want them marking its time either. It shows on the timeline like
   every other call, with the agent's name kept on the episode.
+
+## 2026-11-17: finding where a signal crossed a value, in the recordings
+
+Decided while building the search on the Recordings page, and measured on an M1 Pro
+over a copy of the seven recordings this computer had: 7.95 MB, 38 signals, six of them
+holding the signal asked about.
+
+- A search took 22 to 35 ms (median of five, debug and release builds alike), and
+  naming every signal the recordings hold took 2 ms, since that reads only the index
+  at the end of each file. So about 250 to 350 MB a second, and the time is spent
+  reading and unpacking, not comparing.
+- Asking MCAP for one topic saves decoding the other signals' messages but not reading
+  them: a recording's chunks hold every signal's samples together, so each chunk is
+  still read and unpacked. A search therefore grows with the size of the recordings
+  that hold the signal, not with that signal's share of them. If recordings grow to
+  gigabytes, the fix is a small index per recording (each signal's least and greatest
+  value per chunk) to skip chunks that cannot match, not a different reader.
+- A stretch ends at the first sample back on the other side of the value, or at a
+  gap, not at the last sample still past it. The signal crossed somewhere between the
+  two, and ending at the later one gives a single sample past the value a length, so
+  it can be shown and measured. One still going at a signal's last sample ends there,
+  and is the only stretch that can have no length; the timeline shows it without
+  measuring it.
+- Which four signals are plotted when a machine is first seen depends on the order
+  viam-server gives its components in, which changes from run to run. A test that
+  needs a signal to be plotted, or not to be, has to arrange that itself.
+- So a recording opened from a search gives the signal searched a plot of its own at
+  the top unless some plot already holds it. That changes the machine's arrangement of
+  plots, which playback shares with the live view.

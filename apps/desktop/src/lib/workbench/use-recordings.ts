@@ -5,8 +5,11 @@ import {
   type Catalog,
   DataLink,
   type Episode,
+  type Found,
+  type RecordedSignal,
   type RecordingFile,
   type RecordingStatus,
+  type Wanted,
 } from "@/lib/datalink/client";
 import { resolveEndpoint } from "@/lib/datalink/endpoint";
 
@@ -35,6 +38,10 @@ export interface RecordingControls {
   end: () => Promise<void>;
   /** Keeps a recording made on its own; resolves with its new file. */
   keep: (file: string) => Promise<string>;
+  /** Where a signal was above or below a value, in every finished recording. */
+  find: (wanted: Wanted) => Promise<Found>;
+  /** The signals the finished recordings hold, by name. */
+  recordedSignals: () => Promise<RecordedSignal[]>;
   /** Begins an episode now, on the machine connected. */
   beginEpisode: () => Promise<void>;
   /** Ends the episode begun; resolves with it, or null with no engine to ask. */
@@ -83,6 +90,15 @@ export function useRecordings(
   }, [link, onError, take]);
 
   const list = useCallback(async () => (link ? link.recordings() : []), [link]);
+  const find = useCallback(
+    async (wanted: Wanted) =>
+      link ? link.find(wanted) : { recordings: [], searched: 0, unread: 0 },
+    [link],
+  );
+  const recordedSignals = useCallback(
+    async () => (link ? link.recordedSignals() : []),
+    [link],
+  );
   const record = useCallback(
     async (name: string) => {
       if (link) take(await link.record(name));
@@ -112,7 +128,17 @@ export function useRecordings(
     return ended;
   }, [link, take]);
 
-  return { status, list, record, end, keep, beginEpisode, endEpisode };
+  return {
+    status,
+    list,
+    find,
+    recordedSignals,
+    record,
+    end,
+    keep,
+    beginEpisode,
+    endEpisode,
+  };
 }
 
 /** A recording being played back, as the workbench needs it. */

@@ -12,6 +12,9 @@
 //! from the list of recordings, and never deleted to make room. Episodes are kept
 //! beside the recordings, not in them; the `episodes` module says why.
 //!
+//! The recordings can be searched for where a signal went above or below a value
+//! ([`Recordings::find`]); the `find` module says what counts as a stretch.
+//!
 //! Files are [MCAP](https://mcap.dev), the robotics standard, with JSON messages, so
 //! they open in Foxglove and other tools as they are. What is in one is described in
 //! the `format` module. A recording is played back through a [`Replay`]: its samples
@@ -25,6 +28,7 @@
 //! on an async thread.
 
 mod episodes;
+mod find;
 mod format;
 mod library;
 mod recorder;
@@ -43,6 +47,7 @@ use disrupt_engine::Engine;
 use disrupt_machine::{Command, Connector, Image, LogEntry, State};
 
 pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpisode};
+pub use find::{Found, RecordedSignal, Search, Side, Stretch, Wanted};
 pub use library::Listing;
 pub use replay::{RecordedPicture, Replay};
 
@@ -440,6 +445,23 @@ impl Recordings {
         let running = self.running()?;
         let path = library::resolve(&running.folder, file)?;
         Replay::open(&path)
+    }
+
+    /// The stretches during which a signal was above or below a value, in every
+    /// finished recording, at most `limit` of each. Reads through each recording that
+    /// holds the signal, so it blocks for about as long as reading those from disk.
+    pub fn find(&self, wanted: &Wanted, limit: usize) -> Result<Search, RecordError> {
+        let running = self.running()?;
+        let listed = self.list()?;
+        Ok(find::search(&running.folder, &listed, wanted, limit))
+    }
+
+    /// Every signal the finished recordings hold, by name. Reads the end of each
+    /// file, so it blocks.
+    pub fn recorded_signals(&self) -> Result<Vec<RecordedSignal>, RecordError> {
+        let running = self.running()?;
+        let listed = self.list()?;
+        Ok(find::signals(&running.folder, &listed))
     }
 
     /// Notes that the operator sent `command` to `component`.

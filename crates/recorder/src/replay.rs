@@ -97,7 +97,7 @@ pub(crate) fn read_index(path: &Path) -> Result<Option<Index>, RecordError> {
 }
 
 /// Feeds `reader` the chunks it asks for from `file` and hands each message to `each`.
-fn read_messages(
+pub(crate) fn read_messages(
     path: &Path,
     file: &mut File,
     mut reader: IndexedReader,

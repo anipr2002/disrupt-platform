@@ -475,6 +475,52 @@ export interface EpisodePage {
   open: OpenEpisode | null;
 }
 
+/** What to look for in the recordings: a signal on one side of a value. */
+export interface Wanted {
+  /** The signal's name, such as `motor1/position`. */
+  signal: string;
+  side: "above" | "below";
+  value: number;
+}
+
+/** One stretch during which a signal stayed on the side looked for. */
+export interface FoundStretch {
+  /** The first sample on that side. */
+  t0Ns: bigint;
+  /** The first sample back on the other side, or the gap or last sample, that ended it. */
+  t1Ns: bigint;
+  /** The sample furthest on that side. */
+  extreme: number;
+}
+
+/** The stretches found in one recording. */
+export interface FoundIn {
+  /** The recording, as `RecordingFile.file` names it. */
+  file: string;
+  /** The signal's unit in this recording. */
+  unit: string;
+  /** Oldest first. */
+  stretches: FoundStretch[];
+  /** How many more there were past the limit. */
+  more: number;
+}
+
+/** What a search of the recordings came to. See `disrupt_recorder::Search`. */
+export interface Found {
+  /** The recordings with at least one stretch, newest first. */
+  recordings: FoundIn[];
+  /** How many recordings hold the signal and were read through. */
+  searched: number;
+  /** How many could not be searched: being written, unfinished or unreadable. */
+  unread: number;
+}
+
+/** A signal some recording holds. */
+export interface RecordedSignal {
+  name: string;
+  unit: string;
+}
+
 /** One recording in the folder. */
 export interface RecordingFile {
   file: string;
@@ -707,6 +753,19 @@ type TextReply =
   | { type: "episode"; id: number; episode: WireEpisode }
   | { type: "episode_deleted"; id: number }
   | { type: "kept"; id: number; file: string }
+  | {
+      type: "found";
+      id: number;
+      recordings: {
+        file: string;
+        unit: string;
+        stretches: { t0_ns: string; t1_ns: string; extreme: number }[];
+        more: number;
+      }[];
+      searched: number;
+      unread: number;
+    }
+  | { type: "recorded_signals"; id: number; signals: RecordedSignal[] }
   | { type: "gains"; id: number; motor: string; gains: Gains | null }
   | {
       type: "step";
@@ -760,6 +819,8 @@ export class DataLink {
   >();
   private readonly recordingLists = new Map<number, Pending<RecordingFile[]>>();
   private readonly keeps = new Map<number, Pending<string>>();
+  private readonly finds = new Map<number, Pending<Found>>();
+  private readonly signalLists = new Map<number, Pending<RecordedSignal[]>>();
   private readonly episodePages = new Map<number, Pending<EpisodePage>>();
   private readonly episodeReplies = new Map<number, Pending<Episode>>();
   private readonly episodeDeletes = new Map<number, Pending<void>>();
@@ -855,6 +916,8 @@ export class DataLink {
       this.recordingStatuses.size +
       this.recordingLists.size +
       this.keeps.size +
+      this.finds.size +
+      this.signalLists.size +
       this.episodePages.size +
       this.episodeReplies.size +
       this.episodeDeletes.size +
@@ -1170,6 +1233,19 @@ export class DataLink {
    */
   keep(file: string): Promise<string> {
     return this.request(this.keeps, { type: "keep", file });
+  }
+
+  /**
+   * The stretches during which a signal was above or below a value, in every
+   * finished recording. Reads through the recordings, so it can take a while.
+   */
+  find(wanted: Wanted): Promise<Found> {
+    return this.request(this.finds, { type: "find", ...wanted });
+  }
+
+  /** The signals the finished recordings hold, by name. */
+  recordedSignals(): Promise<RecordedSignal[]> {
+    return this.request(this.signalLists, { type: "recorded_signals" });
   }
 
   /**
@@ -1538,6 +1614,21 @@ export class DataLink {
       settle(this.episodeDeletes, reply.id, undefined);
     } else if (reply.type === "kept") {
       settle(this.keeps, reply.id, reply.file);
+    } else if (reply.type === "found") {
+      settle(this.finds, reply.id, {
+        recordings: reply.recordings.map((found) => ({
+          ...found,
+          stretches: found.stretches.map((stretch) => ({
+            t0Ns: BigInt(stretch.t0_ns),
+            t1Ns: BigInt(stretch.t1_ns),
+            extreme: stretch.extreme,
+          })),
+        })),
+        searched: reply.searched,
+        unread: reply.unread,
+      });
+    } else if (reply.type === "recorded_signals") {
+      settle(this.signalLists, reply.id, reply.signals);
     } else if (reply.type === "gains") {
       settle(this.gainReplies, reply.id, reply.gains);
     } else if (reply.type === "step") {
@@ -1614,6 +1705,8 @@ export class DataLink {
       this.recordingStatuses,
       this.recordingLists,
       this.keeps,
+      this.finds,
+      this.signalLists,
       this.episodePages,
       this.episodeReplies,
       this.episodeDeletes,

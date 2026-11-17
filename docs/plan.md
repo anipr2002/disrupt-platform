@@ -411,10 +411,19 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   all of it too, and look through a camera; a DoCommand from an agent is put to the
   operator like a move, since a driver may move something in answer.
 - A connected machine is recorded on its own, and the operator can record by hand,
-  keep a recording, and play one back in place of the live view. Not built: querying
-  recordings, alerts, deleting a recording or setting the size limit from the app,
-  and showing a camera's recorded pictures during playback (they are in the file and
-  open in Foxglove). Recordings are kept in the app's data folder.
+  keep a recording, and play one back in place of the live view. Not built: alerts,
+  deleting a recording or setting the size limit from the app, and showing a camera's
+  recorded pictures during playback (they are in the file and open in Foxglove).
+  Recordings are kept in the app's data folder.
+- The finished recordings can be searched for the stretches during which one signal
+  was above or below a value; a stretch found opens its recording there, measured,
+  with that signal plotted, ready to mark as an episode. One signal against one value
+  at a time: conditions cannot be combined, and logs and agents' calls are not
+  searched. There is no least length, so a noisy signal near the value gives many
+  short stretches; the first 20 of each recording are listed and the rest counted.
+  The recording being written is not searched. A search reads through every recording
+  that holds the signal, about 30 ms for 8 MB of them, so it takes longer the more is
+  kept, and nothing is indexed ahead of time. Agents cannot search.
 - A stretch of a machine's time is marked as an episode from a measurement, live or
   while a recording is played back, or begun and ended as it happens; it is named,
   shown along the time axis, listed with each recording that holds part of it, and

@@ -589,3 +589,109 @@ async fn an_episode_should_not_be_marked_with_no_machine_connected() {
     );
     assert_eq!(none["episodes"], serde_json::json!([]), "{none}");
 }
+
+/// The name of the first signal the recordings hold.
+async fn first_signal(socket: &mut Socket) -> String {
+    let reply = exchange(socket, r#"{"type":"recorded_signals","id":20}"#).await;
+    reply["signals"][0]["name"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a signal is recorded: {reply}"))
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn find_should_give_the_stretch_of_a_recording_where_a_signal_was_below_a_value() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut live = open(port, "").await;
+    let (t0, t1) = span_of(&mut live, &file).await;
+    let signal = first_signal(&mut live).await;
+
+    // Nothing a fake component reports comes near this, so the whole recording is
+    // one stretch.
+    let found = exchange(
+        &mut live,
+        &format!(r#"{{"type":"find","id":21,"signal":"{signal}","side":"below","value":1e12}}"#),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            found["type"].as_str(),
+            found["searched"].as_u64(),
+            found["recordings"][0]["file"].as_str(),
+            found["recordings"][0]["stretches"].as_array().map(Vec::len),
+            found["recordings"][0]["more"].as_u64(),
+        ),
+        (
+            Some("found"),
+            Some(1),
+            Some(file.as_str()),
+            Some(1),
+            Some(0)
+        ),
+        "{found}"
+    );
+    let stretch = &found["recordings"][0]["stretches"][0];
+    let from: i64 = stretch["t0_ns"]
+        .as_str()
+        .expect("a time")
+        .parse()
+        .expect("ns");
+    let to: i64 = stretch["t1_ns"]
+        .as_str()
+        .expect("a time")
+        .parse()
+        .expect("ns");
+    assert!(
+        t0 <= from && from < to && to <= t1,
+        "{stretch} in {t0}..{t1}"
+    );
+    assert!(stretch["extreme"].is_number(), "{stretch}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn find_should_give_no_recording_when_the_signal_never_went_there() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, _file) = recorded(&machine, folder.path()).await;
+    let mut live = open(port, "").await;
+    let signal = first_signal(&mut live).await;
+
+    let found = exchange(
+        &mut live,
+        &format!(r#"{{"type":"find","id":21,"signal":"{signal}","side":"above","value":1e12}}"#),
+    )
+    .await;
+
+    assert_eq!(
+        (&found["recordings"], found["searched"].as_u64()),
+        (&serde_json::json!([]), Some(1)),
+        "{found}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn find_should_search_the_recordings_while_one_is_played_back() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+    let signal = first_signal(&mut played).await;
+
+    let found = exchange(
+        &mut played,
+        &format!(r#"{{"type":"find","id":21,"signal":"{signal}","side":"below","value":1e12}}"#),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            found["type"].as_str(),
+            found["recordings"][0]["file"].as_str()
+        ),
+        (Some("found"), Some(file.as_str())),
+        "{found}"
+    );
+}

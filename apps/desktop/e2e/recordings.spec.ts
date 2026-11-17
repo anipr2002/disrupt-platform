@@ -547,3 +547,104 @@ test.describe("episodes", () => {
     );
   });
 });
+
+test.describe("finding in recordings", () => {
+  const SIGNAL = "motor1/position";
+  const findSection = (page: Page) => page.getByTestId("find-recordings");
+
+  /**
+   * Records the machine for a few seconds and lets go of it, which finishes the file.
+   * The signal searched is taken out of the plots first if it is in one: which four
+   * signals are plotted to begin with depends on the order the machine gave them in.
+   */
+  async function recordAndFinish(page: Page) {
+    await connectAndPlot(page);
+    const plotted = page.getByRole("button", {
+      name: `Remove ${SIGNAL} from this plot`,
+    });
+    if ((await plotted.count()) > 0) await plotted.first().click();
+    await expect(plotted).toHaveCount(0);
+    await engine((link) => link.disconnectMachine());
+    await expect(recordingsButton(page)).toHaveAttribute(
+      "data-recording",
+      "none",
+    );
+    await openRecordings(page);
+  }
+
+  async function find(page: Page, side: "above" | "below", value: string) {
+    const section = findSection(page);
+    await section.getByLabel("Signal to look in").selectOption(SIGNAL);
+    await section.getByLabel("Side of the value").selectOption(side);
+    await section.getByLabel("Value", { exact: true }).fill(value);
+    await section.getByLabel("Value", { exact: true }).press("Enter");
+  }
+
+  test("finds where a signal was below a value, and plays the recording back from there", async ({
+    page,
+  }) => {
+    await recordAndFinish(page);
+    // A fake motor's position never comes near this, so each recording is one stretch.
+    await find(page, "below", "1000000");
+
+    await expect(page.getByTestId("find-summary")).toContainText(
+      /\d+ stretch(es)? in \d+ recordings?, of \d+ searched\./,
+    );
+    const expected = await engine(async (link) => {
+      const found = await link.find({
+        signal: SIGNAL,
+        side: "below",
+        value: 1_000_000,
+      });
+      return found.recordings[0].stretches[0];
+    });
+    // The newest recording comes first: the one this test made.
+    const newest = page.getByTestId("found-recording").first();
+    const stretch = newest.getByRole("button", { name: /^Play back / });
+    await expect(stretch).toHaveCount(1);
+    await expect(stretch).toContainText(/lowest\s*-?\d/);
+    await page.screenshot({ path: "test-results/recordings-find.png" });
+    await stretch.click();
+
+    // The recording opens on the stretch found: measured, ready to mark as an episode.
+    await expect(page.getByTestId("playback")).toContainText("Playing back");
+    const band = page.getByTestId("measure-band");
+    await expect(band).toHaveAttribute("data-t0-ns", String(expected.t0Ns));
+    await expect(band).toHaveAttribute("data-t1-ns", String(expected.t1Ns));
+    await expect(
+      measurement(page).getByRole("button", { name: "Mark episode" }),
+    ).toBeVisible();
+    // The signal searched gets a plot at the top, though none held it before.
+    await expect(plots(page).first()).toContainText(SIGNAL);
+    await page.screenshot({ path: "test-results/find-playback.png" });
+
+    // What was found is still there on coming back, to play the next one from.
+    await openRecordings(page);
+    await expect(page.getByTestId("find-summary")).toContainText("searched.");
+    await expect(
+      findSection(page).getByLabel("Value", { exact: true }),
+    ).toHaveValue("1000000");
+  });
+
+  test("says so when the signal never went there", async ({ page }) => {
+    await recordAndFinish(page);
+
+    await find(page, "above", "1000000");
+
+    await expect(page.getByTestId("find-summary")).toContainText(
+      /Never above 1000000 .*in the \d+ recordings? searched\./,
+    );
+    await expect(page.getByTestId("found-recording")).toHaveCount(0);
+  });
+
+  test("asks for a number when the value is not one", async ({ page }) => {
+    await recordAndFinish(page);
+
+    await find(page, "above", "fast");
+
+    await expect(findSection(page).getByRole("alert")).toHaveText(
+      "Type a number to compare with.",
+    );
+    await expect(page.getByTestId("find-summary")).toHaveCount(0);
+  });
+});

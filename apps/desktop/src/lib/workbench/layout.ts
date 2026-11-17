@@ -134,6 +134,29 @@ export function toggleSignal(
   }));
 }
 
+/**
+ * Makes sure a signal is plotted somewhere: left alone if any plot holds it, and
+ * otherwise given a plot of its own at the top, which becomes the active one, with
+ * the id `newPlotId`.
+ */
+export function showSignal(
+  layout: Layout,
+  name: string,
+  newPlotId: string,
+): Layout {
+  const plotted = layout.plots.some((plot) =>
+    plot.signals.some((signal) => signal.name === name),
+  );
+  if (plotted) return layout;
+  return {
+    plots: [
+      { id: newPlotId, signals: [{ name, slot: 0 }], range: { mode: "auto" } },
+      ...layout.plots,
+    ],
+    active: newPlotId,
+  };
+}
+
 export function removeSignal(
   layout: Layout,
   plotId: string,

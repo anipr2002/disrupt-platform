@@ -10,6 +10,7 @@ import {
   serializeLayout,
   setActive,
   setRange,
+  showSignal,
   toggleSignal,
 } from "./layout";
 import { MAX_SIGNALS_PER_PLOT } from "./palette";
@@ -120,6 +121,32 @@ describe("setActive", () => {
 
   it("ignores a plot that does not exist", () => {
     expect(setActive(three(), "nope").active).toBe("a");
+  });
+});
+
+describe("showSignal", () => {
+  it("leaves the arrangement alone when a plot already holds the signal", () => {
+    const before = three();
+
+    expect(showSignal(before, "signal/b", "new")).toBe(before);
+  });
+
+  it("gives a signal no plot holds a plot of its own at the top", () => {
+    const layout = showSignal(three(), "extra", "new");
+
+    expect(names(layout)).toEqual([["extra"], ...names(three())]);
+  });
+
+  it("makes the new plot the active one", () => {
+    const layout = showSignal(three(), "extra", "new");
+
+    expect([layout.active, layout.plots[0].id]).toEqual(["new", "new"]);
+  });
+
+  it("makes the first plot of an arrangement with none", () => {
+    const layout = showSignal({ plots: [], active: null }, "extra", "new");
+
+    expect(names(layout)).toEqual([["extra"]]);
   });
 });
 

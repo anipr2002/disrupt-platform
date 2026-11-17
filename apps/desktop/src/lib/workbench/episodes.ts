@@ -99,7 +99,10 @@ export function lengthText(ns: bigint): string {
 }
 
 /** The line beside an episode's name: when it began, to the second, and how long it ran. */
-export function episodeDetail(episode: Episode, timeZone?: string): string {
+export function episodeDetail(
+  episode: Pick<Episode, "t0Ns" | "t1Ns">,
+  timeZone?: string,
+): string {
   const parts = new Intl.DateTimeFormat("en-GB", {
     hour: "2-digit",
     minute: "2-digit",

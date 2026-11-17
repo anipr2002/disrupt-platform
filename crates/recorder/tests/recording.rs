@@ -9,7 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use disrupt_agent::{Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::{Image, Level, LogEntry, LogFilter};
-use disrupt_recorder::{Listing, Machine, RecordError, Recordings, Replay};
+use disrupt_recorder::{
+    Listing, Machine, RecordError, RecordedSignal, Recordings, Replay, Side, Stretch, Wanted,
+};
 
 const BENCH: &str = "bench:8080";
 
@@ -906,5 +908,161 @@ fn an_agent_should_be_told_why_an_episode_was_not_marked() {
     assert_eq!(
         refused,
         Err("an episode must end after it begins".to_owned())
+    );
+}
+
+fn above(value: f64) -> Wanted {
+    Wanted {
+        signal: "motor1/position".to_owned(),
+        side: Side::Above,
+        value,
+    }
+}
+
+impl Rig {
+    /// Records one connection during which the signal took `samples`.
+    fn record(&self, samples: &[(i64, f64)]) {
+        self.connect();
+        for &(t_ns, value) in samples {
+            self.append(t_ns, value);
+        }
+        self.disconnect();
+    }
+}
+
+#[test]
+fn finding_should_give_each_stretch_above_the_value_in_a_recording() {
+    let rig = rig();
+    rig.record(&[(100, 1.0), (200, 2.5), (300, 3.5), (400, 1.0), (500, 2.2)]);
+
+    let search = rig.recordings.find(&above(2.0), 10).expect("searched");
+
+    let found = &search.found[0];
+    assert_eq!(
+        (found.file.as_str(), found.unit.as_str(), found.more),
+        (rig.list()[0].file.as_str(), "rev", 0)
+    );
+    assert_eq!(
+        found.stretches,
+        vec![
+            Stretch {
+                t0_ns: 200,
+                t1_ns: 400,
+                extreme: 3.5
+            },
+            Stretch {
+                t0_ns: 500,
+                t1_ns: 500,
+                extreme: 2.2
+            },
+        ]
+    );
+}
+
+#[test]
+fn finding_should_look_below_the_value_when_asked() {
+    let rig = rig();
+    rig.record(&[(100, 1.0), (200, -2.0), (300, 1.0)]);
+    let wanted = Wanted {
+        side: Side::Below,
+        ..above(0.0)
+    };
+
+    let search = rig.recordings.find(&wanted, 10).expect("searched");
+
+    assert_eq!(
+        search.found[0].stretches,
+        vec![Stretch {
+            t0_ns: 200,
+            t1_ns: 300,
+            extreme: -2.0
+        }]
+    );
+}
+
+#[test]
+fn finding_should_search_every_recording_newest_first() {
+    let rig = rig();
+    rig.record(&[(100, 3.0), (200, 1.0)]);
+    rig.record(&[(300, 1.0), (400, 1.0)]);
+    rig.record(&[(500, 1.0), (600, 4.0)]);
+
+    let search = rig.recordings.find(&above(2.0), 10).expect("searched");
+
+    let firsts: Vec<i64> = search
+        .found
+        .iter()
+        .map(|found| found.stretches[0].t0_ns)
+        .collect();
+    assert_eq!(
+        (firsts, search.searched, search.unread),
+        (vec![600, 100], 3, 0)
+    );
+}
+
+#[test]
+fn finding_should_count_the_stretches_past_the_limit() {
+    let rig = rig();
+    rig.record(&[(100, 3.0), (200, 1.0), (300, 3.0), (400, 1.0), (500, 3.0)]);
+
+    let search = rig.recordings.find(&above(2.0), 2).expect("searched");
+
+    assert_eq!(
+        (search.found[0].stretches.len(), search.found[0].more),
+        (2, 1)
+    );
+}
+
+#[test]
+fn finding_should_not_search_a_recording_without_the_signal() {
+    let rig = rig();
+    rig.record(&[(100, 3.0)]);
+    let wanted = Wanted {
+        signal: "motor2/position".to_owned(),
+        ..above(2.0)
+    };
+
+    let search = rig.recordings.find(&wanted, 10).expect("searched");
+
+    assert_eq!(
+        (search.found.len(), search.searched, search.unread),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn finding_should_say_the_recording_being_written_was_not_searched() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 3.0);
+
+    let search = rig.recordings.find(&above(2.0), 10).expect("searched");
+
+    assert_eq!(
+        (search.found.len(), search.searched, search.unread),
+        (0, 0, 1)
+    );
+}
+
+#[test]
+fn finding_should_be_refused_with_recording_turned_off() {
+    let result = Recordings::off().find(&above(2.0), 10);
+
+    assert!(matches!(result, Err(RecordError::Off)), "{result:?}");
+}
+
+#[test]
+fn the_signals_recorded_should_be_named_with_their_units() {
+    let rig = rig();
+    rig.record(&[(100, 3.0)]);
+
+    let signals = rig.recordings.recorded_signals().expect("listed");
+
+    assert_eq!(
+        signals,
+        vec![RecordedSignal {
+            name: "motor1/position".to_owned(),
+            unit: "rev".to_owned()
+        }]
     );
 }
