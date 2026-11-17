@@ -1431,3 +1431,28 @@ in WebKit against the built UI.
   drew a coloured diff with no violation reported. Serving `out/` with the policy alone
   is not a fair test: Next's inline bootstrap scripts are then refused, because only
   Tauri adds their hashes.
+
+## 2026-11-17: a machine's log and configuration from our own module
+
+Checked against viam-server v1.16.0's source and by running it on macOS.
+
+- **viam-server can write its log to a file, and only does when told.** `-log-file`,
+  or the `VIAM_LOGFILE` variable, adds a file beside its console output, in the same
+  tab-separated form, so the parser written for the console reads it too. It starts a
+  fresh file each time it starts, moving the old one aside, so a reader that finds
+  the file shorter than where it had got to starts again from the top. viam-agent,
+  which runs viam-server on most robots set up through Viam, reads the console
+  instead and puts it in the system journal; nothing here reads the journal yet.
+- **A module is told nothing about viam-server's configuration file**, but a module's
+  parent process is viam-server, and its arguments name the file. Linux gives a
+  process's arguments in `/proc/<pid>/cmdline`; macOS gives them through the
+  `kern.procargs2` sysctl. Both were read correctly under a real viam-server: the
+  tests found the configuration and log files without being told.
+- **So the module serves both through DoCommand on a generic service**, which needs
+  no new protocol and reaches no further than the API key that reaches the machine.
+  The app finds the service by greeting each generic service once and reads the log
+  every second from the byte it had got to, so only new lines travel.
+- **Writing the configuration this way is as strong as owning the machine**: a module
+  added to it is a program viam-server starts. The service refuses changes when set
+  `read_only`, and always for a configuration that hands the machine to Viam's
+  cloud, which would put its own back.

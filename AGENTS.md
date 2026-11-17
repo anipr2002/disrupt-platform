@@ -23,7 +23,7 @@ with a Rust core and a Next.js UI.
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
-| `modules/robot` | Disrupt's module for viam-server, in Go: so far a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware |
+| `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware, and an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot |
 | `inspo/` | The owner's design references. Look at them before designing anything |
 | `spikes/` | Throwaway experiments, outside both workspaces. Do not build on them |
 

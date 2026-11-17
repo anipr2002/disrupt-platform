@@ -16,6 +16,11 @@ interface Props {
   link: DataLink;
   /** Read again from the file each time the panel opens. */
   open: boolean;
+  /**
+   * Why the configuration may not be changed here, when it may not: it is then shown
+   * to read, with nothing to change it.
+   */
+  editProblem?: string | null;
   /** Whether ⌘S (macOS) or Ctrl+S saves. */
   mac: boolean;
   onClose: () => void;
@@ -32,7 +37,14 @@ type Said = { words: string; trouble: boolean } | null;
  * notices the saved file and applies it by itself; its log, under the plots, says how
  * that went.
  */
-export function ConfigPanel({ link, open, mac, onClose }: Props) {
+export function ConfigPanel({
+  link,
+  open,
+  editProblem = null,
+  mac,
+  onClose,
+}: Props) {
+  const readOnly = editProblem !== null;
   const [loaded, setLoaded] = useState<MachineConfig | null>(null);
   const [draft, setDraft] = useState("");
   const [said, setSaid] = useState<Said>(null);
@@ -156,7 +168,7 @@ export function ConfigPanel({ link, open, mac, onClose }: Props) {
         <>
           <ConfigComponents
             text={draft}
-            disabled={loaded === null}
+            disabled={loaded === null || readOnly}
             onChange={(text) => {
               setDraft(text);
               setSaid(null);
@@ -170,41 +182,51 @@ export function ConfigPanel({ link, open, mac, onClose }: Props) {
             autoCapitalize="off"
             value={draft}
             disabled={loaded === null}
+            readOnly={readOnly}
             onChange={(event) => {
               setDraft(event.target.value);
               setSaid(null);
             }}
             onKeyDown={(event) => {
-              if (!isSaveKey(event, mac)) return;
+              if (readOnly || !isSaveKey(event, mac)) return;
               event.preventDefault();
               void save();
             }}
             className={`min-h-0 flex-1 resize-none rounded-xl bg-zinc-50 p-3 text-[12px] leading-5 text-zinc-900 ${NUMBER} ${FOCUS}`}
           />
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={!changed || saving}
-              onClick={() => void save()}
-              title={`Save (${mac ? "⌘S" : "Ctrl+S"})`}
-              className={PRIMARY}
+          {readOnly ? (
+            <p
+              data-testid="config-read-only"
+              className="text-pretty text-zinc-500"
             >
-              {saving ? "Saving…" : "Save"}
-            </button>
-            {changed && (
+              Shown to read: {editProblem}
+            </p>
+          ) : (
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  if (loaded) setDraft(loaded.text);
-                  setSaid(null);
-                }}
-                className={SECONDARY}
+                disabled={!changed || saving}
+                onClick={() => void save()}
+                title={`Save (${mac ? "⌘S" : "Ctrl+S"})`}
+                className={PRIMARY}
               >
-                Undo changes
+                {saving ? "Saving…" : "Save"}
               </button>
-            )}
-          </div>
+              {changed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (loaded) setDraft(loaded.text);
+                    setSaid(null);
+                  }}
+                  className={SECONDARY}
+                >
+                  Undo changes
+                </button>
+              )}
+            </div>
+          )}
           <output
             data-testid="config-said"
             data-trouble={said?.trouble ?? false}

@@ -23,6 +23,7 @@ import {
   describeMachine,
   kindOf,
   layoutKeyFor,
+  machineFiles,
   signalsFrom,
   viewedSource,
 } from "@/lib/workbench/machine";
@@ -122,10 +123,13 @@ export function Workbench() {
     controllableOf(status.resources).length > 0;
   // The configuration of a machine this app ran.
   const ran = played ? null : (status?.run ?? null);
-  const configurable = ran !== null;
+  // A log and a configuration: of a machine this app runs, or served by Disrupt's
+  // access service on the machine.
+  const files = machineFiles(played ? null : status);
+  const configurable = files.config;
   // The motors of a machine this app runs, whose loops' gains are in its file.
   const motorNames =
-    configurable && status?.state === "connected"
+    ran !== null && status?.state === "connected"
       ? componentsOf(status.resources)
           .filter((component) => kindOf(component.api) === "motor")
           .map((component) => component.name)
@@ -137,7 +141,7 @@ export function Workbench() {
   );
   const tunable = motors.length > 0;
   // A recording played back has the log of the machine it recorded, if any.
-  const logged = played !== null || configurable;
+  const logged = played !== null || files.log;
   const reachable =
     !played &&
     status !== null &&
@@ -456,7 +460,7 @@ export function Workbench() {
                   layout={layout}
                   onLayout={changeLayout}
                   onError={played ? setPlayProblem : fail}
-                  log={played !== null || ran !== null}
+                  log={logged}
                   playback={played !== null}
                 />
               </>
@@ -488,10 +492,13 @@ export function Workbench() {
               side="right"
               width="w-96"
             >
-              {ran && (
+              {configurable && (
                 <ConfigPanel
+                  // A fresh panel per machine: a draft for one means nothing on another.
+                  key={status?.address ?? ""}
                   link={live.link}
                   open={page === "configure"}
+                  editProblem={files.editProblem}
                   mac={mac}
                   onClose={() => go("timeline")}
                 />

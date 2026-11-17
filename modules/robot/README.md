@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
-Runs beside a stock viam-server, for what its own API and fakes cannot do. So far it
-holds one model.
+Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
+two models.
 
 ## `disrupt:sim:encoder`
 
@@ -55,3 +55,41 @@ The tests in `crates/machine` and the end-to-end tests build it themselves.
 Viam's module SDK, which this links, is AGPL-3.0, so the module is to be published
 as open source under the AGPL (see `docs/plan.md`). The licence file is added when it
 is published.
+
+## `disrupt:robot:access`
+
+A generic service that gives Disrupt the machine's log and its configuration file,
+which viam-server's own API cannot serve. With it, Disrupt's Logs and Configure pages
+work for a machine on the network as they do for one Disrupt runs itself. Start
+viam-server with `-log-file`, since it writes no log file otherwise:
+
+```sh
+viam-server -config /etc/viam.json -log-file /var/log/viam-server.log
+```
+
+```json
+{
+  "modules": [{ "type": "local", "name": "disrupt", "executable_path": "/path/to/disrupt-robot" }],
+  "services": [{ "name": "disrupt", "api": "rdk:service:generic", "model": "disrupt:robot:access" }]
+}
+```
+
+It finds both files in the arguments of the viam-server that runs it (`-config`,
+`-log-file`, or the `VIAM_LOGFILE` variable), read from `/proc` on Linux and from the
+kernel on macOS.
+
+| Attribute | Meaning |
+|---|---|
+| `config_file` | The configuration file, when viam-server's arguments do not say |
+| `log_file` | The log file, likewise |
+| `read_only` | Refuse every change to the configuration |
+
+Anyone who can reach the machine with its API key can read its log and, unless
+`read_only` is set, rewrite its configuration, which can start any program on it.
+Add the service only where that is acceptable. A configuration that hands the machine
+to Viam's cloud is never changed: the cloud would put its own back.
+
+Disrupt asks it, through DoCommand: `{"disrupt": "hello"}` for what it serves;
+`{"disrupt": "log", "after": n}` for the log's whole lines from byte `n`, or from
+near the end when `n` is negative, and where to go on; `{"disrupt": "read_config"}`;
+and `{"disrupt": "write_config", "text": "{…}"}`.

@@ -29,6 +29,13 @@
 //! configuration file that [`Connector::run`] starts on this computer: with
 //! viam-server's fake parts to try the app on, or empty, for hardware plugged in here.
 //!
+//! A machine started anywhere else has a log and a configuration in this app when
+//! Disrupt's access service (`disrupt:robot:access`, in `modules/robot`) runs on it:
+//! the connector finds it among the machine's generic services, says so in
+//! [`Status::access`], reads its log as it grows, and reads and writes the
+//! configuration through it, so Logs and Configure work for it as for a machine run
+//! here.
+//!
 //! [`Client`] is one plain connection, for calls the connector does not make itself.
 //! [`answers`] says whether anything answers at an address without connecting, so the
 //! machines connected to before can be shown as up or not.
@@ -55,6 +62,7 @@
 //! Direct gRPC only, never WebRTC through Viam's cloud, so a machine must be reachable
 //! on the network this computer is on. TLS is used when the machine offers it.
 
+mod access;
 mod client;
 mod command;
 mod connector;
@@ -67,6 +75,7 @@ mod tune;
 mod versions;
 mod watch;
 
+pub use access::Access;
 pub use client::{ApiKey, Client, Image, ResourceName};
 pub use command::{Command, Outcome, Pose, can_move};
 pub use connector::{

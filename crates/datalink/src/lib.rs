@@ -192,6 +192,14 @@
 //! (`file`), so a change made by an editor is kept too. `kept` is false when none are.
 //! `config_version` gives one back by its `t_ns`; putting it back is saving it.
 //!
+//! A machine started anywhere else has a log and a configuration here too when
+//! Disrupt's access service runs on it (`disrupt:robot:access`, in `modules/robot`):
+//! the `machine` reply's `access` is then `{"service","log_file","log_problem",
+//! "config_file","config_problem","editable","edit_problem"}`, null without it. Its log
+//! is read as it grows and answers `logs` like a log read here; `config`,
+//! `save_config` and the versions work through it, except that `save_config` is
+//! refused, saying why, when `editable` is false.
+//!
 //! Only a machine started by `run` has a log and a configuration to edit, because
 //! viam-server's API offers neither. `logs` gives the newest `limit` entries (500 when
 //! left out) written from `t0_ns` to `t1_ns`, oldest first, with `total` saying how

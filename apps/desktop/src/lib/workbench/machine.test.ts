@@ -10,6 +10,7 @@ import {
   keyProblemWords,
   kindOf,
   layoutKeyFor,
+  machineFiles,
   menuView,
   normalizeAddress,
   reachFor,
@@ -27,6 +28,7 @@ const status = (change: Partial<MachineStatus>): MachineStatus => ({
   keyProblem: null,
   resources: [],
   run: null,
+  access: null,
   ...change,
 });
 
@@ -363,5 +365,81 @@ describe("reachFor", () => {
 
   it("asks for nothing when nothing was typed", () => {
     expect(reachFor("   ")).toEqual({ kind: "nothing" });
+  });
+});
+
+describe("machineFiles", () => {
+  const base: MachineStatus = {
+    state: "connected",
+    address: "pi:8080",
+    problem: null,
+    session: true,
+    keyId: null,
+    keyProblem: null,
+    resources: [],
+    run: null,
+    access: null,
+  };
+  const access = {
+    service: "disrupt",
+    logFile: "/var/log/viam.log",
+    logProblem: null,
+    configFile: "/etc/viam.json",
+    configProblem: null,
+    editable: true,
+    editProblem: null,
+  };
+
+  it("offers everything for a machine this app runs", () => {
+    expect(
+      machineFiles({
+        ...base,
+        run: { config: "/m.json", running: true, exit: null },
+      }),
+    ).toEqual({ log: true, config: true, editProblem: null });
+  });
+
+  it("offers nothing for a machine with neither run nor access", () => {
+    expect(machineFiles(base)).toEqual({
+      log: false,
+      config: false,
+      editProblem: null,
+    });
+    expect(machineFiles(null).log).toBe(false);
+  });
+
+  it("offers what the access service serves", () => {
+    expect(machineFiles({ ...base, access })).toEqual({
+      log: true,
+      config: true,
+      editProblem: null,
+    });
+  });
+
+  it("offers no log when viam-server writes none", () => {
+    const files = machineFiles({
+      ...base,
+      access: { ...access, logFile: null, logProblem: "no log file" },
+    });
+
+    expect(files.log).toBe(false);
+    expect(files.config).toBe(true);
+  });
+
+  it("says why the configuration may not be changed", () => {
+    expect(
+      machineFiles({
+        ...base,
+        access: {
+          ...access,
+          editable: false,
+          editProblem: "from Viam's cloud",
+        },
+      }).editProblem,
+    ).toBe("from Viam's cloud");
+  });
+
+  it("offers nothing once the machine is let go", () => {
+    expect(machineFiles({ ...base, state: "idle", access }).config).toBe(false);
   });
 });

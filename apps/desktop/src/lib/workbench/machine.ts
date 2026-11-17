@@ -170,3 +170,33 @@ export function keyProblemWords(status: MachineStatus | null): string {
     ? "Refused that API key. Check that the ID and the key belong together."
     : "Needs an API key to connect.";
 }
+
+/** What a machine offers beyond its plots and controls: a log, and a configuration. */
+export interface MachineFiles {
+  /** Its log can be read. */
+  log: boolean;
+  /** Its configuration can be read. */
+  config: boolean;
+  /** Why the configuration may not be changed here, when it may not. */
+  editProblem: string | null;
+}
+
+const NO_FILES: MachineFiles = { log: false, config: false, editProblem: null };
+
+/**
+ * What `status`'s machine offers: everything when this app runs it; what Disrupt's
+ * access service on it serves otherwise; nothing without either.
+ */
+export function machineFiles(status: MachineStatus | null): MachineFiles {
+  if (status?.run) return { log: true, config: true, editProblem: null };
+  const access = status && status.state !== "idle" ? status.access : null;
+  if (!access) return NO_FILES;
+  return {
+    log: access.logFile !== null && access.logProblem === null,
+    config: access.configFile !== null && access.configProblem === null,
+    editProblem: access.editable
+      ? null
+      : (access.editProblem ??
+        "The access service on this machine does not change its configuration"),
+  };
+}

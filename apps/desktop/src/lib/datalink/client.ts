@@ -55,7 +55,40 @@ export interface MachineStatus {
   resources: MachineResource[];
   /** Set when this app started the machine's viam-server itself. */
   run: MachineRun | null;
+  /**
+   * Set when Disrupt's access service runs on the machine, serving its log and its
+   * configuration, which viam-server's own API cannot.
+   */
+  access: MachineAccess | null;
 }
+
+/** What Disrupt's access service on a machine serves, and why not when it cannot. */
+export interface MachineAccess {
+  /** The service's name in the machine's configuration. */
+  service: string;
+  /** The log file viam-server writes, if it writes one. */
+  logFile: string | null;
+  /** Why the log cannot be read, if it cannot. */
+  logProblem: string | null;
+  /** The configuration file viam-server reads, if known. */
+  configFile: string | null;
+  /** Why the configuration cannot be read, if it cannot. */
+  configProblem: string | null;
+  /** Whether the configuration may be changed through it. */
+  editable: boolean;
+  /** Why it may not, if it may not. */
+  editProblem: string | null;
+}
+
+type WireAccess = {
+  service: string;
+  log_file: string | null;
+  log_problem: string | null;
+  config_file: string | null;
+  config_problem: string | null;
+  editable: boolean;
+  edit_problem: string | null;
+};
 
 /** A viam-server this app started from a configuration file. */
 export interface MachineRun {
@@ -437,7 +470,8 @@ type TextReply =
       id: number;
       key_id: string | null;
       key_problem: KeyProblem | null;
-    } & Omit<MachineStatus, "keyId" | "keyProblem">)
+      access: WireAccess | null;
+    } & Omit<MachineStatus, "keyId" | "keyProblem" | "access">)
   | { type: "stopped"; id: number }
   | { type: "controlled"; id: number; holding: boolean | null }
   | { type: "command_result"; id: number; result: Record<string, unknown> }
@@ -1063,6 +1097,15 @@ export class DataLink {
         keyProblem: reply.key_problem,
         resources: reply.resources,
         run: reply.run,
+        access: reply.access && {
+          service: reply.access.service,
+          logFile: reply.access.log_file,
+          logProblem: reply.access.log_problem,
+          configFile: reply.access.config_file,
+          configProblem: reply.access.config_problem,
+          editable: reply.access.editable,
+          editProblem: reply.access.edit_problem,
+        },
       });
     } else if (reply.type === "stopped") {
       const pending = this.stops.get(reply.id);

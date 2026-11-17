@@ -67,6 +67,9 @@ pub struct FakeMachine {
     auth: Option<String>,
     /// Whether viam-server runs Disrupt's own module beside its fakes.
     module: bool,
+    /// Where viam-server writes its log, and whether Disrupt's access service, which
+    /// serves that log and the configuration, runs beside it.
+    pub log_file: Option<PathBuf>,
     process: Option<Child>,
 }
 
@@ -91,6 +94,12 @@ impl FakeMachine {
         Self::start_with(components, Some(auth), false)
     }
 
+    /// Starts viam-server with `components`, writing its log to a file, with Disrupt's
+    /// access service (`disrupt:robot:access`) serving that log and the configuration.
+    pub fn start_with_access(components: &str) -> Self {
+        Self::start_with(components, None, true).logging()
+    }
+
     fn start_with(components: &str, auth: Option<String>, module: bool) -> Self {
         let port = free_port();
         let config = std::env::temp_dir().join(format!("disrupt-fake-machine-{port}.json"));
@@ -100,6 +109,7 @@ impl FakeMachine {
             config,
             auth,
             module,
+            log_file: None,
             process: None,
         };
         machine.configure(components);
@@ -122,11 +132,37 @@ impl FakeMachine {
         } else {
             String::new()
         };
+        let services = if self.log_file.is_some() {
+            r#""services": [ { "name": "disrupt", "api": "rdk:service:generic", "model": "disrupt:robot:access" } ], "#
+        } else {
+            ""
+        };
         let config = format!(
-            r#"{{ "network": {{ "bind_address": "localhost:{}" }}, {auth}{modules}"components": {components} }}"#,
+            r#"{{ "network": {{ "bind_address": "localhost:{}" }}, {auth}{modules}{services}"components": {components} }}"#,
             self.port
         );
         std::fs::write(&self.config, config).expect("the temporary folder is writable");
+    }
+
+    /// The configuration file viam-server reads.
+    pub fn config_path(&self) -> &PathBuf {
+        &self.config
+    }
+
+    /// The same machine, started again writing its log to a file, with the access
+    /// service in its configuration.
+    fn logging(mut self) -> Self {
+        self.kill();
+        let log = std::env::temp_dir().join(format!("disrupt-fake-machine-{}.log", self.port));
+        let _ = std::fs::remove_file(&log);
+        self.log_file = Some(log);
+        let components =
+            std::fs::read_to_string(&self.config).expect("the configuration was written");
+        let components: serde_json::Value =
+            serde_json::from_str(&components).expect("the configuration is JSON");
+        self.configure(&components["components"].to_string());
+        self.resume();
+        self
     }
 
     /// Kills viam-server at once, as a crash or a pulled cable would.
@@ -140,9 +176,12 @@ impl FakeMachine {
     /// Starts viam-server again on the same port and waits until it answers.
     pub fn resume(&mut self) {
         let program = std::env::var("VIAM_SERVER").unwrap_or_else(|_| "viam-server".to_owned());
-        let process = Command::new(&program)
-            .arg("-config")
-            .arg(&self.config)
+        let mut command = Command::new(&program);
+        command.arg("-config").arg(&self.config);
+        if let Some(log) = &self.log_file {
+            command.arg("-log-file").arg(log);
+        }
+        let process = command
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -168,6 +207,9 @@ impl Drop for FakeMachine {
     fn drop(&mut self) {
         self.kill();
         let _ = std::fs::remove_file(&self.config);
+        if let Some(log) = &self.log_file {
+            let _ = std::fs::remove_file(log);
+        }
     }
 }
 

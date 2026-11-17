@@ -727,6 +727,32 @@ struct WireRun {
     exit: Option<String>,
 }
 
+/// What Disrupt's access service on the machine serves, as it travels.
+#[derive(Serialize)]
+struct WireAccess {
+    service: String,
+    log_file: Option<String>,
+    log_problem: Option<String>,
+    config_file: Option<String>,
+    config_problem: Option<String>,
+    editable: bool,
+    edit_problem: Option<String>,
+}
+
+impl From<disrupt_machine::Access> for WireAccess {
+    fn from(access: disrupt_machine::Access) -> Self {
+        Self {
+            service: access.service,
+            log_file: access.log_file,
+            log_problem: access.log_problem,
+            config_file: access.config_file,
+            config_problem: access.config_problem,
+            editable: access.editable,
+            edit_problem: access.edit_problem,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WireLevel {
@@ -808,6 +834,7 @@ fn machine(id: u32, status: Status) -> TextReply {
             running: run.running,
             exit: run.exit,
         }),
+        access: status.access.map(WireAccess::from),
     }
 }
 
@@ -886,6 +913,7 @@ enum TextReply {
         key_problem: Option<WireKeyProblem>,
         resources: Vec<WireResource>,
         run: Option<WireRun>,
+        access: Option<WireAccess>,
     },
     Logs {
         id: u32,
@@ -2030,7 +2058,7 @@ mod tests {
         assert_eq!(
             reply,
             Reply::Text(
-                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null}"#
+                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null,"access":null}"#
                     .to_owned()
             )
         );
@@ -2047,11 +2075,44 @@ mod tests {
             key_id: Some("key-1".to_owned()),
             key_problem: Some(KeyProblem::Refused),
             run: None,
+            access: None,
         };
 
         let reply = text(&machine(7, status));
 
         assert!(matches!(reply, Reply::Text(json) if json.contains(r#""key_problem":"refused""#)));
+    }
+
+    #[test]
+    fn machine_should_say_what_the_access_service_serves() {
+        let status = Status {
+            state: State::Connected,
+            address: Some("pi:8080".to_owned()),
+            resources: Vec::new(),
+            problem: None,
+            session: true,
+            key_id: None,
+            key_problem: None,
+            run: None,
+            access: Some(disrupt_machine::Access {
+                service: "disrupt".to_owned(),
+                log_file: None,
+                log_problem: Some("viam-server writes no log file".to_owned()),
+                config_file: Some("/etc/viam.json".to_owned()),
+                config_problem: None,
+                editable: true,
+                edit_problem: None,
+            }),
+        };
+
+        let reply = text(&machine(7, status));
+
+        assert!(
+            matches!(&reply, Reply::Text(json) if json.contains(
+                r#""access":{"service":"disrupt","log_file":null,"log_problem":"viam-server writes no log file","config_file":"/etc/viam.json","config_problem":null,"editable":true,"edit_problem":null}"#
+            )),
+            "{reply:?}"
+        );
     }
 
     #[test]
@@ -2069,6 +2130,7 @@ mod tests {
                 running: false,
                 exit: Some("exit status: 1".to_owned()),
             }),
+            access: None,
         };
 
         let reply = text(&machine(7, status));

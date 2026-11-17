@@ -91,8 +91,10 @@ here first, with the reason.
   machine connection and the engine as tools, applies the operator's limits, asks for
   approval where required, and records every call.
 - **Robot module** (begun). Our own code on the robot for what the stock API does
-  poorly: source timestamps, batching, no dropped samples. So far it holds only a
-  simulated motor, so control loops can be run and tuned with no hardware.
+  poorly: source timestamps, batching, no dropped samples. So far it holds a
+  simulated motor, so control loops can be run and tuned with no hardware, and an
+  access service that serves the machine's log and configuration file, which the
+  stock API cannot.
 - **Cloud** (not built yet). Accounts and shared state, plus a gateway that robots and
   desktops reach over the internet.
 
@@ -370,10 +372,14 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - Times of samples read from a machine are taken on this computer, halfway between
   asking and hearing back, because viam-server's API does not say when a value was
   measured. Each component is read at most 50 times a second.
-- A machine's log and editing its configuration exist only for a machine this app
-  runs itself from a configuration file on this computer, because viam-server's API
-  offers neither (see `learnings.md`). For a machine started elsewhere, both would
-  need Viam's cloud or our robot module; neither is built.
+- viam-server's API offers neither a machine's log nor a way to change its
+  configuration (see `learnings.md`). This app has both for a machine it runs itself,
+  and for one started elsewhere when our robot module's access service runs beside
+  its viam-server, which must also be started with `-log-file`. A machine Viam's
+  cloud configures can have its configuration read but not changed that way, and
+  one run by viam-agent, which takes viam-server's output into the system journal,
+  shows no log unless told to write a file; reading the journal is not built. Log
+  times come from the machine's clock, which may differ from this computer's.
 - The control panel drives motors, servos, bases, grippers, arms (joints and end
   pose), gantries, switches, buttons, boards' output pins and input controllers, shows
   a camera live, and sends a DoCommand to any component. A camera is shown by asking

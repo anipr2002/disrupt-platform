@@ -29,6 +29,7 @@ const status = (more: Partial<MachineStatus>): MachineStatus => ({
   session: true,
   resources: [],
   run: null,
+  access: null,
   ...more,
 });
 

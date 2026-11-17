@@ -1,3 +1,4 @@
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -1775,5 +1776,126 @@ test.describe("machines Disrupt makes", () => {
 
     await atHome(page);
     await expect(newMachine(page).getByLabel("Name")).toBeFocused();
+  });
+});
+
+test.describe("machines started elsewhere, with Disrupt's access service", () => {
+  // viam-server started by the test, not by the app, as one on a robot would be,
+  // with Disrupt's module beside it and its log written to a file.
+  const PORT = 18089;
+  const ADDRESS = `localhost:${PORT}`;
+  const ROOT = path.resolve(__dirname, "../../..");
+  const MODULE = path.join(ROOT, "target/robot-module/disrupt-robot-access");
+  let viamServer: ChildProcess | null = null;
+  let configFile = "";
+
+  test.beforeAll(async () => {
+    execFileSync("go", ["build", "-o", MODULE, "."], {
+      cwd: path.join(ROOT, "modules/robot"),
+      stdio: "inherit",
+    });
+    const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-access-"));
+    configFile = path.join(dir, "viam.json");
+    writeFileSync(
+      configFile,
+      JSON.stringify(
+        {
+          network: { bind_address: ADDRESS },
+          modules: [
+            { type: "local", name: "disrupt", executable_path: MODULE },
+          ],
+          services: [
+            {
+              name: "disrupt",
+              api: "rdk:service:generic",
+              model: "disrupt:robot:access",
+            },
+          ],
+          components: SENSOR_ONLY,
+        },
+        null,
+        2,
+      ),
+    );
+    viamServer = spawn(
+      "viam-server",
+      ["-config", configFile, "-log-file", path.join(dir, "viam.log")],
+      { stdio: "ignore" },
+    );
+    await expect.poll(() => listening(PORT), { timeout: 30_000 }).toBe(true);
+  });
+
+  test.afterAll(() => {
+    viamServer?.kill("SIGTERM");
+  });
+
+  async function connectHere(page: Page) {
+    await connect(page, ADDRESS);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+    await page.keyboard.press("Escape");
+  }
+
+  test("show the machine's log, read through the service", async ({ page }) => {
+    await connectHere(page);
+
+    await place(page, "Logs").click();
+
+    const entries = page.getByRole("list", { name: "Log entries" });
+    await expect(
+      entries
+        .locator("li")
+        .filter({ hasText: "sensor1" })
+        .first()
+        .getByTestId("log-level"),
+    ).toBeVisible({ timeout: 15_000 });
+    await page.screenshot({ path: "test-results/access-logs.png" });
+  });
+
+  test("edit the machine's configuration through the service", async ({
+    page,
+  }) => {
+    await connectHere(page);
+    await place(page, "Configure").click();
+    const panel = page.getByRole("complementary", { name: "Configuration" });
+    await expect(page.getByTestId("config-path")).toHaveText(configFile);
+
+    await panel.getByRole("button", { name: "Add component" }).click();
+    const form = panel.getByRole("form", { name: "Add component" });
+    await form.getByLabel("Kind").selectOption("servo");
+    await form.getByRole("button", { name: "Add", exact: true }).click();
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+
+    await expect(place(page, "Control")).toBeVisible({ timeout: 20_000 });
+    expect(readFileSync(configFile, "utf8")).toContain("servo-1");
+  });
+
+  test("say on Connect what the service serves", async ({ page }) => {
+    await connectHere(page);
+
+    await place(page, "Connect").click();
+
+    await expect(page.getByTestId("connect-access")).toContainText(configFile);
+  });
+
+  test("say on Connect how to serve them on a machine without it", async ({
+    page,
+  }) => {
+    await connect(page, MACHINE);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+    await page.keyboard.press("Escape");
+
+    await place(page, "Connect").click();
+
+    await expect(page.getByTestId("connect-no-access")).toContainText(
+      "-log-file",
+    );
+    await expect(place(page, "Logs")).toHaveCount(0);
+    await expect(place(page, "Configure")).toHaveCount(0);
   });
 });

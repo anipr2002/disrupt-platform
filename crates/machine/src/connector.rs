@@ -11,6 +11,7 @@ use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use crate::MachineError;
+use crate::access::{self, Access};
 use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
@@ -124,6 +125,9 @@ pub struct Status {
     pub key_problem: Option<KeyProblem>,
     /// Set when this app started the machine's viam-server itself.
     pub run: Option<RunStatus>,
+    /// Set when Disrupt's access service runs on the machine, serving its log and its
+    /// configuration, which viam-server's API cannot (see [`Access`]).
+    pub access: Option<Access>,
 }
 
 /// A viam-server this app started from a configuration file.
@@ -148,6 +152,7 @@ impl Status {
             key_id: None,
             key_problem: None,
             run: None,
+            access: None,
         }
     }
 }
@@ -169,6 +174,9 @@ struct Inner {
     stopper: Option<tokio::process::ChildStdin>,
     /// Says when that viam-server has exited.
     exited: Option<tokio::sync::watch::Receiver<bool>>,
+    /// The byte of the access service's log file to read from next; negative before
+    /// the first read. Kept across reconnects, so no line is read twice.
+    log_after: i64,
 }
 
 struct Shared {
@@ -271,6 +279,7 @@ impl Connector {
                     run_id: 0,
                     stopper: None,
                     exited: None,
+                    log_after: -1,
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
@@ -295,6 +304,13 @@ impl Connector {
     /// Must be called from inside a Tokio runtime.
     pub fn connect(&self, address: &str, key: Option<ApiKey>) {
         drop(self.stop_run());
+        // A new machine's log, if its access service serves one, starts afresh.
+        self.shared
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.shared.lock().log_after = -1;
         self.start_connection(address, key);
     }
 
@@ -483,19 +499,54 @@ impl Connector {
             .matching(t0_ns, t1_ns, limit, filter)
     }
 
-    /// The configuration file of the viam-server this app started, and what it says.
+    /// The configuration of the machine connected to, and what it says: the file of a
+    /// viam-server this app started, or the one on the machine that its access service
+    /// serves.
     pub async fn config(&self) -> Result<(PathBuf, String), MachineError> {
-        let path = self.run_config()?;
-        let text = read_config(&path).await?;
+        let target = self.config_target()?;
+        let (path, text) = match &target {
+            ConfigTarget::Local(path) => (path.clone(), read_config(path).await?),
+            ConfigTarget::Remote {
+                client, service, ..
+            } => {
+                let (file, text) = access::read_config(client, service).await?;
+                (PathBuf::from(file), text)
+            }
+        };
         // Changed by something else since it was last kept, if it differs.
-        self.keep_version(&path, &text, Source::File).await;
+        self.keep_version(&target.versions_key(), &text, Source::File)
+            .await;
         Ok((path, text))
+    }
+
+    /// Where the configuration of the machine connected to is read and written.
+    fn config_target(&self) -> Result<ConfigTarget, MachineError> {
+        let inner = self.shared.lock();
+        if let Some(run) = &inner.status.run {
+            return Ok(ConfigTarget::Local(run.config.clone()));
+        }
+        match (&inner.status.access, &inner.client, &inner.status.address) {
+            (Some(serving), Some(client), Some(address)) if serving.has_config() => {
+                Ok(ConfigTarget::Remote {
+                    client: Box::new(client.clone()),
+                    service: serving.service.clone(),
+                    file: serving.config_file.clone().unwrap_or_default(),
+                    address: address.clone(),
+                    edit_problem: (!serving.editable).then(|| {
+                        serving.edit_problem.clone().unwrap_or_else(|| {
+                            "the access service will not change this configuration".to_owned()
+                        })
+                    }),
+                })
+            }
+            _ => Err(MachineError::NotRun),
+        }
     }
 
     /// The kept versions of the configuration of the viam-server this app started,
     /// newest first, and whether versions are kept at all.
     pub async fn config_versions(&self) -> Result<(bool, Vec<ConfigVersion>), MachineError> {
-        let path = self.run_config()?;
+        let path = self.config_target()?.versions_key();
         let versions = self.versions.clone();
         let listed = tokio::task::spawn_blocking(move || versions.list(&path))
             .await
@@ -508,7 +559,7 @@ impl Connector {
     /// The text of the version kept at `t_ns` of the configuration of the viam-server
     /// this app started.
     pub async fn config_version(&self, t_ns: i64) -> Result<String, MachineError> {
-        let path = self.run_config()?;
+        let path = self.config_target()?.versions_key();
         let versions = self.versions.clone();
         tokio::task::spawn_blocking(move || versions.read(&path, t_ns))
             .await
@@ -535,12 +586,17 @@ impl Connector {
         }
     }
 
-    /// Replaces the configuration of the viam-server this app started with `text`.
-    /// viam-server notices the file change and applies it itself. A change of the
-    /// address it serves on needs a new viam-server, so then it is started again.
+    /// Replaces the configuration of the machine connected to with `text`. viam-server
+    /// notices the file change and applies it itself. A change of the address a
+    /// viam-server this app started serves on needs a new one, so then it is started
+    /// again. On a machine reached through its access service the file is written
+    /// there, unless the service refuses changes.
     pub async fn save_config(&self, text: &str) -> Result<(), MachineError> {
-        let path = self.run_config()?;
         let address = local::address_of(text)?;
+        let path = match self.config_target()? {
+            ConfigTarget::Local(path) => path,
+            remote @ ConfigTarget::Remote { .. } => return self.save_remote(&remote, text).await,
+        };
         // What it held before, in case something else changed it since it was kept.
         if let Ok(before) = read_config(&path).await {
             self.keep_version(&path, &before, Source::File).await;
@@ -564,14 +620,30 @@ impl Connector {
         Ok(())
     }
 
-    fn run_config(&self) -> Result<PathBuf, MachineError> {
-        self.shared
-            .lock()
-            .status
-            .run
-            .as_ref()
-            .map(|run| run.config.clone())
-            .ok_or(MachineError::NotRun)
+    /// Writes `text` to the configuration file on the machine, through its access
+    /// service, keeping what it held before and after.
+    async fn save_remote(&self, target: &ConfigTarget, text: &str) -> Result<(), MachineError> {
+        let ConfigTarget::Remote {
+            client,
+            service,
+            edit_problem,
+            ..
+        } = target
+        else {
+            return Err(MachineError::NotRun);
+        };
+        if let Some(problem) = edit_problem {
+            return Err(MachineError::BadConfig {
+                reason: problem.clone(),
+            });
+        }
+        let key = target.versions_key();
+        if let Ok((_, before)) = access::read_config(client, service).await {
+            self.keep_version(&key, &before, Source::File).await;
+        }
+        access::write_config(client, service, text).await?;
+        self.keep_version(&key, text, Source::Here).await;
+        Ok(())
     }
 
     /// The engine the machine's readings go into.
@@ -1002,8 +1074,61 @@ async fn connected(
     let lost = tokio::select! {
         error = heartbeats => error,
         error = rechecks => error,
+        never = serve_access(shared, generation, &client) => match never {},
     };
     (lost, true)
+}
+
+/// How often the access service's log is read for new lines.
+const LOG_EVERY: Duration = Duration::from_secs(1);
+
+/// Finds Disrupt's access service among the machine's generic services, says what it
+/// serves in the status, and reads its log into the log book as it grows, for as long
+/// as the connection lasts. A failed read is tried again on the next round.
+async fn serve_access(
+    shared: &Arc<Shared>,
+    generation: u64,
+    client: &Client,
+) -> std::convert::Infallible {
+    let mut tried: HashSet<String> = HashSet::new();
+    let mut found: Option<Access> = None;
+    let mut round = tokio::time::interval(LOG_EVERY);
+    round.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        round.tick().await;
+        if found.is_none() {
+            let services: Vec<String> = shared
+                .lock()
+                .status
+                .resources
+                .iter()
+                .filter(|r| r.api == access::GENERIC_SERVICE && !tried.contains(&r.name))
+                .map(|r| r.name.clone())
+                .collect();
+            for service in services {
+                tried.insert(service.clone());
+                if let Some(said) = access::hello(client, &service).await {
+                    shared.update(generation, |inner| inner.status.access = Some(said.clone()));
+                    found = Some(said);
+                    break;
+                }
+            }
+        }
+        let Some(serving) = found.as_ref().filter(|a| a.has_log()) else {
+            continue;
+        };
+        let after = shared.lock().log_after;
+        if let Ok((lines, next)) = access::read_log(client, &serving.service, after).await {
+            // Kept only while this is still the machine connected to.
+            shared.update(generation, |inner| {
+                let mut book = shared.log.lock().unwrap_or_else(PoisonError::into_inner);
+                for line in lines.lines() {
+                    book.add(local::parse_line(line));
+                }
+                inner.log_after = next;
+            });
+        }
+    }
 }
 
 /// `resources` as shown to a person: components first, keeping any problem already
@@ -1106,6 +1231,35 @@ fn now_ns() -> i64 {
         .ok()
         .and_then(|since| i64::try_from(since.as_nanos()).ok())
         .unwrap_or(0)
+}
+
+/// Where the configuration of the machine connected to lives.
+enum ConfigTarget {
+    /// A file on this computer, of a viam-server this app started.
+    Local(PathBuf),
+    /// A file on the machine, served by its access service.
+    Remote {
+        /// Boxed: a client is many times the size of a path.
+        client: Box<Client>,
+        service: String,
+        /// Its path on the machine.
+        file: String,
+        /// The machine's address, which tells its file apart from another's.
+        address: String,
+        /// Why it may not be changed, if it may not.
+        edit_problem: Option<String>,
+    },
+}
+
+impl ConfigTarget {
+    /// What its versions are kept under: the file's path here, else the machine's
+    /// address followed by the file's path there.
+    fn versions_key(&self) -> PathBuf {
+        match self {
+            Self::Local(path) => path.clone(),
+            Self::Remote { file, address, .. } => PathBuf::from(format!("{address}{file}")),
+        }
+    }
 }
 
 /// The text of the configuration file at `path`.

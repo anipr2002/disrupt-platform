@@ -475,6 +475,7 @@ describe("DataLink, machine requests", () => {
       },
     ],
     run: null,
+    access: null,
   };
   const { key_id: keyId, key_problem: keyProblem, ...rest } = wire;
   const status = { ...rest, keyId, keyProblem };
@@ -494,6 +495,40 @@ describe("DataLink, machine requests", () => {
     );
 
     await expect(asking).resolves.toMatchObject({ keyProblem: "refused" });
+  });
+
+  it("reads what the machine's access service serves", async () => {
+    const { link, socket } = await connected();
+    const asking = link.machine();
+
+    socket.reply(
+      JSON.stringify({
+        type: "machine",
+        id: 1,
+        ...wire,
+        access: {
+          service: "disrupt",
+          log_file: "/var/log/viam.log",
+          log_problem: null,
+          config_file: "/etc/viam.json",
+          config_problem: null,
+          editable: false,
+          edit_problem: "from Viam's cloud",
+        },
+      }),
+    );
+
+    await expect(asking).resolves.toMatchObject({
+      access: {
+        service: "disrupt",
+        logFile: "/var/log/viam.log",
+        logProblem: null,
+        configFile: "/etc/viam.json",
+        configProblem: null,
+        editable: false,
+        editProblem: "from Viam's cloud",
+      },
+    });
   });
 
   it("sends the address to connect to", async () => {
