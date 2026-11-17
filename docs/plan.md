@@ -319,8 +319,9 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - The frame benchmark runs in WebKit driven by Playwright, not in the desktop window,
   and WebKit only times to the whole millisecond.
 - Nothing has been run on Linux. Linux performance needs a machine with a real GPU.
-  The owner chose on 2026-11-13 to leave this until later; it is the one part of
-  milestone 1 still open.
+  The owner chose on 2026-11-13, and again on 2026-11-17, to leave this until later;
+  it is the one part of milestone 1 still open. Everything owed to that pass is
+  listed in [linux.md](linux.md).
 - A plot left to choose its own value range adjusts slowly, so a trace can look
   nearly flat for a while after zooming in.
 - Measuring a stretch scans every sample in it: about 1.6 ms for eight signals over

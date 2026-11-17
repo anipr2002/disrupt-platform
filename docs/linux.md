@@ -1,0 +1,106 @@
+# Checks owed on Linux
+
+Disrupt is for Linux and macOS (`plan.md`, rule 7), but so far everything has been
+built and run on macOS only. This is the list of what was assumed, or written for
+Linux without being run there, so the first Linux pass can go through it in one go.
+Each item says what to check and where the code is. Tick an item off by deleting it,
+and put what was found in `learnings.md`.
+
+Anything new that is assumed for macOS, or written for Linux and not run there, is
+added here when it is written.
+
+## The desktop window (WebKitGTK)
+
+- **WebGL2 and the frame rate.** Every frame-rate number in `learnings.md` is from
+  WebKit on an M1 Pro. Run the frame benchmark (`pnpm --filter @disrupt/desktop
+  bench:frames`) and the desktop window on a machine with a real GPU, and check that
+  WebKitGTK gives WebGL2 at all (rule 7 depends on it).
+- **The window's security policy in a production build.** `pnpm --filter
+  @disrupt/desktop exec tauri build --debug --no-bundle`, then: the plots draw, the
+  data link connects (`connect-src ws://127.0.0.1:*`), camera pictures show
+  (`img-src blob:`), and Configure's History draws a coloured diff. `@pierre/diffs`
+  uses a shadow root and Shiki's JavaScript engine, whose regular expressions need a
+  recent JavaScriptCore; the distribution's WebKitGTK may be older than Safari's.
+- **CSS the UI relies on**: `:has()` (the radio pills, the home screen's rows),
+  `text-wrap: balance|pretty`, `color-mix` from Tailwind's opacity steps, the
+  `inset` shadows on log rows. Look at Machines, Logs, Configure and Control.
+- **Fonts.** Inter and Geist Mono are bundled; check they are used, not a system
+  fallback, and that numbers keep their width (`placeReading`).
+
+## Keyboard
+
+The end-to-end tests say they are a Mac, so they press ⌘. The Ctrl versions are unit
+tested (`isPaletteKey`, `isSaveKey`, `isStopKey`, `isToggleListKey`) but never
+pressed in a real window. In the desktop window on Linux press each and check nothing
+in WebKitGTK or the desktop takes it first: Ctrl+K (palette), Ctrl+S (save on
+Configure), Ctrl+. (Stop), Ctrl+B (signal list), Ctrl+Enter (send a DoCommand), and
+Ctrl with the wheel to zoom a plot.
+
+## Machines this app runs (`crates/machine/src/local.rs`, `made.rs`)
+
+- **viam-server never outlives the app.** It is started under `sh` and stopped with
+  SIGTERM when a pipe from the app closes (`SUPERVISE`). Checked by hand on macOS
+  with `kill -9` on the engine (`learnings.md`, 2026-11-13); repeat on Linux.
+- **Finding viam-server.** `find_viam_server` tries the `PATH`, then
+  `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`. Check where Viam's Linux
+  installer puts it, and that an app started from a desktop launcher, with a short
+  `PATH`, still finds it.
+- **viam-server applies a saved file by itself.** Seen on macOS; on Linux it watches
+  with inotify. Save on Configure and see the change applied, for a file this app
+  runs and through the access service.
+- **Picking a port for a new machine.** A port is free when nothing answers on
+  127.0.0.1 or ::1 and it can be bound (`is_free`). On a system with no IPv6
+  loopback the ::1 check must fail quickly, not hang; and Linux refuses to bind
+  beside a listener where macOS allowed it, so the bind check means more there.
+- **Names.** Made machines refuse a name that differs only in case, because macOS
+  file names ignore case. Linux's do not; keep the rule (a machine copied between the
+  two would clash) but check nothing else assumes it.
+
+## The app's data folder
+
+Tauri's `app_data_dir` is `~/.local/share/dev.disrupt.desktop` on Linux. Check that
+`machines/`, `config-versions/`, `recordings/` and the agents' socket are made there,
+and that a recording's file name (`crates/recorder/src/library.rs`) is accepted.
+
+## Agent access (`crates/agent`)
+
+- **The socket's path** (`default_socket`) must fit a Unix socket's limit, 108 bytes
+  on Linux, with a long home folder.
+- **`stale_socket.rs`** runs on its own because of how macOS marks a socket
+  close-on-exec; check it means the same on Linux, or simplify it there.
+- **An agent reaching the app** with `disrupt-desktop mcp`: run Claude Code or Codex
+  on Linux against the running app and make one call.
+
+## The access service on a robot (`modules/robot/access`)
+
+- **viam-server's arguments are read from `/proc/<parent>/cmdline`**
+  (`parent_linux.go`). Written, never run: on macOS the same is done through
+  `kern.procargs2`. Run the module under viam-server on Linux and check Connect shows
+  the configuration and log files without `config_file` or `log_file` set.
+- **Building for the robot.** `GOOS=linux GOARCH=arm64 go build -o disrupt-robot .`
+  in `modules/robot`, for a Raspberry Pi; check it starts there.
+- **viam-agent.** Most robots set up through Viam run viam-server under viam-agent,
+  which reads its console and writes it to the system journal; viam-server then
+  writes no log file, and the app shows no log. Either read the journal
+  (`journalctl`) in the access service, or document how to give viam-server
+  `VIAM_LOGFILE` under viam-agent. Also check what `-config` names under viam-agent
+  (usually `/etc/viam.json`, which only says how to reach Viam's cloud: the service
+  should then show the configuration as read only).
+- **Permissions.** viam-server usually runs as root on a robot, and so does the
+  module; a configuration file owned by root is then writable by the service. Check
+  `read_only` is honoured, and that a non-root setup says plainly why it cannot write.
+- **Log rotation.** viam-server starts a fresh log file each time it starts; check the
+  app picks up the new file after the robot's viam-server restarts.
+
+## Finding machines on the network
+
+The home screen does not search the network (`plan.md`, known gaps), but connecting
+looks a cloud address up by mDNS as Viam's SDKs do. Check that on a Linux desktop with
+Avahi running, alongside the system's own resolver.
+
+## The end-to-end tests
+
+Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec
+playwright install --with-deps webkit`, `viam-server` and `go` on the `PATH`, and the
+ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4785, 18080 to 18089,
+and 8080 upwards for machines made in the tests.

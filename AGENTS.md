@@ -9,6 +9,8 @@ with a Rust core and a Next.js UI.
   and the milestones. Check your approach against the rules before you start.
 - [docs/learnings.md](docs/learnings.md): measurements and the decisions they forced.
   Read it before proposing a different transport, renderer or Viam client.
+- [docs/linux.md](docs/linux.md): everything built on macOS and not yet tried on
+  Linux, for the Linux pass the owner has put off.
 - `apps/desktop/AGENTS.md`: Next.js in this repo is newer than you may expect. Follow
   its instruction to consult the bundled docs.
 
@@ -226,6 +228,7 @@ The references and house style:
 ## When you learn something
 
 If a measurement or a surprise changes how we should build, add a dated entry to
-`docs/learnings.md`. If it changes direction or a rule, update `docs/plan.md` too.
+`docs/learnings.md`. If you assume something about macOS, or write code for Linux
+that you cannot run, add what to check to `docs/linux.md`. If it changes direction or a rule, update `docs/plan.md` too.
 Keep the plan free of task lists and file-level detail; it has to stay true as the
 code moves.
