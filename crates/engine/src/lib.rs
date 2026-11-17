@@ -34,6 +34,7 @@
 mod profile;
 mod ring;
 pub mod robot;
+pub mod step;
 pub mod synthetic;
 pub mod wire;
 
@@ -553,6 +554,22 @@ impl Engine {
         })
     }
 
+    /// Up to `limit` stored samples of signal `id` taken from `t0_ns` to `t1_ns`, both
+    /// included, the oldest first, exactly as appended.
+    pub fn samples_between(
+        &self,
+        id: SignalId,
+        t0_ns: i64,
+        t1_ns: i64,
+        limit: usize,
+    ) -> Result<Vec<Sample>, EngineError> {
+        let series = self.series.read().unwrap_or_else(PoisonError::into_inner);
+        let entry = series
+            .get(id.0 as usize)
+            .ok_or(EngineError::UnknownSignal(id))?;
+        Ok(lock(&entry.ring).between(t0_ns, t1_ns, limit))
+    }
+
     /// How many samples signal `id` has been given since it was added: the number to
     /// pass to [`Engine::samples_after`] to receive only samples appended from now on.
     pub fn appended(&self, id: SignalId) -> Result<u64, EngineError> {
@@ -685,6 +702,32 @@ mod tests {
         let drained = engine.samples_after(id, 1, 100).expect("known signal");
 
         assert_eq!((drained.samples.len(), drained.next), (0, 1));
+    }
+
+    #[test]
+    fn samples_between_should_include_both_ends() {
+        let (engine, id) = engine_with(&[(0, 1.0), (10, 2.0), (20, 3.0), (30, 4.0)]);
+
+        let samples = engine
+            .samples_between(id, 10, 20, 100)
+            .expect("known signal");
+
+        assert_eq!(
+            samples.iter().map(|s| s.t_ns).collect::<Vec<_>>(),
+            vec![10, 20]
+        );
+    }
+
+    #[test]
+    fn samples_between_should_give_no_more_than_the_limit_from_the_start() {
+        let (engine, id) = engine_with(&[(0, 1.0), (10, 2.0), (20, 3.0)]);
+
+        let samples = engine.samples_between(id, 0, 30, 2).expect("known signal");
+
+        assert_eq!(
+            samples.iter().map(|s| s.t_ns).collect::<Vec<_>>(),
+            vec![0, 10]
+        );
     }
 
     #[test]

@@ -26,6 +26,7 @@ import {
 import { kindOf } from "@/lib/workbench/machine";
 import { FOCUS, NUMBER, PRESS } from "../ui/styles";
 import { CameraView } from "./camera-view";
+import { Tuning } from "./tuning";
 
 /** The panel's element id, for the button that shows and hides it. */
 export const CONTROL_PANEL_ID = "control-panel";
@@ -405,6 +406,10 @@ export function ControlPanel({
         )}
 
         {camera && <CameraView key={name} link={link} camera={name} />}
+
+        {kind === "motor" && status.run && (
+          <Tuning key={name} link={link} motor={name} stops={stops} />
+        )}
 
         {(kind || camera) && !doOpen && (
           <button

@@ -112,6 +112,21 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
+      // An engine of their own for the tuning tests, which run a machine with a
+      // simulated motor (from modules/robot) on port 18088 and change its gains.
+      // Pages reach it with `?port=4785&token=tuning`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4785",
+        DISRUPT_TOKEN: "tuning",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
       command: "pnpm exec next dev --port 3100",
       // Its own build folder, so it does not collide with a desktop app left open.
       env: { DISRUPT_NEXT_DIST_DIR: ".next-e2e" },

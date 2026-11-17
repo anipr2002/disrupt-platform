@@ -186,14 +186,14 @@ struct Shared {
 
 /// How many stops have been asked for: of the whole machine, and of each component.
 #[derive(Default)]
-struct Stops {
+pub(crate) struct Stops {
     all: u64,
     each: HashMap<String, u64>,
 }
 
 impl Stops {
     /// The stops that apply to `component` so far. A change means it was told to stop.
-    fn of(&self, component: &str) -> (u64, u64) {
+    pub(crate) fn of(&self, component: &str) -> (u64, u64) {
         (self.all, self.each.get(component).copied().unwrap_or(0))
     }
 }
@@ -486,6 +486,16 @@ impl Connector {
             .as_ref()
             .map(|run| run.config.clone())
             .ok_or(MachineError::NotRun)
+    }
+
+    /// The engine the machine's readings go into.
+    pub(crate) fn engine(&self) -> &Arc<Engine> {
+        &self.shared.engine
+    }
+
+    /// Follows the stops asked for: it changes whenever one is.
+    pub(crate) fn stops(&self) -> tokio::sync::watch::Receiver<Stops> {
+        self.shared.stops.subscribe()
     }
 
     /// What the connection is doing now.

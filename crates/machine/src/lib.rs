@@ -51,6 +51,7 @@ mod connector;
 mod local;
 mod proto;
 mod readings;
+mod tune;
 mod watch;
 
 pub use client::{ApiKey, Client, Image, ResourceName};
@@ -59,6 +60,7 @@ pub use connector::{
     Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, Snapshot, State, Status,
 };
 pub use local::{LOG_CAPACITY, Level, LogEntry, address_of, find_viam_server};
+pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
 
 /// Why talking to a machine failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

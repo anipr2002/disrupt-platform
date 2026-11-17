@@ -6,8 +6,8 @@ use std::sync::Arc;
 use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
-    ApiKey, Command, Connector, KeyProblem, Level, LogEntry, MachineError, Outcome, Pose, Snapshot,
-    State, Status,
+    ApiKey, Command, Connector, Gains, KeyProblem, Level, LogEntry, MachineError, Outcome, Pose,
+    Snapshot, State, Status, StepRun,
 };
 use disrupt_recorder::{Active, Listing, Recordings, Replay};
 use serde::{Deserialize, Serialize};
@@ -163,6 +163,28 @@ pub(crate) enum Request {
         id: u32,
         file: String,
     },
+    Gains {
+        id: u32,
+        motor: String,
+    },
+    SetGains {
+        id: u32,
+        motor: String,
+        p: f64,
+        i: f64,
+        d: f64,
+    },
+    Step {
+        id: u32,
+        motor: String,
+        rpm: f64,
+        /// How long to hold the speed.
+        seconds: f64,
+    },
+    AutoTune {
+        id: u32,
+        motor: String,
+    },
     Agents {
         id: u32,
     },
@@ -217,6 +239,9 @@ impl Request {
                 | Self::Record { .. }
                 | Self::EndRecording { .. }
                 | Self::Keep { .. }
+                | Self::SetGains { .. }
+                | Self::Step { .. }
+                | Self::AutoTune { .. }
         )
     }
 
@@ -235,7 +260,10 @@ impl Request {
             | Self::Rule { id, .. }
             | Self::Record { id, .. }
             | Self::EndRecording { id }
-            | Self::Keep { id, .. } => Some(*id),
+            | Self::Keep { id, .. }
+            | Self::SetGains { id, .. }
+            | Self::Step { id, .. }
+            | Self::AutoTune { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -480,6 +508,71 @@ impl From<Listing> for WireListing {
             problem: listing.problem,
         }
     }
+}
+
+#[derive(Serialize)]
+struct WireGains {
+    p: f64,
+    i: f64,
+    d: f64,
+}
+
+impl From<Gains> for WireGains {
+    fn from(gains: Gains) -> Self {
+        Self {
+            p: gains.p,
+            i: gains.i,
+            d: gains.d,
+        }
+    }
+}
+
+/// A step, with times in milliseconds from when the speed was asked for: short enough
+/// to be exact as JSON numbers, and what a chart of it needs.
+#[derive(Serialize)]
+struct WireStep {
+    id: u32,
+    from_ns: String,
+    /// How long the speed was held.
+    held_ms: f64,
+    target: f64,
+    /// `[ms, rpm]` pairs.
+    speeds: Vec<[f64; 2]>,
+    rise_ms: Option<f64>,
+    overshoot: f64,
+    settling_ms: Option<f64>,
+    steady_error: Option<f64>,
+}
+
+fn ms(ns: i64) -> f64 {
+    ns as f64 / 1e6
+}
+
+fn step_reply(id: u32, run: StepRun) -> Reply {
+    let m = run.measures;
+    text(&TextReply::Step(WireStep {
+        id,
+        from_ns: run.from_ns.to_string(),
+        held_ms: ms(run.until_ns - run.from_ns),
+        target: m.target,
+        speeds: run
+            .speeds
+            .iter()
+            .map(|s| [ms(s.t_ns - run.from_ns), s.value])
+            .collect(),
+        rise_ms: m.rise_ns.map(ms),
+        overshoot: m.overshoot,
+        settling_ms: m.settling_ns.map(ms),
+        steady_error: m.steady_error,
+    }))
+}
+
+fn gains_reply(id: u32, motor: String, gains: Option<Gains>) -> Reply {
+    text(&TextReply::Gains {
+        id,
+        motor,
+        gains: gains.map(WireGains::from),
+    })
 }
 
 #[derive(Serialize)]
@@ -741,6 +834,13 @@ enum TextReply {
         /// Its name now.
         file: String,
     },
+    Gains {
+        id: u32,
+        motor: String,
+        /// Null when the motor has no control loop.
+        gains: Option<WireGains>,
+    },
+    Step(WireStep),
     Error {
         /// The request id, when the request got far enough to have one.
         id: Option<u32>,
@@ -828,6 +928,29 @@ pub(crate) fn start(
             let looking = link.connector.images(&component, source.as_deref());
             let link = Arc::clone(link);
             Box::pin(async move { shown(&link, id, &component, source.as_deref(), looking.await) })
+        }
+        (
+            View::Live,
+            Request::Step {
+                id,
+                motor,
+                rpm,
+                seconds,
+            },
+        ) => {
+            // Marked now, so a stop asked for after this request ends the step.
+            let mark = link.connector.mark_stops(&motor);
+            let link = Arc::clone(link);
+            Box::pin(async move {
+                let Ok(hold) = std::time::Duration::try_from_secs_f64(seconds) else {
+                    return error(Some(id), "seconds must be a number of seconds");
+                };
+                link.recordings.command(&motor, &Command::MotorRpm { rpm });
+                match link.connector.step_marked(mark, &motor, rpm, hold).await {
+                    Ok(run) => step_reply(id, run),
+                    Err(e) => error(Some(id), e.to_string()),
+                }
+            })
         }
         (view, request) => {
             let link = Arc::clone(link);
@@ -1185,6 +1308,40 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             })
             .await
         }
+
+        Request::Gains { id, motor } => match connector.gains(&motor).await {
+            Ok(gains) => gains_reply(id, motor, gains),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+
+        Request::SetGains { id, motor, p, i, d } => {
+            let gains = Gains { p, i, d };
+            match connector.set_gains(&motor, gains).await {
+                Ok(()) => gains_reply(id, motor, Some(gains)),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+
+        Request::Step {
+            id,
+            motor,
+            rpm,
+            seconds,
+        } => {
+            let Ok(hold) = std::time::Duration::try_from_secs_f64(seconds) else {
+                return error(Some(id), "seconds must be a number of seconds");
+            };
+            recordings.command(&motor, &Command::MotorRpm { rpm });
+            match connector.step(&motor, rpm, hold).await {
+                Ok(run) => step_reply(id, run),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+
+        Request::AutoTune { id, motor } => match connector.auto_tune(&motor).await {
+            Ok(gains) => gains_reply(id, motor, Some(gains)),
+            Err(e) => error(Some(id), e.to_string()),
+        },
 
         Request::Keep { id, file } => {
             on_files(

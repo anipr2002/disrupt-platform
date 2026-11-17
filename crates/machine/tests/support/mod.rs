@@ -13,6 +13,7 @@
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// Every kind of component the connector reads, one of each.
@@ -64,13 +65,21 @@ pub struct FakeMachine {
     config: PathBuf,
     /// The `auth` part of the configuration, if the machine wants an API key.
     auth: Option<String>,
+    /// Whether viam-server runs Disrupt's own module beside its fakes.
+    module: bool,
     process: Option<Child>,
 }
 
 impl FakeMachine {
     /// Starts viam-server with `components` (a JSON list) on a free port.
     pub fn start(components: &str) -> Self {
-        Self::start_with(components, None)
+        Self::start_with(components, None, false)
+    }
+
+    /// Starts viam-server with `components`, which may use the models of Disrupt's
+    /// own module (`modules/robot`), built first if need be.
+    pub fn start_with_module(components: &str) -> Self {
+        Self::start_with(components, None, true)
     }
 
     /// Starts viam-server with `components`, refusing anyone without the API key
@@ -79,10 +88,10 @@ impl FakeMachine {
         let auth = format!(
             r#"{{ "handlers": [ {{ "type": "api-key", "config": {{ "keys": ["{key_id}"], "{key_id}": "{key}" }} }} ] }}"#
         );
-        Self::start_with(components, Some(auth))
+        Self::start_with(components, Some(auth), false)
     }
 
-    fn start_with(components: &str, auth: Option<String>) -> Self {
+    fn start_with(components: &str, auth: Option<String>, module: bool) -> Self {
         let port = free_port();
         let config = std::env::temp_dir().join(format!("disrupt-fake-machine-{port}.json"));
         let mut machine = Self {
@@ -90,6 +99,7 @@ impl FakeMachine {
             port,
             config,
             auth,
+            module,
             process: None,
         };
         machine.configure(components);
@@ -104,8 +114,16 @@ impl FakeMachine {
             .as_ref()
             .map(|auth| format!(r#""auth": {auth}, "#))
             .unwrap_or_default();
+        let modules = if self.module {
+            format!(
+                r#""modules": [ {{ "type": "local", "name": "disrupt", "executable_path": {:?} }} ], "#,
+                robot_module()
+            )
+        } else {
+            String::new()
+        };
         let config = format!(
-            r#"{{ "network": {{ "bind_address": "localhost:{}" }}, {auth}"components": {components} }}"#,
+            r#"{{ "network": {{ "bind_address": "localhost:{}" }}, {auth}{modules}"components": {components} }}"#,
             self.port
         );
         std::fs::write(&self.config, config).expect("the temporary folder is writable");
@@ -151,6 +169,29 @@ impl Drop for FakeMachine {
         self.kill();
         let _ = std::fs::remove_file(&self.config);
     }
+}
+
+/// Disrupt's module for viam-server, built from `modules/robot` once per test run.
+/// Needs `go` on the `PATH`.
+pub fn robot_module() -> PathBuf {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+            let program = root.join("target/robot-module/disrupt-robot");
+            let built = Command::new("go")
+                .args(["build", "-o"])
+                .arg(&program)
+                .arg(".")
+                .current_dir(root.join("modules/robot"))
+                .status()
+                .unwrap_or_else(|error| {
+                    panic!("could not run go ({error}); these tests need Go to build modules/robot")
+                });
+            assert!(built.success(), "modules/robot did not build");
+            program.canonicalize().expect("the module was built")
+        })
+        .clone()
 }
 
 fn free_port() -> u16 {

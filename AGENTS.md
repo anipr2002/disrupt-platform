@@ -23,6 +23,7 @@ with a Rust core and a Next.js UI.
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
+| `modules/robot` | Disrupt's module for viam-server, in Go: so far a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware |
 | `inspo/` | The owner's design references. Look at them before designing anything |
 | `spikes/` | Throwaway experiments, outside both workspaces. Do not build on them |
 
@@ -34,6 +35,9 @@ Run from the repository root. `cargo` and `pnpm` must be on your `PATH`, and so 
 `viam-server`, which the machine tests and end-to-end tests run with fake components
 (macOS: `brew tap viamrobotics/brews && brew trust viamrobotics/brews && brew install
 viam-server`; Linux: see Viam's install page). Set `VIAM_SERVER` to use another copy.
+So must `go`: the tests that tune a control loop build `modules/robot` themselves,
+into `target/robot-module/` (macOS: `brew install go`; it fetches the newer toolchain
+the module asks for by itself).
 
 | Purpose | Command |
 |---|---|
@@ -44,6 +48,7 @@ viam-server`; Linux: see Viam's install page). Set `VIAM_SERVER` to use another 
 | Rust test coverage | `cargo llvm-cov --workspace --summary-only` (first time: `cargo install cargo-llvm-cov`) |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Rust format check | `cargo fmt --all --check` |
+| Go module tests, lint and format check | `cd modules/robot && go test ./... && go vet ./... && test -z "$(gofmt -l .)"` |
 | JS lint and format check | `pnpm lint` |
 | Type check | `pnpm typecheck` |
 | UI unit tests | `pnpm test` (with coverage: `pnpm --filter @disrupt/desktop test:coverage`) |
@@ -172,7 +177,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run five engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run six engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -181,7 +186,9 @@ The references and house style:
   (`e2e/agent-socket.ts`) and runs its own fake machine on 18087, so the rules it
   changes and the moves it leaves waiting reach no other test; and one for
   `recordings.spec.ts` alone (`?port=4784&token=recordings`), which records into a
-  folder made fresh for each run (`e2e/recordings-folder.ts`). They also run two real viam-servers with fake
+  folder made fresh for each run (`e2e/recordings-folder.ts`); and one for
+  `tuning.spec.ts` alone (`?port=4785&token=tuning`), which runs a machine with the
+  simulated motor on 18088. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of
   component the control panel drives, and one on 18081 that wants an API key. The
   tests of machines the app runs itself have the engine start viam-server on 18085

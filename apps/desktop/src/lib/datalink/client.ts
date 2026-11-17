@@ -287,6 +287,35 @@ type WireRecordingFile = Omit<RecordingFile, "t0Ns" | "t1Ns"> & {
   t1_ns: string | null;
 };
 
+/** A control loop's gains. */
+export interface Gains {
+  p: number;
+  i: number;
+  d: number;
+}
+
+/**
+ * How a step of a motor's control loop went. Times are in milliseconds from when the
+ * speed was asked for; speeds in revolutions a minute. See `disrupt_engine::step`.
+ */
+export interface StepRun {
+  fromNs: bigint;
+  /** How long the speed was held. */
+  heldMs: number;
+  /** The speed asked for. */
+  target: number;
+  /** `[ms, rpm]` pairs, from a little before the step to a little after. */
+  speeds: [number, number][];
+  /** From 10 % to 90 % of the target, or null if it never got to 90 %. */
+  riseMs: number | null;
+  /** How far past the target it went, as a share of it; 0 if it never passed it. */
+  overshoot: number;
+  /** When it last entered 5 % of the target and stayed, or null if it never did. */
+  settlingMs: number | null;
+  /** The mean speed over the step's last quarter, less the target, or null. */
+  steadyError: number | null;
+}
+
 /** What a component said once it had done what it was told. */
 export interface Controlled {
   /** After a grab: whether the gripper is holding something. Null otherwise. */
@@ -400,6 +429,19 @@ type TextReply =
     }
   | { type: "recordings"; id: number; files: WireRecordingFile[] }
   | { type: "kept"; id: number; file: string }
+  | { type: "gains"; id: number; motor: string; gains: Gains | null }
+  | {
+      type: "step";
+      id: number;
+      from_ns: string;
+      held_ms: number;
+      target: number;
+      speeds: [number, number][];
+      rise_ms: number | null;
+      overshoot: number;
+      settling_ms: number | null;
+      steady_error: number | null;
+    }
   | { type: "error"; id: number | null; message: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
@@ -434,6 +476,8 @@ export class DataLink {
   >();
   private readonly recordingLists = new Map<number, Pending<RecordingFile[]>>();
   private readonly keeps = new Map<number, Pending<string>>();
+  private readonly gainReplies = new Map<number, Pending<Gains | null>>();
+  private readonly steps = new Map<number, Pending<StepRun>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -514,6 +558,8 @@ export class DataLink {
       this.recordingStatuses.size +
       this.recordingLists.size +
       this.keeps.size +
+      this.gainReplies.size +
+      this.steps.size +
       this.catalogs.length
     );
   }
@@ -710,6 +756,39 @@ export class DataLink {
       // Played back only: the picture taken by then.
       at_ns: atNs?.toString(),
     });
+  }
+
+  /**
+   * The gains of `motor`'s control loop, or null when it has none. Only a machine this
+   * app runs has a configuration to read them from.
+   */
+  gains(motor: string): Promise<Gains | null> {
+    return this.request(this.gainReplies, { type: "gains", motor });
+  }
+
+  /** Sets `motor`'s gains, once viam-server has rebuilt the motor with them. */
+  setGains(motor: string, gains: Gains): Promise<Gains | null> {
+    return this.request(this.gainReplies, {
+      type: "set_gains",
+      motor,
+      ...gains,
+    });
+  }
+
+  /**
+   * Asks `motor` for `rpm` from rest, holds it for `seconds`, stops it, and measures
+   * how it went. Stop ends it at once.
+   */
+  step(motor: string, rpm: number, seconds: number): Promise<StepRun> {
+    return this.request(this.steps, { type: "step", motor, rpm, seconds });
+  }
+
+  /**
+   * Has viam-server tune `motor`'s loop, and puts the gains it found into the
+   * configuration. The motor moves meanwhile, and Stop does not end it.
+   */
+  autoTune(motor: string): Promise<Gains | null> {
+    return this.request(this.gainReplies, { type: "auto_tune", motor });
   }
 
   /** What is being recorded now. */
@@ -926,6 +1005,19 @@ export class DataLink {
       );
     } else if (reply.type === "kept") {
       settle(this.keeps, reply.id, reply.file);
+    } else if (reply.type === "gains") {
+      settle(this.gainReplies, reply.id, reply.gains);
+    } else if (reply.type === "step") {
+      settle(this.steps, reply.id, {
+        fromNs: BigInt(reply.from_ns),
+        heldMs: reply.held_ms,
+        target: reply.target,
+        speeds: reply.speeds,
+        riseMs: reply.rise_ms,
+        overshoot: reply.overshoot,
+        settlingMs: reply.settling_ms,
+        steadyError: reply.steady_error,
+      });
     } else if (reply.type === "controlled") {
       const pending = this.controls.get(reply.id);
       this.controls.delete(reply.id);
@@ -975,6 +1067,8 @@ export class DataLink {
       this.recordingStatuses,
       this.recordingLists,
       this.keeps,
+      this.gainReplies,
+      this.steps,
     ] as Map<number, Pending<never>>[];
   }
 

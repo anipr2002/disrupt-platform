@@ -87,11 +87,12 @@ here first, with the reason.
 - **Machine connection.** Talks to viam-server, keeps a session alive so viam-server
   stops what we moved if the app goes quiet, and feeds every number it can read into
   the engine. One machine at a time, for now.
-- **Agent access** (not built yet). The door an AI agent comes through. It offers the
+- **Agent access**. The door an AI agent comes through. It offers the
   machine connection and the engine as tools, applies the operator's limits, asks for
   approval where required, and records every call.
-- **Robot module** (not built yet). Our own code on the robot for what the stock API
-  does poorly: source timestamps, batching, no dropped samples.
+- **Robot module** (begun). Our own code on the robot for what the stock API does
+  poorly: source timestamps, batching, no dropped samples. So far it holds only a
+  simulated motor, so control loops can be run and tuned with no hardware.
 - **Cloud** (not built yet). Accounts and shared state, plus a gateway that robots and
   desktops reach over the internet.
 
@@ -251,7 +252,7 @@ may change. Whoever picks one up decides how to break it down.
 | 2 | Connect to a real machine: find it, list what is on it, control each kind of component, edit its configuration and see its history, see its logs, and troubleshoot it | In progress |
 | 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | Done |
 | 4 | Record a session and replay it later, including what agents did; mark episodes in it and query it | In progress |
-| 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | |
+| 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | In progress |
 | 6 | 3D scenes and video on the same timeline as the traces: frames, obstacles, point clouds, vision results, and a preview of planned motion before it runs | |
 | 7 | The rest of the harness: memory, skills, a built-in assistant, a place to write and run control code, a simulated machine | |
 | 8 | Cloud: sign in, reach machines remotely, sync, share with a team | |
@@ -319,11 +320,13 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an
   hour) would need 57.6 GB and cannot be held in memory at full detail.
-- A control loop cannot be tuned against viam-server's fake hardware: in 1.16.0 a
-  fake encoder never counts while its motor runs, so nothing a PID loop drives ever
-  responds (see `learnings.md`). Tuning needs a simulated plant of our own or a real
-  motor with an encoder; the owner has not chosen. viam-server's auto-tune starts
-  from the configuration, and neither Stop nor a stop of everything ends it.
+- An encoded motor's control loop can be tuned, on a machine the app runs, against our
+  simulated motor or a real one; it has been tried only against the simulated one.
+  Speed is measured from position read 50 times a second and timed on this computer,
+  so a rise much faster than a tenth of a second is blurred; source timestamps from
+  the robot module would fix that. Not built: tuning a sensor-controlled base, and
+  any way to end viam-server's auto-tune but shutting the machine down, since Stop
+  does not.
 - The flame graph comes from a simulated profiler. How to sample call stacks from a
   real viam-server and its modules (Go's profiler, our robot module, or both) is not
   designed or tried.

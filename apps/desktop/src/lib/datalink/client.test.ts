@@ -1360,3 +1360,93 @@ describe("DataLink.image, played back", () => {
     expect(socket.sent[0].at_ns).toBe("1763000000123456789");
   });
 });
+
+describe("DataLink.step", () => {
+  it("sends the motor, speed and time, and reads the run", async () => {
+    const { link, socket } = await connected();
+    const stepping = link.step("motor1", 60, 2);
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "step",
+        id: sent.id,
+        from_ns: "1763000000123456789",
+        held_ms: 2000.5,
+        target: 60,
+        speeds: [
+          [-20, 0],
+          [0, 1.5],
+        ],
+        rise_ms: 512.25,
+        overshoot: 0.04,
+        settling_ms: null,
+        steady_error: -0.3,
+      }),
+    );
+
+    expect([sent.type, sent.motor, sent.rpm, sent.seconds]).toEqual([
+      "step",
+      "motor1",
+      60,
+      2,
+    ]);
+    expect(await stepping).toEqual({
+      fromNs: 1763000000123456789n,
+      heldMs: 2000.5,
+      target: 60,
+      speeds: [
+        [-20, 0],
+        [0, 1.5],
+      ],
+      riseMs: 512.25,
+      overshoot: 0.04,
+      settlingMs: null,
+      steadyError: -0.3,
+    });
+  });
+
+  it("fails with the engine's words when Stop ended it", async () => {
+    const { link, socket } = await connected();
+    const stepping = link.step("motor1", 60, 2);
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: socket.sent[0].id,
+        message: "the step was stopped",
+      }),
+    );
+
+    await expect(stepping).rejects.toThrow("the step was stopped");
+  });
+});
+
+describe("DataLink.gains", () => {
+  it("reads a motor without a control loop as null", async () => {
+    const { link, socket } = await connected();
+    const asking = link.gains("motor2");
+    socket.reply(
+      JSON.stringify({
+        type: "gains",
+        id: socket.sent[0].id,
+        motor: "motor2",
+        gains: null,
+      }),
+    );
+
+    expect(await asking).toBeNull();
+  });
+
+  it("sends new gains alongside the motor", async () => {
+    const { link, socket } = await connected();
+    void link.setGains("motor1", { p: 0.1, i: 0.5, d: 0 }).catch(() => {});
+
+    const { type, motor, p, i, d } = socket.sent[0];
+    expect({ type, motor, p, i, d }).toEqual({
+      type: "set_gains",
+      motor: "motor1",
+      p: 0.1,
+      i: 0.5,
+      d: 0,
+    });
+  });
+});

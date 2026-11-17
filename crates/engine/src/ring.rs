@@ -301,6 +301,18 @@ impl Ring {
         (after > self.first_seq()).then(|| self.sample(after - 1))
     }
 
+    /// Up to `limit` stored samples taken from `t0_ns` to `t1_ns`, both included, the
+    /// oldest first.
+    pub(crate) fn between(&self, t0_ns: i64, t1_ns: i64, limit: usize) -> Vec<Sample> {
+        let from = self.seek(self.first_seq(), self.total, t0_ns);
+        let end = match t1_ns.checked_add(1) {
+            Some(next) => self.seek(from, self.total, next),
+            None => self.total,
+        };
+        let end = end.min(from.saturating_add(limit as u64));
+        (from..end).map(|seq| self.sample(seq)).collect()
+    }
+
     /// The values at `t0_ns` and `t1_ns`, and a summary of the samples taken from one
     /// to the other, both included, all at full precision.
     ///

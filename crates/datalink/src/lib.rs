@@ -36,6 +36,10 @@
 //! | `{"type":"record","id":21,"name":"arm test"}` | text: a `recording` reply, once the file is started |
 //! | `{"type":"end_recording","id":22}` | text: a `recording` reply, once the file is finished |
 //! | `{"type":"keep","id":23,"file":"auto/…"}` | text: `{"type":"kept","id":23,"file":"kept/…"}`, its new name |
+//! | `{"type":"gains","id":24,"motor":"motor1"}` | text: `{"type":"gains","id":24,"motor":"motor1","gains":{"p","i","d"}}`; `gains` is null for a motor with no control loop |
+//! | `{"type":"set_gains","id":25,"motor":"motor1","p":0.1,"i":0.5,"d":0}` | text: a `gains` reply, once viam-server has rebuilt the motor with them |
+//! | `{"type":"step","id":26,"motor":"motor1","rpm":60,"seconds":2}` | text: `{"type":"step","id":26,"from_ns","held_ms","target","speeds":[[ms,rpm]…],"rise_ms","overshoot","settling_ms","steady_error"}` |
+//! | `{"type":"auto_tune","id":27,"motor":"motor1"}` | text: a `gains` reply with the gains viam-server found, once they are in the configuration |
 //! | `{"type":"agents","id":13}` | text: `{"type":"agents","id":13,"connected":n,"policy":{"read","move"},"asking":[call…],"command","problem"}` |
 //! | `{"type":"rule","id":14,"group":"move","rule":"allow"}` | text: an `agents` reply. Groups `read`, `move`; rules `allow`, `ask`, `refuse` |
 //! | `{"type":"decide","id":15,"call":3,"allow":true}` | text: `{"type":"decided","id":15,"found":true}`; `found` is false when nothing was waiting |
@@ -150,6 +154,22 @@
 //! end without it. Anything that would change the machine, the agents' rules or the
 //! recordings is refused there, except `stop`, which always reaches the machine
 //! connected now.
+//!
+//! # Tuning a control loop
+//!
+//! An encoded motor's control loop runs in viam-server, with its gains in the
+//! configuration, so `gains`, `set_gains` and `auto_tune` are only for a machine this
+//! app runs (see `disrupt_machine::Connector::step`). `set_gains` saves the file and
+//! answers once viam-server's log says the motor was rebuilt. `step` asks the motor for
+//! `rpm` from rest, holds it for `seconds` (at most 30), stops it, and answers with its
+//! speed, measured from its position, from a little before the step to half a second
+//! after, in milliseconds from the step, with the measures defined in
+//! `disrupt_engine::step`; a measure that does not exist is null. A stop ends a step at
+//! once, even one asked for just before it, and its reply is then the error `the step
+//! was stopped`. `auto_tune` sets the gains to zero, which makes viam-server tune the
+//! loop, driving the motor for about ten seconds, and a stop does not end that; it
+//! answers once the gains found are saved. All four take seconds and are answered out
+//! of order.
 //!
 //! `run` starts viam-server from a configuration file on this computer and connects
 //! to the address it serves on, dropping any machine connected before. The `machine`

@@ -1318,3 +1318,47 @@ end-to-end tests, on an M1 Pro. Sizes are from short recordings, not a long run.
   that. A connection opened with `&recording=<file>` answers from the recording and
   refuses anything that would change the machine, except Stop, which still reaches
   the machine connected now.
+
+## 2026-11-17: a simulated motor, and tuning a control loop against it
+
+**Trust level.** Tried with viam-server 1.16.0 and our module, in Rust tests and
+end-to-end tests on an M1 Pro, several runs each. Timings are from those runs, not a
+benchmark.
+
+- **A simulated plant in our own module unblocks tuning.** `modules/robot` adds
+  `disrupt:sim:encoder`: an encoder that reads the direction and PWM pins a `gpio`
+  motor drives on a fake board, every 2 ms over gRPC, runs a first-order motor with a
+  dead time and a deadband on that power, and counts its ticks. viam-server's own
+  loop then works unchanged: a tuned loop holds 60 rpm within 6 rpm, `GoFor` 2
+  revolutions ends within 0.05 of them, Stop brings it to rest, and auto-tune finds
+  gains (p ≈ 0.09, i ≈ 0.6 for a 120 rpm motor settling in 80 ms) in under 10 s. The
+  module counts on a context of its own; counting on the constructor's, as the fake
+  encoder does, made four of five of these tests fail.
+- **The module binary is 109 MB**, because Viam's module SDK brings the whole RDK. The
+  RDK at v1.16.0 asks for Go 1.26.10, which `go` fetches by itself.
+- **viam-server answers before its modules have built their parts.** A test that
+  sends a command as soon as the machine is connected finds the motor missing; tests
+  wait until it is listed.
+- **viam-server rebuilds a motor about half a second after its gains are saved**, and
+  its log says so: `Now rebuilding resource` with the field `"resource":
+  "rdk:component:motor/<name>"`. Setting gains waits for that line, then 300 ms more.
+  Without it, a step run straight after would measure the old gains.
+- **Speed from position needs a robust estimate.** Readings are timed on this
+  computer, halfway between asking and the answer. With three viam-servers running
+  side by side, one reading in a few hundred landed 4 ms from the next, and the
+  change between the ends of a 100 ms window read 81 or 156 rpm in a steady 60. A
+  median of the slopes between every two readings in the window ignores such a
+  reading; over 100 ms it still wobbled ±3 rpm, because one encoder tick in 20 ms is
+  3 rpm, so a single speed often left the ±5 % band and the step read "never
+  settled". Over 200 ms (about ten readings, 45 slopes) it held steady in eight runs
+  out of eight. Using only pairs at least 50 ms apart cut the tick noise but left too
+  few slopes to outvote a late reading. Source timestamps from the robot module would
+  let the window shrink again.
+- **A speed within half a window of the stop already sees the motor slowing**, and
+  read as "not settled" at the end of a good step. Settling and steady error leave
+  that last half window out.
+- **A step must take its place among stops when it is asked for, not when it starts.**
+  It is answered on a task of its own, like any long command, and a Stop sent right
+  behind it could otherwise reach the machine before its speed did. The data link
+  marks where the stops stand as the request arrives; a stop after that ends the step,
+  and the motor is told to stop again in case the speed got there second.
