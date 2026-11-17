@@ -3,7 +3,7 @@
 import { clsx } from "clsx";
 import { Fragment } from "react";
 import type { LogEntry } from "@/lib/datalink/client";
-import { FOCUS, NUMBER } from "../ui/styles";
+import { FOCUS, NUMBER, PRESS } from "../ui/styles";
 import { clockTime } from "./axis";
 import { fieldPairs, LEVEL_WORDS, type LoggerParts, sourceOf } from "./log";
 import { LEVEL_LOOK } from "./log-look";
@@ -21,10 +21,16 @@ export function LogEntryRow({
   entry,
   expanded,
   onToggle,
+  onSource,
 }: {
   entry: LogEntry;
   expanded: boolean;
   onToggle: () => void;
+  /**
+   * Narrows the log to the resource the entry is about, given in full
+   * (`rdk:component:motor/motor-1`); without it, the resource is only shown.
+   */
+  onSource?: (id: string) => void;
 }) {
   const look = LEVEL_LOOK[entry.level];
   const pairs = fieldPairs(entry.fields);
@@ -36,50 +42,56 @@ export function LogEntryRow({
     : pairs;
   return (
     <li data-level={entry.level} className={look.row}>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={onToggle}
+      <div
         className={clsx(
-          "flex h-7 w-full items-center gap-3 px-6 text-left text-[12px] hover:bg-zinc-950/[0.03]",
+          "flex h-7 items-center gap-3 pr-6 hover:bg-zinc-950/[0.03]",
           expanded && "bg-zinc-950/[0.03]",
-          FOCUS,
         )}
       >
-        <time
-          className={`shrink-0 text-zinc-400 ${NUMBER}`}
-          dateTime={new Date(Number(entry.tNs / 1_000_000n)).toISOString()}
-        >
-          {clockTime(entry.tNs, MILLISECOND, utcOffsetNs())}
-        </time>
-        <span
-          data-testid="log-level"
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={onToggle}
           className={clsx(
-            "inline-flex h-[18px] w-[60px] shrink-0 items-center justify-center rounded-full text-[11px] font-medium ring-1 ring-inset",
-            look.badge,
+            "flex h-full min-w-0 flex-1 items-center gap-3 pl-6 text-left text-[12px]",
+            FOCUS,
           )}
         >
-          {LEVEL_WORDS[entry.level]}
-        </span>
-        <span className="min-w-0 flex-1 truncate">
-          <span className={look.message}>{message}</span>
-          {shownPairs === null
-            ? entry.fields && (
-                <span className="text-zinc-400"> {entry.fields}</span>
-              )
-            : shownPairs.map(({ key, value }, at) => (
-                <span
-                  key={key}
-                  // Space between parts, none before the first on a line with no message.
-                  className={at > 0 || message !== "" ? "ml-2" : undefined}
-                >
-                  <span className="text-zinc-400">{key}=</span>
-                  <span className="text-zinc-600">{value}</span>
-                </span>
-              ))}
-        </span>
-        <Source parts={source} />
-      </button>
+          <time
+            className={`shrink-0 text-zinc-400 ${NUMBER}`}
+            dateTime={new Date(Number(entry.tNs / 1_000_000n)).toISOString()}
+          >
+            {clockTime(entry.tNs, MILLISECOND, utcOffsetNs())}
+          </time>
+          <span
+            data-testid="log-level"
+            className={clsx(
+              "inline-flex h-[18px] w-[60px] shrink-0 items-center justify-center rounded-full text-[11px] font-medium ring-1 ring-inset",
+              look.badge,
+            )}
+          >
+            {LEVEL_WORDS[entry.level]}
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            <span className={look.message}>{message}</span>
+            {shownPairs === null
+              ? entry.fields && (
+                  <span className="text-zinc-400"> {entry.fields}</span>
+                )
+              : shownPairs.map(({ key, value }, at) => (
+                  <span
+                    key={key}
+                    // Space between parts, none before the first on a line with no message.
+                    className={at > 0 || message !== "" ? "ml-2" : undefined}
+                  >
+                    <span className="text-zinc-400">{key}=</span>
+                    <span className="text-zinc-600">{value}</span>
+                  </span>
+                ))}
+          </span>
+        </button>
+        <Source parts={source} onSource={onSource} />
+      </div>
       {expanded && (
         <div className="px-6 pb-2 text-[12px]">
           <pre
@@ -116,7 +128,13 @@ export function LogEntryRow({
  * Who wrote the entry: the component or service it is about, as a chip, else the part
  * of viam-server that wrote it.
  */
-function Source({ parts }: { parts: LoggerParts }) {
+function Source({
+  parts,
+  onSource,
+}: {
+  parts: LoggerParts;
+  onSource?: (id: string) => void;
+}) {
   if (parts.name === null) {
     return (
       <span className="max-w-48 shrink-0 truncate text-zinc-400">
@@ -124,13 +142,35 @@ function Source({ parts }: { parts: LoggerParts }) {
       </span>
     );
   }
-  return (
-    <span
-      className="inline-flex h-[18px] max-w-56 shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-1.5 text-[11px]"
-      title={`${parts.scope}, ${parts.kind} ${parts.name}`}
-    >
+  const chip =
+    "inline-flex h-[18px] max-w-56 shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-1.5 text-[11px]";
+  const words = (
+    <>
       <span className="shrink-0 text-zinc-400">{parts.kind}</span>
       <span className="truncate font-medium text-zinc-700">{parts.name}</span>
+    </>
+  );
+  const id = parts.id;
+  if (onSource && id) {
+    return (
+      <button
+        type="button"
+        data-testid="log-source"
+        aria-label={`Only ${parts.kind} ${parts.name}`}
+        title={`Show only the entries about ${parts.name}`}
+        onClick={() => onSource(id)}
+        className={`${chip} hover:bg-zinc-200 ${PRESS} ${FOCUS}`}
+      >
+        {words}
+      </button>
+    );
+  }
+  return (
+    <span
+      className={chip}
+      title={`${parts.scope}, ${parts.kind} ${parts.name}`}
+    >
+      {words}
     </span>
   );
 }

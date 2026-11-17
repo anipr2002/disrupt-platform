@@ -1456,3 +1456,21 @@ Checked against viam-server v1.16.0's source and by running it on macOS.
   added to it is a program viam-server starts. The service refuses changes when set
   `read_only`, and always for a configuration that hands the machine to Viam's
   cloud, which would put its own back.
+
+## 2026-11-17: viam-server's debug logging, turned on from the app
+
+Checked against viam-server v1.16.0's source and measured with the end-to-end tests.
+
+- **viam-server's `debug` setting buries everything under this app's own reads.** It
+  logs every call it answers at debug, and this app reads each component up to 50
+  times a second: one fake sensor gave 496 such lines in 3 seconds. With a machine of
+  a dozen parts the 20,000 entries the log keeps would last seconds.
+- **The `debug` setting cannot be tamed with patterns.** It raises a global level that
+  the request logger follows whatever the `log` patterns say: a pattern putting
+  `rdk.networking.grpc_requests` back at info changed nothing.
+- **Patterns alone can, because a later pattern wins.** `{"pattern": "*", "level":
+  "debug"}` followed by `{"pattern": "rdk.networking.grpc_requests", "level": "info"}`
+  gives viam-server's own debug entries and none of the request lines. viam-server
+  applies a change to `log` without starting again, and warns that it may not reach
+  modules, whose logs follow each module's `log_level`. So the Logs page's switch
+  writes those two patterns, and takes them out again, leaving the person's own.

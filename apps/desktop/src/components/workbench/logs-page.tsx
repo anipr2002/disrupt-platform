@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DataLink, LogEntry, LogLevel } from "@/lib/datalink/client";
+import { isDebug, setDebug } from "@/lib/workbench/config-parts";
 import {
   isNarrowed,
   LEVEL_CHOICES,
@@ -15,6 +16,7 @@ import {
 import { MagnifierIcon } from "../icons/bulk.generated";
 import { LogEntryRow } from "../trace-panel/log-entry";
 import { LEVEL_LOOK } from "../trace-panel/log-look";
+import { PILL_BUTTON } from "../ui/styles";
 
 /** How often the log is read again, to show what was written since. */
 const EVERY_MS = 1_000;
@@ -42,9 +44,15 @@ const same = (a: Shown | null, b: Shown) =>
 export function LogsPage({
   link,
   onError,
+  changeable = false,
 }: {
   link: DataLink;
   onError: (message: string) => void;
+  /**
+   * Whether the machine's configuration can be changed from here, so its debug
+   * logging can be turned on and off.
+   */
+  changeable?: boolean;
 }) {
   const [search, setSearch] = useState<LogSearch>({ level: null, text: "" });
   const [shown, setShown] = useState<Shown | null>(null);
@@ -54,6 +62,7 @@ export function LogsPage({
   const atEnd = useRef(true);
   const wanted = useRef(search);
   const askNow = useRef<() => void>(() => {});
+  const debug = useDebugLogging(link, changeable);
 
   useEffect(() => {
     let current = true;
@@ -172,11 +181,34 @@ export function LogsPage({
             className="h-7 w-full rounded-full bg-zinc-100 pr-3 pl-8 text-[13px] text-zinc-900 outline-none placeholder:text-zinc-400 focus-visible:ring-2 focus-visible:ring-indigo-300"
           />
         </label>
+        {debug.on !== null && (
+          <button
+            type="button"
+            aria-pressed={debug.on}
+            disabled={debug.switching}
+            onClick={() => void debug.toggle()}
+            title="viam-server's debug logging, for the whole machine. It is saved in the machine's configuration."
+            className={clsx(
+              PILL_BUTTON,
+              "px-3 text-xs disabled:opacity-60",
+              debug.on
+                ? "bg-indigo-50 font-medium text-indigo-700 hover:bg-indigo-100"
+                : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200",
+            )}
+          >
+            {debug.switching ? "Saving…" : "Debug logging"}
+          </button>
+        )}
         <span data-testid="logs-count" className="text-xs text-zinc-400">
           {shown
             ? searchCountWords(entries.length, shown.total, shown.narrowed)
             : "Reading…"}
         </span>
+        {debug.problem && (
+          <span role="alert" className="text-xs text-red-600">
+            {debug.problem}
+          </span>
+        )}
       </div>
       <ol
         ref={list}
@@ -197,10 +229,63 @@ export function LogsPage({
               entry={entry}
               expanded={open === id}
               onToggle={() => setOpen(open === id ? null : id)}
+              onSource={(resource) =>
+                setSearch((before) => ({ ...before, text: resource }))
+              }
             />
           );
         })}
       </ol>
     </section>
   );
+}
+
+/**
+ * viam-server's debug logging for the whole machine: whether it is on, read from the
+ * configuration, and turning it on or off, which saves the configuration. viam-server
+ * applies the change without starting again. `on` is null while unknown, or when the
+ * configuration cannot be changed from here.
+ */
+function useDebugLogging(link: DataLink, changeable: boolean) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!changeable) {
+      setOn(null);
+      return;
+    }
+    let current = true;
+    link
+      .config()
+      .then((config) => {
+        if (current) setOn(isDebug(config.text));
+      })
+      .catch(() => {
+        if (current) setOn(null);
+      });
+    return () => {
+      current = false;
+    };
+  }, [link, changeable]);
+
+  const toggle = async () => {
+    setSwitching(true);
+    setProblem(null);
+    try {
+      // Read afresh, so a change saved elsewhere since is kept.
+      const { text } = await link.config();
+      const changed = setDebug(text, !isDebug(text));
+      if ("problem" in changed) throw new Error(changed.problem);
+      await link.saveConfig(changed.text);
+      setOn(isDebug(changed.text));
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  return { on, switching, problem, toggle };
 }

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   addPart,
   COMPONENT_KINDS,
+  isDebug,
   modelFor,
   nextPartName,
   partNameProblem,
   partsOf,
   removePart,
+  setDebug,
 } from "./config-parts";
 
 const config = (components: unknown[], more: object = {}) =>
@@ -203,5 +205,56 @@ describe("COMPONENT_KINDS", () => {
       if (kind === "pose_tracker") expect(model).toBe("");
       else expect(model).not.toBe("");
     }
+  });
+});
+
+describe("debug logging", () => {
+  const OURS = [
+    { pattern: "*", level: "debug" },
+    { pattern: "rdk.networking.grpc_requests", level: "info" },
+  ];
+
+  it("is off unless the file turns it on", () => {
+    expect(isDebug(config([]))).toBe(false);
+    expect(isDebug("{ not json")).toBe(false);
+  });
+
+  it("is on when viam-server's own setting says so", () => {
+    expect(isDebug(config([], { debug: true }))).toBe(true);
+  });
+
+  it("is turned on with every logger at debug but that of every call answered", () => {
+    const on = setDebug(config([MOTOR]), true);
+
+    const after = "text" in on ? JSON.parse(on.text) : null;
+    expect(after.log).toEqual(OURS);
+    expect(after.components).toEqual([MOTOR]);
+    expect(after).not.toHaveProperty("debug");
+    expect("text" in on && isDebug(on.text)).toBe(true);
+  });
+
+  it("leaves other log patterns as they were, on and off", () => {
+    const mine = { pattern: "rdk.resource_manager.*", level: "debug" };
+    const on = setDebug(config([], { log: [mine] }), true);
+    const off = "text" in on ? setDebug(on.text, false) : on;
+
+    expect("text" in on && JSON.parse(on.text).log).toEqual([mine, ...OURS]);
+    expect("text" in off && JSON.parse(off.text).log).toEqual([mine]);
+  });
+
+  it("is turned off by taking out the patterns and viam-server's own setting", () => {
+    const on = setDebug(config([], { debug: true }), true);
+    const off = "text" in on ? setDebug(on.text, false) : on;
+
+    const after = "text" in off ? JSON.parse(off.text) : null;
+    expect(after).not.toHaveProperty("debug");
+    expect(after).not.toHaveProperty("log");
+    expect("text" in off && isDebug(off.text)).toBe(false);
+  });
+
+  it("says why it cannot change text that is not a configuration", () => {
+    expect(setDebug("nope", true)).toEqual({
+      problem: expect.stringMatching(/^Fix the file first/),
+    });
   });
 });

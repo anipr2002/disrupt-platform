@@ -72,6 +72,11 @@ export interface LoggerParts {
   kind: string | null;
   /** The resource's name, if it is about one. */
   name: string | null;
+  /**
+   * The resource in full, as viam-server writes it in a logger and a `resource` field,
+   * `rdk:component:motor/motor-1`: searching for it finds the entries about it.
+   */
+  id: string | null;
 }
 
 /**
@@ -82,11 +87,12 @@ export function loggerParts(logger: string): LoggerParts {
   const found = /^(.*?)\.?([\w-]+:(?:component|service):([\w-]+))\/(.+)$/.exec(
     logger,
   );
-  if (!found) return { scope: logger, kind: null, name: null };
+  if (!found) return { scope: logger, kind: null, name: null, id: null };
   return {
     scope: found[1],
     kind: found[3].replaceAll("_", " "),
     name: found[4],
+    id: `${found[2]}/${found[4]}`,
   };
 }
 
@@ -111,7 +117,13 @@ export function sourceOf(
   const field = pairs?.find((pair) => pair.key === "resource")?.value;
   const named = field ? loggerParts(`.${field}`) : null;
   return named && named.name !== null
-    ? { scope: logger, kind: named.kind, name: named.name, fromField: true }
+    ? {
+        scope: logger,
+        kind: named.kind,
+        name: named.name,
+        id: named.id,
+        fromField: true,
+      }
     : { ...own, fromField: false };
 }
 

@@ -333,8 +333,9 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   an agent reaches it. It shows no code for Viam's SDKs: which dial options each SDK
   needs for a machine on this network without TLS has not been tried.
 - The Logs page lists the newest 500 entries that match what is asked; older matches
-  are counted but cannot be paged back to. Turning viam-server's debug logging on from
-  the app is not built.
+  are counted but cannot be paged back to. Its debug logging switch sets every
+  logger to debug through the configuration's `log` patterns, but a module's own
+  logs follow the module's `log_level`, which the switch leaves alone.
 - A machine made on the home screen is a configuration file in the app's data
   folder, run by viam-server on this computer and reachable only from it. It starts
   with one of viam-server's fake parts of each kind, or with none. Our simulated

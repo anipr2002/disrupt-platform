@@ -190,3 +190,67 @@ export function removePart(text: string, name: string): Changed {
     ),
   };
 }
+
+/**
+ * The logger viam-server writes a line to for every call it answers, at debug. This
+ * app reads each component up to 50 times a second, so with debug logging on, that
+ * logger alone writes about 100 lines a second for each, burying everything else.
+ */
+export const REQUEST_LOGGER = "rdk.networking.grpc_requests";
+
+/**
+ * Debug logging as this app turns it on: every logger at debug, then the logger of
+ * every call answered back at info, under `log`, where a later pattern wins. Not
+ * viam-server's `debug` setting, which also raises a level that the request logger
+ * follows whatever the patterns say.
+ */
+const DEBUG_PATTERNS = [
+  { pattern: "*", level: "debug" },
+  { pattern: REQUEST_LOGGER, level: "info" },
+];
+
+const isOurs = (entry: unknown) =>
+  DEBUG_PATTERNS.some(
+    (ours) =>
+      typeof entry === "object" &&
+      entry !== null &&
+      (entry as { pattern?: unknown }).pattern === ours.pattern &&
+      (entry as { level?: unknown }).level === ours.level,
+  );
+
+/**
+ * Whether `text` turns viam-server's debug logging on for the whole machine: as this
+ * app does, or by viam-server's own `debug` setting.
+ */
+export function isDebug(text: string): boolean {
+  const got = read(text);
+  if ("problem" in got) return false;
+  const log = got.config.log;
+  return (
+    got.config.debug === true ||
+    (Array.isArray(log) &&
+      log.some(
+        (entry) =>
+          isOurs(entry) && (entry as { pattern: string }).pattern === "*",
+      ))
+  );
+}
+
+/**
+ * `text` with viam-server's debug logging turned on or off for the whole machine.
+ * viam-server notices the saved file and applies it without starting again. On, the
+ * patterns above go at the end of `log`; off, they and the `debug` setting are taken
+ * out, leaving any other patterns.
+ */
+export function setDebug(text: string, on: boolean): Changed {
+  const got = read(text);
+  if ("problem" in got) return got;
+  const { debug: _, log, ...rest } = got.config;
+  const others = (Array.isArray(log) ? log : []).filter(
+    (entry) => !isOurs(entry),
+  );
+  const patterns = on ? [...others, ...DEBUG_PATTERNS] : others;
+  const config: Record<string, unknown> = { ...rest };
+  if (patterns.length > 0) config.log = patterns;
+  return { text: write(config, text) };
+}

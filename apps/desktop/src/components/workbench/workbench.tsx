@@ -547,6 +547,7 @@ export function Workbench() {
             key={played ? `played:${played.file}` : source}
             link={shownLink}
             onError={played ? setPlayProblem : fail}
+            changeable={!played && files.config && files.editProblem === null}
           />
         )}
         {live && page === "connect" && status && (

@@ -99,6 +99,7 @@ describe("loggerParts", () => {
       scope: "rdk.resource_manager",
       kind: "motor",
       name: "motor-1",
+      id: "rdk:component:motor/motor-1",
     });
   });
 
@@ -109,6 +110,7 @@ describe("loggerParts", () => {
       scope: "rdk.resource_manager",
       kind: "data manager",
       name: "dm",
+      id: "rdk:service:data_manager/dm",
     });
   });
 
@@ -117,6 +119,7 @@ describe("loggerParts", () => {
       scope: "rdk.modmanager",
       kind: null,
       name: null,
+      id: null,
     });
   });
 });
@@ -139,6 +142,7 @@ describe("sourceOf", () => {
         scope: "rdk.resource_manager",
         kind: "motor",
         name: "m1",
+        id: "rdk:component:motor/m1",
         fromField: false,
       },
     );
@@ -153,6 +157,7 @@ describe("sourceOf", () => {
       scope: "rdk.resource_manager",
       kind: "sensor",
       name: "sensor1",
+      id: "rdk:component:sensor/sensor1",
       fromField: true,
     });
   });
@@ -162,6 +167,7 @@ describe("sourceOf", () => {
       scope: "rdk.config",
       kind: null,
       name: null,
+      id: null,
       fromField: false,
     });
   });

@@ -1282,6 +1282,68 @@ test.describe("machines Disrupt runs", () => {
     await page.screenshot({ path: "test-results/machine-logs-errors.png" });
   });
 
+  test("turn viam-server's debug logging on and off from the log", async ({
+    page,
+  }) => {
+    const file = machineFile(18085);
+    await run(page, file);
+    await page.keyboard.press("Escape");
+    await place(page, "Logs").click();
+    const debug = page.getByRole("button", { name: "Debug logging" });
+    await expect(debug).toHaveAttribute("aria-pressed", "false");
+
+    await debug.click();
+
+    await expect(debug).toHaveAttribute("aria-pressed", "true");
+    expect(JSON.parse(readFileSync(file, "utf8")).log).toContainEqual({
+      pattern: "*",
+      level: "debug",
+    });
+    // viam-server applies it without starting again, and says more.
+    await expect(
+      page
+        .getByRole("list", { name: "Log entries" })
+        .locator('li[data-level="debug"]')
+        .first(),
+    ).toBeVisible({ timeout: 20_000 });
+    // Not every call this app makes to read the machine: those would bury the rest.
+    await page.waitForTimeout(3_000);
+    await expect(
+      page
+        .getByRole("list", { name: "Log entries" })
+        .locator('li[data-level="debug"]')
+        .filter({ hasText: "rdk.networking.grpc_requests" }),
+    ).toHaveCount(0);
+    await page.screenshot({ path: "test-results/machine-logs-debug.png" });
+
+    await debug.click();
+
+    await expect(debug).toHaveAttribute("aria-pressed", "false");
+    expect(JSON.parse(readFileSync(file, "utf8"))).not.toHaveProperty("log");
+  });
+
+  test("narrow the log to one component by pressing its chip", async ({
+    page,
+  }) => {
+    await run(page, machineFile(18085));
+    await page.keyboard.press("Escape");
+    await place(page, "Logs").click();
+    const entries = page.getByRole("list", { name: "Log entries" });
+
+    await entries
+      .getByRole("button", { name: "Only sensor sensor1" })
+      .first()
+      .click();
+
+    await expect(
+      page.getByRole("searchbox", { name: "Search the log" }),
+    ).toHaveValue("rdk:component:sensor/sensor1");
+    await expect(entries.locator("li").first()).toBeVisible();
+    await expect(
+      entries.locator("li").filter({ hasNotText: "sensor1" }),
+    ).toHaveCount(0);
+  });
+
   test("offer no log for a machine Disrupt did not start", async ({ page }) => {
     await connect(page, MACHINE);
     await expect(machineButton(page)).toHaveAttribute(
