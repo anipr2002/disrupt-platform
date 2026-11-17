@@ -2,7 +2,12 @@
 
 import { clsx } from "clsx";
 import { useCallback, useEffect, useState } from "react";
-import type { RecordingFile, RecordingStatus } from "@/lib/datalink/client";
+import type {
+  Episode,
+  RecordingFile,
+  RecordingStatus,
+} from "@/lib/datalink/client";
+import { episodeCountWords, episodeDetail } from "@/lib/workbench/episodes";
 import {
   canPlay,
   defaultRecordingName,
@@ -17,14 +22,19 @@ import { Page, PartTitle } from "./page";
 interface Props {
   status: RecordingStatus;
   controls: RecordingControls;
-  /** Opens a recording to play back in place of the live view. */
-  onPlay: (file: RecordingFile) => void;
+  /**
+   * Opens a recording to play back in place of the live view, at one of its episodes
+   * when one is given.
+   */
+  onPlay: (file: RecordingFile, episode?: Episode) => void;
 }
 
 /**
  * Every recording on this computer: start and end one of your own while a machine is
  * connected, keep one made on its own, and pick one to play back. While a recording of
- * your own is going, the sidebar says so and counts how long.
+ * your own is going, the sidebar says so and counts how long. A recording with
+ * episodes marked in it says how many, and lists them when asked, each to play back
+ * from.
  */
 export function RecordingsPage({ status, controls, onPlay }: Props) {
   const [files, setFiles] = useState<RecordingFile[] | null>(null);
@@ -68,7 +78,7 @@ export function RecordingsPage({ status, controls, onPlay }: Props) {
       title="Recordings"
       description={
         status.auto
-          ? `Everything from ${status.auto.machine} is being recorded. The oldest are deleted to make room unless you keep them.`
+          ? `Everything from ${status.auto.machine} is being recorded. The oldest are deleted to make room, except those you keep or mark an episode in.`
           : "A machine is recorded on its own while it is connected."
       }
     >
@@ -132,7 +142,7 @@ export function RecordingsPage({ status, controls, onPlay }: Props) {
               <RecordingRow
                 key={file.file}
                 file={file}
-                onPlay={() => onPlay(file)}
+                onPlay={(episode) => onPlay(file, episode)}
                 onKeep={() => void act(() => controls.keep(file.file))}
               />
             ))}
@@ -159,39 +169,87 @@ function RecordingRow({
   onKeep,
 }: {
   file: RecordingFile;
-  onPlay: () => void;
+  onPlay: (episode?: Episode) => void;
   onKeep: () => void;
 }) {
   const title = recordingTitle(file);
   const playable = canPlay(file);
+  const [listed, setListed] = useState(false);
+  const pill = `h-7 shrink-0 rounded-full px-2.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PRESS} ${FOCUS}`;
   return (
-    <li data-testid="recording" className="flex items-center gap-1">
-      <button
-        type="button"
-        disabled={!playable}
-        aria-label={playable ? `Play back ${title}` : title}
-        title={file.problem ?? undefined}
-        onClick={onPlay}
-        className={`grid min-w-0 flex-1 gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-zinc-50 focus-visible:bg-zinc-50 disabled:hover:bg-transparent ${FOCUS}`}
-      >
-        <span
-          className={clsx("truncate font-medium", !playable && "text-zinc-500")}
-        >
-          {title}
-        </span>
-        <span className="truncate text-xs text-zinc-500">
-          {file.problem ?? recordingDetail(file)}
-        </span>
-      </button>
-      {!file.kept && (
+    <li data-testid="recording">
+      <div className="flex items-center gap-1">
         <button
           type="button"
-          onClick={onKeep}
-          aria-label={`Keep ${title}`}
-          className={`h-7 shrink-0 rounded-full px-2.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PRESS} ${FOCUS}`}
+          disabled={!playable}
+          aria-label={playable ? `Play back ${title}` : title}
+          title={file.problem ?? undefined}
+          onClick={() => onPlay()}
+          className={`grid min-w-0 flex-1 gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-zinc-50 focus-visible:bg-zinc-50 disabled:hover:bg-transparent ${FOCUS}`}
         >
-          Keep
+          <span
+            className={clsx(
+              "truncate font-medium",
+              !playable && "text-zinc-500",
+            )}
+          >
+            {title}
+          </span>
+          <span className="truncate text-xs text-zinc-500">
+            {file.problem ?? recordingDetail(file)}
+          </span>
         </button>
+        {file.episodes.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={listed}
+            aria-label={`${episodeCountWords(file.episodes.length)} in ${title}`}
+            onClick={() => setListed((shown) => !shown)}
+            className={clsx(pill, listed && "bg-zinc-100 text-zinc-900")}
+          >
+            {episodeCountWords(file.episodes.length)}
+          </button>
+        )}
+        {!file.kept && (
+          <button
+            type="button"
+            onClick={onKeep}
+            aria-label={`Keep ${title}`}
+            className={pill}
+          >
+            Keep
+          </button>
+        )}
+      </div>
+      {listed && (
+        <ul aria-label={`Episodes in ${title}`} className="mb-2 pl-4">
+          {file.episodes.map((episode) => (
+            <li key={episode.episode}>
+              <button
+                type="button"
+                disabled={!playable}
+                aria-label={
+                  playable ? `Play back ${episode.name}` : episode.name
+                }
+                title={playable ? undefined : "Being recorded now"}
+                onClick={() => onPlay(episode)}
+                className={`flex w-full items-baseline gap-3 rounded-lg px-2 py-1 text-left hover:bg-zinc-50 focus-visible:bg-zinc-50 disabled:hover:bg-transparent ${FOCUS}`}
+              >
+                <span
+                  className={clsx(
+                    "min-w-0 flex-1 truncate",
+                    !playable && "text-zinc-500",
+                  )}
+                >
+                  {episode.name}
+                </span>
+                <span className="shrink-0 text-xs tabular-nums text-zinc-500">
+                  {episodeDetail(episode)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </li>
   );

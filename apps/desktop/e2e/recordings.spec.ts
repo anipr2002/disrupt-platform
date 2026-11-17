@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { frameCount, signalOption } from "./helpers";
+import { frameCount, plots, signalOption } from "./helpers";
 
 /**
  * Recording a real viam-server with fake components (`e2e/fixtures/`) and playing it
@@ -256,4 +256,241 @@ test("goes back to live from the command palette", async ({ page }) => {
 
   await expect(page.getByTestId("playback")).toHaveCount(0);
   await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+});
+
+/** The episodes over the stretch of time on screen, along the top of the time axis. */
+const episodeMarks = (page: Page) => page.getByTestId("episode-marks");
+const measurement = (page: Page) =>
+  page.getByRole("region", { name: "Measurement" });
+
+/** Shift-drags across the first plot from one fraction of its width to another. */
+async function measureAcross(page: Page, from: number, to: number) {
+  const box = await plots(page).first().getByTestId("plot-body").boundingBox();
+  if (!box) throw new Error("the plot is not on screen");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * from, y);
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * to, y, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+}
+
+/** Connects and waits until the machine's own plots have a few seconds on them. */
+async function connectAndPlot(page: Page) {
+  await connect(page);
+  // The machine's signals, not the demo's the page opened on.
+  await expect(signalOption(page, "motor1/position")).toBeVisible();
+  await expect(plots(page).first()).toBeVisible();
+  await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
+  await page.waitForTimeout(2500);
+}
+
+test.describe("episodes", () => {
+  test("marks a measured stretch as an episode, names it, and deletes it", async ({
+    page,
+  }) => {
+    await connectAndPlot(page);
+
+    await measureAcross(page, 0.75, 0.9);
+    await measurement(page)
+      .getByRole("button", { name: "Mark episode" })
+      .click();
+
+    // Named by its number until the operator names it, and drawn over its stretch.
+    const name = measurement(page).getByLabel("Name of the episode");
+    await expect(name).toHaveValue(/^Episode \d+$/);
+    const numbered = await name.inputValue();
+    const mark = episodeMarks(page).getByRole("button", {
+      name: `Go to ${numbered}`,
+    });
+    await expect(mark).toBeVisible();
+    await expect(mark).toHaveAttribute("data-selected", "true");
+
+    await name.fill("stall at 40 rpm");
+    await name.press("Enter");
+
+    const renamed = episodeMarks(page).getByRole("button", {
+      name: "Go to stall at 40 rpm",
+    });
+    await expect(renamed).toBeVisible();
+    // As long as the stretch that was measured: about 15% of the plot's width.
+    const [bar, plot] = await Promise.all([
+      renamed.boundingBox(),
+      plots(page).first().getByTestId("plot-body").boundingBox(),
+    ]);
+    expect((bar?.width ?? 0) / (plot?.width ?? 1)).toBeGreaterThan(0.05);
+    await page.screenshot({ path: "test-results/episode-marked.png" });
+
+    await measurement(page)
+      .getByRole("button", { name: "Delete episode" })
+      .click();
+
+    await expect(renamed).toHaveCount(0);
+    await expect(
+      measurement(page).getByRole("button", { name: "Mark episode" }),
+    ).toBeVisible();
+  });
+
+  test("begins an episode from the command palette and ends it from the header", async ({
+    page,
+  }) => {
+    await connectAndPlot(page);
+    const header = page.locator("header");
+    await expect(
+      header.getByRole("button", { name: "End episode" }),
+    ).toHaveCount(0);
+
+    await runFromPalette(page, "begin episode", "Begin episode");
+
+    // Open, and growing with the plots, until it is ended.
+    const end = header.getByRole("button", { name: "End episode" });
+    await expect(end).toBeVisible();
+    const open = episodeMarks(page).locator("[data-open]");
+    await expect(open).toBeVisible();
+    const early = (await open.boundingBox())?.width ?? 0;
+    await page.waitForTimeout(1500);
+    expect((await open.boundingBox())?.width ?? 0).toBeGreaterThan(early);
+    await page.screenshot({ path: "test-results/episode-open.png" });
+
+    await end.click();
+
+    await expect(end).toHaveCount(0);
+    await expect(open).toHaveCount(0);
+    await expect(
+      episodeMarks(page).getByRole("button", { name: /^Go to Episode \d+$/ }),
+    ).toHaveCount(1);
+  });
+
+  test("goes to an episode when its mark is pressed", async ({ page }) => {
+    await connectAndPlot(page);
+    const marked = await engine(async (link) => {
+      const nowNs = BigInt(Date.now()) * 1_000_000n;
+      return link.markEpisode({
+        name: "pressed",
+        t0Ns: nowNs - 2_000_000_000n,
+        t1Ns: nowNs - 1_000_000_000n,
+      });
+    });
+
+    const mark = episodeMarks(page).getByRole("button", {
+      name: "Go to pressed",
+    });
+    await expect(mark).toBeVisible();
+    // Stepped back in time, so the mark stays put under the pointer.
+    await page.getByTestId("trace-view").focus();
+    await page.keyboard.press("ArrowLeft");
+    await mark.click();
+
+    // The view stops following and shows the whole episode, measured.
+    await expect(
+      page.getByRole("button", { name: "Live", exact: true }),
+    ).toHaveAttribute("aria-pressed", "false");
+    await expect(
+      measurement(page).getByLabel("Name of the episode"),
+    ).toHaveValue("pressed");
+    const band = page.getByTestId("measure-band");
+    await expect(band).toHaveAttribute("data-t0-ns", String(marked.t0Ns));
+    await expect(band).toHaveAttribute("data-t1-ns", String(marked.t1Ns));
+    await expect(page.getByTestId("measure-duration")).toHaveText("1.00000 s");
+  });
+
+  test("lists a recording's episodes, and plays it back from one", async ({
+    page,
+  }) => {
+    await connectAndPlot(page);
+    const marked = await engine(async (link) => {
+      const nowNs = BigInt(Date.now()) * 1_000_000n;
+      const episode = await link.markEpisode({
+        name: "grasp attempt",
+        t0Ns: nowNs - 2_000_000_000n,
+        t1Ns: nowNs - 500_000_000n,
+      });
+      // Its recording finishes once the machine is let go of.
+      await link.disconnectMachine();
+      return episode;
+    });
+    await expect(recordingsButton(page)).toHaveAttribute(
+      "data-recording",
+      "none",
+    );
+    await openRecordings(page);
+
+    const row = page
+      .getByTestId("recording")
+      .filter({ has: page.getByRole("button", { name: /^1 episode in/ }) })
+      .first();
+    await row.getByRole("button", { name: /^1 episode in/ }).click();
+    const listed = row.getByRole("button", {
+      name: "Play back grasp attempt",
+    });
+    await expect(listed).toContainText("1.5 s");
+    await page.screenshot({ path: "test-results/recordings-episodes.png" });
+    await listed.click();
+
+    // The recording opens on the episode: measured, selected, and not at its end.
+    await expect(page.getByTestId("playback")).toContainText("Playing back");
+    await expect(
+      measurement(page).getByLabel("Name of the episode"),
+    ).toHaveValue("grasp attempt");
+    const band = page.getByTestId("measure-band");
+    await expect(band).toHaveAttribute("data-t0-ns", String(marked.t0Ns));
+    await expect(band).toHaveAttribute("data-t1-ns", String(marked.t1Ns));
+    await expect(
+      episodeMarks(page).getByRole("button", { name: "Go to grasp attempt" }),
+    ).toHaveAttribute("data-selected", "true");
+    await expect(
+      page.getByRole("button", { name: "End", exact: true }),
+    ).toHaveAttribute("aria-pressed", "false");
+    await page.screenshot({ path: "test-results/episode-playback.png" });
+  });
+
+  test("marks an episode in a recording while it is played back", async ({
+    page,
+  }) => {
+    await connectAndPlot(page);
+    await recordFor(page, "episode run");
+    await page
+      .getByRole("button", { name: "Play back episode run" })
+      .first()
+      .click();
+    await expect(page.getByTestId("playback")).toContainText("Playing back");
+    await expect(plots(page).first()).toBeVisible();
+    await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
+
+    await measureAcross(page, 0.8, 0.95);
+    await measurement(page)
+      .getByRole("button", { name: "Mark episode" })
+      .click();
+
+    await expect(
+      measurement(page).getByLabel("Name of the episode"),
+    ).toHaveValue(/^Episode \d+$/);
+    await page.getByRole("button", { name: "Back to live" }).click();
+    await openRecordings(page);
+    await expect(
+      page
+        .getByTestId("recording")
+        .filter({ hasText: "episode run" })
+        .first()
+        .getByRole("button", { name: /^1 episode in/ }),
+    ).toBeVisible();
+  });
+
+  test("offers no episodes on the demo robot, which is not recorded", async ({
+    page,
+  }) => {
+    await measureAcross(page, 0.3, 0.6);
+
+    await expect(measurement(page)).toBeVisible();
+    await expect(
+      measurement(page).getByRole("button", { name: "Mark episode" }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Meta+k");
+    const palette = page.getByRole("dialog", { name: "Search or run" });
+    await page.keyboard.type("episode");
+    await expect(palette.getByRole("option", { name: /episode/i })).toHaveCount(
+      0,
+    );
+  });
 });

@@ -7,6 +7,7 @@ const idle: RecordingStatus = {
   auto: null,
   named: null,
   problem: null,
+  episode: null,
 };
 
 const active = (file: string) => ({
@@ -21,6 +22,20 @@ describe("recordingKey", () => {
     expect(recordingKey({ ...idle, auto: active("auto/a.mcap") })).toBe(
       recordingKey({ ...idle, auto: active("auto/a.mcap") }),
     );
+  });
+
+  it("changes when an episode begins", () => {
+    expect(
+      recordingKey({
+        ...idle,
+        episode: {
+          episode: 4,
+          name: "Episode 4",
+          machine: "bench:8080",
+          startedNs: 5n,
+        },
+      }),
+    ).not.toBe(recordingKey(idle));
   });
 
   it("changes when a recording by hand starts", () => {

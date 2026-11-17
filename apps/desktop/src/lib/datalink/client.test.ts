@@ -1553,6 +1553,7 @@ describe("DataLink.recording", () => {
         },
         named: null,
         problem: null,
+        episode: null,
       }),
     );
 
@@ -1566,6 +1567,35 @@ describe("DataLink.recording", () => {
       },
       named: null,
       problem: null,
+      episode: null,
+    });
+  });
+
+  it("reads the episode begun and not yet ended", async () => {
+    const { link, socket } = await connected();
+    const asking = link.recording();
+    socket.reply(
+      JSON.stringify({
+        type: "recording",
+        id: socket.sent[0].id,
+        folder: "/r",
+        auto: null,
+        named: null,
+        problem: null,
+        episode: {
+          episode: 4,
+          name: "Episode 4",
+          machine: "bench:8080",
+          started_ns: "1763000000123456789",
+        },
+      }),
+    );
+
+    expect((await asking).episode).toEqual({
+      episode: 4,
+      name: "Episode 4",
+      machine: "bench:8080",
+      startedNs: 1763000000123456789n,
     });
   });
 });
@@ -1590,6 +1620,14 @@ describe("DataLink.recordings", () => {
             bytes: 2048,
             writing: false,
             problem: null,
+            episodes: [
+              {
+                episode: 2,
+                name: "stall",
+                t0_ns: "1763000000000000001",
+                t1_ns: "1763000000000000002",
+              },
+            ],
           },
           {
             file: "auto/now.mcap",
@@ -1601,6 +1639,7 @@ describe("DataLink.recordings", () => {
             bytes: 10,
             writing: true,
             problem: null,
+            episodes: [],
           },
         ],
       }),
@@ -1611,6 +1650,177 @@ describe("DataLink.recordings", () => {
     expect(files.map((f) => [f.t0Ns, f.t1Ns])).toEqual([
       [1763000000000000001n, 1763000000000000002n],
       [null, null],
+    ]);
+    expect(files.map((f) => f.episodes)).toEqual([
+      [
+        {
+          episode: 2,
+          name: "stall",
+          t0Ns: 1763000000000000001n,
+          t1Ns: 1763000000000000002n,
+        },
+      ],
+      [],
+    ]);
+  });
+});
+
+const WIRE_EPISODE = {
+  episode: 3,
+  name: "overshoot",
+  t0_ns: "1763000000000000001",
+  t1_ns: "1763000000000000009",
+};
+const EPISODE = {
+  episode: 3,
+  name: "overshoot",
+  t0Ns: 1763000000000000001n,
+  t1Ns: 1763000000000000009n,
+};
+
+describe("DataLink.episodes", () => {
+  it("sends the stretch digit for digit and reads the episodes in it", async () => {
+    const { link, socket } = await connected();
+    const asking = link.episodes({
+      t0Ns: 1763000000000000001n,
+      t1Ns: 1763000000000000009n,
+    });
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "episodes",
+        id: sent.id,
+        episodes: [WIRE_EPISODE],
+        open: {
+          episode: 4,
+          name: "Episode 4",
+          machine: "bench:8080",
+          started_ns: "1763000000000000010",
+        },
+      }),
+    );
+
+    expect([sent.type, sent.t0_ns, sent.t1_ns]).toEqual([
+      "episodes",
+      "1763000000000000001",
+      "1763000000000000009",
+    ]);
+    expect(await asking).toEqual({
+      episodes: [EPISODE],
+      open: {
+        episode: 4,
+        name: "Episode 4",
+        machine: "bench:8080",
+        startedNs: 1763000000000000010n,
+      },
+    });
+  });
+});
+
+describe("DataLink.markEpisode", () => {
+  it("sends the stretch and the name, and reads the episode marked", async () => {
+    const { link, socket } = await connected();
+    const marking = link.markEpisode({
+      name: "overshoot",
+      t0Ns: 1763000000000000001n,
+      t1Ns: 1763000000000000009n,
+    });
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({ type: "episode", id: sent.id, episode: WIRE_EPISODE }),
+    );
+
+    expect([sent.type, sent.name, sent.t0_ns, sent.t1_ns]).toEqual([
+      "mark_episode",
+      "overshoot",
+      "1763000000000000001",
+      "1763000000000000009",
+    ]);
+    expect(await marking).toEqual(EPISODE);
+  });
+
+  it("fails with the engine's words when there is no machine", async () => {
+    const { link, socket } = await connected();
+    const marking = link.markEpisode({ t0Ns: 1n, t1Ns: 2n });
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: socket.sent[0].id,
+        message: "an episode is marked on a machine: connect to one first",
+      }),
+    );
+
+    await expect(marking).rejects.toThrow("connect to one first");
+  });
+});
+
+describe("DataLink.beginEpisode and endEpisode", () => {
+  it("begins one and reads it from what is being recorded", async () => {
+    const { link, socket } = await connected();
+    const beginning = link.beginEpisode();
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "recording",
+        id: sent.id,
+        folder: "/r",
+        auto: null,
+        named: null,
+        problem: null,
+        episode: {
+          episode: 4,
+          name: "Episode 4",
+          machine: "bench:8080",
+          started_ns: "5",
+        },
+      }),
+    );
+
+    expect([sent.type, (await beginning).episode?.name]).toEqual([
+      "begin_episode",
+      "Episode 4",
+    ]);
+  });
+
+  it("ends it and reads the episode kept", async () => {
+    const { link, socket } = await connected();
+    const ending = link.endEpisode();
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({ type: "episode", id: sent.id, episode: WIRE_EPISODE }),
+    );
+
+    expect([sent.type, await ending]).toEqual(["end_episode", EPISODE]);
+  });
+});
+
+describe("DataLink.renameEpisode and deleteEpisode", () => {
+  it("sends the episode's number and its new name", async () => {
+    const { link, socket } = await connected();
+    const renaming = link.renameEpisode(3, "overshoot");
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({ type: "episode", id: sent.id, episode: WIRE_EPISODE }),
+    );
+
+    expect([sent.type, sent.episode, sent.name, await renaming]).toEqual([
+      "rename_episode",
+      3,
+      "overshoot",
+      EPISODE,
+    ]);
+  });
+
+  it("resolves once the episode is deleted", async () => {
+    const { link, socket } = await connected();
+    const deleting = link.deleteEpisode(3);
+    const sent = socket.sent[0];
+    socket.reply(JSON.stringify({ type: "episode_deleted", id: sent.id }));
+
+    expect([sent.type, sent.episode, await deleting]).toEqual([
+      "delete_episode",
+      3,
+      undefined,
     ]);
   });
 });
@@ -1633,6 +1843,7 @@ describe("DataLink.record", () => {
           started_ns: "5",
         },
         problem: null,
+        episode: null,
       }),
     );
 

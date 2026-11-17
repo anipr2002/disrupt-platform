@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   apply,
+  around,
   FramePacer,
   follow,
   formatSpan,
@@ -121,6 +122,36 @@ describe("zoom", () => {
     const view = zoom(paused(10, 999), 10, 0, shown(999));
 
     expect(view.endNs).toBe(ns(1_000) + BigInt(1));
+  });
+});
+
+describe("around", () => {
+  it("shows the whole stretch with a quarter of its length each side", () => {
+    expect(around(ns(100), ns(104), null)).toEqual({
+      spanNs: 6 * SECOND,
+      endNs: ns(105),
+    });
+  });
+
+  it("does not run past the newest sample", () => {
+    const view = around(ns(990), ns(999), shown(1_000));
+
+    expect(view).toEqual({ spanNs: 13.5 * SECOND, endNs: ns(1_000) + 1n });
+  });
+
+  it("still shows the end of a stretch that runs past the newest sample", () => {
+    const view = around(ns(990), ns(1_010), shown(1_000));
+
+    expect(view.endNs).toBe(ns(1_015));
+  });
+
+  it("opens a stretch too short to show on the shortest window, in its middle", () => {
+    const view = around(ns(100), ns(100) + 10n, null);
+
+    expect(view).toEqual({
+      spanNs: MIN_SPAN_NS,
+      endNs: ns(100) + 10n + BigInt((MIN_SPAN_NS - 10) / 2),
+    });
   });
 });
 

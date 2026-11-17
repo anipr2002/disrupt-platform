@@ -411,10 +411,20 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   all of it too, and look through a camera; a DoCommand from an agent is put to the
   operator like a move, since a driver may move something in answer.
 - A connected machine is recorded on its own, and the operator can record by hand,
-  keep a recording, and play one back in place of the live view. Not built: marking
-  episodes, querying recordings, alerts, deleting a recording or setting the size
-  limit from the app, and showing a camera's recorded pictures during playback (they
-  are in the file and open in Foxglove). Recordings are kept in the app's data folder.
+  keep a recording, and play one back in place of the live view. Not built: querying
+  recordings, alerts, deleting a recording or setting the size limit from the app,
+  and showing a camera's recorded pictures during playback (they are in the file and
+  open in Foxglove). Recordings are kept in the app's data folder.
+- A stretch of a machine's time is marked as an episode from a measurement, live or
+  while a recording is played back, or begun and ended as it happens; it is named,
+  shown along the time axis, listed with each recording that holds part of it, and
+  played back from. Episodes are kept in one file beside the recordings, not inside
+  them, so a recording copied elsewhere does not take its episodes with it, and one
+  made on its own that holds an episode is never deleted to make room, whatever the
+  size limit. An episode has a name and two times and nothing else: no outcome, no
+  notes. Agents can neither see nor mark episodes, and nothing is made from them yet;
+  datasets are milestone 10. An episode is of the machine at one address, so two
+  machines reached at the same address at different times share their episodes.
 - The demo robot keeps generating while a machine is connected, and its signals stay
   in memory.
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an

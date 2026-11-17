@@ -2,7 +2,12 @@
 
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DataLink, Reading, SignalInfo } from "@/lib/datalink/client";
+import type {
+  DataLink,
+  Episode,
+  Reading,
+  SignalInfo,
+} from "@/lib/datalink/client";
 import type { Frame } from "@/lib/datalink/frame";
 import {
   addPlot,
@@ -20,6 +25,7 @@ import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { FOCUS, HAIRLINE, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 import { AgentPanel } from "./agent-panel";
 import { clockTime, type Tick, timeTicks } from "./axis";
+import { EpisodeMarks } from "./episode-marks";
 import { HealthMarks } from "./health-marks";
 import { LogPanel } from "./log-panel";
 import { MeasurePanel } from "./measure-panel";
@@ -40,6 +46,7 @@ import { signalsInView, toDevice, valueFraction } from "./scene";
 import { Rolling } from "./stats";
 import {
   apply,
+  around,
   FramePacer,
   follow,
   formatSpan,
@@ -195,6 +202,15 @@ interface Props {
    * machine connected now, as a recording keeps no such changes.
    */
   health?: boolean;
+  /**
+   * Whether stretches of this view can be marked as episodes and its episodes shown:
+   * for a machine being recorded or a recording, not the demo robot.
+   */
+  episodes?: boolean;
+  /** Changes when an episode is begun or ended elsewhere, to show it here. */
+  episodesKey?: string;
+  /** An episode to open on. A new one, by `nonce`, is gone to when it is given. */
+  goTo?: { episode: Episode; nonce: number } | null;
 }
 
 /**
@@ -215,6 +231,9 @@ export function TracePanel({
   log = false,
   playback = false,
   health = false,
+  episodes = false,
+  episodesKey = "",
+  goTo = null,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
@@ -256,6 +275,12 @@ export function TracePanel({
     setLastMeasurement(measurement);
   }
   const [measured, setMeasured] = useState<Map<number, Reading> | null>(null);
+  // The episode the last measurement is, when it was marked or gone to. Kept while
+  // the panel slides away, like the measurement itself.
+  const [episode, setEpisode] = useState<Episode | null>(null);
+  const [episodeProblem, setEpisodeProblem] = useState<string | null>(null);
+  /** Counts the changes made to episodes here, so the marks are asked for again. */
+  const [episodeChanges, setEpisodeChanges] = useState(0);
 
   const idByName = useMemo(
     () => new Map(signals.map((signal) => [signal.name, signal.id])),
@@ -314,6 +339,44 @@ export function TracePanel({
     markRef.current = null;
     setMeasureMotion(motion);
     setMeasurement(null);
+  }, []);
+
+  /** Goes to an episode: the view shows the whole of it, measured. */
+  const showEpisode = useCallback(
+    (shown: Episode, motion: PanelMotion) => {
+      const view = around(shown.t0Ns, shown.t1Ns, shownRef.current);
+      setView(view);
+      markRef.current = { fromNs: shown.t0Ns, toNs: shown.t1Ns };
+      setEpisode(shown);
+      setEpisodeProblem(null);
+      setMeasureMotion(motion);
+      setMeasurement({
+        t0Ns: shown.t0Ns,
+        t1Ns: shown.t1Ns,
+        resolutionNs:
+          view.spanNs / Math.max(viewportRef.current?.clientWidth ?? 0, 1),
+      });
+    },
+    [setView],
+  );
+
+  useEffect(() => {
+    if (goTo) showEpisode(goTo.episode, "instant");
+  }, [goTo, showEpisode]);
+
+  /** Marks, names or deletes an episode, and says so if it could not be done. */
+  const changeEpisode = useCallback((work: Promise<Episode | null>) => {
+    setEpisodeProblem(null);
+    work
+      .then((changed) => {
+        setEpisode(changed);
+        setEpisodeChanges((n) => n + 1);
+      })
+      .catch((error: unknown) =>
+        setEpisodeProblem(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
   }, []);
 
   // What each plotted signal did over the measurement, read once when it is made.
@@ -692,6 +755,9 @@ export function TracePanel({
           ? [mark.fromNs, mark.toNs]
           : [mark.toNs, mark.fromNs];
       setMeasureMotion("slide");
+      // A stretch just dragged is not an episode until it is marked as one.
+      setEpisode(null);
+      setEpisodeProblem(null);
       setMeasurement({
         t0Ns,
         t1Ns,
@@ -788,7 +854,7 @@ export function TracePanel({
             data-testid="view-span"
             title="Length of the window on screen"
             hidden={presetNs !== null}
-            className="text-[13px] tabular-nums text-zinc-500"
+            className="shrink-0 text-[13px] whitespace-nowrap tabular-nums text-zinc-500"
           />
 
           <button
@@ -932,6 +998,19 @@ export function TracePanel({
             hidden
             className={`pointer-events-none absolute top-1 -translate-x-1/2 rounded-full bg-zinc-900 px-1.5 py-px text-[11px] whitespace-nowrap text-white shadow-[0_0_0_10px_#fff] ${NUMBER}`}
           />
+          {episodes && (
+            <EpisodeMarks
+              link={link}
+              windowRef={windowRef}
+              version={`${episodeChanges}|${episodesKey}`}
+              selected={measurement && episode ? episode.episode : null}
+              onPick={(picked, keyboard) =>
+                showEpisode(picked, keyboard ? "instant" : "slide")
+              }
+              onError={onError}
+            />
+          )}
+          {/* After the episodes, so a failure's mark is not hidden under one. */}
           {health && (
             <HealthMarks link={link} windowRef={windowRef} onError={onError} />
           )}
@@ -994,7 +1073,9 @@ export function TracePanel({
             ))}
           </dl>
           <span ref={hintRef} hidden className="ml-auto">
-            Shift-drag to measure
+            {episodes
+              ? "Shift-drag to measure or mark an episode"
+              : "Shift-drag to measure"}
           </span>
         </footer>
       </section>
@@ -1029,6 +1110,33 @@ export function TracePanel({
                 row: reading ? measure(reading) : null,
               };
             })}
+            episode={
+              episodes
+                ? {
+                    marked: episode,
+                    problem: episodeProblem,
+                    onMark: () =>
+                      changeEpisode(
+                        link.markEpisode({
+                          t0Ns: lastMeasurement.t0Ns,
+                          t1Ns: lastMeasurement.t1Ns,
+                        }),
+                      ),
+                    onRename: (name) => {
+                      if (episode)
+                        changeEpisode(
+                          link.renameEpisode(episode.episode, name),
+                        );
+                    },
+                    onDelete: () => {
+                      if (episode)
+                        changeEpisode(
+                          link.deleteEpisode(episode.episode).then(() => null),
+                        );
+                    },
+                  }
+                : undefined
+            }
             onClose={endMeasurement}
           />
         )}

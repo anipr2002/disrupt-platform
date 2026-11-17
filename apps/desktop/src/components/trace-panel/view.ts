@@ -84,6 +84,25 @@ export function follow(view: View): View {
   return { spanNs: view.spanNs, endNs: null };
 }
 
+/** Room left each side of a stretch gone to, as a share of its length. */
+const ROOM_BESIDE = 0.25;
+
+/**
+ * The view that shows the whole of `t0Ns`..`t1Ns` with a little room each side, as
+ * when going to an episode. It does not follow new data, and does not run past the
+ * newest sample when that is known, so nothing blank is left waiting to fill in.
+ */
+export function around(t0Ns: bigint, t1Ns: bigint, shown: Shown | null): View {
+  const length = Number(t1Ns - t0Ns);
+  const spanNs = clampSpan(length * (1 + 2 * ROOM_BESIDE));
+  const endNs = t1Ns + BigInt(Math.round((spanNs - length) / 2));
+  const newest = shown?.extent ? shown.extent.newestNs + BigInt(1) : null;
+  return {
+    spanNs,
+    endNs: newest !== null && endNs > newest && newest >= t1Ns ? newest : endNs,
+  };
+}
+
 /** Sets the span, keeping the right edge where it is. */
 export function withSpan(view: View, spanNs: number): View {
   return { spanNs: clampSpan(spanNs), endNs: view.endNs };

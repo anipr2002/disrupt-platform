@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   type Catalog,
   DataLink,
+  type Episode,
   type RecordingFile,
   type RecordingStatus,
 } from "@/lib/datalink/client";
@@ -19,6 +20,7 @@ export function recordingKey(status: RecordingStatus): string {
     status.auto?.file ?? null,
     status.named?.file ?? null,
     status.problem,
+    status.episode?.episode ?? null,
   ]);
 }
 
@@ -33,6 +35,10 @@ export interface RecordingControls {
   end: () => Promise<void>;
   /** Keeps a recording made on its own; resolves with its new file. */
   keep: (file: string) => Promise<string>;
+  /** Begins an episode now, on the machine connected. */
+  beginEpisode: () => Promise<void>;
+  /** Ends the episode begun; resolves with it, or null with no engine to ask. */
+  endEpisode: () => Promise<Episode | null>;
 }
 
 /** What is being recorded, kept up to date while `link` is open. */
@@ -96,7 +102,17 @@ export function useRecordings(
     [link, take],
   );
 
-  return { status, list, record, end, keep };
+  const beginEpisode = useCallback(async () => {
+    if (link) take(await link.beginEpisode());
+  }, [link, take]);
+  const endEpisode = useCallback(async () => {
+    if (!link) return null;
+    const ended = await link.endEpisode();
+    take(await link.recording());
+    return ended;
+  }, [link, take]);
+
+  return { status, list, record, end, keep, beginEpisode, endEpisode };
 }
 
 /** A recording being played back, as the workbench needs it. */

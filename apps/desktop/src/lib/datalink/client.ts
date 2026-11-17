@@ -437,6 +437,38 @@ export interface RecordingStatus {
   named: ActiveRecording | null;
   /** Why the last recording stopped early, such as a full disk. */
   problem: string | null;
+  /** The episode begun and not yet ended. */
+  episode: OpenEpisode | null;
+}
+
+/**
+ * A stretch of a machine's time the operator named, to come back to. See
+ * `disrupt_recorder::Episode`.
+ */
+export interface Episode {
+  /** Its number, never given to another. */
+  episode: number;
+  name: string;
+  t0Ns: bigint;
+  t1Ns: bigint;
+}
+
+/** An episode begun and not yet ended. */
+export interface OpenEpisode {
+  /** The number it will have. */
+  episode: number;
+  name: string;
+  /** The address of the machine it is happening on. */
+  machine: string;
+  startedNs: bigint;
+}
+
+/** The episodes in a stretch of time, and the one still open. */
+export interface EpisodePage {
+  /** Oldest first. */
+  episodes: Episode[];
+  /** The one begun and not yet ended, when it is of the machine shown. */
+  open: OpenEpisode | null;
 }
 
 /** One recording in the folder. */
@@ -456,6 +488,8 @@ export interface RecordingFile {
   writing: boolean;
   /** Why it cannot be played back, when it cannot. */
   problem: string | null;
+  /** The episodes with any part in it, oldest first. */
+  episodes: Episode[];
 }
 
 type WireActive = Omit<ActiveRecording, "startedNs"> & { started_ns: string };
@@ -468,9 +502,31 @@ const activeRecording = (wire: WireActive | null): ActiveRecording | null =>
     startedNs: BigInt(wire.started_ns),
   };
 
-type WireRecordingFile = Omit<RecordingFile, "t0Ns" | "t1Ns"> & {
+type WireEpisode = Omit<Episode, "t0Ns" | "t1Ns"> & {
+  t0_ns: string;
+  t1_ns: string;
+};
+
+const episode = ({ t0_ns, t1_ns, ...wire }: WireEpisode): Episode => ({
+  ...wire,
+  t0Ns: BigInt(t0_ns),
+  t1Ns: BigInt(t1_ns),
+});
+
+type WireOpenEpisode = Omit<OpenEpisode, "startedNs"> & { started_ns: string };
+
+const openEpisode = (wire: WireOpenEpisode | null): OpenEpisode | null =>
+  wire && {
+    episode: wire.episode,
+    name: wire.name,
+    machine: wire.machine,
+    startedNs: BigInt(wire.started_ns),
+  };
+
+type WireRecordingFile = Omit<RecordingFile, "t0Ns" | "t1Ns" | "episodes"> & {
   t0_ns: string | null;
   t1_ns: string | null;
+  episodes: WireEpisode[];
 };
 
 /** A control loop's gains. */
@@ -635,8 +691,17 @@ type TextReply =
       auto: WireActive | null;
       named: WireActive | null;
       problem: string | null;
+      episode: WireOpenEpisode | null;
     }
   | { type: "recordings"; id: number; files: WireRecordingFile[] }
+  | {
+      type: "episodes";
+      id: number;
+      episodes: WireEpisode[];
+      open: WireOpenEpisode | null;
+    }
+  | { type: "episode"; id: number; episode: WireEpisode }
+  | { type: "episode_deleted"; id: number }
   | { type: "kept"; id: number; file: string }
   | { type: "gains"; id: number; motor: string; gains: Gains | null }
   | {
@@ -691,6 +756,9 @@ export class DataLink {
   >();
   private readonly recordingLists = new Map<number, Pending<RecordingFile[]>>();
   private readonly keeps = new Map<number, Pending<string>>();
+  private readonly episodePages = new Map<number, Pending<EpisodePage>>();
+  private readonly episodeReplies = new Map<number, Pending<Episode>>();
+  private readonly episodeDeletes = new Map<number, Pending<void>>();
   private readonly gainReplies = new Map<number, Pending<Gains | null>>();
   private readonly steps = new Map<number, Pending<StepRun>>();
   private readonly probes = new Map<number, Pending<boolean[]>>();
@@ -783,6 +851,9 @@ export class DataLink {
       this.recordingStatuses.size +
       this.recordingLists.size +
       this.keeps.size +
+      this.episodePages.size +
+      this.episodeReplies.size +
+      this.episodeDeletes.size +
       this.gainReplies.size +
       this.steps.size +
       this.probes.size +
@@ -1097,6 +1168,66 @@ export class DataLink {
     return this.request(this.keeps, { type: "keep", file });
   }
 
+  /**
+   * The episodes of the machine this link shows with any part from `t0Ns` to `t1Ns`,
+   * oldest first, and the one begun and not yet ended.
+   */
+  episodes(request: { t0Ns: bigint; t1Ns: bigint }): Promise<EpisodePage> {
+    return this.request(this.episodePages, {
+      type: "episodes",
+      t0_ns: request.t0Ns.toString(),
+      t1_ns: request.t1Ns.toString(),
+    });
+  }
+
+  /**
+   * Marks a stretch already past as an episode, on the machine this link shows:
+   * the one connected, or the one a recording played back is of. With no name it is
+   * called by its number.
+   */
+  markEpisode(request: {
+    name?: string;
+    t0Ns: bigint;
+    t1Ns: bigint;
+  }): Promise<Episode> {
+    return this.request(this.episodeReplies, {
+      type: "mark_episode",
+      name: request.name,
+      t0_ns: request.t0Ns.toString(),
+      t1_ns: request.t1Ns.toString(),
+    });
+  }
+
+  /** Begins an episode now on the machine connected, to be ended later. */
+  beginEpisode(name?: string): Promise<RecordingStatus> {
+    return this.request(this.recordingStatuses, {
+      type: "begin_episode",
+      name,
+    });
+  }
+
+  /** Ends the episode begun, now, and keeps it. */
+  endEpisode(): Promise<Episode> {
+    return this.request(this.episodeReplies, { type: "end_episode" });
+  }
+
+  /** Gives an episode another name; an empty one puts back its number. */
+  renameEpisode(episode: number, name: string): Promise<Episode> {
+    return this.request(this.episodeReplies, {
+      type: "rename_episode",
+      episode,
+      name,
+    });
+  }
+
+  /** Forgets an episode. What was recorded over it stays. */
+  deleteEpisode(episode: number): Promise<void> {
+    return this.request(this.episodeDeletes, {
+      type: "delete_episode",
+      episode,
+    });
+  }
+
   /** Agent access as the operator sees it: rules, questions waiting, how to connect. */
   agents(): Promise<AgentsStatus> {
     return this.request(this.agentStatuses, { type: "agents" });
@@ -1370,17 +1501,28 @@ export class DataLink {
         auto: activeRecording(reply.auto),
         named: activeRecording(reply.named),
         problem: reply.problem,
+        episode: openEpisode(reply.episode),
       });
     } else if (reply.type === "recordings") {
       settle(
         this.recordingLists,
         reply.id,
-        reply.files.map(({ t0_ns, t1_ns, ...file }) => ({
+        reply.files.map(({ t0_ns, t1_ns, episodes, ...file }) => ({
           ...file,
           t0Ns: t0_ns === null ? null : BigInt(t0_ns),
           t1Ns: t1_ns === null ? null : BigInt(t1_ns),
+          episodes: episodes.map(episode),
         })),
       );
+    } else if (reply.type === "episodes") {
+      settle(this.episodePages, reply.id, {
+        episodes: reply.episodes.map(episode),
+        open: openEpisode(reply.open),
+      });
+    } else if (reply.type === "episode") {
+      settle(this.episodeReplies, reply.id, episode(reply.episode));
+    } else if (reply.type === "episode_deleted") {
+      settle(this.episodeDeletes, reply.id, undefined);
     } else if (reply.type === "kept") {
       settle(this.keeps, reply.id, reply.file);
     } else if (reply.type === "gains") {
@@ -1459,6 +1601,9 @@ export class DataLink {
       this.recordingStatuses,
       this.recordingLists,
       this.keeps,
+      this.episodePages,
+      this.episodeReplies,
+      this.episodeDeletes,
       this.gainReplies,
       this.steps,
       this.probes,

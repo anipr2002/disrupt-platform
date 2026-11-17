@@ -1575,3 +1575,39 @@ closing. Read in the RDK's `services/shell` and in `charmbracelet/x/xpty` v0.1.2
 - So a shell is opened only when asked for, belongs to the window that opened it, and
   closes with it. Agents get no shell: it would run anything on the robot, outside
   every rule the operator sets.
+
+## 2026-11-17: episodes, kept beside the recordings
+
+Decided while building episodes, and tried in Rust tests and end-to-end tests with
+viam-server 1.16.0 and fake components on an M1 Pro.
+
+- **An episode cannot be written into a finished recording.** An MCAP file ends with
+  its index; adding a record means rewriting the index after it, and the `mcap` crate
+  (0.26) has no way to add to a finished file, only to write a whole one, which for
+  an hour of one machine is about 220 MB. Episodes are marked as often while playing a recording back as while
+  it is made, so they are kept in one small JSON file beside the recordings
+  (`episodes.json`), written whole each time one changes. The cost: a recording
+  copied to another computer leaves its episodes behind, and Foxglove does not show
+  them.
+- **An episode belongs to a machine and a stretch of time, not to a file.** Keeping
+  the recording being written cuts it in two, and a recording by hand runs alongside
+  the one made on its own, so one moment is often in two files. Tied to a file, an
+  episode would have to be copied or moved each time. Tied to the machine's address
+  and its times, every recording that holds part of the stretch shows it and nothing
+  moves. The address is all a recording says about its machine, so two machines
+  reached at one address at different times share episodes.
+- **Marking an episode in a recording made on its own keeps it from being deleted to
+  make room.** Otherwise the app would silently delete what the operator had just
+  said mattered. Such recordings still count towards the room taken, so with many
+  marked the unmarked ones go sooner, and deleting the episode lets the recording go
+  again.
+- **A mark that moves cannot be pressed by Playwright.** While the plots follow new
+  data an episode's bar slides left every frame, and Playwright waits for an element
+  to hold still before it clicks. A person has no such trouble. The test steps back
+  in time first, which stops the view, and then presses the mark.
+- **The end-to-end tests of two checkouts cannot run at once on the usual ports.**
+  Playwright reuses a server it finds listening, so a second run would test the first
+  run's engines without saying so. For this work the suite was run from a copy of
+  `e2e/` with every port moved up by ten, `NEXT_PUBLIC_DISRUPT_DATA_URL` pointing the
+  UI at the moved engine, and `CI=1` so nothing listening is reused. If two agents
+  working at once becomes usual, the ports should come from one place.

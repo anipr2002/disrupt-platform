@@ -4,6 +4,7 @@
 //! <folder>/auto/   recorded on their own while a machine is connected; the oldest
 //!                  are deleted once they take more room than the limit
 //! <folder>/kept/   started by hand, or kept afterwards; never deleted by the app
+//! <folder>/episodes.json   the stretches marked as episodes; see the `episodes` module
 //! ```
 //!
 //! A recording is named to the outside by its path inside the folder, such as
@@ -13,8 +14,8 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::RecordError;
 use crate::replay::read_index;
+use crate::{Episode, RecordError};
 
 pub(crate) const AUTO: &str = "auto";
 pub(crate) const KEPT: &str = "kept";
@@ -41,6 +42,8 @@ pub struct Listing {
     pub writing: bool,
     /// Why it cannot be played back, when it cannot.
     pub problem: Option<String>,
+    /// The episodes with any part in it, oldest first.
+    pub episodes: Vec<Episode>,
 }
 
 /// Creates the folder and its two parts if they are missing.
@@ -170,6 +173,7 @@ pub(crate) fn list(folder: &Path, writing: &[PathBuf]) -> Result<Vec<Listing>, R
                 bytes,
                 writing: writing.contains(&path),
                 problem: None,
+                episodes: Vec::new(),
             };
             if !listing.writing {
                 match read_index(&path) {
@@ -194,8 +198,14 @@ pub(crate) fn list(folder: &Path, writing: &[PathBuf]) -> Result<Vec<Listing>, R
 }
 
 /// Deletes the oldest recordings made on their own until they take at most `limit`
-/// bytes, sparing those in `writing`. Returns how many were deleted.
-pub(crate) fn prune(folder: &Path, limit: u64, writing: &[PathBuf]) -> Result<usize, RecordError> {
+/// bytes, sparing those in `writing` and those `marked` says hold an episode, which
+/// still count towards the room taken. Returns how many were deleted.
+pub(crate) fn prune(
+    folder: &Path,
+    limit: u64,
+    writing: &[PathBuf],
+    marked: &dyn Fn(&Path) -> bool,
+) -> Result<usize, RecordError> {
     let files = files_in(&folder.join(AUTO))?;
     let mut total: u64 = files.iter().map(|(_, bytes, _)| bytes).sum();
     let mut deleted = 0;
@@ -203,7 +213,7 @@ pub(crate) fn prune(folder: &Path, limit: u64, writing: &[PathBuf]) -> Result<us
         if total <= limit {
             break;
         }
-        if writing.contains(&path) {
+        if writing.contains(&path) || marked(&path) {
             continue;
         }
         std::fs::remove_file(&path).map_err(|e| RecordError::io(&path, e))?;
@@ -330,7 +340,7 @@ mod tests {
                 .expect("dated");
         }
 
-        prune(folder.path(), 200, &[]).expect("pruned");
+        prune(folder.path(), 200, &[], &|_| false).expect("pruned");
 
         let left: Vec<String> = files_in(&auto)
             .expect("listed")
@@ -347,7 +357,7 @@ mod tests {
         let path = folder.path().join(AUTO).join("now.mcap");
         std::fs::write(&path, [0; 100]).expect("written");
 
-        prune(folder.path(), 0, std::slice::from_ref(&path)).expect("pruned");
+        prune(folder.path(), 0, std::slice::from_ref(&path), &|_| false).expect("pruned");
 
         assert!(path.exists());
     }
@@ -359,8 +369,23 @@ mod tests {
         let path = folder.path().join(KEPT).join("mine.mcap");
         std::fs::write(&path, [0; 100]).expect("written");
 
-        prune(folder.path(), 0, &[]).expect("pruned");
+        prune(folder.path(), 0, &[], &|_| false).expect("pruned");
 
         assert!(path.exists());
+    }
+
+    #[test]
+    fn prune_should_spare_a_recording_that_holds_an_episode() {
+        let folder = tempfile::tempdir().expect("temporary folder");
+        prepare(folder.path()).expect("prepared");
+        let auto = folder.path().join(AUTO);
+        let marked = auto.join("marked.mcap");
+        let plain = auto.join("plain.mcap");
+        std::fs::write(&marked, [0; 100]).expect("written");
+        std::fs::write(&plain, [0; 100]).expect("written");
+
+        let deleted = prune(folder.path(), 0, &[], &|path| path == marked).expect("pruned");
+
+        assert_eq!((deleted, marked.exists(), plain.exists()), (1, true, false));
     }
 }

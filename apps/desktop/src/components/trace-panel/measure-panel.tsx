@@ -1,9 +1,17 @@
 "use client";
 
+import { clsx } from "clsx";
+import { useEffect, useState } from "react";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
-import { ArrowDown1Icon, ArrowUp1Icon, XIcon } from "../icons/bulk.generated";
+import {
+  ArrowDown1Icon,
+  ArrowUp1Icon,
+  FlagIcon,
+  TrashIcon,
+  XIcon,
+} from "../icons/bulk.generated";
 import type { PanelMotion } from "../ui/side-panel";
-import { ICON_BUTTON, NUMBER } from "../ui/styles";
+import { HAIRLINE, ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 import { type MeasuredRow, sharedCount } from "./readout";
 
 /** One signal in the measurement, with what it did or null while that is being read. */
@@ -14,12 +22,25 @@ export interface MeasuredSignal {
   row: MeasuredRow | null;
 }
 
+/** Keeping the stretch measured as an episode, to come back to. */
+export interface EpisodeControls {
+  /** The episode this stretch is, once it is marked. */
+  marked: { episode: number; name: string } | null;
+  /** Why marking, naming or deleting it failed, when it did. */
+  problem: string | null;
+  onMark: () => void;
+  onRename: (name: string) => void;
+  onDelete: () => void;
+}
+
 interface Props {
   /** Times of day of the two ends, already written out. */
   start: string;
   end: string;
   duration: string;
   signals: MeasuredSignal[];
+  /** Absent where a stretch cannot be marked, as on the demo robot. */
+  episode?: EpisodeControls;
   /** Ends the measurement; the panel slides away unless it was the keyboard. */
   onClose: (motion: PanelMotion) => void;
 }
@@ -71,17 +92,63 @@ function ChangeBadge({
 }
 
 /**
+ * An episode's name, to change in place: Enter or leaving the field keeps what was
+ * typed, Escape puts back what it was.
+ */
+function EpisodeName({
+  episode,
+  onRename,
+}: {
+  /** A fresh object each time the engine answers, even with the same name. */
+  episode: { name: string };
+  onRename: (name: string) => void;
+}) {
+  const name = episode.name;
+  const [draft, setDraft] = useState(name);
+  // The engine has the last word on a name: it trims it, and names an empty one,
+  // which may leave the name as it was while the field says otherwise.
+  useEffect(() => setDraft(episode.name), [episode]);
+  const keep = () => {
+    if (draft.trim() !== name) onRename(draft);
+    else setDraft(name);
+  };
+  return (
+    <input
+      aria-label="Name of the episode"
+      autoComplete="off"
+      spellCheck={false}
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={keep}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key === "Escape") {
+          // Not the measurement's Escape: this one only gives the name back.
+          event.preventDefault();
+          setDraft(name);
+        }
+      }}
+      className="h-7 min-w-0 flex-1 rounded-lg bg-zinc-100 px-2 text-[13px] text-zinc-900 outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+    />
+  );
+}
+
+/**
  * What happened between the two ends of a measurement.
  *
  * Ordered by what is read first: how long it lasted, then for each signal how much
  * it changed, then where it started and ended, then its extremes and mean. Sizes and
  * greys carry that order, so nothing needs a box or a rule around it.
+ *
+ * A stretch worth coming back to is marked as an episode from here, and an episode
+ * gone to is named and deleted here.
  */
 export function MeasurePanel({
   start,
   end,
   duration,
   signals,
+  episode,
   onClose,
 }: Props) {
   const shared = sharedCount(signals.map((signal) => signal.row));
@@ -129,6 +196,47 @@ export function MeasurePanel({
             className={`text-xs text-zinc-400 ${NUMBER}`}
           >
             {shared} samples
+          </p>
+        )}
+        {episode && (
+          <div className="mt-4 flex items-center gap-1.5">
+            {episode.marked ? (
+              <>
+                <EpisodeName
+                  key={episode.marked.episode}
+                  episode={episode.marked}
+                  onRename={episode.onRename}
+                />
+                <button
+                  type="button"
+                  aria-label="Delete episode"
+                  title="Delete episode. What was recorded stays."
+                  onClick={episode.onDelete}
+                  className={ICON_BUTTON}
+                >
+                  <TrashIcon className="size-4" />
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                title="Keep this stretch under a name, to come back to"
+                onClick={episode.onMark}
+                className={clsx(
+                  PILL_BUTTON,
+                  HAIRLINE,
+                  "gap-1.5 pr-3 pl-2.5 text-zinc-700 hover:bg-zinc-50",
+                )}
+              >
+                <FlagIcon className="size-3.5 text-zinc-400" />
+                Mark episode
+              </button>
+            )}
+          </div>
+        )}
+        {episode?.problem && (
+          <p role="alert" className="mt-2 text-xs text-red-600">
+            {episode.problem}
           </p>
         )}
       </div>

@@ -57,6 +57,11 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_keeping(u64::MAX)
+}
+
+/// A rig whose recordings made on their own may take `limit_bytes` in all.
+fn rig_keeping(limit_bytes: u64) -> Rig {
     let folder = tempfile::tempdir().expect("temporary folder");
     let engine = Arc::new(Engine::new(1_000));
     let signal = engine.signal(BENCH, "motor1/position", "rev", 1_000);
@@ -64,7 +69,7 @@ fn rig() -> Rig {
     let bench = Arc::new(Bench::default());
     let recordings = Recordings::start(
         folder.path(),
-        u64::MAX,
+        limit_bytes,
         Arc::clone(&engine),
         Arc::clone(&desk),
         Arc::clone(&bench) as Arc<dyn Machine>,
@@ -660,4 +665,202 @@ fn signals_should_be_played_back_in_the_order_they_were_first_recorded() {
         .filter(|name| names.contains(&name.as_str()))
         .collect();
     assert_eq!(played, names);
+}
+
+#[test]
+fn an_episode_should_be_listed_with_the_finished_recording_that_holds_it() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+    rig.append(300, 1.0);
+    rig.disconnect();
+
+    let marked = rig
+        .recordings
+        .mark_episode(BENCH, "overshoot", 150, 250)
+        .expect("marked");
+
+    assert_eq!(rig.list()[0].episodes, vec![marked]);
+}
+
+#[test]
+fn an_episode_outside_a_recording_should_not_be_listed_with_it() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+    rig.append(300, 1.0);
+    rig.disconnect();
+
+    rig.recordings
+        .mark_episode(BENCH, "later", 400, 500)
+        .expect("marked");
+    rig.recordings
+        .mark_episode("other:8080", "elsewhere", 150, 250)
+        .expect("marked");
+
+    assert!(rig.list()[0].episodes.is_empty());
+}
+
+#[test]
+fn an_episode_should_be_listed_with_the_recording_being_written() {
+    let rig = rig();
+    rig.connect();
+    let now = now_ns();
+
+    let marked = rig
+        .recordings
+        .mark_episode(BENCH, "", now, now + 1)
+        .expect("marked");
+
+    assert_eq!(rig.list()[0].episodes, vec![marked]);
+}
+
+#[test]
+fn an_episode_begun_should_show_as_open_until_it_is_ended() {
+    let rig = rig();
+    rig.connect();
+    let before = now_ns();
+
+    let open = rig.recordings.begin_episode("grasp").expect("begun");
+    let shown = rig.recordings.status().episode;
+    let ended = rig.recordings.end_episode().expect("ended");
+
+    assert_eq!(shown, Some(open));
+    assert_eq!(rig.recordings.status().episode, None);
+    assert!(
+        ended.name == "grasp"
+            && ended.machine == BENCH
+            && ended.t0_ns >= before
+            && ended.t1_ns > ended.t0_ns,
+        "{ended:?}"
+    );
+    assert_eq!(
+        rig.recordings.episodes(BENCH, before, now_ns()),
+        vec![ended]
+    );
+}
+
+#[test]
+fn an_episode_should_not_be_begun_with_no_machine_connected() {
+    let rig = rig();
+
+    assert!(matches!(
+        rig.recordings.begin_episode("grasp"),
+        Err(RecordError::NoMachine)
+    ));
+}
+
+#[test]
+fn an_episode_left_open_should_end_when_the_machine_disconnects() {
+    let rig = rig();
+    rig.connect();
+    let open = rig.recordings.begin_episode("").expect("begun");
+
+    rig.disconnect();
+
+    wait_for("the episode to end", || {
+        rig.recordings.status().episode.is_none()
+    });
+    let kept = rig.recordings.episodes(BENCH, 0, i64::MAX);
+    assert_eq!(
+        kept.iter().map(|e| (e.id, e.t0_ns)).collect::<Vec<_>>(),
+        vec![(open.id, open.started_ns)]
+    );
+}
+
+#[test]
+fn an_episode_left_open_should_end_when_the_app_closes() {
+    let rig = rig();
+    rig.connect();
+    let open = rig.recordings.begin_episode("").expect("begun");
+
+    rig.recordings.finish();
+
+    assert_eq!(
+        rig.recordings
+            .episodes(BENCH, 0, i64::MAX)
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![open.id]
+    );
+}
+
+#[test]
+fn a_recording_with_no_episode_should_be_deleted_to_make_room() {
+    let rig = rig_keeping(0);
+    rig.connect();
+    rig.append(100, 1.0);
+
+    rig.disconnect();
+
+    assert!(rig.list().is_empty());
+}
+
+#[test]
+fn a_recording_that_holds_an_episode_should_not_be_deleted_to_make_room() {
+    let rig = rig_keeping(0);
+    rig.connect();
+    let open = rig.recordings.begin_episode("keep me").expect("begun");
+    // Inside the episode, by this computer's clock, as real samples are.
+    rig.append(open.started_ns + 1, 1.0);
+    rig.recordings.end_episode().expect("ended");
+
+    rig.disconnect();
+
+    let listed = rig.list();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|l| (l.kept, l.episodes.len()))
+            .collect::<Vec<_>>(),
+        vec![(false, 1)]
+    );
+}
+
+#[test]
+fn deleting_an_episode_should_let_its_recording_be_deleted_to_make_room() {
+    let rig = rig_keeping(0);
+    rig.connect();
+    let open = rig.recordings.begin_episode("").expect("begun");
+    rig.append(open.started_ns + 1, 1.0);
+    let episode = rig.recordings.end_episode().expect("ended");
+    rig.disconnect();
+
+    rig.recordings.delete_episode(episode.id).expect("deleted");
+    // Room is made again when the next recording finishes.
+    rig.connect();
+    rig.disconnect();
+
+    assert!(rig.list().is_empty());
+}
+
+#[test]
+fn an_episode_should_be_renamed_where_it_is_listed() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+    rig.append(300, 1.0);
+    rig.disconnect();
+    let marked = rig
+        .recordings
+        .mark_episode(BENCH, "", 150, 250)
+        .expect("marked");
+
+    rig.recordings
+        .rename_episode(marked.id, "stall")
+        .expect("renamed");
+
+    assert_eq!(rig.list()[0].episodes[0].name, "stall");
+}
+
+#[test]
+fn episodes_should_be_refused_while_recording_is_turned_off() {
+    let off = Recordings::off();
+
+    assert!(matches!(
+        off.mark_episode(BENCH, "", 1, 2),
+        Err(RecordError::Off)
+    ));
+    assert!(off.episodes(BENCH, 0, 10).is_empty());
 }

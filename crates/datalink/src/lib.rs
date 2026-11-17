@@ -38,11 +38,17 @@
 //! | `{"type":"delete_machine","id":31,"name":"bench arm"}` | text: a `machines` reply, once its file is deleted |
 //! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer |
 //! | `{"type":"image","id":18,"component":"cam1","source":"color"}` | binary picture, layout below. `source` is optional |
-//! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
-//! | `{"type":"recordings","id":20}` | text: `{"type":"recordings","id":20,"files":[{"file","name","kept","machine","t0_ns","t1_ns","bytes","writing","problem"}]}`, newest first |
+//! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem","episode"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
+//! | `{"type":"recordings","id":20}` | text: `{"type":"recordings","id":20,"files":[{"file","name","kept","machine","t0_ns","t1_ns","bytes","writing","problem","episodes"}]}`, newest first |
 //! | `{"type":"record","id":21,"name":"arm test"}` | text: a `recording` reply, once the file is started |
 //! | `{"type":"end_recording","id":22}` | text: a `recording` reply, once the file is finished |
 //! | `{"type":"keep","id":23,"file":"auto/…"}` | text: `{"type":"kept","id":23,"file":"kept/…"}`, its new name |
+//! | `{"type":"episodes","id":40,"t0_ns":"…","t1_ns":"…"}` | text: `{"type":"episodes","id":40,"episodes":[episode…],"open"}`, those of the machine shown with any part in the stretch, oldest first |
+//! | `{"type":"mark_episode","id":41,"name":"stall","t0_ns":"…","t1_ns":"…"}` | text: `{"type":"episode","id":41,"episode":{…}}`, once it is written down. `name` is optional |
+//! | `{"type":"begin_episode","id":42,"name":"grasp"}` | text: a `recording` reply, whose `episode` is the one begun. `name` is optional |
+//! | `{"type":"end_episode","id":43}` | text: an `episode` reply, the one begun, from then to now |
+//! | `{"type":"rename_episode","id":44,"episode":3,"name":"overshoot"}` | text: an `episode` reply |
+//! | `{"type":"delete_episode","id":45,"episode":3}` | text: `{"type":"episode_deleted","id":45}` |
 //! | `{"type":"gains","id":24,"motor":"motor1"}` | text: `{"type":"gains","id":24,"motor":"motor1","gains":{"p","i","d"}}`; `gains` is null for a motor with no control loop |
 //! | `{"type":"set_gains","id":25,"motor":"motor1","p":0.1,"i":0.5,"d":0}` | text: a `gains` reply, once viam-server has rebuilt the motor with them |
 //! | `{"type":"step","id":26,"motor":"motor1","rpm":60,"seconds":2}` | text: `{"type":"step","id":26,"from_ns","held_ms","target","speeds":[[ms,rpm]…],"rise_ms","overshoot","settling_ms","steady_error"}` |
@@ -65,6 +71,15 @@
 //! `asking` lists the calls waiting for the operator's answer. `command` is what an
 //! agent runs to reach this app, ready for a shell, or null with `problem` saying why
 //! none can. A `stop` also refuses every call still asking.
+//!
+//! An episode is a stretch of a machine's time the operator named, to come back to
+//! (see `disrupt_recorder::Episode`): `{"episode","name","t0_ns","t1_ns"}`, where
+//! `episode` is its number. One is marked over a stretch already past, live or while
+//! a recording is played back, on the machine that connection shows; or begun now and
+//! ended later, which only a live connection may do. The one begun and not yet ended
+//! is `{"episode","name","machine","started_ns"}`, or null. Each recording is listed
+//! with the episodes that have any part in it, and one made on its own that has any
+//! is not deleted to make room.
 //!
 //! A `frame` request shows the most recent `span_ns` by default. Adding
 //! `"t1_ns":"1763000000000000000"` ends the window at that time instead.

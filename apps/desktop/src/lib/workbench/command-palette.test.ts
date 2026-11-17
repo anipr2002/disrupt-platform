@@ -434,6 +434,23 @@ describe("paletteItems, with recordings", () => {
     expect(labels(paletteItems(state()))).not.toContain("Back to live");
   });
 
+  it("offers to begin an episode where one can be begun, and to end the one begun", () => {
+    expect(labels(paletteItems(state({ episode: null })))).toContain(
+      "Begin episode",
+    );
+    expect(labels(paletteItems(state({ episode: "Episode 4" })))).toContain(
+      "End episode Episode 4",
+    );
+  });
+
+  it("offers no episode with no machine being recorded, or while playing back", () => {
+    for (const none of [state(), state({ episode: null, playing: true })]) {
+      expect(
+        labels(paletteItems(none)).filter((label) => /episode/i.test(label)),
+      ).toEqual([]);
+    }
+  });
+
   it("leaves the machine alone while playing back, but not Stop", () => {
     const shown = labels(
       paletteItems(
@@ -674,6 +691,8 @@ describe("runCommand", () => {
       disconnect: vi.fn(),
       go: vi.fn(),
       backToLive: vi.fn(),
+      beginEpisode: vi.fn(),
+      endEpisode: vi.fn(),
       toggleList: vi.fn(),
       toggleShell: vi.fn(),
       stop: vi.fn(),
@@ -729,6 +748,8 @@ describe("runCommand", () => {
     [{ kind: "disconnect" }, "disconnect", []],
     [{ kind: "go", route: "agents" }, "go", ["agents"]],
     [{ kind: "back-to-live" }, "backToLive", []],
+    [{ kind: "begin-episode" }, "beginEpisode", []],
+    [{ kind: "end-episode" }, "endEpisode", []],
     [{ kind: "toggle-list" }, "toggleList", []],
     [{ kind: "toggle-shell" }, "toggleShell", []],
     [{ kind: "stop" }, "stop", []],

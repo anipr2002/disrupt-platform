@@ -26,6 +26,7 @@ function file(overrides: Partial<RecordingFile> = {}): RecordingFile {
     bytes: 48_200_000,
     writing: false,
     problem: null,
+    episodes: [],
     ...overrides,
   };
 }

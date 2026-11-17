@@ -324,3 +324,232 @@ async fn record_should_refuse_with_no_machine_connected() {
         "{refused}"
     );
 }
+
+/// The first and last moments of the recording `file`, as the listing gives them.
+async fn span_of(socket: &mut Socket, file: &str) -> (i64, i64) {
+    let listed = exchange(socket, r#"{"type":"recordings","id":50}"#).await;
+    let listing = listed["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|f| f["file"] == file))
+        .unwrap_or_else(|| panic!("{file} is listed: {listed}"))
+        .clone();
+    let at = |key: &str| -> i64 {
+        listing[key]
+            .as_str()
+            .and_then(|t| t.parse().ok())
+            .unwrap_or_else(|| panic!("{key} is a time: {listing}"))
+    };
+    (at("t0_ns"), at("t1_ns"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_marked_while_playing_back_should_be_listed_with_the_recording() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut live = open(port, "").await;
+    let (t0, t1) = span_of(&mut live, &file).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+
+    let marked = exchange(
+        &mut played,
+        &format!(
+            r#"{{"type":"mark_episode","id":3,"name":"stall","t0_ns":"{t0}","t1_ns":"{t1}"}}"#
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        (marked["type"].as_str(), marked["episode"]["name"].as_str()),
+        (Some("episode"), Some("stall")),
+        "{marked}"
+    );
+    let listed = exchange(&mut live, r#"{"type":"recordings","id":4}"#).await;
+    assert_eq!(
+        listed["files"][0]["episodes"],
+        serde_json::json!([marked["episode"]]),
+        "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn episodes_should_give_those_of_the_recording_played_back_in_the_stretch_asked_for() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut live = open(port, "").await;
+    let (t0, t1) = span_of(&mut live, &file).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+    let middle = t0 + (t1 - t0) / 2;
+    exchange(
+        &mut played,
+        &format!(r#"{{"type":"mark_episode","id":3,"t0_ns":"{t0}","t1_ns":"{middle}"}}"#),
+    )
+    .await;
+
+    let inside = exchange(
+        &mut played,
+        &format!(r#"{{"type":"episodes","id":4,"t0_ns":"{t0}","t1_ns":"{t1}"}}"#),
+    )
+    .await;
+    let after = exchange(
+        &mut played,
+        &format!(
+            r#"{{"type":"episodes","id":5,"t0_ns":"{}","t1_ns":"{t1}"}}"#,
+            middle + 1
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            inside["episodes"][0]["name"].as_str(),
+            inside["episodes"][0]["t0_ns"].as_str(),
+            inside["open"].is_null()
+        ),
+        (Some("Episode 1"), Some(t0.to_string().as_str()), true),
+        "{inside}"
+    );
+    assert_eq!(after["episodes"], serde_json::json!([]), "{after}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_begun_live_should_be_open_until_ended_and_then_kept() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let port = start_server(folder.path()).await;
+    let mut live = open(port, "").await;
+    connect(&mut live, &machine).await;
+    until(&mut live, r#"{"type":"recording","id":3}"#, |r| {
+        !r["auto"].is_null()
+    })
+    .await;
+    let everything = r#"{"type":"episodes","id":6,"t0_ns":"0","t1_ns":"9223372036854775807"}"#;
+
+    let begun = exchange(
+        &mut live,
+        r#"{"type":"begin_episode","id":4,"name":"grasp"}"#,
+    )
+    .await;
+    let during = exchange(&mut live, everything).await;
+    let ended = exchange(&mut live, r#"{"type":"end_episode","id":5}"#).await;
+    let after = exchange(&mut live, everything).await;
+
+    assert_eq!(
+        (
+            begun["type"].as_str(),
+            begun["episode"]["name"].as_str(),
+            begun["episode"]["machine"].as_str()
+        ),
+        (
+            Some("recording"),
+            Some("grasp"),
+            Some(machine.address.as_str())
+        ),
+        "{begun}"
+    );
+    assert_eq!(
+        (&during["episodes"], during["open"]["name"].as_str()),
+        (&serde_json::json!([]), Some("grasp")),
+        "{during}"
+    );
+    assert_eq!(
+        (ended["type"].as_str(), ended["episode"]["name"].as_str()),
+        (Some("episode"), Some("grasp")),
+        "{ended}"
+    );
+    assert_eq!(
+        (&after["episodes"], after["open"].is_null()),
+        (&serde_json::json!([ended["episode"]]), true),
+        "{after}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_should_not_be_begun_or_ended_on_a_recording_played_back() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+
+    for request in [
+        r#"{"type":"begin_episode","id":3}"#,
+        r#"{"type":"end_episode","id":3}"#,
+    ] {
+        let refused = exchange(&mut played, request).await;
+        assert_eq!(
+            refused["message"].as_str(),
+            Some("this connection plays back a recording, which cannot be changed"),
+            "{request}: {refused}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_should_be_renamed_and_then_deleted() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded(&machine, folder.path()).await;
+    let mut live = open(port, "").await;
+    let (t0, t1) = span_of(&mut live, &file).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+    let marked = exchange(
+        &mut played,
+        &format!(r#"{{"type":"mark_episode","id":3,"t0_ns":"{t0}","t1_ns":"{t1}"}}"#),
+    )
+    .await;
+    let number = marked["episode"]["episode"].as_u64().expect("a number");
+
+    let renamed = exchange(
+        &mut played,
+        &format!(r#"{{"type":"rename_episode","id":4,"episode":{number},"name":"overshoot"}}"#),
+    )
+    .await;
+    let deleted = exchange(
+        &mut played,
+        &format!(r#"{{"type":"delete_episode","id":5,"episode":{number}}}"#),
+    )
+    .await;
+    let listed = exchange(&mut live, r#"{"type":"recordings","id":6}"#).await;
+
+    assert_eq!(
+        renamed["episode"]["name"].as_str(),
+        Some("overshoot"),
+        "{renamed}"
+    );
+    assert_eq!(
+        deleted["type"].as_str(),
+        Some("episode_deleted"),
+        "{deleted}"
+    );
+    assert_eq!(
+        listed["files"][0]["episodes"],
+        serde_json::json!([]),
+        "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_should_not_be_marked_with_no_machine_connected() {
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let port = start_server(folder.path()).await;
+    let mut live = open(port, "").await;
+
+    let refused = exchange(
+        &mut live,
+        r#"{"type":"mark_episode","id":3,"t0_ns":"1","t1_ns":"2"}"#,
+    )
+    .await;
+    let none = exchange(
+        &mut live,
+        r#"{"type":"episodes","id":4,"t0_ns":"0","t1_ns":"10"}"#,
+    )
+    .await;
+
+    assert_eq!(
+        refused["message"].as_str(),
+        Some("an episode is marked on a machine: connect to one first"),
+        "{refused}"
+    );
+    assert_eq!(none["episodes"], serde_json::json!([]), "{none}");
+}

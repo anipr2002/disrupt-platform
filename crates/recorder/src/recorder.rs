@@ -11,6 +11,7 @@ use disrupt_agent::{CallState, Desk, JOURNAL_CAPACITY};
 use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::{Image, LOG_CAPACITY};
 
+use crate::episodes::Episodes;
 use crate::format::CommandMessage;
 use crate::library::{self, AUTO, KEPT};
 use crate::writer::{About, FileWriter};
@@ -76,6 +77,7 @@ pub(crate) struct Context {
     pub(crate) engine: Arc<Engine>,
     pub(crate) desk: Arc<Desk>,
     pub(crate) machine: Arc<dyn Machine>,
+    pub(crate) episodes: Arc<Episodes>,
 }
 
 /// One file being written, and how far into each source it has got.
@@ -286,8 +288,24 @@ impl Recorder {
     fn prune(&mut self) {
         self.pruned_at = Instant::now();
         let writing = self.writing();
-        if let Err(error) = library::prune(&self.ctx.folder, self.ctx.limit_bytes, &writing) {
+        let episodes = &self.ctx.episodes;
+        if let Err(error) =
+            library::prune(&self.ctx.folder, self.ctx.limit_bytes, &writing, &|path| {
+                episodes.marks(path)
+            })
+        {
             tracing::warn!(%error, "could not make room for recordings");
+        }
+    }
+
+    /// Ends the episode left open, unless it is of `machine`: an episode is of one
+    /// machine, and ends when that machine is no longer the one connected.
+    fn end_episode_unless_of(&mut self, machine: Option<&String>) {
+        let open = self.ctx.episodes.open();
+        if open.is_some_and(|open| Some(&open.machine) != machine)
+            && let Err(error) = self.ctx.episodes.end(now_ns())
+        {
+            tracing::warn!(%error, "could not keep the episode left open");
         }
     }
 
@@ -314,6 +332,7 @@ impl Recorder {
     /// writes what happened since the last tick.
     fn tick(&mut self) {
         let machine = self.ctx.machine.address();
+        self.end_episode_unless_of(machine.as_ref());
         if self
             .auto
             .as_ref()
@@ -476,6 +495,7 @@ pub(crate) fn run(ctx: Context, notes: &Receiver<Note>, now: Arc<Mutex<Now>>) {
         }
         recorder.publish();
     }
+    recorder.end_episode_unless_of(None);
     recorder.close_auto();
     if let Err(error) = recorder.close_named() {
         recorder.fail(&error);

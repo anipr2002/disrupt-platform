@@ -31,6 +31,9 @@ export type Command =
   | { kind: "toggle-shell" }
   | { kind: "add-plot" }
   | { kind: "back-to-live" }
+  /** Begins an episode now, or ends the one begun. */
+  | { kind: "begin-episode" }
+  | { kind: "end-episode" }
   | { kind: "stop" };
 
 /** The kinds of item, in the order they are listed before anything is typed. */
@@ -99,6 +102,11 @@ export interface PaletteState {
    * the palette, except for Stop.
    */
   playing: boolean;
+  /**
+   * The name of the episode begun and not yet ended; `null` when none is; `undefined`
+   * when none can be begun, as with no machine being recorded or while playing back.
+   */
+  episode?: string | null;
   /** Whether this app keeps a folder of machines it makes, and so can make one. */
   canMake: boolean;
   /**
@@ -189,6 +197,23 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
         { kind: "back-to-live" },
         { keywords: "recording playback stop playing" },
       ),
+    );
+  }
+  if (state.episode !== undefined && !state.playing) {
+    items.push(
+      state.episode === null
+        ? action(
+            "begin-episode",
+            "Begin episode",
+            { kind: "begin-episode" },
+            { keywords: "mark start trial attempt run recording" },
+          )
+        : action(
+            "end-episode",
+            "End episode",
+            { kind: "end-episode" },
+            { subject: state.episode, keywords: "mark finish stop trial" },
+          ),
     );
   }
   if (run && !state.playing) {
@@ -419,6 +444,8 @@ export interface Handlers {
   disconnect: () => void;
   go: (route: Route) => void;
   backToLive: () => void;
+  beginEpisode: () => void;
+  endEpisode: () => void;
   toggleList: () => void;
   toggleShell: () => void;
   stop: () => void;
@@ -456,6 +483,12 @@ export function runCommand(command: Command, on: Handlers): void {
       break;
     case "back-to-live":
       on.backToLive();
+      break;
+    case "begin-episode":
+      on.beginEpisode();
+      break;
+    case "end-episode":
+      on.endEpisode();
       break;
     case "toggle-list":
       on.toggleList();

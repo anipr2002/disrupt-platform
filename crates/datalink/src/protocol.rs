@@ -10,7 +10,7 @@ use disrupt_machine::{
     KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine, MadeMachines, ModuleState,
     Outcome, PartState, Parts, Pose, Snapshot, State, Status, StepRun, Subject, TermSize,
 };
-use disrupt_recorder::{Active, Listing, Recordings, Replay};
+use disrupt_recorder::{Active, Episode, Listing, OpenEpisode, Recordings, Replay};
 use serde::{Deserialize, Serialize};
 
 use crate::picture::{choose, encode_picture, sources_of};
@@ -209,6 +209,37 @@ pub(crate) enum Request {
         id: u32,
         file: String,
     },
+    Episodes {
+        id: u32,
+        t0_ns: String,
+        t1_ns: String,
+    },
+    MarkEpisode {
+        id: u32,
+        /// Empty or absent names it by its number.
+        #[serde(default)]
+        name: String,
+        t0_ns: String,
+        t1_ns: String,
+    },
+    BeginEpisode {
+        id: u32,
+        #[serde(default)]
+        name: String,
+    },
+    EndEpisode {
+        id: u32,
+    },
+    RenameEpisode {
+        id: u32,
+        /// The episode's number.
+        episode: u64,
+        name: String,
+    },
+    DeleteEpisode {
+        id: u32,
+        episode: u64,
+    },
     Gains {
         id: u32,
         motor: String,
@@ -317,6 +348,11 @@ impl Request {
                 | Self::Record { .. }
                 | Self::EndRecording { .. }
                 | Self::Keep { .. }
+                // Write the episodes down.
+                | Self::MarkEpisode { .. }
+                | Self::EndEpisode { .. }
+                | Self::RenameEpisode { .. }
+                | Self::DeleteEpisode { .. }
                 | Self::SetGains { .. }
                 | Self::Step { .. }
                 | Self::AutoTune { .. }
@@ -336,6 +372,11 @@ impl Request {
 
     /// The id of a request that would change the machine, its configuration, the
     /// agents' rules or the recordings, or `None` for one that only looks.
+    ///
+    /// Marking, naming and deleting an episode are not among them: an episode is a
+    /// note about a stretch of time, made as often while playing a recording back as
+    /// live. Beginning and ending one are, since they happen now, on the machine
+    /// connected.
     fn changes_something(&self) -> Option<u32> {
         match self {
             Self::Connect { id, .. }
@@ -352,6 +393,8 @@ impl Request {
             | Self::Record { id, .. }
             | Self::EndRecording { id }
             | Self::Keep { id, .. }
+            | Self::BeginEpisode { id, .. }
+            | Self::EndEpisode { id }
             | Self::NewMachine { id, .. }
             | Self::DeleteMachine { id, .. }
             | Self::SetGains { id, .. }
@@ -640,6 +683,46 @@ impl From<Active> for WireActive {
 }
 
 #[derive(Serialize)]
+struct WireEpisode {
+    /// Its number.
+    episode: u64,
+    name: String,
+    t0_ns: String,
+    t1_ns: String,
+}
+
+impl From<Episode> for WireEpisode {
+    fn from(episode: Episode) -> Self {
+        Self {
+            episode: episode.id,
+            name: episode.name,
+            t0_ns: episode.t0_ns.to_string(),
+            t1_ns: episode.t1_ns.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireOpenEpisode {
+    /// The number it will have.
+    episode: u64,
+    name: String,
+    machine: String,
+    started_ns: String,
+}
+
+impl From<OpenEpisode> for WireOpenEpisode {
+    fn from(open: OpenEpisode) -> Self {
+        Self {
+            episode: open.id,
+            name: open.name,
+            machine: open.machine,
+            started_ns: open.started_ns.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct WireListing {
     file: String,
     name: String,
@@ -650,6 +733,8 @@ struct WireListing {
     bytes: u64,
     writing: bool,
     problem: Option<String>,
+    /// The episodes with any part in it, oldest first.
+    episodes: Vec<WireEpisode>,
 }
 
 impl From<Listing> for WireListing {
@@ -664,6 +749,11 @@ impl From<Listing> for WireListing {
             bytes: listing.bytes,
             writing: listing.writing,
             problem: listing.problem,
+            episodes: listing
+                .episodes
+                .into_iter()
+                .map(WireEpisode::from)
+                .collect(),
         }
     }
 }
@@ -1160,6 +1250,22 @@ enum TextReply {
         named: Option<WireActive>,
         /// Why the last recording stopped early.
         problem: Option<String>,
+        /// The episode begun and not yet ended.
+        episode: Option<WireOpenEpisode>,
+    },
+    Episodes {
+        id: u32,
+        /// Oldest first.
+        episodes: Vec<WireEpisode>,
+        /// The one begun and not yet ended, when it is of the machine shown.
+        open: Option<WireOpenEpisode>,
+    },
+    Episode {
+        id: u32,
+        episode: WireEpisode,
+    },
+    EpisodeDeleted {
+        id: u32,
     },
     Recordings {
         id: u32,
@@ -1442,6 +1548,23 @@ fn recording_reply(id: u32, recordings: &Recordings) -> Reply {
         auto: status.auto.map(WireActive::from),
         named: status.named.map(WireActive::from),
         problem: status.problem,
+        episode: status.episode.map(WireOpenEpisode::from),
+    })
+}
+
+/// The machine a connection shows, whose episodes it sees and marks: the one
+/// connected, or the one a recording is of.
+fn machine_shown(view: &View, connector: &Connector) -> Option<String> {
+    match view {
+        View::Live(_) => disrupt_recorder::Machine::address(connector),
+        View::Recording(replay) => Some(replay.machine().to_owned()),
+    }
+}
+
+fn episode_reply(id: u32, episode: Episode) -> Reply {
+    text(&TextReply::Episode {
+        id,
+        episode: episode.into(),
     })
 }
 
@@ -1786,6 +1909,84 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
                 recordings,
                 move |recordings| recordings.keep(&file),
                 |file| text(&TextReply::Kept { id, file }),
+            )
+            .await
+        }
+
+        Request::Episodes { id, t0_ns, t1_ns } => {
+            let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
+                return error(Some(id), "t0_ns and t1_ns must be integers in strings");
+            };
+            let machine = machine_shown(view, connector);
+            let episodes = machine
+                .as_deref()
+                .map(|machine| recordings.episodes(machine, t0_ns, t1_ns))
+                .unwrap_or_default();
+            // An episode is begun on the machine connected; a recording has none open.
+            let open = match view {
+                View::Live(_) => recordings
+                    .status()
+                    .episode
+                    .filter(|open| Some(&open.machine) == machine.as_ref()),
+                View::Recording(_) => None,
+            };
+            text(&TextReply::Episodes {
+                id,
+                episodes: episodes.into_iter().map(WireEpisode::from).collect(),
+                open: open.map(WireOpenEpisode::from),
+            })
+        }
+
+        Request::MarkEpisode {
+            id,
+            name,
+            t0_ns,
+            t1_ns,
+        } => {
+            let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
+                return error(Some(id), "t0_ns and t1_ns must be integers in strings");
+            };
+            let machine = machine_shown(view, connector);
+            on_files(
+                id,
+                recordings,
+                move |recordings| {
+                    let machine = machine.ok_or(disrupt_recorder::RecordError::NoMachine)?;
+                    recordings.mark_episode(&machine, &name, t0_ns, t1_ns)
+                },
+                |episode| episode_reply(id, episode),
+            )
+            .await
+        }
+
+        Request::BeginEpisode { id, name } => match recordings.begin_episode(&name) {
+            Ok(_) => recording_reply(id, recordings),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+
+        Request::EndEpisode { id } => {
+            on_files(id, recordings, Recordings::end_episode, |episode| {
+                episode_reply(id, episode)
+            })
+            .await
+        }
+
+        Request::RenameEpisode { id, episode, name } => {
+            on_files(
+                id,
+                recordings,
+                move |recordings| recordings.rename_episode(episode, &name),
+                |episode| episode_reply(id, episode),
+            )
+            .await
+        }
+
+        Request::DeleteEpisode { id, episode } => {
+            on_files(
+                id,
+                recordings,
+                move |recordings| recordings.delete_episode(episode),
+                |()| text(&TextReply::EpisodeDeleted { id }),
             )
             .await
         }
@@ -3556,6 +3757,70 @@ mod tests {
             )
         );
         assert!(call["t_end_ns"].is_string(), "{call}");
+    }
+
+    #[tokio::test]
+    async fn episodes_should_refuse_times_that_are_not_numbers() {
+        for request in [
+            r#"{"type":"episodes","id":8,"t0_ns":"soon","t1_ns":"later"}"#,
+            r#"{"type":"mark_episode","id":8,"t0_ns":"soon","t1_ns":"later"}"#,
+        ] {
+            let reply = json(ask(&engine(), request).await);
+
+            assert_eq!(
+                (reply["type"].as_str(), reply["id"].as_u64()),
+                (Some("error"), Some(8)),
+                "{request}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn episodes_should_be_none_while_recording_is_turned_off() {
+        let reply = json(
+            ask(
+                &engine(),
+                r#"{"type":"episodes","id":8,"t0_ns":"0","t1_ns":"10"}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(
+            (&reply["episodes"], &reply["open"]),
+            (&serde_json::json!([]), &serde_json::Value::Null)
+        );
+    }
+
+    #[test]
+    fn writing_an_episode_down_should_run_long_so_a_stop_is_not_held_up() {
+        for request in [
+            r#"{"type":"mark_episode","id":1,"t0_ns":"1","t1_ns":"2"}"#,
+            r#"{"type":"end_episode","id":1}"#,
+            r#"{"type":"rename_episode","id":1,"episode":1,"name":"x"}"#,
+            r#"{"type":"delete_episode","id":1,"episode":1}"#,
+        ] {
+            assert!(parse(request).expect("parses").runs_long(), "{request}");
+        }
+    }
+
+    #[test]
+    fn marking_an_episode_should_be_allowed_on_a_recording_and_beginning_one_should_not() {
+        let allowed = |request: &str| {
+            parse(request)
+                .expect("parses")
+                .changes_something()
+                .is_none()
+        };
+
+        assert!(allowed(
+            r#"{"type":"mark_episode","id":1,"t0_ns":"1","t1_ns":"2"}"#
+        ));
+        assert!(allowed(
+            r#"{"type":"rename_episode","id":1,"episode":1,"name":"x"}"#
+        ));
+        assert!(allowed(r#"{"type":"delete_episode","id":1,"episode":1}"#));
+        assert!(!allowed(r#"{"type":"begin_episode","id":1}"#));
+        assert!(!allowed(r#"{"type":"end_episode","id":1}"#));
     }
 
     #[tokio::test]

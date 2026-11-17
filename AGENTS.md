@@ -21,7 +21,7 @@ with a Rust core and a Next.js UI.
 | `crates/engine` | Sample storage and viewport queries. No I/O, no async, no UI |
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
-| `crates/recorder` | Recording a connected machine to MCAP files on its own thread, the folder they are kept in, and opening one to play back |
+| `crates/recorder` | Recording a connected machine to MCAP files on its own thread, the folder they are kept in, opening one to play back, and the episodes marked over stretches of a machine's time |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |

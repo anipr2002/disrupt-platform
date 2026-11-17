@@ -3,7 +3,7 @@
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
-import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
+import type { Episode, RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import {
   type PaletteItem,
   type PaletteState,
@@ -66,6 +66,7 @@ import { CommandPalette } from "./command-palette";
 import { ConfigPanel } from "./config-panel";
 import { ConnectPage } from "./connect-page";
 import { ControlPanel } from "./control-panel";
+import { EpisodeStatus } from "./episode-status";
 import { LogsPage } from "./logs-page";
 import { MachineMenu } from "./machine-menu";
 import { MachinesPage } from "./machines-page";
@@ -116,10 +117,18 @@ export function Workbench() {
   const playback = usePlayback(played);
   // Why the recording stopped playing, such as its link closing.
   const [playProblem, setPlayProblem] = useState<string | null>(null);
-  const setPlayed = useCallback((file: RecordingFile | null) => {
-    setPlayProblem(null);
-    setPlayedFile(file);
-  }, []);
+  // The episode a recording was opened at, for the plots to go to.
+  const [goTo, setGoTo] = useState<{ episode: Episode; nonce: number } | null>(
+    null,
+  );
+  const setPlayed = useCallback(
+    (file: RecordingFile | null, episode?: Episode) => {
+      setPlayProblem(null);
+      setPlayedFile(file);
+      setGoTo(file && episode ? { episode, nonce: Date.now() } : null);
+    },
+    [],
+  );
   const replay = playback?.state === "open" ? playback : null;
 
   const status = machine.status;
@@ -341,6 +350,25 @@ export function Workbench() {
   // A machine to reach on the home screen, asked for from the palette.
   const [asked, setAsked] = useState<{ to: string } | null>(null);
   const stopButton = useRef<{ stop: () => void }>(null);
+
+  // An episode is begun from the palette and ended from there or from the header.
+  const openEpisode = played ? null : (recordings.status?.episode ?? null);
+  const [episodeProblem, setEpisodeProblem] = useState<string | null>(null);
+  const { beginEpisode, endEpisode } = recordings;
+  const changeEpisode = useCallback((work: () => Promise<unknown>) => {
+    setEpisodeProblem(null);
+    work().catch((error: unknown) =>
+      setEpisodeProblem(error instanceof Error ? error.message : String(error)),
+    );
+  }, []);
+  // One can be begun while a machine is being recorded; one begun can always be ended.
+  const paletteEpisode = played
+    ? undefined
+    : openEpisode
+      ? openEpisode.name
+      : recordings.status?.auto
+        ? null
+        : undefined;
   const paletteState = useMemo<PaletteState>(
     () => ({
       status,
@@ -352,6 +380,7 @@ export function Workbench() {
       listShown,
       drivable,
       playing: played !== null,
+      episode: paletteEpisode,
       canMake,
       shell: shellOffered ? (shellShown ? "shown" : "hidden") : null,
       mac,
@@ -367,6 +396,7 @@ export function Workbench() {
       listShown,
       drivable,
       played,
+      paletteEpisode,
       canMake,
       shellOffered,
       shellShown,
@@ -393,6 +423,8 @@ export function Workbench() {
       disconnect: () => void letGo(),
       go,
       backToLive: () => setPlayed(null),
+      beginEpisode: () => changeEpisode(beginEpisode),
+      endEpisode: () => changeEpisode(endEpisode),
       toggleList: () => toggleList("instant"),
       toggleShell,
       stop: () => stopButton.current?.stop(),
@@ -480,6 +512,13 @@ export function Workbench() {
           {live && page && !played && recordings.status?.auto && (
             <RecordButton status={recordings.status} controls={recordings} />
           )}
+          {live && page && !played && (
+            <EpisodeStatus
+              open={openEpisode}
+              problem={episodeProblem}
+              onEnd={() => changeEpisode(endEpisode)}
+            />
+          )}
           <div className="ml-auto flex shrink-0 items-center gap-3">
             {shellOffered && (
               <button
@@ -548,6 +587,12 @@ export function Workbench() {
                   log={logged}
                   playback={played !== null}
                   health={!played && source !== DEMO_SOURCE}
+                  episodes={
+                    played !== null ||
+                    (source !== DEMO_SOURCE && recordingsKept)
+                  }
+                  episodesKey={String(openEpisode?.episode ?? "")}
+                  goTo={played ? goTo : null}
                 />
               </>
             ) : played ? (
@@ -678,8 +723,8 @@ export function Workbench() {
             <RecordingsPage
               status={recordings.status}
               controls={recordings}
-              onPlay={(file) => {
-                setPlayed(file);
+              onPlay={(file, episode) => {
+                setPlayed(file, episode);
                 go("timeline");
               }}
             />

@@ -8,6 +8,10 @@
 //! out of reach of that, and the operator can start and end a recording of their own,
 //! which is always kept. See [`Recordings`].
 //!
+//! A stretch of a machine's time can be marked as an [`Episode`]: named, found again
+//! from the list of recordings, and never deleted to make room. Episodes are kept
+//! beside the recordings, not in them; the `episodes` module says why.
+//!
 //! Files are [MCAP](https://mcap.dev), the robotics standard, with JSON messages, so
 //! they open in Foxglove and other tools as they are. What is in one is described in
 //! the `format` module. A recording is played back through a [`Replay`]: its samples
@@ -20,6 +24,7 @@
 //! All file work happens on a thread of its own or in calls that say they block, never
 //! on an async thread.
 
+mod episodes;
 mod format;
 mod library;
 mod recorder;
@@ -37,9 +42,11 @@ use disrupt_agent::Desk;
 use disrupt_engine::Engine;
 use disrupt_machine::{Command, Connector, Image, LogEntry, State};
 
+pub use episodes::{Episode, OpenEpisode};
 pub use library::Listing;
 pub use replay::{RecordedPicture, Replay};
 
+use episodes::Episodes;
 use format::CommandMessage;
 use recorder::{Context, Note, Now};
 
@@ -115,6 +122,27 @@ pub enum RecordError {
     /// The recorder has finished, as it does when the app ends.
     #[error("the recorder has stopped")]
     Stopped,
+    /// An episode was marked with no machine connected and no recording open.
+    #[error("an episode is marked on a machine: connect to one first")]
+    NoMachine,
+    /// An episode was marked over a stretch with no length.
+    #[error("an episode must end after it begins")]
+    EmptyEpisode,
+    /// An episode was begun while another was still open.
+    #[error("{name} is still open: end it first")]
+    EpisodeOpen {
+        /// The episode open.
+        name: String,
+    },
+    /// An episode was ended when none had been begun.
+    #[error("no episode has been begun")]
+    NoOpenEpisode,
+    /// No episode has that number.
+    #[error("there is no episode {id}")]
+    NoSuchEpisode {
+        /// The number asked for.
+        id: u64,
+    },
 }
 
 impl RecordError {
@@ -157,10 +185,13 @@ pub struct Status {
     pub named: Option<Active>,
     /// Why the last recording stopped early, such as a full disk.
     pub problem: Option<String>,
+    /// The episode begun and not yet ended.
+    pub episode: Option<OpenEpisode>,
 }
 
 struct Running {
     folder: PathBuf,
+    episodes: Arc<Episodes>,
     notes: Sender<Note>,
     now: Arc<Mutex<Now>>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -200,7 +231,8 @@ impl Recordings {
                 Err(error) => tracing::warn!(%error, "could not mend a recording"),
             }
         }
-        if let Err(error) = library::prune(folder, limit_bytes, &[]) {
+        let episodes = Arc::new(Episodes::load(folder));
+        if let Err(error) = library::prune(folder, limit_bytes, &[], &|path| episodes.marks(path)) {
             tracing::warn!(%error, "could not make room for recordings");
         }
         let (notes, inbox) = mpsc::channel();
@@ -211,6 +243,7 @@ impl Recordings {
             engine,
             desk,
             machine,
+            episodes: Arc::clone(&episodes),
         };
         let shared = Arc::clone(&now);
         let thread = std::thread::Builder::new()
@@ -220,6 +253,7 @@ impl Recordings {
         Ok(Self {
             running: Some(Running {
                 folder: folder.to_owned(),
+                episodes,
                 notes,
                 now,
                 thread: Mutex::new(Some(thread)),
@@ -239,6 +273,7 @@ impl Recordings {
                 auto: None,
                 named: None,
                 problem: None,
+                episode: None,
             },
             Some(running) => {
                 let now = running
@@ -251,6 +286,7 @@ impl Recordings {
                     auto: now.auto,
                     named: now.named,
                     problem: now.problem,
+                    episode: running.episodes.open(),
                 }
             }
         }
@@ -268,13 +304,75 @@ impl Recordings {
         let mut listed = library::list(&running.folder, &writing)?;
         // A file being written has no index to say when it started, but the recorder
         // knows.
+        let now_ns = library::nanos(SystemTime::now());
         for listing in &mut listed {
             if let Some(active) = active.iter().find(|a| a.file == listing.file) {
                 listing.t0_ns = Some(active.started_ns);
                 listing.machine = Some(active.machine.clone());
             }
+            // One being written runs up to now.
+            if let (Some(machine), Some(t0_ns)) = (&listing.machine, listing.t0_ns) {
+                let t1_ns = listing.t1_ns.unwrap_or(now_ns);
+                listing.episodes = running.episodes.within(machine, t0_ns, t1_ns);
+            }
         }
         Ok(listed)
+    }
+
+    /// The episodes of `machine` with any part in `[t0_ns, t1_ns]`, oldest first.
+    /// None when recording is turned off.
+    pub fn episodes(&self, machine: &str, t0_ns: i64, t1_ns: i64) -> Vec<Episode> {
+        self.running
+            .as_ref()
+            .map(|running| running.episodes.within(machine, t0_ns, t1_ns))
+            .unwrap_or_default()
+    }
+
+    /// Marks `[t0_ns, t1_ns]` on `machine` as an episode called `name`, or
+    /// `Episode <id>` when the name is empty. A recording made on its own that holds
+    /// any of it is no longer deleted to make room. Blocks while it is written down.
+    pub fn mark_episode(
+        &self,
+        machine: &str,
+        name: &str,
+        t0_ns: i64,
+        t1_ns: i64,
+    ) -> Result<Episode, RecordError> {
+        self.running()?.episodes.mark(machine, name, t0_ns, t1_ns)
+    }
+
+    /// Begins an episode now on the machine being recorded, to be ended with
+    /// [`Recordings::end_episode`]. It ends by itself when that machine disconnects or
+    /// the app closes.
+    pub fn begin_episode(&self, name: &str) -> Result<OpenEpisode, RecordError> {
+        let running = self.running()?;
+        let machine = self
+            .status()
+            .auto
+            .map(|active| active.machine)
+            .ok_or(RecordError::NoMachine)?;
+        running
+            .episodes
+            .begin(&machine, name, library::nanos(SystemTime::now()))
+    }
+
+    /// Ends the episode begun, now, and keeps it. Blocks while it is written down.
+    pub fn end_episode(&self) -> Result<Episode, RecordError> {
+        self.running()?
+            .episodes
+            .end(library::nanos(SystemTime::now()))
+    }
+
+    /// Gives episode `id` another name; an empty one puts back `Episode <id>`. Blocks
+    /// while it is written down.
+    pub fn rename_episode(&self, id: u64, name: &str) -> Result<Episode, RecordError> {
+        self.running()?.episodes.rename(id, name)
+    }
+
+    /// Forgets episode `id`. What was recorded over it stays, and may again be deleted
+    /// to make room. Blocks while it is written down.
+    pub fn delete_episode(&self, id: u64) -> Result<(), RecordError> {
+        self.running()?.episodes.delete(id)
     }
 
     /// Asks the recorder something and waits for its answer.
