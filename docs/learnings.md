@@ -1474,3 +1474,31 @@ Checked against viam-server v1.16.0's source and measured with the end-to-end te
   applies a change to `log` without starting again, and warns that it may not reach
   modules, whose logs follow each module's `log_level`. So the Logs page's switch
   writes those two patterns, and takes them out again, leaving the person's own.
+
+## 2026-11-17: reaching a machine straight from Viam's Python and Go SDKs
+
+Tried with viam-sdk 0.85.2 and go.viam.com/rdk v1.16.0 against two viam-servers run
+from local files, which offer no TLS: one taking no key and one taking an API key.
+
+- **Both SDKs dial through Viam's cloud by default.** Going straight to a machine on
+  this network, as this app does, needs WebRTC turned off, and a machine with no TLS
+  needs plain gRPC allowed: `disable_webrtc=True, allow_insecure_downgrade=True` in
+  Python, `rpc.WithWebRTCOptions(rpc.DialWebRTCOptions{Disable: true})` and
+  `rpc.WithAllowInsecureDowngrade()` in Go. Without the downgrade both refuse the
+  address as insecure. With them, Python reached the machine ten runs out of ten, and
+  Go every time it was run, by hand and in the tests.
+- **A key over plain gRPC needs a second permission**, `allow_insecure_with_creds_
+  downgrade` and `rpc.WithAllowInsecureWithCredentialsDowngrade()`. Go then works.
+- **Python's direct dialer cannot send a key over plain gRPC at all.** With WebRTC
+  off it uses its own dialer, which passes a TLS server name to a connection it has
+  just decided to make without TLS, and Python's asyncio refuses: `server_hostname is
+  only meaningful with ssl`. Setting `insecure=True` fails the same way. Left with
+  WebRTC on, the SDK dials through its bundled Rust library instead, which reaches the
+  machine directly when there is no cloud to signal through; with the key permission
+  that worked 30 runs out of 30. One earlier burst of runs failed with an
+  `IndexError` from inside the SDK and was not seen again; it is not explained.
+- **`RobotClient.Options.with_api_key` insists the key's ID is a UUID.** Keys made in
+  Viam's app are; keys written into a local file need not be, so the code builds
+  `DialOptions` itself.
+- None of this was tried against a machine with TLS, which every machine set up
+  through Viam's cloud has.

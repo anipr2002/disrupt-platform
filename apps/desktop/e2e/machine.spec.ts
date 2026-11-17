@@ -6,6 +6,7 @@ import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
 import { frameCount, plotSignals, signalOption } from "./helpers";
+import { gofmtProblems, runGo, runPython } from "./sdk";
 
 /**
  * Connecting to a real viam-server with fake components (`e2e/fixtures/`), through an
@@ -1959,5 +1960,67 @@ test.describe("machines started elsewhere, with Disrupt's access service", () =>
     );
     await expect(place(page, "Logs")).toHaveCount(0);
     await expect(place(page, "Configure")).toHaveCount(0);
+  });
+});
+
+test.describe("code for Viam's SDKs on Connect", () => {
+  // Building and running Go code against the whole SDK takes a while the first time.
+  test.describe.configure({ timeout: 300_000 });
+
+  /** The code Connect shows in `language`, as it is copied. */
+  async function shownCode(page: Page, language: "Python" | "Go") {
+    await place(page, "Connect").click();
+    await page.getByText(language, { exact: true }).click();
+    const code = page.getByTestId("sdk-code");
+    await expect(code).toHaveAttribute("data-language", language.toLowerCase());
+    return (await code.getAttribute("data-code")) ?? "";
+  }
+
+  test("reach a machine that takes no key, in Python and in Go", async ({
+    page,
+  }) => {
+    await connect(page, MACHINE);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+    await page.keyboard.press("Escape");
+
+    const python = await shownCode(page, "Python");
+    // Coloured by Shiki once its code arrives; the text is in the diff's shadow root.
+    await expect(
+      page.getByTestId("sdk-code").getByText("RobotClient.at_address").first(),
+    ).toBeVisible();
+    await page.screenshot({ path: "test-results/connect-code.png" });
+    const go = await shownCode(page, "Go");
+
+    expect(runPython(python)).toContain("rdk:component:motor/motor1");
+    expect(gofmtProblems(go)).toBe("");
+    expect(runGo(go)).toContain("rdk:component:motor/motor1");
+  });
+
+  test("reach a machine that takes a key, which is never shown", async ({
+    page,
+  }) => {
+    await engine((link) =>
+      link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
+    );
+    await page.reload();
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+
+    const python = await shownCode(page, "Python");
+    const go = await shownCode(page, "Go");
+
+    for (const code of [python, go]) {
+      expect(code).toContain('"e2e-key-id"');
+      expect(code).not.toContain("e2e-secret");
+    }
+    const key = { VIAM_API_KEY: "e2e-secret" };
+    expect(runPython(python, key)).toContain("rdk:component:sensor/sensor1");
+    expect(gofmtProblems(go)).toBe("");
+    expect(runGo(go, key)).toContain("rdk:component:sensor/sensor1");
   });
 });

@@ -5,6 +5,7 @@ import { connectLines } from "@/lib/workbench/agents";
 import { NUMBER } from "../ui/styles";
 import { CopyLine } from "./copy-line";
 import { Page, PartTitle } from "./page";
+import { SdkCodeView } from "./sdk-code-view";
 
 /**
  * How to reach the open machine from elsewhere: its address and the API key it was
@@ -51,6 +52,11 @@ export function ConnectPage({
             It asks for no API key.
           </p>
         )}
+      </section>
+
+      <section className="mt-8">
+        <PartTitle>From your own code</PartTitle>
+        <SdkCodeView target={{ address, keyId: status.keyId }} />
       </section>
 
       <section className="mt-8">

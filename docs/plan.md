@@ -329,9 +329,11 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - The sidebar so far lists Machines; a machine's Timeline, Control, Tuning, Logs,
   Configure and Connect; and Agents and Recordings. The pages of later milestones
   (Scene, Code, Modules, Data, Models, Fleet, Settings) appear as they are built.
-- Connect shows a machine's address, the ID of the key it was reached with, and how
-  an agent reaches it. It shows no code for Viam's SDKs: which dial options each SDK
-  needs for a machine on this network without TLS has not been tried.
+- Connect shows code for Viam's Python and Go SDKs that reaches the machine straight,
+  with TLS when it offers it and plain gRPC when not. It was tried, and the tests run
+  it, against machines run from a local file, with and without a key, which offer no
+  TLS; never against one set up through Viam's cloud, which does. Code for the
+  TypeScript, C++ and Flutter SDKs is not shown.
 - The Logs page lists the newest 500 entries that match what is asked; older matches
   are counted but cannot be paged back to. Its debug logging switch sets every
   logger to debug through the configuration's `log` patterns, but a module's own

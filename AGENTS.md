@@ -39,7 +39,10 @@ Run from the repository root. `cargo` and `pnpm` must be on your `PATH`, and so 
 viam-server`; Linux: see Viam's install page). Set `VIAM_SERVER` to use another copy.
 So must `go`: the tests that tune a control loop build `modules/robot` themselves,
 into `target/robot-module/` (macOS: `brew install go`; it fetches the newer toolchain
-the module asks for by itself).
+the module asks for by itself). The end-to-end tests also run the code the Connect page
+shows: Go's against the same SDK as the module, and Python's in an environment they
+make under `target/python-sdk` with `uv` (macOS: `brew install uv`), which needs the
+internet the first time.
 
 | Purpose | Command |
 |---|---|
