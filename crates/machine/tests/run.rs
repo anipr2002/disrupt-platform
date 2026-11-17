@@ -198,9 +198,8 @@ async fn run_should_start_the_same_machine_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn run_should_say_when_viam_server_stops_by_itself() {
-    // Taken, so viam-server cannot serve there.
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
-    let config = Config::on(taken.local_addr().expect("an address").port(), SENSOR);
+    // Components that are not a list, which viam-server cannot start with.
+    let config = Config::new(r#""not a list""#);
     let connector = connector();
 
     connector
@@ -228,6 +227,22 @@ async fn run_should_refuse_a_file_that_is_not_there() {
 
     assert!(
         matches!(&error, Some(MachineError::BadConfig { reason }) if reason.contains("/nowhere/machine.json")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_should_refuse_an_address_something_else_answers_at() {
+    // Another program, listening on every address as a dev server does.
+    let other = std::net::TcpListener::bind("[::]:0").expect("a free port");
+    let port = other.local_addr().expect("bound").port();
+    let config = Config::on(port, SENSOR);
+
+    let error = connector().run(&config.path).await.err();
+
+    assert!(
+        matches!(&error, Some(MachineError::CannotRun { reason })
+            if reason.starts_with(&format!("something else already answers at localhost:{port}"))),
         "{error:?}"
     );
 }

@@ -426,95 +426,114 @@ export function Workbench() {
           </div>
         </header>
 
-        {live &&
-          page &&
-          BESIDE_PLOTS.has(page) &&
-          shownLink &&
-          signals &&
-          layout && (
-            <div className="flex min-h-0 flex-1">
-              <SidePanel
-                name="signals"
-                open={listShown && page === "timeline"}
-                motion={effectiveListMotion}
-                side="left"
-                width="w-64"
-              >
-                <SignalList
+        {live && page && BESIDE_PLOTS.has(page) && (
+          <div className="flex min-h-0 flex-1">
+            {shownLink && signals && layout ? (
+              <>
+                <SidePanel
+                  name="signals"
+                  open={listShown && page === "timeline"}
+                  motion={effectiveListMotion}
+                  side="left"
+                  width="w-64"
+                >
+                  <SignalList
+                    signals={signals}
+                    layout={layout}
+                    onToggle={(name) =>
+                      changeLayout((current) =>
+                        toggleSignal(current, name, crypto.randomUUID()),
+                      )
+                    }
+                  />
+                </SidePanel>
+                {/* A fresh panel per machine and per recording: a place in time on one
+                  means nothing on another. The same one across a machine's pages. */}
+                <TracePanel
+                  key={played ? `played:${played.file}` : source}
+                  link={shownLink}
                   signals={signals}
                   layout={layout}
-                  onToggle={(name) =>
-                    changeLayout((current) =>
-                      toggleSignal(current, name, crypto.randomUUID()),
-                    )
-                  }
+                  onLayout={changeLayout}
+                  onError={played ? setPlayProblem : fail}
+                  log={played !== null || ran !== null}
+                  playback={played !== null}
                 />
-              </SidePanel>
-              {/* A fresh panel per machine and per recording: a place in time on one
-                means nothing on another. The same one across a machine's pages. */}
-              <TracePanel
-                key={played ? `played:${played.file}` : source}
-                link={shownLink}
-                signals={signals}
-                layout={layout}
-                onLayout={changeLayout}
-                onError={played ? setPlayProblem : fail}
-                log={played !== null || ran !== null}
-                playback={played !== null}
+              </>
+            ) : played ? (
+              playback?.state === "opening" ? (
+                <Waiting title={recordingTitleOf(played)} verb="Opening" />
+              ) : (
+                <div className="flex-1" />
+              )
+            ) : source !== DEMO_SOURCE ? (
+              // The panels beside still show: a machine with nothing to read yet is
+              // given its first components on Configure.
+              <Waiting
+                title={open?.title ?? describeMachine(status).title}
+                verb={
+                  status?.state === "connected" &&
+                  componentsOf(status.resources).length === 0
+                    ? "Nothing to read yet on"
+                    : undefined
+                }
               />
-              <SidePanel
-                name="config"
-                open={page === "configure"}
-                motion="instant"
-                side="right"
-                width="w-96"
-              >
-                {ran && (
-                  <ConfigPanel
-                    link={live.link}
-                    open={page === "configure"}
-                    mac={mac}
-                    onClose={() => go("timeline")}
-                  />
-                )}
-              </SidePanel>
-              <SidePanel
-                name="tuning"
-                open={page === "tuning"}
-                motion="instant"
-                side="right"
-                width="w-80"
-              >
-                {tunable && (
-                  <TuningPanel
-                    link={live.link}
-                    motors={motors}
-                    selected={tuned}
-                    onSelect={setTuned}
-                    stops={stops}
-                  />
-                )}
-              </SidePanel>
-              <SidePanel
-                name="control"
-                open={page === "control"}
-                motion="instant"
-                side="right"
-                width="w-80"
-              >
-                {status && drivable && (
-                  <ControlPanel
-                    link={live.link}
-                    status={status}
-                    signals={signals}
-                    selected={controlled}
-                    onSelect={setControlled}
-                    stops={stops}
-                  />
-                )}
-              </SidePanel>
-            </div>
-          )}
+            ) : (
+              <div className="flex-1" />
+            )}
+            <SidePanel
+              name="config"
+              open={page === "configure"}
+              motion="instant"
+              side="right"
+              width="w-96"
+            >
+              {ran && (
+                <ConfigPanel
+                  link={live.link}
+                  open={page === "configure"}
+                  mac={mac}
+                  onClose={() => go("timeline")}
+                />
+              )}
+            </SidePanel>
+            <SidePanel
+              name="tuning"
+              open={page === "tuning"}
+              motion="instant"
+              side="right"
+              width="w-80"
+            >
+              {tunable && (
+                <TuningPanel
+                  link={live.link}
+                  motors={motors}
+                  selected={tuned}
+                  onSelect={setTuned}
+                  stops={stops}
+                />
+              )}
+            </SidePanel>
+            <SidePanel
+              name="control"
+              open={page === "control"}
+              motion="instant"
+              side="right"
+              width="w-80"
+            >
+              {status && drivable && (
+                <ControlPanel
+                  link={live.link}
+                  status={status}
+                  signals={signals ?? []}
+                  selected={controlled}
+                  onSelect={setControlled}
+                  stops={stops}
+                />
+              )}
+            </SidePanel>
+          </div>
+        )}
         {live && page === "logs" && shownLink && (
           <LogsPage
             // A fresh search per machine and per recording.
@@ -526,15 +545,13 @@ export function Workbench() {
         {live && page === "connect" && status && (
           <ConnectPage status={status} agents={agents.status} />
         )}
-        {live && page && played && playback?.state === "opening" && (
-          <Waiting title={recordingTitleOf(played)} verb="Opening" />
-        )}
         {live &&
           page &&
-          BESIDE_PLOTS.has(page) &&
-          !played &&
-          source !== DEMO_SOURCE &&
-          !layout && <Waiting title={describeMachine(status).title} />}
+          !BESIDE_PLOTS.has(page) &&
+          played &&
+          playback?.state === "opening" && (
+            <Waiting title={recordingTitleOf(played)} verb="Opening" />
+          )}
 
         {live && route === "machines" && (
           <MachinesPage

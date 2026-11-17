@@ -176,7 +176,9 @@
 //! of order.
 //!
 //! `run` starts viam-server from a configuration file on this computer and connects
-//! to the address it serves on, dropping any machine connected before. The `machine`
+//! to the address it serves on, dropping any machine connected before. It is refused
+//! when something else already answers at that address, since that is what would be
+//! reached. The `machine`
 //! reply then carries `"run":{"config","running","exit"}`: the file, whether it is
 //! still running, and how it ended if it stopped by itself; `run` is null for a machine
 //! this app did not start. Disconnecting stops it, and so does the app ending.

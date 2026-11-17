@@ -6,6 +6,7 @@ import type { DataLink, MachineConfig } from "@/lib/datalink/client";
 import { configProblem, isSaveKey } from "@/lib/workbench/config";
 import { XIcon } from "../icons/bulk.generated";
 import { FOCUS, ICON_BUTTON, NUMBER, PRESS } from "../ui/styles";
+import { ConfigComponents } from "./config-components";
 
 /** The panel's element id, for whatever opens it. */
 export const CONFIG_PANEL_ID = "config-panel";
@@ -25,7 +26,8 @@ const SECONDARY = `h-8 rounded-full bg-zinc-100 px-3.5 text-[13px] text-zinc-700
 type Said = { words: string; trouble: boolean } | null;
 
 /**
- * The configuration file of a machine this app ran, to edit and save. viam-server
+ * The configuration file of a machine this app ran, to edit and save, with its
+ * components listed above it to add one by its kind or take one out. viam-server
  * notices the saved file and applies it by itself; its log, under the plots, says how
  * that went.
  */
@@ -106,6 +108,15 @@ export function ConfigPanel({ link, open, mac, onClose }: Props) {
           <XIcon className="size-3.5" />
         </button>
       </header>
+
+      <ConfigComponents
+        text={draft}
+        disabled={loaded === null}
+        onChange={(text) => {
+          setDraft(text);
+          setSaid(null);
+        }}
+      />
 
       <textarea
         aria-label="Configuration file"

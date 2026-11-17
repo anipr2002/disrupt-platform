@@ -90,7 +90,10 @@ test("lists what is on the machine, cameras included", async ({ page }) => {
   await connect(page, MACHINE);
   await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
 
-  const components = page.getByRole("list", { name: "Components" });
+  const components = page.getByRole("list", {
+    name: "Components",
+    exact: true,
+  });
 
   await expect(components.getByRole("listitem")).toHaveText([
     /arm1\s*arm/,
@@ -569,7 +572,9 @@ test("goes back to the machine from switching", async ({ page }) => {
 
   await page.getByRole("button", { name: "Back" }).click();
 
-  await expect(page.getByRole("list", { name: "Components" })).toBeVisible();
+  await expect(
+    page.getByRole("list", { name: "Components", exact: true }),
+  ).toBeVisible();
 });
 
 test("moves from the address field into the recent machines with the arrow keys", async ({
@@ -1168,7 +1173,9 @@ test.describe("machines Disrupt runs", () => {
       `Run by Disrupt from ${file}`,
     );
     await expect(
-      page.getByRole("list", { name: "Components" }).getByRole("listitem"),
+      page
+        .getByRole("list", { name: "Components", exact: true })
+        .getByRole("listitem"),
     ).toHaveText([/sensor1\s*sensor/]);
   });
 
@@ -1284,7 +1291,9 @@ test.describe("machines Disrupt runs", () => {
     expect(readFileSync(file, "utf8")).toContain("sensor2");
     await openMenu(page);
     await expect(
-      page.getByRole("list", { name: "Components" }).getByRole("listitem"),
+      page
+        .getByRole("list", { name: "Components", exact: true })
+        .getByRole("listitem"),
     ).toHaveText([/sensor1\s*sensor/, /sensor2\s*sensor/], { timeout: 15_000 });
   });
 
@@ -1348,33 +1357,58 @@ test.describe("machines Disrupt runs", () => {
   test("say when viam-server stops by itself, and run it again", async ({
     page,
   }) => {
-    // The port is taken, so viam-server cannot serve and gives up.
+    // Components that are not a list, which viam-server cannot start with.
+    const file = machineFile(18086);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        network: { bind_address: "localhost:18086" },
+        components: "not a list",
+      }),
+    );
+    await openMenu(page);
+    await page.getByLabel("Machine address").fill(file);
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+
+    await expect(page.getByTestId("machine-run")).toHaveText(
+      /^viam-server stopped \(exit status: \d+\)\. Its log says why\.$/,
+      { timeout: 30_000 },
+    );
+    await expect(page.getByRole("button", { name: "Run again" })).toBeVisible();
+
+    // Mended, it runs.
+    writeFileSync(file, configText(18086, SENSOR_ONLY));
+    await page.getByRole("button", { name: "Run again" }).click();
+
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      { timeout: 20_000 },
+    );
+  });
+
+  test("refuse to run where something else answers already", async ({
+    page,
+  }) => {
+    // Another program on the port, which is what would be reached instead.
     const taken = createServer().listen(18086, "127.0.0.1");
     try {
       await openMenu(page);
       await page.getByLabel("Machine address").fill(machineFile(18086));
       await page.getByRole("button", { name: "Run", exact: true }).click();
 
-      await expect(page.getByTestId("machine-run")).toHaveText(
-        /^viam-server stopped \(exit status: \d+\)\. Its log says why\.$/,
-        { timeout: 30_000 },
-      );
       await expect(
-        page.getByRole("button", { name: "Run again" }),
+        page.getByText(
+          "something else already answers at localhost:18086; give this machine another port in network.bind_address",
+        ),
       ).toBeVisible();
+      await expect(machineButton(page)).not.toHaveAttribute(
+        "data-state",
+        "connected",
+      );
     } finally {
       taken.close();
     }
-
-    await page.getByRole("button", { name: "Run again" }).click();
-
-    await expect(machineButton(page)).toHaveAttribute(
-      "data-state",
-      "connected",
-      {
-        timeout: 20_000,
-      },
-    );
   });
 });
 
@@ -1546,6 +1580,95 @@ test.describe("machines Disrupt makes", () => {
 
     await expect(newMachine(page)).toHaveCount(0);
     await expect(page.getByLabel("Machine address")).toBeFocused();
+  });
+
+  /** Opens the machine this app made called `name` from the home screen. */
+  async function openMade(page: Page, name: string) {
+    await place(page, "Machines").click();
+    await row(page, name)
+      .getByRole("button", { name: new RegExp(`^${name}`) })
+      .click();
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      { timeout: 20_000 },
+    );
+  }
+  const configuration = (page: Page) =>
+    page.getByRole("complementary", { name: "Configuration" });
+
+  test("adds a component by its kind, which the machine has once saved", async ({
+    page,
+  }) => {
+    const name = fresh("empty");
+    await engine((link) => link.newMachine(name, "none"));
+    await openMade(page, name);
+    await place(page, "Configure").click();
+    const panel = configuration(page);
+    await expect(panel.getByText("None yet.")).toBeVisible();
+
+    await panel.getByRole("button", { name: "Add component" }).click();
+    const form = panel.getByRole("form", { name: "Add component" });
+    await expect(form.getByLabel("Kind")).toBeFocused();
+    await form.getByLabel("Kind").selectOption("servo");
+    // Ready to add as it is: viam-server's fake, named for its kind.
+    await expect(form.getByLabel("Model")).toHaveValue("fake");
+    await expect(form.getByLabel("Name")).toHaveValue("servo-1");
+    await page.screenshot({ path: "test-results/add-component.png" });
+    await form.getByRole("button", { name: "Add", exact: true }).click();
+
+    await expect(
+      panel.getByRole("list", { name: "Components in the file" }),
+    ).toHaveText(/servo-1\s*servo · fake/);
+    await expect(panel.getByLabel("Configuration file")).toHaveValue(
+      /"api": "rdk:component:servo"/,
+    );
+    await expect(page.getByTestId("config-said")).toHaveText("Not saved yet");
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+
+    // viam-server builds it, and there is something to control.
+    await expect(place(page, "Control")).toBeVisible({ timeout: 20_000 });
+  });
+
+  test("says why a component's name will not do", async ({ page }) => {
+    const name = fresh("names");
+    await engine((link) => link.newMachine(name, "simulated"));
+    await openMade(page, name);
+    await place(page, "Configure").click();
+    const panel = configuration(page);
+    await panel.getByRole("button", { name: "Add component" }).click();
+    const form = panel.getByRole("form", { name: "Add component" });
+
+    await form.getByLabel("Name").fill("motor-1");
+    await form.getByRole("button", { name: "Add", exact: true }).click();
+
+    await expect(form.getByRole("alert")).toHaveText(
+      "Something is called motor-1 already",
+    );
+  });
+
+  test("takes a component out, which the machine lets go once saved", async ({
+    page,
+  }) => {
+    const name = fresh("trim");
+    await engine((link) => link.newMachine(name, "simulated"));
+    await openMade(page, name);
+    await place(page, "Configure").click();
+    const panel = configuration(page);
+    const listed = panel.getByRole("list", { name: "Components in the file" });
+    await expect(listed).toContainText("servo-1");
+
+    await listed.getByRole("button", { name: "Remove servo-1" }).click();
+
+    await expect(listed).not.toContainText("servo-1");
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .poll(
+        async () =>
+          (await engine((link) => link.machine())).resources.map((r) => r.name),
+        { timeout: 20_000 },
+      )
+      .not.toContain("servo-1");
   });
 
   test("makes a machine from the command palette", async ({ page }) => {

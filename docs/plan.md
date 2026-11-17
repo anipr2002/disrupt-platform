@@ -334,9 +334,13 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   the app is not built.
 - A machine made on the home screen is a configuration file in the app's data
   folder, run by viam-server on this computer and reachable only from it. It starts
-  with one of viam-server's fake parts of each kind, or with none. Adding parts to it
-  means editing its configuration as text; there is no form for each kind of part,
-  and our simulated motor is not offered, since it needs the robot module built.
+  with one of viam-server's fake parts of each kind, or with none. Our simulated
+  motor is not offered, since it needs the robot module built.
+- Configure lists a machine's components and adds one by its kind, as viam-server's
+  fake or any model typed, or takes one out; the change is saved with the file. A
+  component's attributes, services and modules are edited as text. Earlier versions
+  of the file and multi-part machines are not built. The pose tracker has no fake, so
+  a model must be typed for it.
 - On the home screen, a machine is up when anything accepts a TCP connection at its
   address within 0.8 s, asked every 5 s while the page shows. Something else on that
   port counts as up, and a machine run from a file is not asked about, since it runs

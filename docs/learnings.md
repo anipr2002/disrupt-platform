@@ -1387,3 +1387,24 @@ benchmark.
   already listens on the UI's port outside CI. A dev server from another project held
   3100, and every test failed against a page that was not ours, with timeouts rather
   than any sign of the cause. `DISRUPT_E2E_PORT` now picks another port.
+
+## 2026-11-17: making machines to run on this computer
+
+**Trust level.** Measured on an M1 Pro with viam-server from Homebrew, through the
+Rust tests and the end-to-end tests.
+
+- **Binding a port does not say it is free.** Rust's `TcpListener::bind` sets
+  `SO_REUSEADDR`, and macOS then lets it bind `127.0.0.1:8083` while another program
+  listens on every address at 8083. A made machine was given that port, viam-server
+  started, and connecting to `localhost:8083` reached the other program over IPv6: the
+  error was an HTTP/2 frame of the wrong size, which says nothing about the cause. A
+  port is now free only when nothing answers at `127.0.0.1` or `::1` as well, and `run`
+  refuses an address where something already answers.
+- **viam-server has a fake of every kind of component but one.** A configuration with
+  one of each starts in about 2 s, and every part answers when read. The pose tracker
+  has no `rdk:builtin:fake`; viam-server logs that the model is not registered and
+  tries again every 5 s. A bare model name such as `fake` is read as
+  `rdk:builtin:fake`.
+- **A machine with no components sends no numbers**, so a page that waited for
+  numbers before showing anything never showed the configuration that would add some.
+  The panels beside the plots now show while the plot area waits.

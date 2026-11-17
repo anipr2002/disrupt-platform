@@ -246,9 +246,21 @@ fn port_of(address: &str) -> Option<u16> {
     address.rsplit_once(':')?.1.parse().ok()
 }
 
-/// Whether nothing on this computer listens on `port` now.
+/// Whether nothing on this computer listens on `port` now. Binding alone does not
+/// say: the system lets a socket bind `127.0.0.1` beside another program listening on
+/// every address, which is what would then answer at `localhost`. So nothing may
+/// answer there either, over IPv4 or IPv6.
 fn is_free(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    let answers = |ip: std::net::IpAddr| {
+        std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::new(ip, port),
+            std::time::Duration::from_millis(100),
+        )
+        .is_ok()
+    };
+    !answers(std::net::Ipv4Addr::LOCALHOST.into())
+        && !answers(std::net::Ipv6Addr::LOCALHOST.into())
+        && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// The first port from 8080 that is not `taken` and that `free` says nothing holds,
@@ -570,6 +582,24 @@ mod tests {
 
         assert!(check_name(&long).is_err());
         assert!(check_name(&long[1..]).is_ok());
+    }
+
+    #[test]
+    fn is_free_should_be_false_for_a_port_another_program_listens_on_everywhere() {
+        // As a dev server does: on every address, IPv6 and IPv4 alike.
+        let listener = std::net::TcpListener::bind("[::]:0").expect("a free port");
+        let port = listener.local_addr().expect("bound").port();
+
+        assert!(!is_free(port));
+    }
+
+    #[test]
+    fn is_free_should_be_true_for_a_port_nothing_holds() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let port = listener.local_addr().expect("bound").port();
+        drop(listener);
+
+        assert!(is_free(port));
     }
 
     #[test]

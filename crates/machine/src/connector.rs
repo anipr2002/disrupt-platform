@@ -32,6 +32,9 @@ const RECHECK: Duration = Duration::from_secs(2);
 const AFTER_A_FAILURE: Duration = Duration::from_secs(1);
 /// How long a viam-server told to stop is waited for before another is started.
 const STOP_PATIENCE: Duration = Duration::from_secs(10);
+/// How long the address a machine is to be run on is given to show it is taken. A
+/// port on this computer answers or refuses at once.
+const PORT_PATIENCE: Duration = Duration::from_millis(300);
 /// How long a command may run. Moves can take minutes; a machine that goes quiet is
 /// noticed by its heartbeats long before this, and the command is given up then.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -383,6 +386,14 @@ impl Connector {
         // The one before must have let go of its port before the next can have it.
         if let Some(mut exited) = self.stop_run() {
             let _ = tokio::time::timeout(STOP_PATIENCE, exited.wait_for(|done| *done)).await;
+        }
+        // Something else there would be what this app reached, not the machine.
+        if crate::answers(&address, PORT_PATIENCE).await {
+            return Err(MachineError::CannotRun {
+                reason: format!(
+                    "something else already answers at {address}; give this machine another port in network.bind_address"
+                ),
+            });
         }
         self.drop_connection();
         self.shared
