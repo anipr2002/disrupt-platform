@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "tauri dev",
     "dev:web": "next dev",
-    "engine": "DISRUPT_MACHINES=../../target/dev-machines cargo run -p disrupt-datalink --bin disrupt-headless",
+    "engine": "DISRUPT_MACHINES=../../target/dev-machines DISRUPT_CONFIG_VERSIONS=../../target/dev-config-versions cargo run -p disrupt-datalink --bin disrupt-headless",
     "build": "next build",
     "check:bundle": "node scripts/check-bundle.mjs",
     "build:app": "tauri build",
@@ -22,6 +22,7 @@
     "@fontsource-variable/geist-mono": "^5.3.0",
     "@fontsource-variable/inter": "^5.3.0",
     "@leeoniya/ufuzzy": "^1.0.19",
+    "@pierre/diffs": "1.6.4",
     "@tanstack/react-virtual": "^3.14.26",
     "@tauri-apps/api": "^2.12.4",
     "border-beam": "^1.4.1",

@@ -1671,6 +1671,61 @@ test.describe("machines Disrupt makes", () => {
       .not.toContain("servo-1");
   });
 
+  test("keeps each version of the configuration, to compare and put back", async ({
+    page,
+  }) => {
+    const name = fresh("history");
+    await engine((link) => link.newMachine(name, "none"));
+    await openMade(page, name);
+    await place(page, "Configure").click();
+    const panel = configuration(page);
+    await panel.getByRole("button", { name: "Add component" }).click();
+    const form = panel.getByRole("form", { name: "Add component" });
+    await form.getByLabel("Kind").selectOption("servo");
+    await form.getByRole("button", { name: "Add", exact: true }).click();
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(place(page, "Control")).toBeVisible({ timeout: 20_000 });
+
+    await panel.getByText("History", { exact: true }).click();
+
+    const versions = panel.getByRole("list", { name: "Versions" });
+    await expect(versions.getByRole("button")).toHaveText([
+      /Saved here$/,
+      /Found in the file$/,
+    ]);
+    // The newest is what the file holds now, so the one before it is shown.
+    await expect(versions.getByRole("button").nth(1)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    // Putting it back takes the servo out. The diff draws in a shadow root, which
+    // the locator reaches into.
+    await expect(
+      panel
+        .getByTestId("version-diff")
+        .locator('[data-line-type="change-deletion"]')
+        .filter({ hasText: "servo-1" })
+        .first(),
+    ).toBeVisible();
+    await page.screenshot({ path: "test-results/config-history.png" });
+    // The newest is the same as the editor: there is nothing to put back.
+    await versions.getByRole("button").nth(0).click();
+    await expect(panel.getByTestId("version-same")).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Put back in the editor" }),
+    ).toBeDisabled();
+
+    await versions.getByRole("button").nth(1).click();
+    await panel.getByRole("button", { name: "Put back in the editor" }).click();
+
+    await expect(panel.getByLabel("Configuration file")).not.toHaveValue(
+      /servo/,
+    );
+    await expect(page.getByTestId("config-said")).toHaveText("Not saved yet");
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(place(page, "Control")).toHaveCount(0, { timeout: 20_000 });
+  });
+
   test("makes a machine from the command palette", async ({ page }) => {
     const palette = page.getByRole("dialog", { name: "Search or run" });
     await page.keyboard.press("Meta+k");

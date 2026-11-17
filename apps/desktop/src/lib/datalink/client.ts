@@ -230,6 +230,22 @@ const agentCall = ({
   decidedBy: decided_by,
 });
 
+/** A kept version of the configuration of the machine this app runs. */
+export interface ConfigVersionInfo {
+  /** When it was kept, on this computer's clock; names it. */
+  tNs: bigint;
+  /** Saved by this app, or found in the file: as first run, or changed elsewhere. */
+  source: "here" | "file";
+  bytes: number;
+}
+
+/** The kept versions of a configuration, newest first. */
+export interface ConfigVersionList {
+  /** False when the engine keeps none. */
+  kept: boolean;
+  versions: ConfigVersionInfo[];
+}
+
 /** What a new machine starts with: viam-server's fake parts, or nothing. */
 export type MachineParts = "simulated" | "none";
 
@@ -442,6 +458,13 @@ type TextReply =
     }
   | { type: "made"; id: number; machine: MadeMachine }
   | {
+      type: "config_versions";
+      id: number;
+      kept: boolean;
+      versions: { t_ns: string; source: "here" | "file"; bytes: number }[];
+    }
+  | { type: "config_version"; id: number; t_ns: string; text: string }
+  | {
       type: "agents";
       id: number;
       connected: number;
@@ -514,6 +537,8 @@ export class DataLink {
   private readonly probes = new Map<number, Pending<boolean[]>>();
   private readonly madeLists = new Map<number, Pending<MadeMachines>>();
   private readonly mades = new Map<number, Pending<MadeMachine>>();
+  private readonly versionLists = new Map<number, Pending<ConfigVersionList>>();
+  private readonly versionTexts = new Map<number, Pending<string>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -599,6 +624,8 @@ export class DataLink {
       this.probes.size +
       this.madeLists.size +
       this.mades.size +
+      this.versionLists.size +
+      this.versionTexts.size +
       this.catalogs.length
     );
   }
@@ -791,6 +818,19 @@ export class DataLink {
   /** The configuration file of the machine this app started, and what it says. */
   config(): Promise<MachineConfig> {
     return this.request(this.configs, { type: "config" });
+  }
+
+  /** The kept versions of the configuration of the machine this app started, newest first. */
+  configVersions(): Promise<ConfigVersionList> {
+    return this.request(this.versionLists, { type: "config_versions" });
+  }
+
+  /** The text of the version kept at `tNs`. */
+  configVersion(tNs: bigint): Promise<string> {
+    return this.request(this.versionTexts, {
+      type: "config_version",
+      t_ns: tNs.toString(),
+    });
   }
 
   /** Writes the configuration of the machine this app started; viam-server applies it. */
@@ -1049,6 +1089,16 @@ export class DataLink {
       });
     } else if (reply.type === "made") {
       settle(this.mades, reply.id, reply.machine);
+    } else if (reply.type === "config_versions") {
+      settle(this.versionLists, reply.id, {
+        kept: reply.kept,
+        versions: reply.versions.map(({ t_ns, ...version }) => ({
+          ...version,
+          tNs: BigInt(t_ns),
+        })),
+      });
+    } else if (reply.type === "config_version") {
+      settle(this.versionTexts, reply.id, reply.text);
     } else if (reply.type === "command_result") {
       settle(this.commandResults, reply.id, reply.result);
     } else if (reply.type === "agents") {
@@ -1152,6 +1202,8 @@ export class DataLink {
       this.probes,
       this.madeLists,
       this.mades,
+      this.versionLists,
+      this.versionTexts,
     ] as Map<number, Pending<never>>[];
   }
 

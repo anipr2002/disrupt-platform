@@ -1408,3 +1408,26 @@ Rust tests and the end-to-end tests.
 - **A machine with no components sends no numbers**, so a page that waited for
   numbers before showing anything never showed the configuration that would add some.
   The panels beside the plots now show while the plot area waits.
+
+## 2026-11-17: earlier versions of a configuration, and diffs drawn by @pierre/diffs
+
+**Trust level.** Measured on an M1 Pro: sizes from the static export, the policy check
+in WebKit against the built UI.
+
+- **Versions are kept where the file is written and read, not by watching it.** Every
+  change this app makes, tuning's gains included, goes through `save_config`, which
+  keeps the file before and after. A change from an editor is kept when the app next
+  reads the file or is about to write over it. A change made and undone elsewhere
+  between two looks leaves nothing behind; a file watcher would catch it, at the cost
+  of a thread per machine, and nothing has needed it yet.
+- **@pierre/diffs adds 334 KB of JavaScript to whatever loads it**, Shiki's engine and
+  the JSON grammar with it: the main screen's up-front scripts went from 1.01 MB to
+  1.34 MB with it imported directly. Loaded with `next/dynamic` when a version is first
+  compared, the main screen stays at 1.01 MB.
+- **It draws under the desktop window's security policy.** With `shiki-js` asked for,
+  it neither compiles WebAssembly nor starts a worker, and its styles live in a shadow
+  root, which `'unsafe-inline'` for styles allows. Served with the window's exact
+  policy, inline scripts allowed by their hashes as Tauri allows them, the History view
+  drew a coloured diff with no violation reported. Serving `out/` with the policy alone
+  is not a fair test: Next's inline bootstrap scripts are then refused, because only
+  Tauri adds their hashes.

@@ -12,7 +12,8 @@
 //! Connected machines are recorded into `recordings` in the app's data folder (see
 //! `disrupt_recorder`), and the files being written are finished when the app ends.
 //! Machines made from the home screen are kept in `machines` there (see
-//! `disrupt_machine::MadeMachines`).
+//! `disrupt_machine::MadeMachines`), and earlier versions of the configurations it
+//! runs in `config-versions` (see `disrupt_machine::ConfigVersions`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,7 @@ use std::time::Duration;
 use disrupt_agent::{Desk, Tools};
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot};
-use disrupt_machine::{Connector, MadeMachines};
+use disrupt_machine::{ConfigVersions, Connector, MadeMachines};
 use disrupt_recorder::{Machine, Recordings};
 use tauri::Manager;
 
@@ -91,10 +92,15 @@ pub fn run() -> tauri::Result<()> {
                 token: token.clone(),
             });
 
-            let connector = Arc::new(Connector::new(
-                Arc::clone(&engine),
-                Duration::from_secs_f64(HISTORY_S),
-            ));
+            // Without a data folder, configurations are edited with no versions kept.
+            let versions = match app.path().app_data_dir() {
+                Ok(data) => ConfigVersions::at(&data.join("config-versions")),
+                Err(_) => ConfigVersions::off(),
+            };
+            let connector = Arc::new(
+                Connector::new(Arc::clone(&engine), Duration::from_secs_f64(HISTORY_S))
+                    .with_versions(versions),
+            );
             let desk = Arc::new(Desk::default());
             // Without a place to keep them, the app still runs; it records nothing.
             let recordings = match app.path().app_data_dir() {

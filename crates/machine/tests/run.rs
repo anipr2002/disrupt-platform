@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use disrupt_engine::Engine;
-use disrupt_machine::{Connector, Level, MachineError, State};
+use disrupt_machine::{ConfigVersions, Connector, Level, MachineError, Source, State};
 use support::eventually;
 
 const SOON: Duration = Duration::from_secs(15);
@@ -283,6 +283,86 @@ async fn save_config_should_let_viam_server_apply_the_change() {
         eventually(SOON, || names(&connector).contains(&"sensor2".to_owned())).await,
         "resources {:?}",
         names(&connector)
+    );
+}
+
+/// A connector keeping versions of the files it runs in `folder`, running `config`.
+async fn started_keeping_versions(config: &Config, folder: &std::path::Path) -> Connector {
+    let connector = connector().with_versions(ConfigVersions::at(folder));
+    connector
+        .run(&config.path)
+        .await
+        .expect("starts viam-server");
+    assert!(
+        eventually(SOON, || connector.status().state == State::Connected).await,
+        "status is {:?}",
+        connector.status()
+    );
+    connector
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn save_config_should_keep_the_file_as_it_was_and_as_saved() {
+    let config = Config::new(SENSOR);
+    let versions = tempfile::tempdir().expect("temporary folder");
+    let connector = started_keeping_versions(&config, versions.path()).await;
+    let first = config.text(config.port, SENSOR);
+    let saved = config.text(config.port, "[]");
+
+    connector.save_config(&saved).await.expect("saves");
+
+    let (kept, listed) = connector.config_versions().await.expect("listed");
+    assert!(kept);
+    assert_eq!(
+        listed.iter().map(|v| v.source).collect::<Vec<_>>(),
+        [Source::Here, Source::File]
+    );
+    assert_eq!(
+        connector
+            .config_version(listed[1].t_ns)
+            .await
+            .expect("read"),
+        first
+    );
+    assert_eq!(
+        connector
+            .config_version(listed[0].t_ns)
+            .await
+            .expect("read"),
+        saved
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_should_keep_a_change_made_by_something_else() {
+    let config = Config::new(SENSOR);
+    let versions = tempfile::tempdir().expect("temporary folder");
+    let connector = started_keeping_versions(&config, versions.path()).await;
+    let edited = config.text(config.port, "[]");
+    std::fs::write(&config.path, &edited).expect("writes");
+
+    connector.config().await.expect("reads it");
+
+    let (_, listed) = connector.config_versions().await.expect("listed");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].source, Source::File);
+    assert_eq!(
+        connector
+            .config_version(listed[0].t_ns)
+            .await
+            .expect("read"),
+        edited
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_versions_should_say_none_are_kept_without_a_folder() {
+    let config = Config::new(SENSOR);
+    let connector = started(&config).await;
+
+    assert_eq!(
+        connector.config_versions().await.expect("listed"),
+        (false, Vec::new())
     );
 }
 

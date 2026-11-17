@@ -30,6 +30,8 @@
 //! | `{"type":"probe","id":28,"addresses":["192.168.1.42:8080"]}` | text: `{"type":"probed","id":28,"up":[true]}`, whether anything answers at each address, without connecting to it; at most 64 |
 //! | `{"type":"config","id":11}` | text: `{"type":"config","id":11,"path":"…","text":"…"}` |
 //! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
+//! | `{"type":"config_versions","id":32}` | text: `{"type":"config_versions","id":32,"kept":true,"versions":[{"t_ns":"…","source","bytes"}]}`, newest first |
+//! | `{"type":"config_version","id":33,"t_ns":"…"}` | text: `{"type":"config_version","id":33,"t_ns":"…","text":"{…}"}` |
 //! | `{"type":"machines","id":29}` | text: `{"type":"machines","id":29,"folder","machines":[{"name","config","address","components","problem"}]}`, by name |
 //! | `{"type":"new_machine","id":30,"name":"bench arm","parts":"simulated"}` | text: `{"type":"made","id":30,"machine":{…}}`, as listed, once its configuration is written. `parts` is `simulated` or `none` |
 //! | `{"type":"delete_machine","id":31,"name":"bench arm"}` | text: a `machines` reply, once its file is deleted |
@@ -182,6 +184,13 @@
 //! reply then carries `"run":{"config","running","exit"}`: the file, whether it is
 //! still running, and how it ended if it stopped by itself; `run` is null for a machine
 //! this app did not start. Disconnecting stops it, and so does the app ending.
+//!
+//! Earlier versions of that configuration are kept when the engine was started with a
+//! folder for them (see `disrupt_machine::ConfigVersions`): one each time the text
+//! differs from the newest kept, as `save_config` writes it (`source` `here`), and as
+//! it is found in the file when run, read with `config` or about to be saved over
+//! (`file`), so a change made by an editor is kept too. `kept` is false when none are.
+//! `config_version` gives one back by its `t_ns`; putting it back is saving it.
 //!
 //! Only a machine started by `run` has a log and a configuration to edit, because
 //! viam-server's API offers neither. `logs` gives the newest `limit` entries (500 when

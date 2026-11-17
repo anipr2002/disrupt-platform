@@ -14,6 +14,7 @@ use crate::MachineError;
 use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
+use crate::versions::{ConfigVersion, ConfigVersions, Source};
 use crate::watch::{self, Kind};
 
 /// The kind of resource a camera is.
@@ -243,6 +244,8 @@ impl Shared {
 pub struct Connector {
     shared: Arc<Shared>,
     task: Mutex<Option<JoinHandle<()>>>,
+    /// Earlier versions of the configuration files it runs machines from.
+    versions: ConfigVersions,
 }
 
 impl Connector {
@@ -274,7 +277,16 @@ impl Connector {
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
             }),
             task: Mutex::new(None),
+            versions: ConfigVersions::off(),
         }
+    }
+
+    /// The same connector, keeping earlier versions of the configuration files it runs
+    /// machines from in `versions` (see [`Connector::config_versions`]).
+    #[must_use]
+    pub fn with_versions(mut self, versions: ConfigVersions) -> Self {
+        self.versions = versions;
+        self
     }
 
     /// Starts connecting to the viam-server at `address` (`host:port`), dropping any
@@ -382,6 +394,8 @@ impl Connector {
                     reason: format!("cannot read {}: {error}", config.display()),
                 })?;
         let address = local::address_of(&text)?;
+        // The file as it was before anything here changes it.
+        self.keep_version(config, &text, Source::File).await;
 
         // The one before must have let go of its port before the next can have it.
         if let Some(mut exited) = self.stop_run() {
@@ -472,13 +486,53 @@ impl Connector {
     /// The configuration file of the viam-server this app started, and what it says.
     pub async fn config(&self) -> Result<(PathBuf, String), MachineError> {
         let path = self.run_config()?;
-        let text =
-            tokio::fs::read_to_string(&path)
-                .await
-                .map_err(|error| MachineError::BadConfig {
-                    reason: format!("cannot read {}: {error}", path.display()),
-                })?;
+        let text = read_config(&path).await?;
+        // Changed by something else since it was last kept, if it differs.
+        self.keep_version(&path, &text, Source::File).await;
         Ok((path, text))
+    }
+
+    /// The kept versions of the configuration of the viam-server this app started,
+    /// newest first, and whether versions are kept at all.
+    pub async fn config_versions(&self) -> Result<(bool, Vec<ConfigVersion>), MachineError> {
+        let path = self.run_config()?;
+        let versions = self.versions.clone();
+        let listed = tokio::task::spawn_blocking(move || versions.list(&path))
+            .await
+            .map_err(|_| MachineError::Files {
+                reason: "listing versions failed".to_owned(),
+            })??;
+        Ok((self.versions.is_on(), listed))
+    }
+
+    /// The text of the version kept at `t_ns` of the configuration of the viam-server
+    /// this app started.
+    pub async fn config_version(&self, t_ns: i64) -> Result<String, MachineError> {
+        let path = self.run_config()?;
+        let versions = self.versions.clone();
+        tokio::task::spawn_blocking(move || versions.read(&path, t_ns))
+            .await
+            .map_err(|_| MachineError::Files {
+                reason: "reading a version failed".to_owned(),
+            })?
+    }
+
+    /// Keeps `text` as a version of `config` unless it is the newest already. Losing a
+    /// version must not stop a machine running or a file being saved, so trouble is
+    /// only logged.
+    async fn keep_version(&self, config: &Path, text: &str, source: Source) {
+        if !self.versions.is_on() {
+            return;
+        }
+        let (versions, config, text) = (self.versions.clone(), config.to_owned(), text.to_owned());
+        let t_ns = now_ns();
+        let kept =
+            tokio::task::spawn_blocking(move || versions.keep(&config, &text, source, t_ns)).await;
+        match kept {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "a version of the configuration was not kept"),
+            Err(error) => tracing::warn!(%error, "keeping a version of the configuration failed"),
+        }
     }
 
     /// Replaces the configuration of the viam-server this app started with `text`.
@@ -487,11 +541,16 @@ impl Connector {
     pub async fn save_config(&self, text: &str) -> Result<(), MachineError> {
         let path = self.run_config()?;
         let address = local::address_of(text)?;
+        // What it held before, in case something else changed it since it was kept.
+        if let Ok(before) = read_config(&path).await {
+            self.keep_version(&path, &before, Source::File).await;
+        }
         tokio::fs::write(&path, text)
             .await
             .map_err(|error| MachineError::BadConfig {
                 reason: format!("cannot write {}: {error}", path.display()),
             })?;
+        self.keep_version(&path, text, Source::Here).await;
         let (before, running) = {
             let inner = self.shared.lock();
             (
@@ -1047,6 +1106,15 @@ fn now_ns() -> i64 {
         .ok()
         .and_then(|since| i64::try_from(since.as_nanos()).ok())
         .unwrap_or(0)
+}
+
+/// The text of the configuration file at `path`.
+async fn read_config(path: &Path) -> Result<String, MachineError> {
+    tokio::fs::read_to_string(path)
+        .await
+        .map_err(|error| MachineError::BadConfig {
+            reason: format!("cannot read {}: {error}", path.display()),
+        })
 }
 
 #[cfg(test)]

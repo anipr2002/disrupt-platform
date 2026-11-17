@@ -12,3 +12,9 @@ process.env.DISRUPT_E2E_MACHINES ??= mkdtempSync(
   path.join(tmpdir(), "disrupt-e2e-machines-"),
 );
 export const MACHINES_FOLDER = process.env.DISRUPT_E2E_MACHINES;
+
+/** Where the same engine keeps earlier versions of the configurations it runs. */
+process.env.DISRUPT_E2E_CONFIG_VERSIONS ??= mkdtempSync(
+  path.join(tmpdir(), "disrupt-e2e-config-versions-"),
+);
+export const CONFIG_VERSIONS_FOLDER = process.env.DISRUPT_E2E_CONFIG_VERSIONS;

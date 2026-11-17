@@ -19,7 +19,9 @@
 //! ([`Connector::run`]). Only then is the machine's log available, because
 //! viam-server's API has no way to read it, and only then can its configuration be
 //! edited ([`Connector::save_config`]). A viam-server started this way stops when the
-//! app does, even if the app dies without warning. [`Connector::logs_matching`] reads
+//! app does, even if the app dies without warning. Given [`ConfigVersions`], it keeps
+//! each version of the file it runs, as saved here or found changed, to compare and
+//! put back ([`Connector::config_versions`]). [`Connector::logs_matching`] reads
 //! only the entries a [`LogFilter`] lets through, so a search of the whole log never
 //! has to send it all.
 //!
@@ -62,6 +64,7 @@ mod proto;
 mod reach;
 mod readings;
 mod tune;
+mod versions;
 mod watch;
 
 pub use client::{ApiKey, Client, Image, ResourceName};
@@ -73,6 +76,7 @@ pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use reach::{ANSWER_WITHIN, answers};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
+pub use versions::{ConfigVersion, ConfigVersions, MOST_VERSIONS, Source};
 
 /// Why talking to a machine failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -156,6 +160,12 @@ pub enum MachineError {
     UnknownMachine {
         /// The name asked for.
         name: String,
+    },
+    /// No version of the configuration was kept at the time asked for.
+    #[error("no version of the configuration was kept at {t_ns}")]
+    NoSuchVersion {
+        /// The time asked for, in nanoseconds since 1970.
+        t_ns: i64,
     },
     /// A file of the machines this app made could not be read, written or deleted.
     #[error("{reason}")]

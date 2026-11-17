@@ -7,6 +7,7 @@ import { configProblem, isSaveKey } from "@/lib/workbench/config";
 import { XIcon } from "../icons/bulk.generated";
 import { FOCUS, ICON_BUTTON, NUMBER, PRESS } from "../ui/styles";
 import { ConfigComponents } from "./config-components";
+import { ConfigHistoryView } from "./config-history-view";
 
 /** The panel's element id, for whatever opens it. */
 export const CONFIG_PANEL_ID = "config-panel";
@@ -36,6 +37,8 @@ export function ConfigPanel({ link, open, mac, onClose }: Props) {
   const [draft, setDraft] = useState("");
   const [said, setSaid] = useState<Said>(null);
   const [saving, setSaving] = useState(false);
+  // The file being edited, or its earlier versions to compare and put back.
+  const [view, setView] = useState<"edit" | "history">("edit");
   const changed = loaded !== null && draft !== loaded.text;
 
   // Read afresh on opening, unless there are changes not yet saved.
@@ -109,67 +112,111 @@ export function ConfigPanel({ link, open, mac, onClose }: Props) {
         </button>
       </header>
 
-      <ConfigComponents
-        text={draft}
-        disabled={loaded === null}
-        onChange={(text) => {
-          setDraft(text);
-          setSaid(null);
-        }}
-      />
+      <fieldset className="flex w-fit shrink-0 rounded-full bg-zinc-100 p-0.5">
+        <legend className="sr-only">Show</legend>
+        {(
+          [
+            ["edit", "Edit"],
+            ["history", "History"],
+          ] as const
+        ).map(([value, label]) => (
+          <label
+            key={value}
+            className={clsx(
+              "relative flex h-6 cursor-default items-center rounded-full px-2.5 text-xs has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
+              view === value
+                ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.06)]"
+                : "text-zinc-500 hover:text-zinc-900",
+            )}
+          >
+            <input
+              type="radio"
+              name="config-view"
+              value={value}
+              checked={view === value}
+              onChange={() => setView(value)}
+              className="sr-only"
+            />
+            {label}
+          </label>
+        ))}
+      </fieldset>
 
-      <textarea
-        aria-label="Configuration file"
-        spellCheck={false}
-        autoComplete="off"
-        autoCapitalize="off"
-        value={draft}
-        disabled={loaded === null}
-        onChange={(event) => {
-          setDraft(event.target.value);
-          setSaid(null);
-        }}
-        onKeyDown={(event) => {
-          if (!isSaveKey(event, mac)) return;
-          event.preventDefault();
-          void save();
-        }}
-        className={`min-h-0 flex-1 resize-none rounded-xl bg-zinc-50 p-3 text-[12px] leading-5 text-zinc-900 ${NUMBER} ${FOCUS}`}
-      />
-
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          disabled={!changed || saving}
-          onClick={() => void save()}
-          title={`Save (${mac ? "⌘S" : "Ctrl+S"})`}
-          className={PRIMARY}
-        >
-          {saving ? "Saving…" : "Save"}
-        </button>
-        {changed && (
-          <button
-            type="button"
-            onClick={() => {
-              if (loaded) setDraft(loaded.text);
+      {view === "history" ? (
+        <ConfigHistoryView
+          link={link}
+          editing={draft}
+          onPutBack={(text) => {
+            setDraft(text);
+            setSaid(null);
+            setView("edit");
+          }}
+        />
+      ) : (
+        <>
+          <ConfigComponents
+            text={draft}
+            disabled={loaded === null}
+            onChange={(text) => {
+              setDraft(text);
               setSaid(null);
             }}
-            className={SECONDARY}
+          />
+
+          <textarea
+            aria-label="Configuration file"
+            spellCheck={false}
+            autoComplete="off"
+            autoCapitalize="off"
+            value={draft}
+            disabled={loaded === null}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setSaid(null);
+            }}
+            onKeyDown={(event) => {
+              if (!isSaveKey(event, mac)) return;
+              event.preventDefault();
+              void save();
+            }}
+            className={`min-h-0 flex-1 resize-none rounded-xl bg-zinc-50 p-3 text-[12px] leading-5 text-zinc-900 ${NUMBER} ${FOCUS}`}
+          />
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!changed || saving}
+              onClick={() => void save()}
+              title={`Save (${mac ? "⌘S" : "Ctrl+S"})`}
+              className={PRIMARY}
+            >
+              {saving ? "Saving…" : "Save"}
+            </button>
+            {changed && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (loaded) setDraft(loaded.text);
+                  setSaid(null);
+                }}
+                className={SECONDARY}
+              >
+                Undo changes
+              </button>
+            )}
+          </div>
+          <output
+            data-testid="config-said"
+            data-trouble={said?.trouble ?? false}
+            className={clsx(
+              "min-h-5 break-words",
+              said?.trouble ? "text-red-600" : "text-zinc-500",
+            )}
           >
-            Undo changes
-          </button>
-        )}
-      </div>
-      <output
-        data-testid="config-said"
-        data-trouble={said?.trouble ?? false}
-        className={clsx(
-          "min-h-5 break-words",
-          said?.trouble ? "text-red-600" : "text-zinc-500",
-        )}
-      >
-        {said?.words ?? (changed ? "Not saved yet" : "")}
-      </output>
+            {said?.words ?? (changed ? "Not saved yet" : "")}
+          </output>
+        </>
+      )}
     </aside>
   );
 }

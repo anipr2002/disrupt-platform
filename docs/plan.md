@@ -338,9 +338,13 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   motor is not offered, since it needs the robot module built.
 - Configure lists a machine's components and adds one by its kind, as viam-server's
   fake or any model typed, or takes one out; the change is saved with the file. A
-  component's attributes, services and modules are edited as text. Earlier versions
-  of the file and multi-part machines are not built. The pose tracker has no fake, so
-  a model must be typed for it.
+  component's attributes, services and modules are edited as text, and multi-part
+  machines are not built. The pose tracker has no fake, so a model must be typed for
+  it.
+- Earlier versions of a configuration are kept, to compare and put back, only for a
+  file this app runs, and only as it saves the file or reads it: a change made
+  elsewhere and undone before the app looks again is not kept. Who saved a version
+  here (the operator, a tuning run, an agent) is not recorded.
 - On the home screen, a machine is up when anything accepts a TCP connection at its
   address within 0.8 s, asked every 5 s while the page shows. Something else on that
   port counts as up, and a machine run from a file is not asked about, since it runs

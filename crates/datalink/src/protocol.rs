@@ -6,9 +6,9 @@ use std::sync::Arc;
 use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
-    ANSWER_WITHIN, ApiKey, Command, Connector, Gains, KeyProblem, Level, LogEntry, LogFilter,
-    MachineError, MadeMachine, MadeMachines, Outcome, Parts, Pose, Snapshot, State, Status,
-    StepRun,
+    ANSWER_WITHIN, ApiKey, Command, ConfigVersion, Connector, Gains, KeyProblem, Level, LogEntry,
+    LogFilter, MachineError, MadeMachine, MadeMachines, Outcome, Parts, Pose, Snapshot, State,
+    Status, StepRun,
 };
 use disrupt_recorder::{Active, Listing, Recordings, Replay};
 use serde::{Deserialize, Serialize};
@@ -136,6 +136,15 @@ pub(crate) enum Request {
     },
     Config {
         id: u32,
+    },
+    /// The kept versions of the configuration of the machine this app runs.
+    ConfigVersions {
+        id: u32,
+    },
+    ConfigVersion {
+        id: u32,
+        /// Which, by when it was kept, as a decimal string.
+        t_ns: String,
     },
     /// The machines this app made.
     Machines {
@@ -276,6 +285,8 @@ impl Request {
                 | Self::Probe { .. }
                 // Read and write the files of the machines this app made.
                 | Self::Machines { .. }
+                | Self::ConfigVersions { .. }
+                | Self::ConfigVersion { .. }
                 | Self::NewMachine { .. }
                 | Self::DeleteMachine { .. }
         )
@@ -291,6 +302,8 @@ impl Request {
             | Self::DoCommand { id, .. }
             | Self::Run { id, .. }
             | Self::Config { id }
+            | Self::ConfigVersions { id }
+            | Self::ConfigVersion { id, .. }
             | Self::SaveConfig { id, .. }
             | Self::Decide { id, .. }
             | Self::Rule { id, .. }
@@ -320,6 +333,28 @@ impl From<WireParts> for Parts {
         match parts {
             WireParts::Simulated => Self::Simulated,
             WireParts::None => Self::None,
+        }
+    }
+}
+
+/// A kept version of a configuration, as it travels.
+#[derive(Serialize)]
+struct WireConfigVersion {
+    t_ns: String,
+    /// `here` when this app saved it, `file` when it was found in the file.
+    source: &'static str,
+    bytes: u64,
+}
+
+impl From<ConfigVersion> for WireConfigVersion {
+    fn from(version: ConfigVersion) -> Self {
+        Self {
+            t_ns: version.t_ns.to_string(),
+            source: match version.source {
+                disrupt_machine::Source::Here => "here",
+                disrupt_machine::Source::File => "file",
+            },
+            bytes: version.bytes,
         }
     }
 }
@@ -870,6 +905,18 @@ enum TextReply {
     },
     ConfigSaved {
         id: u32,
+    },
+    ConfigVersions {
+        id: u32,
+        /// Whether versions are kept at all.
+        kept: bool,
+        /// Newest first.
+        versions: Vec<WireConfigVersion>,
+    },
+    ConfigVersion {
+        id: u32,
+        t_ns: String,
+        text: String,
     },
     Machines {
         id: u32,
@@ -1481,6 +1528,29 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
                 |file| text(&TextReply::Kept { id, file }),
             )
             .await
+        }
+
+        Request::ConfigVersions { id } => match connector.config_versions().await {
+            Ok((kept, versions)) => text(&TextReply::ConfigVersions {
+                id,
+                kept,
+                versions: versions.into_iter().map(WireConfigVersion::from).collect(),
+            }),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+
+        Request::ConfigVersion { id, t_ns } => {
+            let Ok(at) = t_ns.parse::<i64>() else {
+                return error(Some(id), "t_ns must be an integer in a string");
+            };
+            match connector.config_version(at).await {
+                Ok(text_kept) => text(&TextReply::ConfigVersion {
+                    id,
+                    t_ns,
+                    text: text_kept,
+                }),
+                Err(e) => error(Some(id), e.to_string()),
+            }
         }
 
         Request::Machines { id } => {
@@ -2583,6 +2653,49 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    #[tokio::test]
+    async fn config_versions_should_refuse_a_machine_this_app_did_not_start() {
+        let reply = ask(&engine(), r#"{"type":"config_versions","id":5}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":5,"message":"this machine was not started by this app"}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn config_version_should_refuse_a_time_that_is_not_a_number() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"config_version","id":6,"t_ns":"soon"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":6,"message":"t_ns must be an integer in a string"}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn config_versions_should_be_refused_on_a_recording_and_run_long() {
+        for request in [
+            r#"{"type":"config_versions","id":1}"#,
+            r#"{"type":"config_version","id":1,"t_ns":"1"}"#,
+        ] {
+            let parsed = parse(request).expect("a request");
+
+            assert_eq!(parsed.changes_something(), Some(1), "{request}");
+            assert!(parsed.runs_long(), "{request}");
+        }
     }
 
     /// A link that keeps the machines it makes in a fresh temporary folder.

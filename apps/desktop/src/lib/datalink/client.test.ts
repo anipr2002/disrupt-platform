@@ -939,6 +939,45 @@ describe("DataLink, machines this app runs", () => {
     await expect(making).rejects.toThrow("a machine needs a name");
   });
 
+  it("lists the versions of a configuration with their times as bigints", async () => {
+    const { link, socket } = await connected();
+    const listing = link.configVersions();
+
+    socket.reply(
+      JSON.stringify({
+        type: "config_versions",
+        id: 1,
+        kept: true,
+        versions: [{ t_ns: "1794588801586000001", source: "here", bytes: 120 }],
+      }),
+    );
+
+    expect(socket.sent).toEqual([{ type: "config_versions", id: 1 }]);
+    await expect(listing).resolves.toEqual({
+      kept: true,
+      versions: [{ tNs: 1794588801586000001n, source: "here", bytes: 120 }],
+    });
+  });
+
+  it("asks for one version by its time, digit for digit", async () => {
+    const { link, socket } = await connected();
+    const reading = link.configVersion(1794588801586000001n);
+
+    socket.reply(
+      JSON.stringify({
+        type: "config_version",
+        id: 1,
+        t_ns: "1794588801586000001",
+        text: "{}",
+      }),
+    );
+
+    expect(socket.sent).toEqual([
+      { type: "config_version", id: 1, t_ns: "1794588801586000001" },
+    ]);
+    await expect(reading).resolves.toBe("{}");
+  });
+
   it("reads log times as bigints, digit for digit", async () => {
     const { link, socket } = await connected();
     const reading = link.logs({ t0Ns: 0n, t1Ns: 1n });

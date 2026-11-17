@@ -19,6 +19,7 @@
 //! | `DISRUPT_AGENT_SOCKET` | none | where to serve AI agents; left unset, agents cannot reach this engine, so that several engines (as in the end-to-end tests) never take the desktop app's socket |
 //! | `DISRUPT_RECORDINGS` | none | the folder to record connected machines into (see `disrupt_recorder`); left unset, nothing is recorded |
 //! | `DISRUPT_RECORDINGS_GB` | `10` | room the recordings made on their own may take, in gigabytes |
+//! | `DISRUPT_CONFIG_VERSIONS` | none | the folder to keep earlier versions of the configuration files it runs in (see `disrupt_machine::ConfigVersions`); left unset, none are kept |
 //! | `DISRUPT_MACHINES` | none | the folder to keep the machines made from the home screen in (see `disrupt_machine::MadeMachines`); left unset, none can be made |
 //!
 //! Interrupted or terminated, it finishes the recordings it is writing before it ends.
@@ -35,7 +36,7 @@ use anyhow::{Context, Result};
 use disrupt_agent::{Desk, Tools};
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot, synthetic};
-use disrupt_machine::{Connector, MadeMachines};
+use disrupt_machine::{ConfigVersions, Connector, MadeMachines};
 use disrupt_recorder::{Machine, Recordings};
 use std::path::Path;
 use tokio::net::TcpListener;
@@ -114,10 +115,17 @@ async fn engine() -> Result<()> {
     tracing::info!(port, profile, signals, history_s, "data link listening");
 
     // Machines are connected to on request, from the UI.
-    let connector = Arc::new(Connector::new(
-        Arc::clone(&engine),
-        Duration::try_from_secs_f64(history_s).unwrap_or_default(),
-    ));
+    let versions = match std::env::var_os("DISRUPT_CONFIG_VERSIONS") {
+        Some(folder) => ConfigVersions::at(Path::new(&folder)),
+        None => ConfigVersions::off(),
+    };
+    let connector = Arc::new(
+        Connector::new(
+            Arc::clone(&engine),
+            Duration::try_from_secs_f64(history_s).unwrap_or_default(),
+        )
+        .with_versions(versions),
+    );
     let desk = Arc::new(Desk::default());
     let (command, problem) = match std::env::var_os("DISRUPT_AGENT_SOCKET") {
         Some(socket) => {
