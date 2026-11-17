@@ -22,6 +22,7 @@ export type Command =
   | { kind: "connect"; to: string }
   /** Goes to the home screen, at the place to type an address. */
   | { kind: "open-machine" }
+  | { kind: "new-machine" }
   | { kind: "disconnect" }
   | { kind: "run-again"; config: string }
   /** Goes to a place in the sidebar. */
@@ -97,6 +98,8 @@ export interface PaletteState {
    * the palette, except for Stop.
    */
   playing: boolean;
+  /** Whether this app keeps a folder of machines it makes, and so can make one. */
+  canMake: boolean;
   mac: boolean;
 }
 
@@ -195,6 +198,16 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
             { kind: "open-machine" },
             { keywords: "connect address" },
           ),
+    );
+  }
+  if (state.canMake && !state.playing) {
+    items.push(
+      action(
+        "new-machine",
+        "New machine…",
+        { kind: "new-machine" },
+        { keywords: "make create add simulated fake robot" },
+      ),
     );
   }
   if (!idle && !state.playing) {
@@ -381,6 +394,8 @@ export interface Handlers {
   connect: (to: string) => void;
   /** Goes to the home screen, with the keyboard in the address field. */
   openMachine: () => void;
+  /** Goes to the home screen, to make a machine there. */
+  newMachine: () => void;
   disconnect: () => void;
   go: (route: Route) => void;
   backToLive: () => void;
@@ -405,6 +420,9 @@ export function runCommand(command: Command, on: Handlers): void {
       break;
     case "open-machine":
       on.openMachine();
+      break;
+    case "new-machine":
+      on.newMachine();
       break;
     case "disconnect":
       on.disconnect();

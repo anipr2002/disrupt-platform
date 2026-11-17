@@ -38,15 +38,18 @@ export function openMachine({
   status,
   route,
   recording,
+  name = null,
 }: {
   status: MachineStatus | null;
   route: Route;
   /** The title of the recording being played back, if one is. */
   recording: string | null;
+  /** What the machine connected to is called, when this app made it. */
+  name?: string | null;
 }): OpenMachine | null {
   if (recording !== null) return { kind: "recording", title: recording };
   if (status && status.state !== "idle") {
-    return { kind: "machine", title: describeMachine(status).title };
+    return { kind: "machine", title: name ?? describeMachine(status).title };
   }
   if (isMachinePage(route)) {
     return { kind: "demo", title: describeMachine(null).title };

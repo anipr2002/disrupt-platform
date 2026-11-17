@@ -885,6 +885,60 @@ describe("DataLink, machines this app runs", () => {
     await expect(probing).rejects.toThrow("too many");
   });
 
+  it("makes a machine and gives back where its configuration is", async () => {
+    const { link, socket } = await connected();
+    const making = link.newMachine("bench arm", "simulated");
+    const machine = {
+      name: "bench arm",
+      config: "/data/machines/bench arm.json",
+      address: "localhost:8080",
+      components: ["motor-1"],
+      problem: null,
+    };
+
+    socket.reply(JSON.stringify({ type: "made", id: 1, machine }));
+
+    expect(socket.sent).toEqual([
+      { type: "new_machine", id: 1, name: "bench arm", parts: "simulated" },
+    ]);
+    await expect(making).resolves.toEqual(machine);
+  });
+
+  it("lists the machines made, and what is left after deleting one", async () => {
+    const { link, socket } = await connected();
+    const listing = link.madeMachines();
+    const deleting = link.deleteMachine("arm");
+
+    socket.reply(
+      JSON.stringify({ type: "machines", id: 1, folder: "/m", machines: [] }),
+    );
+    socket.reply(
+      JSON.stringify({ type: "machines", id: 2, folder: "/m", machines: [] }),
+    );
+
+    expect(socket.sent).toEqual([
+      { type: "machines", id: 1 },
+      { type: "delete_machine", id: 2, name: "arm" },
+    ]);
+    await expect(listing).resolves.toEqual({ folder: "/m", machines: [] });
+    await expect(deleting).resolves.toEqual({ folder: "/m", machines: [] });
+  });
+
+  it("fails making a machine the engine refuses", async () => {
+    const { link, socket } = await connected();
+    const making = link.newMachine("", "none");
+
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: 1,
+        message: "a machine needs a name",
+      }),
+    );
+
+    await expect(making).rejects.toThrow("a machine needs a name");
+  });
+
   it("reads log times as bigints, digit for digit", async () => {
     const { link, socket } = await connected();
     const reading = link.logs({ t0Ns: 0n, t1Ns: 1n });

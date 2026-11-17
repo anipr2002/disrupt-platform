@@ -107,6 +107,7 @@ const state = (change: Partial<PaletteState> = {}): PaletteState => ({
   listShown: true,
   drivable: false,
   playing: false,
+  canMake: true,
   mac: true,
   ...change,
 });
@@ -163,6 +164,19 @@ describe("paletteItems", () => {
 
     expect(labels(items)).toContain("Connect to a machine…");
     expect(labels(items)).not.toContain("Switch machine…");
+  });
+
+  it("offers to make a machine where this app keeps them", () => {
+    expect(labels(paletteItems(state()))).toContain("New machine…");
+  });
+
+  it("offers to make no machine where this app keeps none, or while playing back", () => {
+    expect(labels(paletteItems(state({ canMake: false })))).not.toContain(
+      "New machine…",
+    );
+    expect(labels(paletteItems(state({ playing: true })))).not.toContain(
+      "New machine…",
+    );
   });
 
   it("offers to switch machine and to disconnect while connected", () => {
@@ -634,6 +648,7 @@ describe("runCommand", () => {
       }),
       connect: vi.fn(),
       openMachine: vi.fn(),
+      newMachine: vi.fn(),
       disconnect: vi.fn(),
       go: vi.fn(),
       backToLive: vi.fn(),
@@ -687,6 +702,7 @@ describe("runCommand", () => {
 
   it.each<[Command, keyof Handlers, unknown[]]>([
     [{ kind: "open-machine" }, "openMachine", []],
+    [{ kind: "new-machine" }, "newMachine", []],
     [{ kind: "disconnect" }, "disconnect", []],
     [{ kind: "go", route: "agents" }, "go", ["agents"]],
     [{ kind: "back-to-live" }, "backToLive", []],

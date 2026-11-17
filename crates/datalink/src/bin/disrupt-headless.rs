@@ -19,6 +19,7 @@
 //! | `DISRUPT_AGENT_SOCKET` | none | where to serve AI agents; left unset, agents cannot reach this engine, so that several engines (as in the end-to-end tests) never take the desktop app's socket |
 //! | `DISRUPT_RECORDINGS` | none | the folder to record connected machines into (see `disrupt_recorder`); left unset, nothing is recorded |
 //! | `DISRUPT_RECORDINGS_GB` | `10` | room the recordings made on their own may take, in gigabytes |
+//! | `DISRUPT_MACHINES` | none | the folder to keep the machines made from the home screen in (see `disrupt_machine::MadeMachines`); left unset, none can be made |
 //!
 //! Interrupted or terminated, it finishes the recordings it is writing before it ends.
 //!
@@ -34,7 +35,7 @@ use anyhow::{Context, Result};
 use disrupt_agent::{Desk, Tools};
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot, synthetic};
-use disrupt_machine::Connector;
+use disrupt_machine::{Connector, MadeMachines};
 use disrupt_recorder::{Machine, Recordings};
 use std::path::Path;
 use tokio::net::TcpListener;
@@ -161,6 +162,10 @@ async fn engine() -> Result<()> {
         None => Recordings::off(),
     };
     let recordings = Arc::new(recordings);
+    let machines = match std::env::var_os("DISRUPT_MACHINES") {
+        Some(folder) => MadeMachines::at(Path::new(&folder)),
+        None => MadeMachines::off(),
+    };
     let link = Arc::new(Link {
         engine,
         connector,
@@ -170,6 +175,7 @@ async fn engine() -> Result<()> {
             problem,
         },
         recordings: Arc::clone(&recordings),
+        machines: Arc::new(machines),
     });
     tokio::select! {
         served = disrupt_datalink::serve(link, listener, token.into()) => served?,

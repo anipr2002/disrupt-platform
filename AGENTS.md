@@ -20,7 +20,7 @@ with a Rust core and a Next.js UI.
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
 | `crates/recorder` | Recording a connected machine to MCAP files on its own thread, the folder they are kept in, and opening one to play back |
-| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, stop. The only code that touches Viam's Rust library and its old gRPC stack |
+| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
 | `modules/robot` | Disrupt's module for viam-server, in Go: so far a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware |
@@ -183,7 +183,8 @@ The references and house style:
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
-  to a machine changes the whole engine; and one for `agents.spec.ts` alone
+  to a machine changes the whole engine, which keeps the machines those tests make
+  in a folder made fresh for each run (`e2e/machines-folder.ts`); and one for `agents.spec.ts` alone
   (`?port=4783&token=agents`), which serves agents on a socket in the temporary folder
   (`e2e/agent-socket.ts`) and runs its own fake machine on 18087, so the rules it
   changes and the moves it leaves waiting reach no other test; and one for

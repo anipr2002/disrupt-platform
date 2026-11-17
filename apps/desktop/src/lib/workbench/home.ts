@@ -3,7 +3,11 @@
  * to first, then the demo. Kept free of React so the rules can be tested.
  */
 
-import type { MachineState, MachineStatus } from "@/lib/datalink/client";
+import type {
+  MachineState,
+  MachineStatus,
+  MadeMachine,
+} from "@/lib/datalink/client";
 import { componentsOf } from "./machine";
 import { type RecentMachine, recentId, seenWhen } from "./recent-machines";
 
@@ -13,10 +17,16 @@ export const DEMO_ID = "";
 export interface MachineRow {
   /** The machine's `recentId`, or `DEMO_ID`. */
   id: string;
-  /** What it is called: its address, or the file this app runs it from. */
+  /**
+   * What it is called: its name, for a machine this app made; else its address, or
+   * the file this app runs it from.
+   */
   title: string;
-  /** How it is reached. */
-  reach: "address" | "config" | "demo";
+  /**
+   * How it is reached: at an address; run from a file somewhere on this computer; run
+   * from a file this app made, which it can delete; or the demo.
+   */
+  reach: "address" | "config" | "made" | "demo";
   /** The names of its components when last seen. */
   components: string[];
   /** Whether an API key is involved. */
@@ -57,7 +67,8 @@ function trouble(status: MachineStatus): string | null {
 /**
  * The rows of the home screen at time `now`. The machine the engine is connected to
  * or reaching comes first, with where that stands, even before it has ever been
- * reached and remembered; then the rest, newest first; then the demo.
+ * reached and remembered; then the rest, newest first; then the machines this app
+ * made that have never been opened, by name; then the demo.
  */
 export function machineRows(
   recent: readonly RecentMachine[],
@@ -65,30 +76,57 @@ export function machineRows(
   now: number,
   /** Whether each address answered when last asked. */
   answered: ReadonlyMap<string, boolean> = new Map(),
+  /** The machines this app made, by name. */
+  made: readonly MadeMachine[] = [],
 ): MachineRow[] {
   const state = status?.state === "idle" ? null : (status?.state ?? null);
   const active = state ? status : null;
   const openId = active ? (active.run?.config ?? active.address) : null;
+  const madeAt = new Map(made.map((machine) => [machine.config, machine]));
 
-  const rows: MachineRow[] = recent.map((machine) => ({
-    id: recentId(machine),
-    title: recentId(machine),
-    reach: machine.config ? "config" : "address",
-    components: machine.components,
-    keyed: machine.keyId !== null,
-    when: seenWhen(machine.seenAt, now),
-    state: null,
-    problem: null,
-    up: machine.config ? null : (answered.get(machine.address) ?? null),
-  }));
+  const remembered: MachineRow[] = recent.map((machine) => {
+    const own = machine.config ? madeAt.get(machine.config) : undefined;
+    return {
+      id: recentId(machine),
+      title: own?.name ?? recentId(machine),
+      reach: own ? "made" : machine.config ? "config" : "address",
+      // What its file says now, for one this app made: it starts from that next.
+      components: own?.components ?? machine.components,
+      keyed: machine.keyId !== null,
+      when: seenWhen(machine.seenAt, now),
+      state: null,
+      problem: own?.problem ?? null,
+      up: machine.config ? null : (answered.get(machine.address) ?? null),
+    };
+  });
+  const known = new Set(remembered.map((row) => row.id));
+  const rows: MachineRow[] = [
+    ...remembered,
+    ...made
+      .filter((machine) => !known.has(machine.config))
+      .map(
+        (machine): MachineRow => ({
+          id: machine.config,
+          title: machine.name,
+          reach: "made",
+          components: machine.components,
+          keyed: false,
+          when: null,
+          state: null,
+          problem: machine.problem,
+          up: null,
+        }),
+      ),
+  ];
 
   if (active && state && openId) {
     const known = rows.find((row) => row.id === openId);
     const live = componentsOf(active.resources).map((c) => c.name);
+    const own = madeAt.get(openId);
     const open: MachineRow = {
       id: openId,
-      title: openId,
-      reach: active.run ? "config" : "address",
+      title: own?.name ?? openId,
+      reach: own ? "made" : active.run ? "config" : "address",
       components: live.length > 0 ? live : (known?.components ?? []),
       keyed: active.keyId !== null || (known?.keyed ?? false),
       when: null,
@@ -137,4 +175,15 @@ export function probeTargets(rows: readonly MachineRow[]): string[] {
   return rows
     .filter((row) => row.reach === "address" && row.state === null)
     .map((row) => row.id);
+}
+
+/**
+ * A name for a new machine that none of `taken` has, ignoring case, as the file system
+ * does on macOS: `machine-1`, else `machine-2`, and so on.
+ */
+export function nextMachineName(taken: readonly string[]): string {
+  const names = new Set(taken.map((name) => name.toLowerCase()));
+  let n = 1;
+  while (names.has(`machine-${n}`)) n += 1;
+  return `machine-${n}`;
 }

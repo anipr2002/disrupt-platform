@@ -23,6 +23,10 @@
 //! only the entries a [`LogFilter`] lets through, so a search of the whole log never
 //! has to send it all.
 //!
+//! [`MadeMachines`] is the folder of machines this app made itself, each a
+//! configuration file that [`Connector::run`] starts on this computer: with
+//! viam-server's fake parts to try the app on, or empty, for hardware plugged in here.
+//!
 //! [`Client`] is one plain connection, for calls the connector does not make itself.
 //! [`answers`] says whether anything answers at an address without connecting, so the
 //! machines connected to before can be shown as up or not.
@@ -53,6 +57,7 @@ mod client;
 mod command;
 mod connector;
 mod local;
+mod made;
 mod proto;
 mod reach;
 mod readings;
@@ -65,6 +70,7 @@ pub use connector::{
     Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, Snapshot, State, Status,
 };
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
+pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use reach::{ANSWER_WITHIN, answers};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
 
@@ -136,6 +142,27 @@ pub enum MachineError {
     /// The request is only for a machine this app started itself.
     #[error("this machine was not started by this app")]
     NotRun,
+    /// This app was started with no folder to keep the machines it makes in.
+    #[error("this app keeps no folder of machines, so it cannot make one")]
+    NoFolder,
+    /// A name a machine cannot have.
+    #[error("{reason}")]
+    BadName {
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// No machine this app made has the name asked for.
+    #[error("no machine is called {name}")]
+    UnknownMachine {
+        /// The name asked for.
+        name: String,
+    },
+    /// A file of the machines this app made could not be read, written or deleted.
+    #[error("{reason}")]
+    Files {
+        /// Which file, and what the system said.
+        reason: String,
+    },
     /// The connection to the machine was lost or dropped while a command was running,
     /// so whether it finished is not known.
     #[error("lost the machine before {method} finished")]

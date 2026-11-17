@@ -7,7 +7,8 @@ use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
     ANSWER_WITHIN, ApiKey, Command, Connector, Gains, KeyProblem, Level, LogEntry, LogFilter,
-    MachineError, Outcome, Pose, Snapshot, State, Status, StepRun,
+    MachineError, MadeMachine, MadeMachines, Outcome, Parts, Pose, Snapshot, State, Status,
+    StepRun,
 };
 use disrupt_recorder::{Active, Listing, Recordings, Replay};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,8 @@ pub struct Link {
     pub agents: Agents,
     /// Recording what happens on the machine, and the recordings to play back.
     pub recordings: Arc<Recordings>,
+    /// The machines this app made, to run on this computer.
+    pub machines: Arc<MadeMachines>,
 }
 
 /// What one renderer connection shows: the machine as it is now, or a recording.
@@ -133,6 +136,19 @@ pub(crate) enum Request {
     },
     Config {
         id: u32,
+    },
+    /// The machines this app made.
+    Machines {
+        id: u32,
+    },
+    NewMachine {
+        id: u32,
+        name: String,
+        parts: WireParts,
+    },
+    DeleteMachine {
+        id: u32,
+        name: String,
     },
     SaveConfig {
         id: u32,
@@ -258,6 +274,10 @@ impl Request {
                 | Self::AutoTune { .. }
                 // Waits for each address to answer or give up.
                 | Self::Probe { .. }
+                // Read and write the files of the machines this app made.
+                | Self::Machines { .. }
+                | Self::NewMachine { .. }
+                | Self::DeleteMachine { .. }
         )
     }
 
@@ -277,10 +297,51 @@ impl Request {
             | Self::Record { id, .. }
             | Self::EndRecording { id }
             | Self::Keep { id, .. }
+            | Self::NewMachine { id, .. }
+            | Self::DeleteMachine { id, .. }
             | Self::SetGains { id, .. }
             | Self::Step { id, .. }
             | Self::AutoTune { id, .. } => Some(*id),
             _ => None,
+        }
+    }
+}
+
+/// What a new machine starts with, as it travels.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WireParts {
+    Simulated,
+    None,
+}
+
+impl From<WireParts> for Parts {
+    fn from(parts: WireParts) -> Self {
+        match parts {
+            WireParts::Simulated => Self::Simulated,
+            WireParts::None => Self::None,
+        }
+    }
+}
+
+/// A machine this app made, as it travels.
+#[derive(Serialize)]
+struct WireMadeMachine {
+    name: String,
+    config: String,
+    address: Option<String>,
+    components: Vec<String>,
+    problem: Option<String>,
+}
+
+impl From<MadeMachine> for WireMadeMachine {
+    fn from(machine: MadeMachine) -> Self {
+        Self {
+            name: machine.name,
+            config: machine.config.display().to_string(),
+            address: machine.address,
+            components: machine.components,
+            problem: machine.problem,
         }
     }
 }
@@ -810,6 +871,17 @@ enum TextReply {
     ConfigSaved {
         id: u32,
     },
+    Machines {
+        id: u32,
+        /// Where they are kept, or null when this app keeps none.
+        folder: Option<String>,
+        /// By name.
+        machines: Vec<WireMadeMachine>,
+    },
+    Made {
+        id: u32,
+        machine: WireMadeMachine,
+    },
     /// A component's answer to a `do_command`.
     CommandResult {
         id: u32,
@@ -1082,6 +1154,31 @@ async fn on_files<T: Send + 'static>(
     }
 }
 
+/// Runs `work` on the machines this app made, which reads or writes files, off the
+/// async threads, and makes its answer a reply.
+async fn on_machines<T: Send + 'static>(
+    id: u32,
+    machines: &Arc<MadeMachines>,
+    work: impl FnOnce(&MadeMachines) -> Result<T, MachineError> + Send + 'static,
+    reply: impl FnOnce(T) -> Reply,
+) -> Reply {
+    let machines = Arc::clone(machines);
+    match tokio::task::spawn_blocking(move || work(&machines)).await {
+        Ok(Ok(done)) => reply(done),
+        Ok(Err(e)) => error(Some(id), e.to_string()),
+        Err(_) => error(Some(id), "machine files task failed"),
+    }
+}
+
+/// The machines this app made, as a reply.
+fn machines_reply(id: u32, made: &MadeMachines, listed: Vec<MadeMachine>) -> Reply {
+    text(&TextReply::Machines {
+        id,
+        folder: made.folder().map(|folder| folder.display().to_string()),
+        machines: listed.into_iter().map(WireMadeMachine::from).collect(),
+    })
+}
+
 fn agents_reply(id: u32, agents: &Agents) -> Reply {
     text(&TextReply::Agents {
         id,
@@ -1143,6 +1240,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         connector,
         agents,
         recordings,
+        machines,
     } = link;
     let engine = match view {
         View::Live => live,
@@ -1385,6 +1483,54 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             .await
         }
 
+        Request::Machines { id } => {
+            let made = Arc::clone(machines);
+            on_machines(id, machines, MadeMachines::list, move |listed| {
+                machines_reply(id, &made, listed)
+            })
+            .await
+        }
+
+        Request::NewMachine { id, name, parts } => {
+            on_machines(
+                id,
+                machines,
+                move |machines| machines.make(&name, parts.into()),
+                |machine| {
+                    text(&TextReply::Made {
+                        id,
+                        machine: machine.into(),
+                    })
+                },
+            )
+            .await
+        }
+
+        Request::DeleteMachine { id, name } => {
+            // The machine open now keeps its file: viam-server is running from it.
+            let open = connector.status().run.map(|run| run.config);
+            let made = Arc::clone(machines);
+            on_machines(
+                id,
+                machines,
+                move |machines| {
+                    let machine = machines.find(&name)?;
+                    if open.as_ref() == Some(&machine.config) {
+                        return Err(MachineError::BadName {
+                            reason: format!(
+                                "{} is open; disconnect from it before deleting it",
+                                machine.name
+                            ),
+                        });
+                    }
+                    machines.delete(&machine.name)?;
+                    machines.list()
+                },
+                move |listed| machines_reply(id, &made, listed),
+            )
+            .await
+        }
+
         Request::Run { id, config } => {
             if config.trim().is_empty() {
                 return error(Some(id), "a configuration file is needed");
@@ -1503,6 +1649,7 @@ mod tests {
                 problem: Some("not served".to_owned()),
             },
             recordings: Arc::new(Recordings::off()),
+            machines: Arc::new(MadeMachines::off()),
         }
     }
 
@@ -2436,6 +2583,151 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    /// A link that keeps the machines it makes in a fresh temporary folder.
+    fn link_with_machines(engine: &Arc<Engine>) -> (tempfile::TempDir, Link) {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let mut link = link(engine);
+        link.machines = Arc::new(MadeMachines::at(dir.path()));
+        (dir, link)
+    }
+
+    #[tokio::test]
+    async fn new_machine_should_make_it_and_say_where_its_configuration_is() {
+        let (dir, link) = link_with_machines(&engine());
+
+        let reply = json(
+            handle(
+                &link,
+                r#"{"type":"new_machine","id":3,"name":"bench arm","parts":"none"}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(reply["type"], "made");
+        assert_eq!(reply["id"], 3);
+        assert_eq!(reply["machine"]["name"], "bench arm");
+        assert_eq!(
+            reply["machine"]["config"],
+            dir.path().join("bench arm.json").display().to_string()
+        );
+        assert_eq!(reply["machine"]["components"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn new_machine_should_give_simulated_parts_when_asked() {
+        let (_dir, link) = link_with_machines(&engine());
+
+        let reply = json(
+            handle(
+                &link,
+                r#"{"type":"new_machine","id":3,"name":"sim","parts":"simulated"}"#,
+            )
+            .await,
+        );
+
+        let components = reply["machine"]["components"]
+            .as_array()
+            .expect("components");
+        assert!(
+            components.contains(&serde_json::json!("motor-1")),
+            "{components:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_machine_should_say_why_a_name_will_not_do() {
+        let (_dir, link) = link_with_machines(&engine());
+
+        let reply = handle(
+            &link,
+            r#"{"type":"new_machine","id":3,"name":"../arm","parts":"none"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":3,"message":"a machine's name starts with a letter or a digit"}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn machines_should_list_what_was_made_with_the_folder() {
+        let (dir, link) = link_with_machines(&engine());
+        handle(
+            &link,
+            r#"{"type":"new_machine","id":1,"name":"arm","parts":"none"}"#,
+        )
+        .await;
+
+        let reply = json(handle(&link, r#"{"type":"machines","id":2}"#).await);
+
+        assert_eq!(reply["folder"], dir.path().display().to_string());
+        assert_eq!(reply["machines"][0]["name"], "arm");
+        assert!(
+            reply["machines"][0]["address"]
+                .as_str()
+                .is_some_and(|address| address.starts_with("localhost:"))
+        );
+    }
+
+    #[tokio::test]
+    async fn machines_should_have_no_folder_when_this_app_keeps_none() {
+        let reply = json(ask(&engine(), r#"{"type":"machines","id":2}"#).await);
+
+        assert_eq!(reply["folder"], serde_json::Value::Null);
+        assert_eq!(reply["machines"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn delete_machine_should_list_what_is_left() {
+        let (_dir, link) = link_with_machines(&engine());
+        for name in ["arm", "base"] {
+            handle(
+                &link,
+                &format!(r#"{{"type":"new_machine","id":1,"name":"{name}","parts":"none"}}"#),
+            )
+            .await;
+        }
+
+        let reply = json(handle(&link, r#"{"type":"delete_machine","id":4,"name":"arm"}"#).await);
+
+        assert_eq!(reply["type"], "machines");
+        assert_eq!(reply["id"], 4);
+        let names: Vec<&str> = reply["machines"]
+            .as_array()
+            .expect("machines")
+            .iter()
+            .filter_map(|machine| machine["name"].as_str())
+            .collect();
+        assert_eq!(names, ["base"]);
+    }
+
+    #[test]
+    fn making_and_deleting_machines_should_be_refused_on_a_recording() {
+        for request in [
+            r#"{"type":"new_machine","id":1,"name":"arm","parts":"none"}"#,
+            r#"{"type":"delete_machine","id":1,"name":"arm"}"#,
+        ] {
+            let parsed = parse(request).expect("a request");
+
+            assert_eq!(parsed.changes_something(), Some(1), "{request}");
+        }
+    }
+
+    #[test]
+    fn machine_files_should_run_long_so_a_stop_is_not_held_up() {
+        for request in [
+            r#"{"type":"machines","id":1}"#,
+            r#"{"type":"new_machine","id":1,"name":"arm","parts":"none"}"#,
+            r#"{"type":"delete_machine","id":1,"name":"arm"}"#,
+        ] {
+            assert!(parse(request).is_ok_and(|r| r.runs_long()), "{request}");
+        }
     }
 
     fn json(reply: Reply) -> serde_json::Value {

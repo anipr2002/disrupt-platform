@@ -1427,3 +1427,139 @@ test.describe("the command palette", () => {
     await expect(page.getByTestId("stop-said")).toHaveText("Stopped");
   });
 });
+
+test.describe("machines Disrupt makes", () => {
+  const newMachine = (page: Page) =>
+    page.getByRole("form", { name: "New machine" });
+  const row = (page: Page, name: string) =>
+    machineList(page)
+      .getByRole("listitem")
+      .filter({
+        has: page.getByRole("button", { name: new RegExp(`^${name}`) }),
+      });
+  /** A name no other test in this run has used. */
+  const fresh = (base: string) => `${base}-${Date.now() % 1_000_000}`;
+
+  test("makes a machine with simulated parts, and opens it", async ({
+    page,
+  }) => {
+    const name = fresh("bench arm");
+    await place(page, "Machines").click();
+
+    await page.getByRole("button", { name: "New machine" }).click();
+
+    const form = newMachine(page);
+    // A name is offered, ready to be typed over.
+    await expect(form.getByLabel("Name")).toBeFocused();
+    await expect(form.getByLabel("Name")).toHaveValue(/^machine-\d+$/);
+    await expect(form.getByLabel("Simulated parts")).toBeChecked();
+    await page.keyboard.type(name);
+    await page.screenshot({ path: "test-results/new-machine.png" });
+    await form.getByRole("button", { name: "Create and open" }).click();
+
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      {
+        timeout: 20_000,
+      },
+    );
+    await expect(page).toHaveURL(/#\/timeline$/);
+    await expect(page.getByTestId("sidebar-machine")).toHaveText(name);
+    await expect(machineButton(page)).toHaveText(name);
+    // Every kind of part is there to drive.
+    await place(page, "Control").click();
+    const parts = page.getByRole("list", { name: "Components to control" });
+    for (const part of ["motor-1", "arm-1", "camera-1", "gantry-1"]) {
+      await expect(parts).toContainText(part);
+    }
+    await page.screenshot({ path: "test-results/new-machine-control.png" });
+    // The machine open now cannot be deleted from under itself.
+    await place(page, "Machines").click();
+    await expect(row(page, name)).toHaveAttribute("data-state", "connected");
+    await expect(
+      page.getByRole("button", { name: `Delete ${name}` }),
+    ).toHaveCount(0);
+  });
+
+  test("lists a machine it made by its name, and opens it again", async ({
+    page,
+  }) => {
+    const name = fresh("rover");
+    await engine((link) => link.newMachine(name, "none"));
+    await place(page, "Machines").click();
+
+    await row(page, name)
+      .getByRole("button", { name: new RegExp(`^${name}`) })
+      .click();
+
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      {
+        timeout: 20_000,
+      },
+    );
+    await expect(page.getByTestId("sidebar-machine")).toHaveText(name);
+  });
+
+  test("deletes a machine it made, once sure", async ({ page }) => {
+    const name = fresh("scrap");
+    await engine((link) => link.newMachine(name, "none"));
+    await place(page, "Machines").click();
+    await row(page, name).hover();
+
+    await page.getByRole("button", { name: `Delete ${name}` }).click();
+
+    const question = page.getByRole("group", { name: `Delete ${name}?` });
+    await expect(question.getByRole("button", { name: "Keep" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    await expect(row(page, name)).toHaveCount(1);
+
+    await row(page, name).hover();
+    await page.getByRole("button", { name: `Delete ${name}` }).click();
+    await question.getByRole("button", { name: "Delete", exact: true }).click();
+
+    await expect(row(page, name)).toHaveCount(0);
+    const left = await engine((link) => link.madeMachines());
+    expect(left.machines.map((m) => m.name)).not.toContain(name);
+  });
+
+  test("says why a name will not do", async ({ page }) => {
+    await place(page, "Machines").click();
+    await page.getByRole("button", { name: "New machine" }).click();
+
+    await page.keyboard.type("../escape");
+    await page.keyboard.press("Enter");
+
+    await expect(newMachine(page).getByRole("alert")).toHaveText(
+      "a machine's name starts with a letter or a digit",
+    );
+  });
+
+  test("goes back to the address with Escape", async ({ page }) => {
+    await place(page, "Machines").click();
+    await page.getByRole("button", { name: "New machine" }).click();
+
+    await page.keyboard.press("Escape");
+
+    await expect(newMachine(page)).toHaveCount(0);
+    await expect(page.getByLabel("Machine address")).toBeFocused();
+  });
+
+  test("makes a machine from the command palette", async ({ page }) => {
+    const palette = page.getByRole("dialog", { name: "Search or run" });
+    await page.keyboard.press("Meta+k");
+    await expect(palette.getByRole("combobox")).toBeFocused();
+    await page.keyboard.type("new machine");
+    await expect(palette.getByRole("option", { selected: true })).toHaveText(
+      "New machine…",
+    );
+
+    await page.keyboard.press("Enter");
+
+    await atHome(page);
+    await expect(newMachine(page).getByLabel("Name")).toBeFocused();
+  });
+});

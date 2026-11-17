@@ -181,6 +181,9 @@ async fn command_should_move_the_end_of_an_arm_to_the_pose_given() {
         .into_iter()
         .filter(|s| s.source == machine.address && s.name.starts_with("arm1/joint"))
         .count();
+    // Taken before the bend: once the command returns, the end may already have been
+    // read where the bend left it.
+    let straight = read("x");
     connector
         .command(
             "arm1",
@@ -190,9 +193,8 @@ async fn command_should_move_the_end_of_an_arm_to_the_pose_given() {
         )
         .await
         .expect("bends the arm");
-    let bent = read("x");
     assert!(
-        eventually(SOON, || read("x") != bent).await,
+        eventually(SOON, || read("x") != straight).await,
         "the bent arm's end is read"
     );
     // A small step from where the end is now, so the fake arm can reach it.

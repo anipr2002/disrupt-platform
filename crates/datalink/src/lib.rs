@@ -30,6 +30,9 @@
 //! | `{"type":"probe","id":28,"addresses":["192.168.1.42:8080"]}` | text: `{"type":"probed","id":28,"up":[true]}`, whether anything answers at each address, without connecting to it; at most 64 |
 //! | `{"type":"config","id":11}` | text: `{"type":"config","id":11,"path":"…","text":"…"}` |
 //! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
+//! | `{"type":"machines","id":29}` | text: `{"type":"machines","id":29,"folder","machines":[{"name","config","address","components","problem"}]}`, by name |
+//! | `{"type":"new_machine","id":30,"name":"bench arm","parts":"simulated"}` | text: `{"type":"made","id":30,"machine":{…}}`, as listed, once its configuration is written. `parts` is `simulated` or `none` |
+//! | `{"type":"delete_machine","id":31,"name":"bench arm"}` | text: a `machines` reply, once its file is deleted |
 //! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer |
 //! | `{"type":"image","id":18,"component":"cam1","source":"color"}` | binary picture, layout below. `source` is optional |
 //! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
@@ -186,6 +189,19 @@
 //! viam-server notices and applies itself, or starts viam-server again when the address
 //! it serves on changed. `run` and `save_config` may take seconds, and are answered
 //! like `control`, out of order. See `disrupt_machine::Connector::run`.
+//!
+//! # Machines this app made
+//!
+//! The home screen can make a machine to run on this computer: a configuration file
+//! written into a folder the engine was started with (see
+//! `disrupt_machine::MadeMachines`), which `run` then starts like any other. `folder`
+//! is null when there is none, and then nothing can be made. A machine serves on
+//! `localhost`, on a port no other made machine has and nothing held when it was made.
+//! With `simulated` parts it has one of viam-server's fake components of each kind;
+//! with `none`, nothing. A machine's `address` is null, and `problem` says why, when its
+//! file is not a configuration. `delete_machine` is refused for the machine open now.
+//! All three read or write files and are answered out of order; a recording's
+//! connection refuses the two that change something.
 //!
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.

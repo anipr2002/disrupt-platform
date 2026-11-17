@@ -230,6 +230,31 @@ const agentCall = ({
   decidedBy: decided_by,
 });
 
+/** What a new machine starts with: viam-server's fake parts, or nothing. */
+export type MachineParts = "simulated" | "none";
+
+/** A machine this app made, to run on this computer. */
+export interface MadeMachine {
+  /** What it is called, which is also its file's name. */
+  name: string;
+  /** Its configuration file, which `run` starts it from. */
+  config: string;
+  /** Where it serves, from its configuration; null when that cannot be read. */
+  address: string | null;
+  /** The names of the components in its configuration. */
+  components: string[];
+  /** Why its file is not a configuration, when it is not. */
+  problem: string | null;
+}
+
+/** The machines this app made, and where it keeps them. */
+export interface MadeMachines {
+  /** Null when this app keeps none, and so can make none. */
+  folder: string | null;
+  /** By name. */
+  machines: MadeMachine[];
+}
+
 /** A recording being written. */
 export interface ActiveRecording {
   /** How to name it in other requests: its path inside the recordings folder. */
@@ -410,6 +435,13 @@ type TextReply =
   | { type: "config"; id: number; path: string; text: string }
   | { type: "config_saved"; id: number }
   | {
+      type: "machines";
+      id: number;
+      folder: string | null;
+      machines: MadeMachine[];
+    }
+  | { type: "made"; id: number; machine: MadeMachine }
+  | {
       type: "agents";
       id: number;
       connected: number;
@@ -480,6 +512,8 @@ export class DataLink {
   private readonly gainReplies = new Map<number, Pending<Gains | null>>();
   private readonly steps = new Map<number, Pending<StepRun>>();
   private readonly probes = new Map<number, Pending<boolean[]>>();
+  private readonly madeLists = new Map<number, Pending<MadeMachines>>();
+  private readonly mades = new Map<number, Pending<MadeMachine>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -563,6 +597,8 @@ export class DataLink {
       this.gainReplies.size +
       this.steps.size +
       this.probes.size +
+      this.madeLists.size +
+      this.mades.size +
       this.catalogs.length
     );
   }
@@ -732,6 +768,24 @@ export class DataLink {
    */
   probe(addresses: readonly string[]): Promise<boolean[]> {
     return this.request(this.probes, { type: "probe", addresses });
+  }
+
+  /** The machines this app made, by name, and where it keeps them. */
+  madeMachines(): Promise<MadeMachines> {
+    return this.request(this.madeLists, { type: "machines" });
+  }
+
+  /**
+   * Makes a machine called `name` to run on this computer, with `parts`, and resolves
+   * with it once its configuration is written; `run` its `config` to start it.
+   */
+  newMachine(name: string, parts: MachineParts): Promise<MadeMachine> {
+    return this.request(this.mades, { type: "new_machine", name, parts });
+  }
+
+  /** Deletes the machine this app made called `name`, and lists what is left. */
+  deleteMachine(name: string): Promise<MadeMachines> {
+    return this.request(this.madeLists, { type: "delete_machine", name });
   }
 
   /** The configuration file of the machine this app started, and what it says. */
@@ -988,6 +1042,13 @@ export class DataLink {
       settle(this.configs, reply.id, { path: reply.path, text: reply.text });
     } else if (reply.type === "config_saved") {
       settle(this.saves, reply.id, undefined);
+    } else if (reply.type === "machines") {
+      settle(this.madeLists, reply.id, {
+        folder: reply.folder,
+        machines: reply.machines,
+      });
+    } else if (reply.type === "made") {
+      settle(this.mades, reply.id, reply.machine);
     } else if (reply.type === "command_result") {
       settle(this.commandResults, reply.id, reply.result);
     } else if (reply.type === "agents") {
@@ -1089,6 +1150,8 @@ export class DataLink {
       this.gainReplies,
       this.steps,
       this.probes,
+      this.madeLists,
+      this.mades,
     ] as Map<number, Pending<never>>[];
   }
 

@@ -46,6 +46,7 @@ import {
 import { useAgents } from "@/lib/workbench/use-agents";
 import { useEngine } from "@/lib/workbench/use-engine";
 import { useMachine } from "@/lib/workbench/use-machine";
+import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
 import { SquareListIcon } from "../icons/bulk.generated";
@@ -97,6 +98,7 @@ export function Workbench() {
   const machine = useMachine(live?.link ?? null, live?.signals ?? null, fail);
   const agents = useAgents(live?.link ?? null, fail);
   const recordings = useRecordings(live?.link ?? null, fail);
+  const made = useMadeMachines(live?.link ?? null);
   const [route, go] = useRoute();
 
   // A recording being played back takes the place of the live view; the machine
@@ -145,10 +147,15 @@ export function Workbench() {
     () => ({ drivable, tunable, logged, configurable, reachable }),
     [drivable, tunable, logged, configurable, reachable],
   );
+  // What the machine open now is called, when this app made it.
+  const madeName =
+    made.made?.machines.find((m) => m.config === status?.run?.config)?.name ??
+    null;
   const open = openMachine({
     status,
     route,
     recording: played ? recordingTitleOf(played) : null,
+    name: madeName,
   });
   const page: MachinePage | null = isMachinePage(route)
     ? shownPage(route, abilities)
@@ -267,6 +274,9 @@ export function Workbench() {
 
   // The command palette reaches what the sidebar, the header and the popover offer.
   const home = useRef<{ focusAddress: () => void }>(null);
+  // Making a machine, asked for from the palette, shows its form on the home screen.
+  const [newAsked, setNewAsked] = useState(false);
+  const canMake = made.made?.folder != null;
   const liveLink = live?.link ?? null;
   const probe = useCallback(
     (addresses: string[]) =>
@@ -287,6 +297,7 @@ export function Workbench() {
       listShown,
       drivable,
       playing: played !== null,
+      canMake,
       mac,
     }),
     [
@@ -300,6 +311,7 @@ export function Workbench() {
       listShown,
       drivable,
       played,
+      canMake,
       mac,
     ],
   );
@@ -315,6 +327,10 @@ export function Workbench() {
       openMachine: () => {
         go("machines");
         home.current?.focusAddress();
+      },
+      newMachine: () => {
+        setNewAsked(true);
+        go("machines");
       },
       disconnect: () => void letGo(),
       go,
@@ -389,6 +405,7 @@ export function Workbench() {
           ) : page ? (
             <MachineMenu
               status={status}
+              name={madeName}
               recent={machine.recent}
               onConnect={machine.connect}
               onRun={machine.run}
@@ -531,9 +548,12 @@ export function Workbench() {
             onOpenDemo={() => void openDemo()}
             onDisconnect={machine.disconnect}
             onForget={machine.forgetMachine}
+            made={made}
             onProbe={probe}
             asked={asked?.to ?? null}
             onAskedTaken={() => setAsked(null)}
+            newAsked={newAsked}
+            onNewTaken={() => setNewAsked(false)}
           />
         )}
         {live && route === "agents" && (

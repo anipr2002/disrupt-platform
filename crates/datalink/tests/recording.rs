@@ -49,6 +49,7 @@ async fn start_server(folder: &std::path::Path) -> u16 {
             problem: None,
         },
         recordings: Arc::new(recordings),
+        machines: Arc::new(disrupt_machine::MadeMachines::off()),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, "secret".into()));
     port

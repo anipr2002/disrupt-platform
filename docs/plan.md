@@ -332,6 +332,11 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - The Logs page lists the newest 500 entries that match what is asked; older matches
   are counted but cannot be paged back to. Turning viam-server's debug logging on from
   the app is not built.
+- A machine made on the home screen is a configuration file in the app's data
+  folder, run by viam-server on this computer and reachable only from it. It starts
+  with one of viam-server's fake parts of each kind, or with none. Adding parts to it
+  means editing its configuration as text; there is no form for each kind of part,
+  and our simulated motor is not offered, since it needs the robot module built.
 - On the home screen, a machine is up when anything accepts a TCP connection at its
   address within 0.8 s, asked every 5 s while the page shows. Something else on that
   port counts as up, and a machine run from a file is not asked about, since it runs

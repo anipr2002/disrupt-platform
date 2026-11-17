@@ -33,6 +33,8 @@ import {
 
 interface Props {
   status: MachineStatus | null;
+  /** What the machine connected to is called, when this app made it. */
+  name?: string | null;
   recent: RecentMachine[];
   onConnect: (address: string, key?: ApiKey) => Promise<void>;
   /** Starts viam-server from a configuration file on this computer. */
@@ -63,6 +65,7 @@ const STATE_WORDS = {
  */
 export function MachineMenu({
   status,
+  name = null,
   recent,
   onConnect,
   onRun,
@@ -155,7 +158,9 @@ export function MachineMenu({
               : "bg-zinc-300",
           )}
         />
-        <span className="truncate font-medium tracking-tighter">{title}</span>
+        <span className="truncate font-medium tracking-tighter">
+          {name ?? title}
+        </span>
         {detail && <span className="truncate text-zinc-500">{detail}</span>}
       </Popover.Trigger>
       <Popover.Portal>
@@ -211,6 +216,7 @@ export function MachineMenu({
                   <MachineView
                     first={first}
                     status={status}
+                    name={name}
                     onSwitch={() => setSwitching(true)}
                     onDisconnect={() => void onDisconnect()}
                     onRunAgain={(config) => void connect(config)}
@@ -373,6 +379,7 @@ function RecentRow({
 function MachineView({
   first,
   status,
+  name,
   onSwitch,
   onDisconnect,
   onRunAgain,
@@ -381,6 +388,7 @@ function MachineView({
 }: {
   first: FirstRef;
   status: MachineStatus | null;
+  name: string | null;
   onSwitch: () => void;
   onDisconnect: () => void;
   onRunAgain: (config: string) => void;
@@ -394,7 +402,7 @@ function MachineView({
   return (
     <>
       <Popover.Title className="truncate font-semibold tracking-tighter">
-        {status?.address}
+        {name ?? status?.address}
       </Popover.Title>
       <p
         data-testid="machine-state"

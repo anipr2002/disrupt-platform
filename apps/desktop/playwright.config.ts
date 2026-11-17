@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { AGENT_SOCKET } from "./e2e/agent-socket";
+import { MACHINES_FOLDER } from "./e2e/machines-folder";
 import { RECORDINGS_FOLDER } from "./e2e/recordings-folder";
 
 /**
@@ -74,6 +75,7 @@ export default defineConfig({
     {
       // An engine of their own for the machine tests, which connect and disconnect:
       // the connection belongs to the engine, so sharing one would make tests collide.
+      // It keeps the machines they make in a folder made fresh for each run.
       // Pages reach it with `?port=4782&token=machine`.
       command: "cargo run -p disrupt-datalink --bin disrupt-headless",
       env: {
@@ -81,6 +83,7 @@ export default defineConfig({
         DISRUPT_TOKEN: "machine",
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
+        DISRUPT_MACHINES: MACHINES_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

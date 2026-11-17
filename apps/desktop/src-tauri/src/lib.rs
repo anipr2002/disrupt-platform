@@ -11,6 +11,8 @@
 //!
 //! Connected machines are recorded into `recordings` in the app's data folder (see
 //! `disrupt_recorder`), and the files being written are finished when the app ends.
+//! Machines made from the home screen are kept in `machines` there (see
+//! `disrupt_machine::MadeMachines`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +20,7 @@ use std::time::Duration;
 use disrupt_agent::{Desk, Tools};
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot};
-use disrupt_machine::Connector;
+use disrupt_machine::{Connector, MadeMachines};
 use disrupt_recorder::{Machine, Recordings};
 use tauri::Manager;
 
@@ -113,6 +115,11 @@ pub fn run() -> tauri::Result<()> {
                 }
             };
             let recordings = Arc::new(recordings);
+            // Without a data folder, machines can still be reached; none can be made.
+            let machines = Arc::new(match app.path().app_data_dir() {
+                Ok(data) => MadeMachines::at(&data.join("machines")),
+                Err(_) => MadeMachines::off(),
+            });
             // Held in app state so the files can be finished when the app ends.
             app.manage(Arc::clone(&recordings));
             let program = std::env::current_exe()?;
@@ -144,6 +151,7 @@ pub fn run() -> tauri::Result<()> {
                         problem,
                     },
                     recordings,
+                    machines,
                 });
                 let result = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => disrupt_datalink::serve(link, listener, token.into()).await,

@@ -55,6 +55,17 @@ describe("openMachine", () => {
     }
   });
 
+  it("is called by its name when this app made it", () => {
+    expect(
+      openMachine({
+        status: status({}),
+        route: "timeline",
+        recording: null,
+        name: "bench arm",
+      }),
+    ).toEqual({ kind: "machine", title: "bench arm" });
+  });
+
   it("is a machine still being reached", () => {
     expect(
       openMachine({

@@ -68,6 +68,7 @@ async fn connected(machine: &support::FakeMachine) -> Socket {
             problem: None,
         },
         recordings: Arc::new(disrupt_recorder::Recordings::off()),
+        machines: Arc::new(disrupt_machine::MadeMachines::off()),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, "secret".into()));
     let (mut socket, _) =

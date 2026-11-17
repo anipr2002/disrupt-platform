@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { MachineStatus } from "@/lib/datalink/client";
-import { DEMO_ID, machineRows, matchRows, probeTargets } from "./home";
+import type { MachineStatus, MadeMachine } from "@/lib/datalink/client";
+import {
+  DEMO_ID,
+  machineRows,
+  matchRows,
+  nextMachineName,
+  probeTargets,
+} from "./home";
 import type { RecentMachine } from "./recent-machines";
 
 const NOW = new Date(2026, 10, 17, 12, 0).getTime();
@@ -27,6 +33,15 @@ const status = (more: Partial<MachineStatus>): MachineStatus => ({
 });
 
 const ids = (rows: ReturnType<typeof machineRows>) => rows.map((r) => r.id);
+
+const made = (name: string, more: Partial<MadeMachine> = {}): MadeMachine => ({
+  name,
+  config: `/data/machines/${name}.json`,
+  address: "localhost:8080",
+  components: ["motor-1"],
+  problem: null,
+  ...more,
+});
 
 describe("machineRows", () => {
   it("lists only the demo when no machine is known", () => {
@@ -175,6 +190,111 @@ describe("machineRows", () => {
     );
 
     expect(rows.every((row) => row.state === null)).toBe(true);
+  });
+});
+
+describe("machines this app made", () => {
+  it("lists them by name after the machines opened before, before the demo", () => {
+    const rows = machineRows(
+      [recent({ address: "a:8080" })],
+      null,
+      NOW,
+      new Map(),
+      [made("arm"), made("base")],
+    );
+
+    expect(rows.map((r) => r.title)).toEqual([
+      "a:8080",
+      "arm",
+      "base",
+      "Demo signals",
+    ]);
+    expect(rows[1]).toMatchObject({
+      id: "/data/machines/arm.json",
+      reach: "made",
+      when: null,
+      up: null,
+    });
+  });
+
+  it("lists one opened before once, where its last opening puts it, by its name", () => {
+    const rows = machineRows(
+      [
+        recent({ address: "b:8080" }),
+        recent({ config: "/data/machines/arm.json", components: ["old"] }),
+      ],
+      null,
+      NOW,
+      new Map(),
+      [made("arm", { components: ["motor-1", "camera-1"] })],
+    );
+
+    expect(rows.map((r) => r.title)).toEqual(["b:8080", "arm", "Demo signals"]);
+    // What its file says now, which is what it starts with next.
+    expect(rows[1]).toMatchObject({
+      reach: "made",
+      components: ["motor-1", "camera-1"],
+      when: "5 min ago",
+    });
+  });
+
+  it("calls the open one by its name", () => {
+    const rows = machineRows(
+      [],
+      status({
+        address: "localhost:8080",
+        run: {
+          config: "/data/machines/arm.json",
+          running: true,
+          exit: null,
+        },
+      }),
+      NOW,
+      new Map(),
+      [made("arm")],
+    );
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      title: "arm",
+      reach: "made",
+      state: "connected",
+    });
+  });
+
+  it("says what is wrong with one whose file is not a configuration", () => {
+    const [row] = machineRows([], null, NOW, new Map(), [
+      made("arm", { address: null, problem: "not JSON" }),
+    ]);
+
+    expect(row.problem).toBe("not JSON");
+  });
+
+  it("is never asked whether it answers: it runs only while this app runs it", () => {
+    const rows = machineRows([], null, NOW, new Map(), [made("arm")]);
+
+    expect(probeTargets(rows)).toEqual([]);
+  });
+
+  it("is found by its name", () => {
+    const rows = machineRows([], null, NOW, new Map(), [
+      made("bench arm"),
+      made("rover"),
+    ]);
+
+    expect(matchRows(rows, "bench").map((r) => r.title)).toEqual(["bench arm"]);
+  });
+});
+
+describe("nextMachineName", () => {
+  it("starts at machine-1", () => {
+    expect(nextMachineName([])).toBe("machine-1");
+  });
+
+  it("takes the first number no machine has, ignoring case", () => {
+    expect(nextMachineName(["Machine-1", "machine-3", "arm"])).toBe(
+      "machine-2",
+    );
   });
 });
 

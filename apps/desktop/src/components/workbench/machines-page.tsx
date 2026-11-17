@@ -8,12 +8,17 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ApiKey, MachineStatus } from "@/lib/datalink/client";
+import type {
+  ApiKey,
+  MachineParts,
+  MachineStatus,
+} from "@/lib/datalink/client";
 import {
   DEMO_ID,
   type MachineRow,
   machineRows,
   matchRows,
+  nextMachineName,
   probeTargets,
   STATE_WORDS,
 } from "@/lib/workbench/home";
@@ -22,9 +27,16 @@ import {
   knownKeyId,
   type RecentMachine,
 } from "@/lib/workbench/recent-machines";
-import { KeyIcon, XIcon } from "../icons/bulk.generated";
-import { FOCUS } from "../ui/styles";
-import { AddressForm, KeyForm, moveThroughRecent } from "./connect-form";
+import type { MadeMachinesControls } from "@/lib/workbench/use-made-machines";
+import { KeyIcon, PlusIcon, TrashIcon, XIcon } from "../icons/bulk.generated";
+import { FOCUS, PILL_BUTTON, PRESS } from "../ui/styles";
+import {
+  AddressForm,
+  KeyForm,
+  moveThroughRecent,
+  SECONDARY,
+} from "./connect-form";
+import { NewMachineForm } from "./new-machine-form";
 import { Page } from "./page";
 
 /** How often the "5 min ago" beside each machine is brought up to date. */
@@ -46,6 +58,8 @@ interface Props {
   /** Lets go of the machine being reached, as Cancel on its key does. */
   onDisconnect: () => Promise<void>;
   onForget: (id: string) => void;
+  /** The machines this app made, to list, make more of and delete. */
+  made: MadeMachinesControls;
   /** Whether anything answers at each address, in the same order. */
   onProbe: (addresses: string[]) => Promise<boolean[]>;
   /**
@@ -54,6 +68,9 @@ interface Props {
    */
   asked: string | null;
   onAskedTaken: () => void;
+  /** Making a machine was asked for elsewhere; `onNewTaken` says its form is shown. */
+  newAsked: boolean;
+  onNewTaken: () => void;
   /** For putting the keyboard in the address field from elsewhere. */
   ref?: Ref<{ focusAddress: () => void }>;
 }
@@ -61,8 +78,9 @@ interface Props {
 /**
  * The home screen, where the app opens: every machine this app knows, and the place
  * to add one by its address, by code pasted from the Viam app, or by a configuration
- * file for this app to run. A machine asked for here opens once it is connected; one
- * that wants an API key asks for it in its row.
+ * file for this app to run, or to make a new one that this app runs here. A machine
+ * asked for here opens once it is connected; one that wants an API key asks for it in
+ * its row.
  */
 export function MachinesPage({
   status,
@@ -74,9 +92,12 @@ export function MachinesPage({
   onOpenDemo,
   onDisconnect,
   onForget,
+  made,
   onProbe,
   asked,
   onAskedTaken,
+  newAsked,
+  onNewTaken,
   ref,
 }: Props) {
   const [address, setAddress] = useState("");
@@ -85,9 +106,29 @@ export function MachinesPage({
   const [now, setNow] = useState(0);
   const field = useRef<HTMLInputElement>(null);
   const keyField = useRef<HTMLInputElement>(null);
+  // Making a machine shows its form in place of the address field.
+  const [adding, setAdding] = useState(false);
+  // The row of a machine this app made that is being deleted, asking to be sure.
+  const [deleting, setDeleting] = useState<string | null>(null);
+
+  // A configuration saved elsewhere may have changed what a machine holds.
+  const { refresh } = made;
+  useEffect(() => refresh(), [refresh]);
+
+  const canMake = made.made?.folder != null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new request shows the form
+  useEffect(() => {
+    if (!newAsked) return;
+    onNewTaken();
+    if (canMake) setAdding(true);
+  }, [newAsked]);
 
   useImperativeHandle(ref, () => ({
-    focusAddress: () => field.current?.focus(),
+    focusAddress: () => {
+      setAdding(false);
+      // After the form above has given way to the field.
+      requestAnimationFrame(() => field.current?.focus());
+    },
   }));
 
   useEffect(() => {
@@ -174,23 +215,72 @@ export function MachinesPage({
     };
   }, [targets, onProbe]);
 
-  const rows = matchRows(machineRows(recent, status, now, answered), address);
+  const madeMachines = made.made?.machines ?? [];
+  const rows = matchRows(
+    machineRows(recent, status, now, answered, madeMachines),
+    adding ? "" : address,
+  );
+
+  // Made, then run like any configuration file. Once made, the form's job is done:
+  // trouble starting it is said on the page, where its row now is.
+  const makeMachine = async (name: string, parts: MachineParts) => {
+    const machine = await made.make(name, parts);
+    setAdding(false);
+    await reach(machine.config);
+  };
+
+  const deleteMachine = async (row: MachineRow) => {
+    try {
+      await made.remove(row.title);
+      onForget(row.id);
+      setProblem(null);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDeleting(null);
+      field.current?.focus();
+    }
+  };
 
   return (
     <Page
       title="Machines"
       description="A viam-server on your computer or network, or a config file for Disrupt to run. Code pasted from the Viam app brings its key too."
+      action={
+        canMake &&
+        !adding && (
+          <button
+            type="button"
+            onClick={() => setAdding(true)}
+            className={`${PILL_BUTTON} gap-1.5 bg-zinc-100 pr-3 pl-2.5 text-zinc-700 hover:bg-zinc-200`}
+          >
+            <PlusIcon className="size-3.5 text-zinc-500" />
+            New machine
+          </button>
+        )
+      }
     >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys only move focus between controls inside, each reachable by Tab */}
       <div data-connect-view onKeyDown={moveThroughRecent}>
-        <AddressForm
-          className="mt-6"
-          inputRef={field}
-          autoFocus
-          address={address}
-          onAddress={setAddress}
-          onConnect={reach}
-        />
+        {adding ? (
+          <NewMachineForm
+            suggested={nextMachineName(madeMachines.map((m) => m.name))}
+            onMake={makeMachine}
+            onCancel={() => {
+              setAdding(false);
+              requestAnimationFrame(() => field.current?.focus());
+            }}
+          />
+        ) : (
+          <AddressForm
+            className="mt-6"
+            inputRef={field}
+            autoFocus
+            address={address}
+            onAddress={setAddress}
+            onConnect={reach}
+          />
+        )}
         {problem && (
           <p role="alert" className="mt-2 text-xs text-red-600">
             {problem}
@@ -210,11 +300,25 @@ export function MachinesPage({
                 else if (row.state === null) void reach(row.id);
               }}
               onForget={
-                row.id === DEMO_ID || row.state !== null
+                row.id === DEMO_ID || row.state !== null || row.reach === "made"
                   ? undefined
                   : () => onForget(row.id)
               }
+              onDelete={
+                row.reach === "made" &&
+                row.state === null &&
+                deleting !== row.id
+                  ? () => setDeleting(row.id)
+                  : undefined
+              }
             >
+              {deleting === row.id && (
+                <DeleteQuestion
+                  name={row.title}
+                  onDelete={() => void deleteMachine(row)}
+                  onKeep={() => setDeleting(null)}
+                />
+              )}
               {row.state !== null && asking && (
                 <div className="px-2 pt-1 pb-3">
                   <KeyForm
@@ -242,11 +346,58 @@ export function MachinesPage({
   );
 }
 
+/** Asks to be sure before a machine this app made, and its file, are deleted. */
+function DeleteQuestion({
+  name,
+  onDelete,
+  onKeep,
+}: {
+  name: string;
+  onDelete: () => void;
+  onKeep: () => void;
+}) {
+  return (
+    <fieldset
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onKeep();
+        }
+      }}
+      className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-3"
+    >
+      <legend className="sr-only">Delete {name}?</legend>
+      <span className="mr-auto text-xs text-zinc-500">
+        Delete {name} and its configuration file? This cannot be undone.
+      </span>
+      <button
+        type="button"
+        onClick={onDelete}
+        // Red says danger, kept quiet: Stop is the only loud thing on screen.
+        className={`h-7 rounded-full bg-red-50 px-3 text-xs font-medium text-red-700 hover:bg-red-100 ${PRESS} ${FOCUS}`}
+      >
+        Delete
+      </button>
+      <button
+        type="button"
+        // The safe answer is where the keyboard lands.
+        // biome-ignore lint/a11y/noAutofocus: the question was just asked from the keyboard or pointer, and its answer is here
+        autoFocus
+        onClick={onKeep}
+        className={`${SECONDARY} h-7 text-xs`}
+      >
+        Keep
+      </button>
+    </fieldset>
+  );
+}
+
 function Row({
   row,
   problemShown,
   onOpen,
   onForget,
+  onDelete,
   children,
 }: {
   row: MachineRow;
@@ -254,8 +405,11 @@ function Row({
   onOpen: () => void;
   /** Absent for the demo and the machine open now, which cannot be forgotten. */
   onForget?: () => void;
+  /** Only for a machine this app made and is not running now. */
+  onDelete?: () => void;
   children?: React.ReactNode;
 }) {
+  const remove = onForget ?? onDelete;
   const detail =
     row.reach === "demo"
       ? "Made-up signals, to try the app on"
@@ -305,7 +459,7 @@ function Row({
               <span
                 className={clsx(
                   "flex items-center gap-1.5 text-zinc-400",
-                  onForget &&
+                  remove &&
                     "transition-opacity duration-150 group-focus-within/row:opacity-0 group-hover/row:opacity-0 motion-reduce:transition-none",
                 )}
               >
@@ -349,14 +503,18 @@ function Row({
           </span>
         )}
       </button>
-      {onForget && (
+      {remove && (
         <button
           type="button"
-          aria-label={`Forget ${row.id}`}
-          onClick={onForget}
+          aria-label={onForget ? `Forget ${row.id}` : `Delete ${row.title}`}
+          onClick={remove}
           className={`absolute top-1.5 right-1.5 grid size-6 place-items-center rounded text-zinc-400 opacity-0 transition-opacity duration-150 hover:bg-zinc-200 hover:text-zinc-700 group-focus-within/row:opacity-100 group-hover/row:opacity-100 motion-reduce:transition-none ${FOCUS}`}
         >
-          <XIcon className="size-3" />
+          {onForget ? (
+            <XIcon className="size-3" />
+          ) : (
+            <TrashIcon className="size-3.5" />
+          )}
         </button>
       )}
       {children}
