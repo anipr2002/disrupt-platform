@@ -1,0 +1,165 @@
+# User documentation
+
+The plan for the documentation people who use Disrupt read: where it lives, who it is
+for, how it is organised, and what is still to write. It is separate from
+[plan.md](plan.md) and [learnings.md](learnings.md), which are for people building the
+app.
+
+## Where it lives
+
+The docs are a Mintlify site, deployment `disrutpt`. Its pages are kept in Mintlify's
+own repository, not in this one, and are read and changed through the Mintlify MCP
+server (`mcp__mintlify__*`), on the branch `main`. Pass `subdomain: "disrutpt"` and
+`branch: "main"` on every call.
+
+- Edits are unpublished until someone publishes them. Publish only when the owner asks.
+- Before writing, call the server's `read_skill` and follow it, `reference/writing.md`
+  above all. The same skill is installed for agents as `mintlify`
+  (`mintlify/docs@mintlify`).
+
+## Who it is for
+
+The person in `AGENTS.md` under "Design": a robotics software engineer at a bench
+beside a powered robot, who knows control loops and viam-server and wants an answer in
+seconds. So the docs:
+
+- say what a control does and what it sends, in the app's own words, and stop;
+- give exact numbers, limits and messages, quoted from the code;
+- say plainly what is not built or not tested, on the page where it matters;
+- explain nothing about robotics or Viam that this person already knows.
+
+What they come to do, in order: get a machine on screen, read its data, drive it,
+find out why it misbehaves (log, configuration, health), and let their coding agent
+work on it without losing control of the robot.
+
+## Rules
+
+- **Nothing invented.** Every label, key, number, default, path and message traces to
+  the code or to `plan.md`. Read the component before describing it. Where the code and
+  `plan.md` disagree, the code is what exists.
+- **Document what is built.** A feature gets a page when it works, not when it is
+  planned. What is planned is listed once, on the "What works today" page.
+- **Limits live with the feature.** Each page ends with what is not built or not
+  tested, taken from "Known gaps" in `plan.md`.
+- **A change the user can see changes the docs.** When a label, shortcut, default,
+  limit or flow changes, change the page that states it in the same piece of work.
+  The table below says which page that is.
+- No em dashes, second person, sentence case, plain verbs.
+
+## Structure
+
+Six groups, in the order a person meets the app. The source column is where to check a
+page's facts.
+
+| Group | Page (path) | Covers | Check against |
+|---|---|---|---|
+| Get started | `index` | What Disrupt is, what it does, how it fits together | `plan.md` |
+| | `quickstart` | A simulated machine, a plot, a move, a measurement, Stop | `machines-page.tsx`, `new-machine-form.tsx` |
+| | `status` | What is built, limits that apply everywhere, what is planned | `plan.md`: milestones and known gaps |
+| Machines | `machines/add-a-machine` | The home screen: connect, API keys, run a file, make a machine, errors | `connect-form.tsx`, `lib/workbench/machine.ts`, `home.ts`, `crates/machine/src/made.rs` |
+| | `machines/stop` | Stop, what it leaves running, sessions | `stop-button.tsx`, `crates/machine/src/connector.rs` |
+| | `machines/robot-module` | The access service and the simulated motor | `modules/robot/README.md` |
+| Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log and agent panels | `components/trace-panel/`, `crates/machine/src/lib.rs` |
+| | `workbench/control` | Controls per kind of component, camera, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx` |
+| | `workbench/tuning` | Step responses, gains, auto-tune | `tuning.tsx`, `crates/machine/src/tune.rs`, `crates/engine/src/step.rs` |
+| | `workbench/logs` | Filters, levels, debug logging | `logs-page.tsx`, `lib/workbench/log-search.ts`, `config-parts.ts` |
+| | `workbench/configure` | Components, the JSON editor, saving, history | `config-panel.tsx`, `config-components.tsx`, `config-history-view.tsx` |
+| | `workbench/shell` | The shell drawer and its limits | `shell-drawer.tsx`, `lib/workbench/shell.ts` |
+| | `workbench/connect` | Address, key, SDK code, agent command | `connect-page.tsx`, `lib/workbench/sdk-code.ts` |
+| Recordings | `recordings/record-and-play-back` | Automatic and named recordings, keeping, playback | `crates/recorder/src/`, `recordings-page.tsx` |
+| | `recordings/episodes` | Marking, naming and finding episodes | `crates/recorder/src/episodes.rs`, `measure-panel.tsx` |
+| Agents | `agents/connect-an-agent` | The MCP command, how the bridge works, errors | `crates/agent/src/socket.rs`, `agents-page.tsx` |
+| | `agents/rules-and-approval` | Groups, rules, the request card, the record | `crates/agent/src/desk.rs`, `agent-requests.tsx`, `lib/workbench/agents.ts` |
+| | `agents/tools` | Every tool and its arguments | `crates/agent/src/tools.rs`, `moves.rs` |
+| Reference | `reference/keyboard-shortcuts` | Every key binding and the palette's actions | `lib/workbench/command-palette.ts`, `trace-panel/view.ts` |
+| | `reference/files` | The data folder, window storage, what is memory only | `apps/desktop/src-tauri/src/lib.rs` |
+
+The site uses Mintlify's `willow` theme, Inter, and indigo as its one colour, to match
+the app. It has no logo or favicon yet: the starter kit's were Mintlify's own and were
+removed.
+
+## Pictures
+
+The pictures are taken from the real UI by a script, so they can be retaken when the
+UI changes:
+
+```sh
+pnpm --filter @disrupt/desktop docs:shots
+```
+
+It runs `apps/desktop/docs-shots/pictures.shots.ts` in WebKit against one engine of
+its own (port 4801, with the UI on 3151, so it never meets the end-to-end tests),
+makes a machine with simulated parts called `bench-arm`, moves it, and saves PNGs
+under `apps/desktop/test-results/docs-shots/`. It needs what the end-to-end tests
+need: `cargo`, `viam-server` and, for the tuning picture, `go`.
+
+Each picture goes to the docs with the Mintlify server's `upload_file` (path
+`images/<name>.png`), a `PUT` of the file to the address it answers with, and
+`finalize_file_upload`; uploading to the same path replaces the picture on every
+page that shows it. Pages show a picture in a `<Frame>` with a caption and alt text.
+
+| Picture | Shown on |
+|---|---|
+| `timeline` | `index`, `workbench/timeline` |
+| `timeline-measure`, `timeline-log` | `workbench/timeline` |
+| `machines` | `machines/add-a-machine` |
+| `control-motor` | `quickstart`, `workbench/control` |
+| `control-camera` | `workbench/control` |
+| `tuning` | `workbench/tuning` |
+| `logs` | `workbench/logs` |
+| `configure-history` | `workbench/configure` |
+| `shell` | `workbench/shell` |
+| `playback` | `recordings/record-and-play-back` |
+| `episode` | `recordings/episodes` |
+| `agent-request`, `agent-calls` | `agents/rules-and-approval` |
+
+Three things the script does on purpose, which a picture taken by hand must do too:
+
+- **It keeps the person running it out of the picture.** Just before each picture it
+  rewrites, on the page, this run's temporary folders as the app's data folder
+  (`~/Library/Application Support/dev.disrupt.desktop`) and the user's name as
+  `developer`. The desktop app shows the real ones.
+- **It narrows the Logs page with a search.** viam-server logs its network checks
+  when it starts, and those entries hold the public and local addresses of the
+  computer it runs on. Look at any picture of a log before it goes anywhere.
+- **It leaves out the lines under "Connect an agent".** They hold the path of the
+  binary, which for the headless engine is a path in this repository.
+
+## Still to write
+
+Written when the work behind them exists, each in the group named.
+
+| Page | Group | Waits on |
+|---|---|---|
+| Install Disrupt | Get started | A build people can download. Until then the quickstart says there is none |
+| Troubleshooting | Reference | Real reports of what goes wrong. Each page holds its own errors for now |
+| Scene | Work on a machine | Milestone 6 |
+| Agent memory and skills, the built-in assistant | Agents | Milestone 7 |
+| Code | Work on a machine | Milestone 7 |
+| Query recordings, alerts | Recordings | Milestone 4, the rest of it |
+| Sign in, remote machines, teams | A new group | Milestone 8 |
+| Fleet, Data, Models | New groups | Milestones 9 and 10 |
+| Command line | Reference | A command line for users. `mcp` is the only subcommand today |
+
+Also owed to pages that exist:
+
+- **More pictures.** Fourteen are in; see "Pictures" below. The script also takes
+  ones no page uses yet: the profile panel, the arm's controls, the form for a new
+  machine, the command palette, Connect, the Recordings list and the agents' rules.
+- **A logo and a favicon.** `assets/icon.svg` is a placeholder.
+- **Linux.** Pages say Linux is untested wherever they give a Linux path or shortcut.
+  Remove each note as the Linux pass in [linux.md](linux.md) confirms it.
+- **A machine set up through Viam's cloud.** Connecting to one is untested, and the
+  pages say so. Rewrite those notes once it has been tried.
+
+## Things the owner should confirm
+
+These were written from the code and `plan.md` without asking:
+
+- The quickstart says there is no public download yet.
+- "What works today" names the paid cloud service and the other planned areas.
+- The robot module page says the module will be published under the AGPL-3.0, as its
+  README does.
+- Whether the site should be public and indexed by search engines while the app is
+  closed source and in development.
+- The subdomain. `disrutpt` looks like a typing slip for `disrupt`.

@@ -11,6 +11,9 @@ with a Rust core and a Next.js UI.
   Read it before proposing a different transport, renderer or Viam client.
 - [docs/linux.md](docs/linux.md): everything built on macOS and not yet tried on
   Linux, for the Linux pass the owner has put off.
+- [docs/user-docs.md](docs/user-docs.md): the documentation users read, which is a
+  Mintlify site and not in this repository: who it is for, its pages, which code each
+  page is checked against, and what is still to write.
 - `apps/desktop/AGENTS.md`: Next.js in this repo is newer than you may expect. Follow
   its instruction to consult the bundled docs.
 
@@ -63,6 +66,7 @@ internet the first time.
 | Ingest benchmark | `cargo run --release -p disrupt-engine --example ingest_bench` |
 | Frame benchmark (production build, own engine; workload settings in `apps/desktop/playwright.bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:frames` |
 | Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
+| Pictures for the user documentation, into `apps/desktop/test-results/docs-shots/` (own engine and ports; see `docs/user-docs.md`) | `pnpm --filter @disrupt/desktop docs:shots` |
 | End-to-end tests | `pnpm test:e2e` (first time: `pnpm --filter @disrupt/desktop exec playwright install webkit`; if another project's dev server holds port 3100, set `DISRUPT_E2E_PORT` to a free one) |
 
 The end-to-end tests start the headless engine and a dev server themselves, drive the
@@ -241,3 +245,8 @@ If a measurement or a surprise changes how we should build, add a dated entry to
 that you cannot run, add what to check to `docs/linux.md`. If it changes direction or a rule, update `docs/plan.md` too.
 Keep the plan free of task lists and file-level detail; it has to stay true as the
 code moves.
+
+If you change something a user can see (a label, a shortcut, a default, a limit, a
+message, a flow), change the page of the user documentation that states it, through
+the Mintlify MCP server, and leave it unpublished for the owner. `docs/user-docs.md`
+says which page that is. A new page or area gets its page when it works.
