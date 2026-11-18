@@ -11,7 +11,9 @@
 //! drive a base, close a gripper, move a gantry, set a switch or a board's pin, make an
 //! input controller report a button or an axis. [`Connector::do_command`] sends a
 //! component's free-form `DoCommand`, and [`Connector::images`] asks a camera for its
-//! newest pictures. Commands travel
+//! newest pictures. [`Connector::cloud`] asks a camera for its point cloud, decodes
+//! it ([`decode_pcd`]) and makes it ready to thin for a view, keeping a thinned copy
+//! twice a second to look back at ([`Connector::cloud_at`]). Commands travel
 //! in the connector's session, so viam-server stops whatever they started if this app
 //! goes quiet.
 //!
@@ -81,6 +83,7 @@ mod health;
 mod local;
 mod made;
 mod pictures;
+mod point_cloud;
 mod proto;
 mod reach;
 mod readings;
@@ -95,6 +98,7 @@ pub use client::{ApiKey, Client, Image, ResourceName};
 pub use command::{Command, Outcome, Pose, can_move};
 pub use connector::{
     Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, Snapshot, State, Status,
+    TakenCloud,
 };
 pub use health::{
     Change, Health, HealthChange, MOST_CHANGES, ModuleHealth, ModuleState, PartHealth, PartState,
@@ -103,6 +107,7 @@ pub use health::{
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use pictures::{KeptPicture, PICTURE_MEMORY};
+pub use point_cloud::{PCD, decode_pcd};
 pub use reach::{ANSWER_WITHIN, answers};
 pub use sample::Sampling;
 pub use shell::{SHELL, Shell, ShellOutput, TermSize};

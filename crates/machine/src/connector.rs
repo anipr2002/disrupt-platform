@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use disrupt_engine::cloud::Clouds;
 use disrupt_engine::{Engine, SignalId};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
@@ -21,6 +22,9 @@ use crate::sample::{self, Clock, Sampling};
 use crate::shell::{SHELL, Shell, TermSize};
 use crate::versions::{ConfigVersion, ConfigVersions, Source};
 use crate::watch::{self, Kind};
+
+mod clouds;
+pub use clouds::TakenCloud;
 
 /// The kind of resource a camera is.
 const CAMERA: &str = "rdk:component:camera";
@@ -211,6 +215,8 @@ struct Shared {
     /// The pictures the cameras took recently. Apart from `inner`, as copying a picture
     /// in should not hold up everything else.
     pictures: Mutex<PictureBook>,
+    /// The point clouds kept, apart for the same reason.
+    clouds: Mutex<Clouds>,
     /// Counts the stops asked for, so a command can tell whether one came after it
     /// was sent.
     stops: tokio::sync::watch::Sender<Stops>,
@@ -306,6 +312,7 @@ impl Connector {
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
                 pictures: Mutex::new(PictureBook::default()),
+                clouds: Mutex::new(Clouds::default()),
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
             }),
             task: Mutex::new(None),
@@ -351,6 +358,11 @@ impl Connector {
             // A new machine's cameras are not the last one's, whatever their names.
             self.shared
                 .pictures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.shared
+                .clouds
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();

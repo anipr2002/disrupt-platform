@@ -19,6 +19,11 @@ use crate::proto::viam::robot::v1 as robot;
 /// The metadata key viam-server reads a session id from.
 const SESSION_KEY: &str = "viam-sid";
 
+/// The largest answer taken from viam-server: the most it accepts itself, and the most
+/// Viam's own clients take. Tonic's own limit, 4 MiB, refuses the fake camera's point
+/// cloud (see `docs/learnings.md`).
+const MOST_MESSAGE_BYTES: usize = 1 << 25;
+
 /// An API key for a machine, as Viam's app shows it: an id and the key itself.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey {
@@ -584,7 +589,8 @@ impl Client {
             },
         };
         let call = async {
-            let mut grpc = tonic::client::Grpc::new(self.channel.clone());
+            let mut grpc = tonic::client::Grpc::new(self.channel.clone())
+                .max_decoding_message_size(MOST_MESSAGE_BYTES);
             grpc.ready().await.map_err(|error| MachineError::Call {
                 method: method.clone(),
                 reason: error.to_string(),
@@ -625,7 +631,8 @@ impl Client {
             request.metadata_mut().insert(SESSION_KEY, id.clone());
         }
         let call = async {
-            let mut grpc = tonic::client::Grpc::new(self.channel.clone());
+            let mut grpc = tonic::client::Grpc::new(self.channel.clone())
+                .max_decoding_message_size(MOST_MESSAGE_BYTES);
             grpc.ready().await.map_err(|error| MachineError::Call {
                 method: method.clone(),
                 reason: error.to_string(),
