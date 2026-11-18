@@ -45,6 +45,13 @@
 //! recovery, and each module restarted, which is how a module that crashes once
 //! running shows, since viam-server restarts it at once.
 //!
+//! [`Connector::look`] takes a camera's picture through one of the machine's vision
+//! services, with what the service found in it ([`Seen`]): boxes around things, each
+//! with a label and how sure the service is, and labels for the whole picture. The
+//! results arrive with, and are kept with, the very picture they were computed from.
+//! [`Connector::vision_services`] says which services there are and which camera each
+//! is for.
+//!
 //! [`Connector::open_shell`] opens a [`Shell`] on the machine through viam-server's own
 //! shell service, when its configuration has one: a terminal on the robot, reached the
 //! same way as everything else, which ends when the connection does.
@@ -91,6 +98,7 @@ mod sample;
 mod shell;
 mod tune;
 mod versions;
+mod vision;
 mod watch;
 
 pub use access::Access;
@@ -113,6 +121,7 @@ pub use sample::Sampling;
 pub use shell::{SHELL, Shell, ShellOutput, TermSize};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
 pub use versions::{ConfigVersion, ConfigVersions, MOST_VERSIONS, Source};
+pub use vision::{Classification, Detection, Look, Seen, VISION, VisionService};
 
 /// Why talking to a machine failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

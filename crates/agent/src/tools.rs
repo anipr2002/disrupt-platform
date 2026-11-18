@@ -43,7 +43,7 @@ const INSTRUCTIONS: &str = "Disrupt is a workbench beside a real robot running v
 These tools look at the machine Disrupt is connected to and tell its components what to do. \
 Call `machine` first to see what is on it and what is failing, and `signals` to see what Disrupt records from it. \
 `read` gives the recent values of signals, already reduced; it never returns every sample. \
-`image` shows you what a camera sees now. \
+`image` shows you what a camera sees now, and with `vision`, what a vision service found in that very picture. \
 `mark_episode` marks a stretch of time, such as one attempt at a task, with a name and a note, \
 so the operator can find it again and play it back; `episodes` lists those marked, by the operator too. \
 Every call you make is shown to the operator on a timeline beside the robot's data. \
@@ -157,6 +157,10 @@ struct ImageArguments {
     camera: String,
     /// One of the camera's sensors, such as `color` or `depth`. Its first if left out.
     source: Option<String>,
+    /// A vision service, as `machine` lists it (`rdk:service:vision`), to take the
+    /// picture through. The picture then comes with what the service found in it. The
+    /// service sees the camera's first sensor, so `source` is not used with it.
+    vision: Option<String>,
 }
 
 /// A failed call: what to tell the agent and record for the operator.
@@ -254,7 +258,11 @@ pub fn list() -> Vec<Tool> {
             "Look through a camera",
             "The newest picture from a camera, as an image you can see, with its size, the \
              sensor it came from, the camera's other sensors and when it was taken (Unix \
-             seconds on this computer's clock).",
+             seconds on this computer's clock). Name a vision service as `vision` to have it \
+             take the picture and say what it found in it, computed from that very picture: \
+             each thing found with its label, how sure the service is from 0 to 1, and its \
+             box as left, top, right and bottom in the picture's pixels; and labels for the \
+             whole picture, with the same.",
         )
         .annotate(reading.clone()),
         tool::<MarkEpisodeArguments>(
@@ -408,6 +416,40 @@ fn failing(health: &disrupt_machine::Health) -> Vec<Value> {
     parts.chain(modules).collect()
 }
 
+/// What a vision service found, as an agent reads it.
+fn seen_value(seen: &disrupt_machine::Seen) -> Value {
+    json!({
+        "service": seen.service,
+        "detections": seen.detections.iter().map(|d| json!({
+            "label": d.label,
+            "confidence": d.confidence,
+            "box": d.pixels,
+        })).collect::<Vec<_>>(),
+        "classifications": seen.classifications.iter().map(|c| json!({
+            "label": c.label,
+            "confidence": c.confidence,
+        })).collect::<Vec<_>>(),
+        "problem": seen.problem,
+    })
+}
+
+/// A few words of what a vision service found, for the operator.
+fn seen_words(seen: &disrupt_machine::Seen) -> String {
+    if let Some(problem) = &seen.problem {
+        return format!("{} failed: {problem}", seen.service);
+    }
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    format!(
+        "{} found {} and {}",
+        seen.service,
+        count(seen.detections.len(), "thing", "things"),
+        count(seen.classifications.len(), "label", "labels")
+    )
+}
+
 fn kind_of(api: &str) -> &str {
     api.rsplit(':').next().unwrap_or(api)
 }
@@ -519,6 +561,11 @@ impl Tools {
             },
             "image" => {
                 let words = match parse::<ImageArguments>(&arguments) {
+                    Ok(ImageArguments {
+                        camera,
+                        vision: Some(service),
+                        ..
+                    }) => format!("Look through {camera} with {service}"),
                     Ok(a) => format!("Look through {}", a.camera),
                     Err(_) => "Look through a camera".to_owned(),
                 };
@@ -902,12 +949,29 @@ impl Tools {
     }
 
     async fn image(&self, arguments: ImageArguments) -> Result<(Picture, String), Failure> {
-        let ImageArguments { camera, source } = arguments;
-        let snapshot = self
-            .connector
-            .images(&camera, source.as_deref())
-            .await
-            .map_err(|e| e.to_string())?;
+        let ImageArguments {
+            camera,
+            source,
+            vision,
+        } = arguments;
+        let (snapshot, seen) = match vision {
+            Some(service) => {
+                let look = self
+                    .connector
+                    .look(&camera, &service)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                (look.snapshot, Some(look.seen))
+            }
+            None => {
+                let snapshot = self
+                    .connector
+                    .images(&camera, source.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                (snapshot, None)
+            }
+        };
         let sources: Vec<&str> = snapshot.images.iter().map(|i| i.source.as_str()).collect();
         let image = source
             .as_deref()
@@ -921,7 +985,7 @@ impl Tools {
                 image.mime
             ));
         }
-        let about = json!({
+        let mut about = json!({
             "camera": camera,
             "source": image.source,
             "sources": sources,
@@ -929,11 +993,15 @@ impl Tools {
             "bytes": image.bytes.len(),
             "taken_at": seconds(snapshot.t_ns),
         });
-        let summary = format!(
+        let mut summary = format!(
             "{} picture, {} kB",
             image.mime,
             image.bytes.len().div_ceil(1000)
         );
+        if let Some(seen) = &seen {
+            about["vision"] = seen_value(seen);
+            summary.push_str(&format!("; {}", seen_words(seen)));
+        }
         Ok((Picture { about, image }, summary))
     }
 

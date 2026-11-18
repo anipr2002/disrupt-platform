@@ -926,6 +926,54 @@ impl Connector {
     }
 }
 
+/// The machine connected now, for calls made in other parts of this crate, which
+/// cannot reach the connector's own state: its client, what is on it, and the
+/// pictures kept of it.
+pub(crate) struct Current {
+    pub(crate) client: Client,
+    pub(crate) resources: Vec<Resource>,
+    shared: Arc<Shared>,
+    generation: u64,
+}
+
+impl Connector {
+    /// The machine connected now. Fails when there is none.
+    pub(crate) fn current(&self) -> Result<Current, MachineError> {
+        let inner = self.shared.lock();
+        let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
+        Ok(Current {
+            client,
+            resources: inner.status.resources.clone(),
+            shared: Arc::clone(&self.shared),
+            generation: inner.generation,
+        })
+    }
+}
+
+impl Current {
+    /// Keeps a picture a vision service took, with what it found, as
+    /// [`Connector::images`] keeps a camera's own, unless the machine changed since.
+    pub(crate) fn keep_seen(&self, camera: &str, t_ns: i64, image: &Image, seen: &crate::Seen) {
+        if self.shared.lock().generation == self.generation {
+            self.shared
+                .pictures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .add_seen(camera, t_ns, image, seen);
+        }
+    }
+
+    /// `camera`'s sensors, as it last answered with all of them.
+    pub(crate) fn sensors(&self, camera: &str) -> Option<Vec<String>> {
+        self.shared
+            .pictures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sensors(camera)
+            .map(<[String]>::to_vec)
+    }
+}
+
 /// The client, and the kind of the component called `component`.
 fn component_in(inner: &Inner, component: &str) -> Result<(Client, String), MachineError> {
     let client = inner.client.clone().ok_or(MachineError::NotConnected)?;

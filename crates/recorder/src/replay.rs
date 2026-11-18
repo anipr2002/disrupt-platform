@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use disrupt_agent::Call;
 use disrupt_engine::Engine;
 use disrupt_engine::cloud::Cloud;
-use disrupt_machine::{Image, LogEntry, LogFilter};
+use disrupt_machine::{Image, LogEntry, LogFilter, Seen};
 use mcap::Summary;
 use mcap::records::Record;
 use mcap::sans_io::indexed_reader::{
@@ -21,7 +21,7 @@ use crate::RecordError;
 use crate::cloud::{CLOUDS, CloudMessage};
 use crate::format::{
     ABOUT, CALLS, CAMERAS, CallMessage, LOG, LogMessage, PictureMessage, SIGNALS, SampleMessage,
-    from_log_time, log_time,
+    SeenMessage, VISION, from_log_time, log_time,
 };
 
 /// What the index at the end of a recording says about it.
@@ -149,6 +149,8 @@ pub struct RecordedPicture {
     pub image: Image,
     /// The camera's sensors seen near it, so a renderer can offer the others.
     pub sources: Vec<String>,
+    /// What a vision service found in it, when one took it.
+    pub seen: Option<Seen>,
 }
 
 /// A point cloud read back from a recording.
@@ -181,7 +183,10 @@ impl Replay {
         channels.sort_by_key(|(id, _)| **id);
         for (id, channel) in channels {
             let topic = &channel.topic;
-            if topic.starts_with(CAMERAS) || topic.starts_with(CLOUDS) {
+            // Pictures, what vision services found in them, and point clouds are read
+            // when asked for.
+            if topic.starts_with(CAMERAS) || topic.starts_with(VISION) || topic.starts_with(CLOUDS)
+            {
                 continue;
             }
             topics.push(topic.clone());
@@ -426,12 +431,47 @@ impl Replay {
             seen < NEARBY && looking
         })?;
         sources.sort();
-        Ok(wanted.or(newest).and_then(|(t_ns, message)| {
-            message.image().map(|image| RecordedPicture {
-                t_ns,
-                image,
-                sources: sources.clone(),
-            })
+        let Some((t_ns, message)) = wanted.or(newest) else {
+            return Ok(None);
+        };
+        let Some(image) = message.image() else {
+            return Ok(None);
+        };
+        let seen = self.seen(camera, t_ns, &image.source)?;
+        Ok(Some(RecordedPicture {
+            t_ns,
+            image,
+            sources,
+            seen,
         }))
+    }
+
+    /// What a vision service found in the picture `camera`'s sensor `source` took at
+    /// `t_ns`, which is recorded at that very time.
+    fn seen(&self, camera: &str, t_ns: i64, source: &str) -> Result<Option<Seen>, RecordError> {
+        let topic = format!("{VISION}{camera}");
+        if !self.summary.channels.values().any(|c| c.topic == topic) {
+            return Ok(None);
+        }
+        let path = &self.path;
+        let mut file = File::open(path).map_err(|e| RecordError::io(path, e))?;
+        let reader = IndexedReader::new_with_options(
+            &self.summary,
+            IndexedReaderOptions::new()
+                .include_topics([topic])
+                .starting_at(log_time(t_ns))
+                .ending_at(log_time(t_ns)),
+        )
+        .map_err(|e| RecordError::mcap(path, e))?;
+        let mut found = None;
+        read_messages(path, &mut file, reader, |_, data| {
+            if let Ok(message) = serde_json::from_slice::<SeenMessage>(data)
+                && message.source() == source
+            {
+                found = Some(message.seen());
+            }
+            found.is_none()
+        })?;
+        Ok(found)
     }
 }

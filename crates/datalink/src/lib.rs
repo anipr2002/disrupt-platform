@@ -43,6 +43,8 @@
 //! | `{"type":"cloud","id":63,"component":"cam1","points":200000}` | binary point cloud, layout below: a new one from the camera, at most `points` of it |
 //! | `{"type":"cloud","id":64,"component":"cam1","points":200000,"at_ns":"…"}` | binary point cloud: the newest one taken by then that is still kept |
 //! | `{"type":"clouds","id":65}` | text: `{"type":"clouds","id":65,"cameras":["cam1"]}`, the cameras this connection can show point clouds of, by name |
+//! | `{"type":"vision","id":54,"camera":"cam1"}` | text: `{"type":"vision","id":54,"services":[{"name","detections","classifications","segments"}]}`, the vision services whose own camera this is, by name; none in a recording |
+//! | `{"type":"image","id":55,"component":"cam1","vision":"finder"}` | binary picture taken by that vision service, with what it found in the header's `vision` |
 //! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem","episode"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
 //! | `{"type":"recordings","id":20}` | text: `{"type":"recordings","id":20,"files":[{"file","name","kept","machine","t0_ns","t1_ns","bytes","writing","problem","episodes"}]}`, newest first |
 //! | `{"type":"record","id":21,"name":"arm test"}` | text: a `recording` reply, once the file is started |
@@ -172,6 +174,16 @@
 //! encoded it, usually JPEG. `sources` names every sensor the camera answered with,
 //! such as `color` and `depth`, so the others can be asked for by name. The layout is
 //! in `picture.rs`, and `fixtures/picture.bin` holds one for the decoder's tests.
+//!
+//! A vision service (`rdk:service:vision`) finds things in a camera's pictures. An
+//! `image` naming one with `vision` has the service take the picture and say what it
+//! found in it, in one call, so the boxes and labels in the header belong to exactly
+//! that picture. The service sees the camera's first sensor, so `source` is not used
+//! with it. When the service fails, the camera's own picture is sent, and the header's
+//! `vision` says why in `problem`. Such a picture is kept, recorded and played back
+//! with what was found in it. `vision` lists the services whose configuration names
+//! the camera, which any of them may still be asked about. See
+//! `disrupt_machine::Connector::look`.
 //!
 //! Every picture taken is kept in memory for a while, up to
 //! `disrupt_machine::PICTURE_MEMORY` and only of the machine connected now, so `image`
@@ -334,6 +346,7 @@ mod cloud;
 mod picture;
 mod protocol;
 mod shells;
+mod vision;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

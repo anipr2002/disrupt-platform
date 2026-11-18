@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use disrupt_agent::{CallState, Desk, JOURNAL_CAPACITY};
 use disrupt_engine::cloud::Cloud;
 use disrupt_engine::{Engine, SignalId};
-use disrupt_machine::{Image, LOG_CAPACITY};
+use disrupt_machine::{Image, LOG_CAPACITY, Seen};
 
 use crate::alerts::Alerts;
 use crate::episodes::Episodes;
@@ -45,6 +45,8 @@ pub(crate) enum Note {
         t_ns: i64,
         camera: String,
         image: Image,
+        /// What a vision service found in it, written beside it.
+        seen: Option<Seen>,
     },
     Cloud {
         t_ns: i64,
@@ -268,7 +270,14 @@ impl Session {
                 t_ns,
                 camera,
                 image,
-            } => self.writer.picture(camera, *t_ns, image),
+                seen,
+            } => {
+                self.writer.picture(camera, *t_ns, image)?;
+                match seen {
+                    Some(seen) => self.writer.seen(camera, *t_ns, image, seen),
+                    None => Ok(()),
+                }
+            }
             Note::Cloud {
                 t_ns,
                 camera,

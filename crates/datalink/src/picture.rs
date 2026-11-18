@@ -9,14 +9,23 @@
 //! | 4 | 4 | the request's id |
 //! | 8 | 8 | when it was taken, nanoseconds since 1970, signed |
 //! | 16 | 4 | length of the header that follows, in bytes |
-//! | 20 | that | header, JSON in UTF-8: `{"source","mime","sources"}` |
+//! | 20 | that | header, JSON in UTF-8: `{"source","mime","sources","vision"}` |
 //! | after it | the rest | the picture, encoded as `mime` says |
 //!
 //! `source` is the camera's sensor the picture came from, and `sources` every sensor
 //! the camera answered with, so a renderer can offer the others. The picture is sent
 //! as the camera encoded it; a renderer decodes it.
+//!
+//! `vision` is there only when a vision service took the picture, and says what it
+//! found in it: `{"service","detections":[{"label","confidence","pixels","fractions"}],
+//! "classifications":[{"label","confidence"}],"problem"}`. A detection's box is its
+//! left, top, right and bottom edges, in the picture's `pixels` and as `fractions` of
+//! its width and height, each null when the service did not give all four. `problem`
+//! says why the service found nothing, when it failed; the picture is then the
+//! camera's own. A header without `vision` is laid out as before, so the layout and
+//! its magic number are unchanged; `fixtures/picture-vision.bin` holds one with it.
 
-use disrupt_machine::Image;
+use disrupt_machine::{Image, Seen};
 use serde::Serialize;
 
 /// The first four bytes of a picture message: `DPC1`.
@@ -27,6 +36,58 @@ struct Header<'a> {
     source: &'a str,
     mime: &'a str,
     sources: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vision: Option<Vision<'a>>,
+}
+
+/// What a vision service found in the picture.
+#[derive(Serialize)]
+struct Vision<'a> {
+    service: &'a str,
+    detections: Vec<WireDetection<'a>>,
+    classifications: Vec<WireClassification<'a>>,
+    problem: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct WireDetection<'a> {
+    label: &'a str,
+    confidence: f64,
+    pixels: Option<[i64; 4]>,
+    fractions: Option<[f64; 4]>,
+}
+
+#[derive(Serialize)]
+struct WireClassification<'a> {
+    label: &'a str,
+    confidence: f64,
+}
+
+impl<'a> From<&'a Seen> for Vision<'a> {
+    fn from(seen: &'a Seen) -> Self {
+        Self {
+            service: &seen.service,
+            detections: seen
+                .detections
+                .iter()
+                .map(|d| WireDetection {
+                    label: &d.label,
+                    confidence: d.confidence,
+                    pixels: d.pixels,
+                    fractions: d.fractions,
+                })
+                .collect(),
+            classifications: seen
+                .classifications
+                .iter()
+                .map(|c| WireClassification {
+                    label: &c.label,
+                    confidence: c.confidence,
+                })
+                .collect(),
+            problem: seen.problem.as_deref(),
+        }
+    }
 }
 
 /// The names of the sensors that took `images`.
@@ -45,12 +106,25 @@ pub(crate) fn choose<'a>(images: &'a [Image], wanted: Option<&str>) -> Option<&'
 /// One picture message, answering request `id`. `sources` names every sensor the
 /// camera answered with, `image`'s among them.
 pub(crate) fn encode_picture(id: u32, t_ns: i64, image: &Image, sources: Vec<&str>) -> Vec<u8> {
+    encode_seen_picture(id, t_ns, image, sources, None)
+}
+
+/// One picture message, as [`encode_picture`], with what a vision service found in the
+/// picture when one took it.
+pub(crate) fn encode_seen_picture(
+    id: u32,
+    t_ns: i64,
+    image: &Image,
+    sources: Vec<&str>,
+    seen: Option<&Seen>,
+) -> Vec<u8> {
     let header = Header {
         source: &image.source,
         mime: &image.mime,
         sources,
+        vision: seen.map(Vision::from),
     };
-    // A struct of strings always serialises.
+    // Strings and numbers always serialise; a number that is not finite becomes null.
     let header = serde_json::to_vec(&header).unwrap_or_default();
     let mut out = Vec::with_capacity(20 + header.len() + image.bytes.len());
     out.extend_from_slice(&PICTURE_MAGIC.to_le_bytes());
@@ -139,6 +213,89 @@ mod tests {
             1_763_000_000_123_456_789,
             &images[0],
             sources_of(&images),
+        );
+        if std::env::var_os("UPDATE_FIXTURES").is_some() {
+            std::fs::write(path, &bytes).expect("the fixture can be written");
+        }
+
+        let stored = std::fs::read(path).expect("the fixture exists");
+
+        assert_eq!(bytes, stored);
+    }
+
+    fn seen() -> Seen {
+        Seen {
+            service: "finder".to_owned(),
+            detections: vec![
+                disrupt_machine::Detection {
+                    label: "red square".to_owned(),
+                    confidence: 0.92,
+                    pixels: Some([80, 120, 239, 279]),
+                    fractions: Some([0.125, 0.25, 0.3734375, 0.58125]),
+                },
+                disrupt_machine::Detection {
+                    label: "blue bar".to_owned(),
+                    confidence: 0.5,
+                    pixels: None,
+                    fractions: Some([0.625, 0.3333, 0.875, 0.75]),
+                },
+            ],
+            classifications: vec![disrupt_machine::Classification {
+                label: "a_classification".to_owned(),
+                confidence: 0.85,
+            }],
+            problem: None,
+        }
+    }
+
+    fn header_of(bytes: &[u8]) -> serde_json::Value {
+        let length = u32::from_le_bytes(bytes[16..20].try_into().expect("4 bytes")) as usize;
+        serde_json::from_slice(&bytes[20..20 + length]).expect("JSON")
+    }
+
+    #[test]
+    fn a_picture_without_a_vision_service_should_have_no_vision_in_its_header() {
+        let images = [image("color", b"x")];
+
+        let bytes = encode_picture(3, 0, &images[0], sources_of(&images));
+
+        assert_eq!(header_of(&bytes).get("vision"), None);
+    }
+
+    #[test]
+    fn a_picture_a_vision_service_took_should_carry_what_it_found() {
+        let images = [image("color", b"x")];
+
+        let bytes = encode_seen_picture(3, 0, &images[0], sources_of(&images), Some(&seen()));
+
+        assert_eq!(
+            header_of(&bytes)["vision"],
+            serde_json::json!({
+                "service": "finder",
+                "detections": [
+                    { "label": "red square", "confidence": 0.92,
+                      "pixels": [80, 120, 239, 279], "fractions": [0.125, 0.25, 0.3734375, 0.58125] },
+                    { "label": "blue bar", "confidence": 0.5,
+                      "pixels": null, "fractions": [0.625, 0.3333, 0.875, 0.75] }
+                ],
+                "classifications": [ { "label": "a_classification", "confidence": 0.85 } ],
+                "problem": null
+            })
+        );
+    }
+
+    /// `fixtures/picture-vision.bin` is a picture with what a vision service found,
+    /// for the renderer's decoder. Regenerated like `picture.bin`.
+    #[test]
+    fn encode_seen_picture_should_match_the_fixture_shared_with_the_decoder() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/picture-vision.bin");
+        let images = [image("color", &[0xff, 0xd8, 0xff, 0xe0, 0x00])];
+        let bytes = encode_seen_picture(
+            8,
+            1_763_000_000_123_456_789,
+            &images[0],
+            sources_of(&images),
+            Some(&seen()),
         );
         if std::env::var_os("UPDATE_FIXTURES").is_some() {
             std::fs::write(path, &bytes).expect("the fixture can be written");

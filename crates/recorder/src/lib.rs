@@ -3,9 +3,10 @@
 //! While a machine is connected, everything read from it is written to a file on its
 //! own: its signals, its log, what agents asked to do and what came of it, the
 //! commands and stops the operator sent, and the pictures of any camera the operator is
-//! watching, at the rate they are shown, and its point clouds as the machine connection
-//! keeps them: thinned, at most twice a second (see `disrupt_engine::cloud`). Those
-//! recordings take at most a set amount of
+//! watching, at the rate they are shown, each with what a vision service found in it
+//! when one took it, and its point clouds as the machine connection keeps them:
+//! thinned, at most twice a second (see `disrupt_engine::cloud`). Those recordings
+//! take at most a set amount of
 //! room; the oldest are deleted to make more. A recording can be kept, which moves it
 //! out of reach of that, and the operator can start and end a recording of their own,
 //! which is always kept. See [`Recordings`].
@@ -53,7 +54,7 @@ use std::time::SystemTime;
 use disrupt_agent::{BookedEpisode, Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::Engine;
 use disrupt_engine::cloud::Cloud;
-use disrupt_machine::{Command, Connector, Image, LogEntry, State};
+use disrupt_machine::{Command, Connector, Image, LogEntry, Seen, State};
 
 pub use alerts::{ALERT, Alert, MOST_ALERTS, QUIET_NS, Watching};
 pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpisode};
@@ -554,6 +555,19 @@ impl Recordings {
             t_ns,
             camera: camera.to_owned(),
             image: image.clone(),
+            seen: None,
+        });
+    }
+
+    /// Notes a picture a vision service took from `camera` at `t_ns`, shown to the
+    /// operator, with what the service found in it. Played back, the two are given
+    /// together ([`Replay::picture`]).
+    pub fn seen_picture(&self, camera: &str, t_ns: i64, image: &Image, seen: &Seen) {
+        self.note(Note::Picture {
+            t_ns,
+            camera: camera.to_owned(),
+            image: image.clone(),
+            seen: Some(seen.clone()),
         });
     }
 

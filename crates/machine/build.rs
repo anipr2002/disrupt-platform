@@ -9,7 +9,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "viam/component/base/v1/base.proto",
         "viam/component/board/v1/board.proto",
         "viam/component/button/v1/button.proto",
-        "viam/component/camera/v1/camera.proto",
+        // Named as the vision service's definition imports it, so it is read once.
+        "component/camera/v1/camera.proto",
         "viam/component/encoder/v1/encoder.proto",
         "viam/component/gantry/v1/gantry.proto",
         "viam/component/gripper/v1/gripper.proto",
@@ -21,6 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "viam/component/servo/v1/servo.proto",
         "viam/component/switch/v1/switch.proto",
         "viam/service/shell/v1/shell.proto",
+        "service/vision/v1/vision.proto",
     ];
     let descriptors = protox::compile(files, ["proto/viam", "proto"])?;
     prost_build::Config::new()

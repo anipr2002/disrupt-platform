@@ -89,7 +89,11 @@ async fn bench() -> Bench {
 
 /// A machine with `components`, connected, with tools served on a socket.
 async fn bench_with(components: &str) -> Bench {
-    let machine = FakeMachine::start(components);
+    bench_of(FakeMachine::start(components)).await
+}
+
+/// `machine`, connected, with tools served on a socket.
+async fn bench_of(machine: FakeMachine) -> Bench {
     let engine = Arc::new(Engine::new(1));
     let connector = Arc::new(Connector::new(Arc::clone(&engine), Duration::from_secs(60)));
     connector.connect(&machine.address, None);
@@ -576,6 +580,54 @@ async fn image_should_show_an_agent_what_a_camera_sees_without_asking() {
     assert_eq!(
         bench.desk.calls(0, i64::MAX, 10).0[0].words,
         "Look through cam1"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_through_a_vision_service_should_say_what_it_found_in_the_picture() {
+    let shapes = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../machine/tests/fixtures/shapes.png"
+    );
+    let bench = bench_of(FakeMachine::start_with_services(
+        r##"[{ "name": "red-finder", "api": "rdk:service:vision", "model": "rdk:builtin:color_detector",
+               "attributes": { "detect_color": "#dc1e1e", "hue_tolerance_pct": 0.05,
+                               "segment_size_px": 100, "label": "red square" } }]"##,
+        &format!(
+            r#"[{{ "name": "shapes", "api": "rdk:component:camera", "model": "rdk:builtin:image_file",
+                   "attributes": {{ "color_image_file_path": {shapes:?} }} }}]"#
+        ),
+    ))
+    .await;
+    let agent = bench.agent().await;
+
+    let result = call(
+        &agent,
+        "image",
+        json!({ "camera": "shapes", "vision": "red-finder" }),
+    )
+    .await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    let about: Value = serde_json::from_str(&text(&result)).expect("JSON about the picture");
+    assert_eq!(
+        about["vision"],
+        json!({
+            "service": "red-finder",
+            "detections": [{ "label": "red square", "confidence": 1.0, "box": [80, 120, 239, 279] }],
+            "classifications": [],
+            "problem": null
+        })
+    );
+    assert!(result.content.iter().any(|c| c.as_image().is_some()));
+    let (calls, _) = bench.desk.calls(0, i64::MAX, 10);
+    assert_eq!(
+        (calls[0].words.as_str(), calls[0].group),
+        ("Look through shapes with red-finder", Some(Group::Read))
+    );
+    assert_eq!(
+        calls[0].outcome,
+        "image/jpeg picture, 7 kB; red-finder found 1 thing and 0 labels"
     );
 }
 

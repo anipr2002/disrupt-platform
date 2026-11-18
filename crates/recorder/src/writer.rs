@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use disrupt_agent::Call;
 use disrupt_engine::Sample;
 use disrupt_engine::cloud::Cloud;
-use disrupt_machine::{Image, LogEntry};
+use disrupt_machine::{Image, LogEntry, Seen};
 use mcap::records::{MessageHeader, Metadata};
 use mcap::{Compression, WriteOptions, Writer};
 use serde::Serialize;
@@ -18,8 +18,8 @@ use crate::RecordError;
 use crate::cloud::{CLOUDS, CloudMessage, POINT_CLOUD};
 use crate::format::{
     ABOUT, CALL, CALLS, CAMERAS, COMMAND, COMMANDS, CallMessage, CommandMessage, Kind, LOG,
-    LOG_ENTRY, LogMessage, PICTURE, PROFILE, PictureMessage, SAMPLE, SIGNALS, STOP, STOPS,
-    SampleMessage, StopMessage, log_time, signal_metadata,
+    LOG_ENTRY, LogMessage, PICTURE, PROFILE, PictureMessage, SAMPLE, SEEN, SIGNALS, STOP, STOPS,
+    SampleMessage, SeenMessage, StopMessage, VISION, log_time, signal_metadata,
 };
 
 /// What a recording is of, written into the file.
@@ -207,6 +207,24 @@ impl FileWriter {
             BTreeMap::new,
             t_ns,
             &CloudMessage::new(t_ns, camera, cloud.points()),
+        )
+    }
+
+    /// What a vision service found in the picture `camera` took at `t_ns`, written at
+    /// the picture's time so it is found with it.
+    pub(crate) fn seen(
+        &mut self,
+        camera: &str,
+        t_ns: i64,
+        image: &Image,
+        seen: &Seen,
+    ) -> Result<(), RecordError> {
+        self.write(
+            &format!("{VISION}{camera}"),
+            SEEN,
+            BTreeMap::new,
+            t_ns,
+            &SeenMessage::new(&image.source, seen),
         )
     }
 

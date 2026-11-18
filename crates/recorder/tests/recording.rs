@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use disrupt_agent::{Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::{Engine, SignalId};
-use disrupt_machine::{Image, Level, LogEntry, LogFilter};
+use disrupt_machine::{Detection, Image, Level, LogEntry, LogFilter, Seen};
 use disrupt_recorder::{
     ALERT, Listing, Machine, RecordError, RecordedSignal, Recordings, Replay, Side, Stretch, Wanted,
 };
@@ -541,6 +541,75 @@ fn a_picture_should_be_played_back_from_the_sensor_asked_for() {
         (shown.image.bytes, shown.sources),
         (b"c".to_vec(), vec!["color".to_owned(), "depth".to_owned()])
     );
+}
+
+fn seen(label: &str) -> Seen {
+    Seen {
+        service: "finder".to_owned(),
+        detections: vec![Detection {
+            label: label.to_owned(),
+            confidence: 0.92,
+            pixels: Some([80, 120, 239, 279]),
+            fractions: Some([0.125, 0.25, 0.375, 0.5]),
+        }],
+        classifications: Vec::new(),
+        problem: None,
+    }
+}
+
+#[test]
+fn a_picture_should_be_played_back_with_what_a_vision_service_found_in_it() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings
+        .seen_picture("cam1", 1_000, &picture("color", b"one"), &seen("cup"));
+    rig.recordings
+        .seen_picture("cam1", 2_000, &picture("color", b"two"), &seen("bowl"));
+
+    rig.disconnect();
+
+    let replay = rig.only_recording();
+    let first = replay.picture("cam1", None, 1_999).expect("readable");
+    let second = replay.picture("cam1", None, 2_000).expect("readable");
+    assert_eq!(
+        first.map(|p| (p.image.bytes, p.seen)),
+        Some((b"one".to_vec(), Some(seen("cup"))))
+    );
+    assert_eq!(
+        second.map(|p| (p.image.bytes, p.seen)),
+        Some((b"two".to_vec(), Some(seen("bowl"))))
+    );
+}
+
+#[test]
+fn a_picture_taken_without_a_vision_service_should_be_played_back_with_nothing_found() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings
+        .seen_picture("cam1", 1_000, &picture("color", b"one"), &seen("cup"));
+    rig.recordings
+        .picture("cam1", 2_000, &picture("color", b"two"));
+
+    rig.disconnect();
+
+    let shown = rig
+        .only_recording()
+        .picture("cam1", None, 2_500)
+        .expect("readable")
+        .expect("a picture");
+    assert_eq!((shown.image.bytes, shown.seen), (b"two".to_vec(), None));
+}
+
+#[test]
+fn what_a_vision_service_found_should_not_count_as_a_camera() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings
+        .seen_picture("cam1", 1_000, &picture("", b"x"), &seen("cup"));
+
+    rig.disconnect();
+
+    assert_eq!(rig.only_recording().cameras(), vec!["cam1".to_owned()]);
 }
 
 #[test]

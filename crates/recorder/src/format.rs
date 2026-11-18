@@ -12,6 +12,7 @@
 //! | `/machine/stops` | `disrupt.Stop` | the operator pressing Stop |
 //! | `/cameras/<camera>` | `foxglove.CompressedImage` | one picture; `frame_id` is the camera's sensor |
 //! | `/clouds/<camera>` | `foxglove.PointCloud` | one point cloud, as kept to look back at; written by the `cloud` module |
+//! | `/vision/<camera>` | `disrupt.VisionResults` | what a vision service found in the picture of `/cameras/<camera>` with the same log time and sensor |
 //!
 //! A metadata record named `disrupt` says which machine was recorded, under what name,
 //! and whether the recording was started by hand.
@@ -20,7 +21,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use disrupt_agent::{Call, CallState, Decider, Group};
-use disrupt_machine::{Image, Level, LogEntry};
+use disrupt_machine::{Classification, Detection, Image, Level, LogEntry, Seen};
 use serde::{Deserialize, Serialize};
 
 /// The profile written in each file's header.
@@ -34,6 +35,7 @@ pub(crate) const LOG: &str = "/machine/log";
 pub(crate) const COMMANDS: &str = "/machine/commands";
 pub(crate) const STOPS: &str = "/machine/stops";
 pub(crate) const CAMERAS: &str = "/cameras/";
+pub(crate) const VISION: &str = "/vision/";
 
 /// A kind of message: its schema's name and the schema itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,6 +73,11 @@ pub(crate) const STOP: Kind = Kind {
 pub(crate) const PICTURE: Kind = Kind {
     name: "foxglove.CompressedImage",
     schema: r#"{"type":"object","properties":{"timestamp":{"type":"object","properties":{"sec":{"type":"integer","minimum":0},"nsec":{"type":"integer","minimum":0,"maximum":999999999}}},"frame_id":{"type":"string"},"data":{"type":"string","contentEncoding":"base64"},"format":{"type":"string"}}}"#,
+};
+
+pub(crate) const SEEN: Kind = Kind {
+    name: "disrupt.VisionResults",
+    schema: r#"{"type":"object","properties":{"source":{"type":"string","description":"The camera's sensor that took the picture"},"service":{"type":"string","description":"The vision service"},"detections":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"confidence":{"type":"number"},"pixels":{"type":["array","null"],"items":{"type":"integer"},"description":"Left, top, right and bottom edges in pixels"},"fractions":{"type":["array","null"],"items":{"type":"number"},"description":"The same, as fractions of the picture's width and height"}}}},"classifications":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"confidence":{"type":"number"}}}},"problem":{"type":["string","null"],"description":"Why the service found nothing, when it failed"}}}"#,
 };
 
 /// A time in nanoseconds since 1970 as MCAP keeps it. Times before 1970 do not occur
@@ -296,9 +303,116 @@ impl PictureMessage {
     }
 }
 
+/// What a vision service found in one picture, as recorded beside it.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SeenMessage {
+    /// The sensor of the picture it belongs to, as its `frame_id` says.
+    source: String,
+    service: String,
+    detections: Vec<DetectionMessage>,
+    classifications: Vec<ClassificationMessage>,
+    problem: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DetectionMessage {
+    label: String,
+    confidence: f64,
+    pixels: Option<[i64; 4]>,
+    fractions: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ClassificationMessage {
+    label: String,
+    confidence: f64,
+}
+
+impl SeenMessage {
+    pub(crate) fn new(source: &str, seen: &Seen) -> Self {
+        Self {
+            source: source.to_owned(),
+            service: seen.service.clone(),
+            detections: seen
+                .detections
+                .iter()
+                .map(|d| DetectionMessage {
+                    label: d.label.clone(),
+                    confidence: d.confidence,
+                    pixels: d.pixels,
+                    fractions: d.fractions,
+                })
+                .collect(),
+            classifications: seen
+                .classifications
+                .iter()
+                .map(|c| ClassificationMessage {
+                    label: c.label.clone(),
+                    confidence: c.confidence,
+                })
+                .collect(),
+            problem: seen.problem.clone(),
+        }
+    }
+
+    /// The sensor of the picture it belongs to.
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub(crate) fn seen(self) -> Seen {
+        Seen {
+            service: self.service,
+            detections: self
+                .detections
+                .into_iter()
+                .map(|d| Detection {
+                    label: d.label,
+                    confidence: d.confidence,
+                    pixels: d.pixels,
+                    fractions: d.fractions,
+                })
+                .collect(),
+            classifications: self
+                .classifications
+                .into_iter()
+                .map(|c| Classification {
+                    label: c.label,
+                    confidence: c.confidence,
+                })
+                .collect(),
+            problem: self.problem,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seen_message_should_give_back_what_it_was_made_from() {
+        let seen = Seen {
+            service: "finder".to_owned(),
+            detections: vec![Detection {
+                label: "cup".to_owned(),
+                confidence: 0.92,
+                pixels: Some([80, 120, 239, 279]),
+                fractions: None,
+            }],
+            classifications: vec![Classification {
+                label: "kitchen".to_owned(),
+                confidence: 0.85,
+            }],
+            problem: None,
+        };
+        let json = serde_json::to_vec(&SeenMessage::new("color", &seen)).expect("serialises");
+
+        let back: SeenMessage = serde_json::from_slice(&json).expect("parses");
+
+        assert_eq!(back.source(), "color");
+        assert_eq!(back.seen(), seen);
+    }
 
     #[test]
     fn sample_message_should_write_a_gap_as_null() {
