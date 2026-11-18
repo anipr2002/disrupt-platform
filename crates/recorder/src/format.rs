@@ -11,6 +11,7 @@
 //! | `/machine/commands` | `disrupt.Command` | one command the operator sent a component |
 //! | `/machine/stops` | `disrupt.Stop` | the operator pressing Stop |
 //! | `/cameras/<camera>` | `foxglove.CompressedImage` | one picture; `frame_id` is the camera's sensor |
+//! | `/clouds/<camera>` | `foxglove.PointCloud` | one point cloud, as kept to look back at; written by the `cloud` module |
 //!
 //! A metadata record named `disrupt` says which machine was recorded, under what name,
 //! and whether the recording was started by hand.

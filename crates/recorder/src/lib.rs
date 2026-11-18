@@ -3,7 +3,9 @@
 //! While a machine is connected, everything read from it is written to a file on its
 //! own: its signals, its log, what agents asked to do and what came of it, the
 //! commands and stops the operator sent, and the pictures of any camera the operator is
-//! watching, at the rate they are shown. Those recordings take at most a set amount of
+//! watching, at the rate they are shown, and its point clouds as the machine connection
+//! keeps them: thinned, at most twice a second (see `disrupt_engine::cloud`). Those
+//! recordings take at most a set amount of
 //! room; the oldest are deleted to make more. A recording can be kept, which moves it
 //! out of reach of that, and the operator can start and end a recording of their own,
 //! which is always kept. See [`Recordings`].
@@ -32,6 +34,7 @@
 //! on an async thread.
 
 mod alerts;
+mod cloud;
 mod episodes;
 mod find;
 mod format;
@@ -49,13 +52,14 @@ use std::time::SystemTime;
 
 use disrupt_agent::{BookedEpisode, Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::Engine;
+use disrupt_engine::cloud::Cloud;
 use disrupt_machine::{Command, Connector, Image, LogEntry, State};
 
 pub use alerts::{ALERT, Alert, MOST_ALERTS, QUIET_NS, Watching};
 pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpisode};
 pub use find::{Found, RecordedSignal, Search, Side, Stretch, Wanted};
 pub use library::Listing;
-pub use replay::{RecordedPicture, Replay};
+pub use replay::{RecordedCloud, RecordedPicture, Replay};
 
 use alerts::Alerts;
 use episodes::Episodes;
@@ -550,6 +554,15 @@ impl Recordings {
             t_ns,
             camera: camera.to_owned(),
             image: image.clone(),
+        });
+    }
+
+    /// Notes a point cloud `camera` took at `t_ns`, as kept to look back at.
+    pub fn cloud(&self, camera: &str, t_ns: i64, cloud: &Arc<Cloud>) {
+        self.note(Note::Cloud {
+            t_ns,
+            camera: camera.to_owned(),
+            cloud: Arc::clone(cloud),
         });
     }
 

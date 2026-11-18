@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use disrupt_agent::{CallState, Desk, JOURNAL_CAPACITY};
+use disrupt_engine::cloud::Cloud;
 use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::{Image, LOG_CAPACITY};
 
@@ -44,6 +45,11 @@ pub(crate) enum Note {
         t_ns: i64,
         camera: String,
         image: Image,
+    },
+    Cloud {
+        t_ns: i64,
+        camera: String,
+        cloud: Arc<Cloud>,
     },
     /// Start a recording by hand, called `name`. Answers with its file.
     Start {
@@ -263,6 +269,11 @@ impl Session {
                 camera,
                 image,
             } => self.writer.picture(camera, *t_ns, image),
+            Note::Cloud {
+                t_ns,
+                camera,
+                cloud,
+            } => self.writer.cloud(camera, *t_ns, cloud),
             _ => Ok(()),
         }
     }

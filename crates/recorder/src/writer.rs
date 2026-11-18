@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 
 use disrupt_agent::Call;
 use disrupt_engine::Sample;
+use disrupt_engine::cloud::Cloud;
 use disrupt_machine::{Image, LogEntry};
 use mcap::records::{MessageHeader, Metadata};
 use mcap::{Compression, WriteOptions, Writer};
 use serde::Serialize;
 
 use crate::RecordError;
+use crate::cloud::{CLOUDS, CloudMessage, POINT_CLOUD};
 use crate::format::{
     ABOUT, CALL, CALLS, CAMERAS, COMMAND, COMMANDS, CallMessage, CommandMessage, Kind, LOG,
     LOG_ENTRY, LogMessage, PICTURE, PROFILE, PictureMessage, SAMPLE, SIGNALS, STOP, STOPS,
@@ -189,6 +191,22 @@ impl FileWriter {
             BTreeMap::new,
             t_ns,
             &PictureMessage::new(t_ns, image),
+        )
+    }
+
+    /// A point cloud from `camera`.
+    pub(crate) fn cloud(
+        &mut self,
+        camera: &str,
+        t_ns: i64,
+        cloud: &Cloud,
+    ) -> Result<(), RecordError> {
+        self.write(
+            &format!("{CLOUDS}{camera}"),
+            POINT_CLOUD,
+            BTreeMap::new,
+            t_ns,
+            &CloudMessage::new(t_ns, camera, cloud.points()),
         )
     }
 

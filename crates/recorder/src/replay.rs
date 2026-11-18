@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use disrupt_agent::Call;
 use disrupt_engine::Engine;
+use disrupt_engine::cloud::Cloud;
 use disrupt_machine::{Image, LogEntry, LogFilter};
 use mcap::Summary;
 use mcap::records::Record;
@@ -17,6 +18,7 @@ use mcap::sans_io::indexed_reader::{
 use mcap::sans_io::summary_reader::{SummaryReadEvent, SummaryReader};
 
 use crate::RecordError;
+use crate::cloud::{CLOUDS, CloudMessage};
 use crate::format::{
     ABOUT, CALLS, CAMERAS, CallMessage, LOG, LogMessage, PictureMessage, SIGNALS, SampleMessage,
     from_log_time, log_time,
@@ -149,6 +151,15 @@ pub struct RecordedPicture {
     pub sources: Vec<String>,
 }
 
+/// A point cloud read back from a recording.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordedCloud {
+    /// When it was taken.
+    pub t_ns: i64,
+    /// The cloud, as it was kept.
+    pub cloud: Cloud,
+}
+
 impl Replay {
     /// Reads everything but the pictures in the recording at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, RecordError> {
@@ -170,7 +181,7 @@ impl Replay {
         channels.sort_by_key(|(id, _)| **id);
         for (id, channel) in channels {
             let topic = &channel.topic;
-            if topic.starts_with(CAMERAS) {
+            if topic.starts_with(CAMERAS) || topic.starts_with(CLOUDS) {
                 continue;
             }
             topics.push(topic.clone());
@@ -306,6 +317,53 @@ impl Replay {
         let start = self.log.partition_point(|e| e.t_ns < t0_ns);
         let end = self.log.partition_point(|e| e.t_ns <= t1_ns);
         filter.newest(self.log[start..end.max(start)].iter(), limit)
+    }
+
+    /// The cameras with point clouds in the recording, by name.
+    pub fn clouds(&self) -> Vec<String> {
+        let mut cameras: Vec<String> = self
+            .summary
+            .channels
+            .values()
+            .filter_map(|channel| channel.topic.strip_prefix(CLOUDS).map(str::to_owned))
+            .collect();
+        cameras.sort();
+        cameras
+    }
+
+    /// The newest cloud `camera` took at or before `at_ns`. `None` when the camera has
+    /// no cloud that old.
+    ///
+    /// Reads from the file, only the part of it that holds that moment, and makes the
+    /// cloud ready to thin, so it blocks.
+    pub fn cloud(&self, camera: &str, at_ns: i64) -> Result<Option<RecordedCloud>, RecordError> {
+        let path = &self.path;
+        let mut file = File::open(path).map_err(|e| RecordError::io(path, e))?;
+        let reader = IndexedReader::new_with_options(
+            &self.summary,
+            IndexedReaderOptions::new()
+                .with_order(ReadOrder::ReverseLogTime)
+                .include_topics([format!("{CLOUDS}{camera}")])
+                .ending_at(log_time(at_ns)),
+        )
+        .map_err(|e| RecordError::mcap(path, e))?;
+        let mut found = None;
+        read_messages(path, &mut file, reader, |header, data| {
+            let points = serde_json::from_slice::<CloudMessage>(data)
+                .ok()
+                .and_then(|message| message.points());
+            if let Some(points) = points
+                && let Ok(cloud) = Cloud::new(points)
+            {
+                found = Some(RecordedCloud {
+                    t_ns: from_log_time(header.log_time),
+                    cloud,
+                });
+            }
+            // The newest readable one is the one wanted.
+            found.is_none()
+        })?;
+        Ok(found)
     }
 
     /// The cameras with pictures in the recording, by name.

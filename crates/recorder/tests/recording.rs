@@ -1198,3 +1198,62 @@ fn an_alert_should_not_be_set_with_recording_turned_off() {
     assert!(matches!(result, Err(RecordError::Off)), "{result:?}");
     assert!(off.alerts(BENCH).is_empty());
 }
+
+/// A cloud of `count` points along a line, coloured by their place on it.
+fn line_of(count: usize) -> Arc<disrupt_engine::cloud::Cloud> {
+    let points = disrupt_engine::cloud::Points {
+        positions: (0..count).map(|i| [i as f32 * 0.01, 0.5, 1.0]).collect(),
+        colours: Some((0..count).map(|i| [i as u8, 0, 255]).collect()),
+    };
+    Arc::new(disrupt_engine::cloud::Cloud::new(points).expect("one colour per point"))
+}
+
+#[test]
+fn a_cloud_should_be_played_back_at_the_time_it_was_taken() {
+    let rig = rig();
+    rig.connect();
+    let first = line_of(10);
+    rig.recordings.cloud("cam1", 1_000, &first);
+    rig.recordings.cloud("cam1", 2_000, &line_of(20));
+
+    rig.disconnect();
+
+    let shown = rig
+        .only_recording()
+        .cloud("cam1", 1_500)
+        .expect("readable")
+        .expect("a cloud that old");
+    assert_eq!((shown.t_ns, shown.cloud.points()), (1_000, first.points()));
+}
+
+#[test]
+fn no_cloud_should_be_played_back_before_the_first() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.cloud("cam1", 1_000, &line_of(10));
+
+    rig.disconnect();
+
+    assert!(
+        rig.only_recording()
+            .cloud("cam1", 999)
+            .expect("readable")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_recording_should_name_the_cameras_it_holds_clouds_of() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.picture("cam1", 1_000, &picture("", b"x"));
+    rig.recordings.cloud("depth1", 1_000, &line_of(3));
+
+    rig.disconnect();
+
+    let replay = rig.only_recording();
+    assert_eq!(
+        (replay.clouds(), replay.cameras()),
+        (vec!["depth1".to_owned()], vec!["cam1".to_owned()])
+    );
+}
