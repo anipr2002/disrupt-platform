@@ -366,8 +366,16 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   which the same service offers, is not built. The drawer has one height.
 - Configure lists a machine's components and adds one by its kind, as viam-server's
   fake or any model typed, or takes one out; the change is saved with the file. A
-  component's attributes, services and modules are edited as text, and multi-part
-  machines are not built. The pose tracker has no fake, so a model must be typed for
+  component's attributes, services and modules are edited as text.
+- A machine's other parts are the viam-servers its configuration lists as remotes,
+  whose components the main part offers as its own. Configure lists them with how
+  each stands, adds one by address with an optional prefix, and takes one out; Control
+  says which part a component is on, and Stop on the main part reaches them all.
+  viam-server's API never says which part a component is on, so the app works it out
+  from the configuration, and cannot for a machine whose configuration it cannot
+  read. Two parts with a component of the same kind and name hide one of them, which
+  Configure says, asking for a prefix. Not built: a remote that wants an API key,
+  Viam's cloud sub-parts, and a part's own log or configuration. The pose tracker has no fake, so a model must be typed for
   it.
 - Earlier versions of a configuration are kept, to compare and put back, only for a
   file this app runs, and only as it saves the file or reads it: a change made

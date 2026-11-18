@@ -2457,3 +2457,189 @@ test.describe("a shell on the machine", () => {
     await expect(drawer(page)).toBeHidden();
   });
 });
+
+test.describe("a machine with a remote part", () => {
+  // The remote part is a viam-server of the test's own, so a Stop on the main part,
+  // which reaches it, never stops what other tests are moving on the fixture machine.
+  const REMOTE_PORT = 18090;
+  const REMOTE = `localhost:${REMOTE_PORT}`;
+  let remote: ChildProcess | null = null;
+
+  test.beforeAll(async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-remote-"));
+    const file = path.join(dir, "remote.json");
+    writeFileSync(
+      file,
+      configText(REMOTE_PORT, [
+        {
+          name: "motor1",
+          api: "rdk:component:motor",
+          model: "rdk:builtin:fake",
+        },
+        {
+          name: "sensor1",
+          api: "rdk:component:sensor",
+          model: "rdk:builtin:fake",
+        },
+      ]),
+    );
+    remote = spawn("viam-server", ["-config", file], { stdio: "ignore" });
+    await expect
+      .poll(() => listening(REMOTE_PORT), { timeout: 30_000 })
+      .toBe(true);
+  });
+
+  test.afterAll(() => {
+    remote?.kill("SIGTERM");
+  });
+
+  /** A configuration for the main part on 18085, with a sensor and `remotes`. */
+  function mainFile(remotes: object[]): string {
+    const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-"));
+    const file = path.join(dir, "machine.json");
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          network: { bind_address: "localhost:18085" },
+          components: SENSOR_ONLY,
+          remotes,
+        },
+        null,
+        2,
+      ),
+    );
+    return file;
+  }
+
+  const partsPanel = (page: Page) =>
+    page.getByRole("region", { name: "Remote parts" });
+
+  /** The newest value the engine holds for `name`, read from the main part. */
+  async function newestHere(name: string): Promise<number | null> {
+    return engine(async (link) => {
+      const { signals } = await link.catalog();
+      const signal = signals.find(
+        (s) => s.source === "localhost:18085" && s.name === name,
+      );
+      if (!signal) return null;
+      const now = BigInt(Date.now()) * 1_000_000n;
+      const [reading] = await link.read({
+        signals: [signal.id],
+        t0Ns: now,
+        t1Ns: now,
+      });
+      return reading.atEnd?.value ?? null;
+    });
+  }
+
+  test("list a remote part on Configure with its address, once it is reached", async ({
+    page,
+  }) => {
+    await run(
+      page,
+      mainFile([{ name: "arm-pi", address: REMOTE, prefix: "arm-" }]),
+    );
+    await page.keyboard.press("Escape");
+
+    await place(page, "Configure").click();
+
+    const row = partsPanel(page).locator('[data-remote="arm-pi"]');
+    await expect(row).toHaveAttribute("data-state", "ready", {
+      timeout: 20_000,
+    });
+    await expect(row).toContainText(`${REMOTE} · names start arm-`);
+    await page.screenshot({ path: "test-results/remote-parts.png" });
+  });
+
+  test("offer a remote part's components on Control, saying which part has each", async ({
+    page,
+  }) => {
+    await run(
+      page,
+      mainFile([{ name: "arm-pi", address: REMOTE, prefix: "arm-" }]),
+    );
+    await page.keyboard.press("Escape");
+
+    await place(page, "Control").click();
+
+    const list = page.getByRole("list", { name: "Components to control" });
+    await expect(list.locator('[data-row="arm-motor1"]')).toContainText(
+      "arm-pi",
+      { timeout: 20_000 },
+    );
+    await expect(list.locator('[data-row="arm-motor1"]')).toContainText(
+      "motor",
+    );
+    await page.screenshot({ path: "test-results/remote-part-control.png" });
+  });
+
+  test("say when two parts have a component of the same name", async ({
+    page,
+  }) => {
+    // No prefix, and both have a sensor called sensor1.
+    await run(page, mainFile([{ name: "arm-pi", address: REMOTE }]));
+    await page.keyboard.press("Escape");
+
+    await place(page, "Configure").click();
+
+    await expect(
+      partsPanel(page).getByRole("list", {
+        name: "Components two parts share",
+      }),
+    ).toContainText(
+      "Two parts have a sensor called sensor1, and only one of them can be reached.",
+      { timeout: 20_000 },
+    );
+    await page.screenshot({ path: "test-results/remote-parts-clash.png" });
+  });
+
+  test("add a remote part on Configure, which the machine reaches once saved", async ({
+    page,
+  }) => {
+    await run(page, mainFile([]));
+    await page.keyboard.press("Escape");
+    await place(page, "Configure").click();
+    const parts = partsPanel(page);
+
+    await parts.getByRole("button", { name: "Add remote part" }).click();
+    const form = parts.getByRole("form", { name: "Add remote part" });
+    await expect(form.getByLabel("Name")).toBeFocused();
+    await form.getByLabel("Name").fill("arm-pi");
+    await form.getByLabel("Address").fill(REMOTE);
+    await form.getByLabel("Prefix").fill("arm-");
+    await form.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByLabel("Configuration file")).toHaveValue(
+      /"remotes": \[\s*\{\s*"name": "arm-pi"/,
+    );
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await expect(parts.locator('[data-remote="arm-pi"]')).toHaveAttribute(
+      "data-state",
+      "ready",
+      { timeout: 20_000 },
+    );
+  });
+
+  test("stop a remote part's motor with Stop", async ({ page }) => {
+    await run(
+      page,
+      mainFile([{ name: "arm-pi", address: REMOTE, prefix: "arm-" }]),
+    );
+    await page.keyboard.press("Escape");
+    await place(page, "Control").click();
+    await page
+      .getByRole("list", { name: "Components to control" })
+      .locator('[data-row="arm-motor1"]')
+      .click({ timeout: 20_000 });
+    await field(page, "Power").fill("35");
+    await field(page, "Power").press("Enter");
+    await expect.poll(() => newestHere("arm-motor1/power")).toBe(0.35);
+
+    // The header's Stop, not the motor's own.
+    await page.keyboard.press("Meta+Period");
+
+    await expect(page.getByTestId("stop-said")).toHaveText("Stopped");
+    await expect.poll(() => newestHere("arm-motor1/power")).toBe(0);
+  });
+});

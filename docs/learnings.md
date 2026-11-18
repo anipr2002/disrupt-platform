@@ -1758,3 +1758,28 @@ fixed.
   entry after the last sample, or in place of any, fell outside the window. A
   recording played back now ends its window where the last thing in it happened, as
   its summary records.
+
+## 2026-11-18: what viam-server says about a machine's other parts
+
+Tried with viam-server 1.16.0 on an M1 Pro: a main part with a fake sensor and a
+remote part (`remotes` in its configuration) with a fake sensor and motor, both on
+this computer, asked through our engine and through Viam's Python SDK.
+
+- **The main part offers the remote's components as its own.** `ResourceNames` lists
+  `motor1` from the remote under that name, and our connector read and plotted it
+  without knowing it came from elsewhere. Commands by that name reach it.
+- **Nothing in the API says which part a component is on.** The `ResourceName`
+  messages viam-server sends have no `remote_path` or any field beyond namespace,
+  type, subtype and name; the raw bytes were checked. `GetMachineStatus` lists the
+  remote itself, as `rdk:remote:` with its name, and its components, again with no
+  part.
+- **A name two parts share hides one of them.** With `sensor1` on both, `ResourceNames`
+  listed one `sensor1` and `GetMachineStatus` listed two. Neither `arm-pi:sensor1`
+  nor any other spelling reached the hidden one ("no node found"). The remote's
+  `prefix` setting (`"prefix": "arm-pi-"`) renames everything it offers, after which
+  `arm-pi-sensor1` and `arm-pi-motor1` are listed and reached, and nothing is hidden.
+- **Stop on the main part stops the remote's motors.** A remote motor set to half
+  power through the main part was off after `StopAll` on the main part.
+- So which part a component is on can only be learned from the configuration: what
+  the main part's own `components` hold is its own, and anything else came from a
+  remote, whose prefix, when it has one, starts the name.

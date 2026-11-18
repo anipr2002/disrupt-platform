@@ -60,10 +60,10 @@ page's facts.
 | | `machines/stop` | Stop, what it leaves running, sessions | `stop-button.tsx`, `crates/machine/src/connector.rs` |
 | | `machines/robot-module` | The access service and the simulated motor | `modules/robot/README.md` |
 | Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log, agent and camera panels | `components/trace-panel/`, `lib/workbench/camera.ts`, `crates/machine/src/lib.rs`, `crates/machine/src/pictures.rs` |
-| | `workbench/control` | Controls per kind of component, camera, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx` |
+| | `workbench/control` | Controls per kind of component, which part each is on, camera, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx`, `lib/workbench/use-machine-parts.ts` |
 | | `workbench/tuning` | Step responses, gains, auto-tune | `tuning.tsx`, `crates/machine/src/tune.rs`, `crates/engine/src/step.rs` |
 | | `workbench/logs` | Filters, levels, debug logging | `logs-page.tsx`, `lib/workbench/log-search.ts`, `config-parts.ts` |
-| | `workbench/configure` | Components, the JSON editor, saving, history | `config-panel.tsx`, `config-components.tsx`, `config-history-view.tsx` |
+| | `workbench/configure` | Components, remote parts, the JSON editor, saving, history | `config-panel.tsx`, `config-components.tsx`, `config-parts.tsx`, `lib/workbench/machine-parts.ts`, `config-history-view.tsx` |
 | | `workbench/shell` | The shell drawer and its limits | `shell-drawer.tsx`, `lib/workbench/shell.ts` |
 | | `workbench/connect` | Address, key, SDK code, agent command | `connect-page.tsx`, `lib/workbench/sdk-code.ts` |
 | Recordings | `recordings/record-and-play-back` | Automatic and named recordings, keeping, playback | `crates/recorder/src/`, `recordings-page.tsx` |

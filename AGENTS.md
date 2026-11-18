@@ -212,7 +212,9 @@ The references and house style:
   `recordings.spec.ts` alone (`?port=4784&token=recordings`), which records into a
   folder made fresh for each run (`e2e/recordings-folder.ts`); and one for
   `tuning.spec.ts` alone (`?port=4785&token=tuning`), which runs a machine with the
-  simulated motor on 18088. They also run two real viam-servers with fake
+  simulated motor on 18088. The tests of a machine with a remote part start their own
+  viam-server for it on 18090, since a Stop on the main part stops the remote's
+  motors too. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of
   component the control panel drives, and one on 18081 that wants an API key. The
   tests of machines the app runs itself have the engine start viam-server on 18085

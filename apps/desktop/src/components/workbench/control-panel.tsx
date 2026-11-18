@@ -25,6 +25,8 @@ import {
   readDoCommand,
 } from "@/lib/workbench/controls";
 import { kindOf } from "@/lib/workbench/machine";
+import type { PartOf } from "@/lib/workbench/machine-parts";
+import { useMachineParts } from "@/lib/workbench/use-machine-parts";
 import { FOCUS, NUMBER, PRESS } from "../ui/styles";
 import { CameraView } from "./camera-view";
 import { HealthList } from "./health-list";
@@ -80,6 +82,7 @@ export function ControlPanel({
     () => controllableOf(status.resources),
     [status.resources],
   );
+  const partOf = useMachineParts(link, status);
   const current =
     components.find((m) => m.name === selected) ?? components[0] ?? null;
   const kind = current ? moverKind(current) : null;
@@ -312,7 +315,12 @@ export function ControlPanel({
       aria-label="Control"
       className="flex h-full w-80 flex-col gap-5 overflow-y-auto border-l border-zinc-100 px-4 pt-3 pb-5 text-[13px]"
     >
-      <Movers movers={components} current={name} onSelect={onSelect} />
+      <Movers
+        movers={components}
+        current={name}
+        onSelect={onSelect}
+        partOf={partOf}
+      />
       {failures}
 
       <section
@@ -324,7 +332,10 @@ export function ControlPanel({
           <h2 className="truncate text-[15px] font-semibold tracking-tighter text-zinc-900">
             {name}
           </h2>
-          <p className="text-zinc-500">{kind ?? kindOf(current.api)}</p>
+          <p className="text-zinc-500">
+            {kind ?? kindOf(current.api)}
+            {onPart(partOf(name))}
+          </p>
         </header>
 
         {current.problem && (
@@ -526,15 +537,22 @@ export function ControlPanel({
   );
 }
 
+/** ` · arm-pi` for a component on a remote part; nothing for one on this part. */
+const onPart = (part: PartOf) =>
+  part.on === "remote" ? ` · ${part.remote}` : null;
+
 /** The components on the machine. The one being controlled is marked. */
 function Movers({
   movers,
   current,
   onSelect,
+  partOf,
 }: {
   movers: MachineResource[];
   current: string;
   onSelect: (name: string) => void;
+  /** Which part each component is on, when the machine has others. */
+  partOf: (name: string) => PartOf;
 }) {
   const list = useRef<HTMLUListElement>(null);
   // A component chosen elsewhere, such as the machine popover, is brought into view.
@@ -579,6 +597,7 @@ function Movers({
                 )}
               >
                 {moverKind(mover) ?? kindOf(mover.api)}
+                {onPart(partOf(mover.name))}
               </span>
             </button>
           </li>

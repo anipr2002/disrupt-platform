@@ -12,6 +12,7 @@ import { XIcon } from "../icons/bulk.generated";
 import { FOCUS, ICON_BUTTON, NUMBER, PRESS } from "../ui/styles";
 import { ConfigComponents } from "./config-components";
 import { ConfigHistoryView } from "./config-history-view";
+import { ConfigParts } from "./config-parts";
 import { HealthList } from "./health-list";
 
 /** The panel's element id, for whatever opens it. */
@@ -176,6 +177,16 @@ export function ConfigPanel({
       ) : (
         <>
           <ConfigComponents
+            text={draft}
+            health={health}
+            disabled={loaded === null || readOnly}
+            onChange={(text) => {
+              setDraft(text);
+              setSaid(null);
+            }}
+          />
+
+          <ConfigParts
             text={draft}
             health={health}
             disabled={loaded === null || readOnly}

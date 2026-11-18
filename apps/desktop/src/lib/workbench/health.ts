@@ -55,7 +55,7 @@ export function healthOf(
  * A part's state in words when it is worth saying: failed, or not built yet. A part
  * that is ready says nothing.
  */
-export function partStateWords(part: PartHealth): string | null {
+export function partStateWords(part: Pick<PartHealth, "state">): string | null {
   switch (part.state) {
     case "unhealthy":
       return "Failed";
