@@ -1978,10 +1978,16 @@ with livelier ones (p 0.3, i 2). `measure_step_error_against_the_true_speed` in
 - **A step's speeds are thinned before they are sent**, to the lowest and highest in
   each of 400 spans of it: a 2 s sampled step has about 2,700, a 30 s one about
   31,000, and the chart is under 300 pixels wide.
-- **Accuracy needs a quiet computer.** Run beside the other tests of tuning, each
-  with its own viam-server and simulated motor, a check that a sampled step's rise is
-  within 40 ms of the truth failed (4, 45 and 387 ms off); alone it passed. It sits in
-  a test file of its own, which cargo runs by itself.
+- **Check the speed itself, not one figure of it.** A test that a sampled step's rise
+  was within 40 ms of the truth failed now and then on the busy computer (once 4, 45
+  and 387 ms off), since the true speed can cross 90 % on a spike a few milliseconds
+  long that any window smooths away. The test now compares the measured speed with
+  the true speed over the first 700 ms of the step: sampled, nine readings in ten were
+  within 0.6 to 1.5 rpm of it, against 1.5 to 4.9 rpm read by this app (load averages
+  9 to 12). Sampled times shifted 30 ms late put them 7 to 14 rpm off. Over a whole
+  step, which is mostly steady, the two read alike. It sits in a test file of its own,
+  `step_accuracy.rs`: beside the other tests of tuning, each running a viam-server and
+  a simulated motor, the simulation starves.
 - **A sampler whose list changes is built afresh**, and numbers its samples from 1
   again. The app now asks it what it reads when its numbers go back, and every two
   seconds in any case; before, it went on believing the old list, and read the newly
