@@ -224,7 +224,7 @@ function RecordingRow({
   const [listed, setListed] = useState(false);
   const pill = `h-7 shrink-0 rounded-full px-2.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PRESS} ${FOCUS}`;
   return (
-    <li data-testid="recording">
+    <li data-testid="recording" data-file={file.file}>
       <div className="flex items-center gap-1">
         <button
           type="button"

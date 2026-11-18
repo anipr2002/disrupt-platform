@@ -827,16 +827,18 @@ test.describe("alerts", () => {
     await expect(row).toContainText(/Past it since \d\d:\d\d:\d\d/);
     await page.screenshot({ path: "test-results/alert-tripped.png" });
 
-    // Letting go of the machine ends the stretch under way, which is marked.
+    // Letting go of the machine ends the stretch under way, which is marked. Found by
+    // its file, since earlier tests leave other recordings with one episode.
+    const file = (await engine((link) => link.recording())).auto?.file;
+    expect(file).toBeTruthy();
     await engine((link) => link.disconnectMachine());
     await expect(recordingsButton(page)).toHaveAttribute(
       "data-recording",
       "none",
     );
-    const recording = page
-      .getByTestId("recording")
-      .filter({ has: page.getByRole("button", { name: /^1 episode in/ }) })
-      .first();
+    const recording = page.locator(
+      `[data-testid="recording"][data-file="${file}"]`,
+    );
     await recording.getByRole("button", { name: /^1 episode in/ }).click();
     await expect(
       recording.getByRole("button", {
