@@ -68,7 +68,9 @@ async function openScene(page: Page) {
     .toBeGreaterThan(0);
   await expect(scenePage(page)).toBeVisible({ timeout: 30_000 });
   await scenePage(page).click();
-  await expect(scene(page)).toBeVisible();
+  // three.js is fetched the first time the page is shown, and a dev server builds it
+  // on that first request, which takes a while on a busy computer.
+  await expect(scene(page)).toBeVisible({ timeout: 30_000 });
   await expect(
     frames(page).getByRole("button", { name: "gripper1" }),
   ).toBeVisible();
