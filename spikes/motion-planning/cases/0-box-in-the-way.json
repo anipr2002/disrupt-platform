@@ -1,0 +1,27 @@
+{
+  "name": "the box across the middle alone",
+  "goal_turn": [
+    1.2,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "boxes": [
+    {
+      "label": "in the way",
+      "at": "mid",
+      "offset": [
+        0,
+        0,
+        0
+      ],
+      "dims": [
+        150,
+        150,
+        150
+      ]
+    }
+  ]
+}

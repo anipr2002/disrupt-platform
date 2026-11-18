@@ -521,9 +521,15 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   starts and keeps its own session rather than relying on Viam's Rust library, and a
   test proves a motor stops about 2 s after the heartbeats do. A machine with sessions turned off has no
   such net, and the app says so.
-- Viam documents that a move started through the motion service keeps running after
-  its client disconnects. Our stop control has to stop everything on the machine, not
-  only close the connection.
+- A move started through viam-server's motion service is outside the session's safety
+  net. A client that falls silent with its connection still open (a frozen program, a
+  dropped network) leaves such a move running to its end, since viam-server stops only
+  what a session moved directly. One that disconnects does stop it, usually within
+  tens of milliseconds, on viam-server 1.16 reached straight over gRPC; over WebRTC
+  this is untried. The app's Stop (`StopAll`) ends such a move, but leaves the motion
+  service's teleop running, ready to move the arm again at the next pose it is sent.
+  The built-in motion service cannot stop a plan by itself (`StopPlan` is not
+  supported).
 - It is unproven that an unmodified viam-server will take its configuration from a
   cloud that is not Viam's. We have chosen that route for fleet features, so it needs
   a small experiment well before the fleet milestone starts.
@@ -542,6 +548,21 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   from the model and the dataset. A training runtime such as PyTorch is hundreds of
   megabytes and differs by platform; whether it ships with the app or is fetched on
   first use is undecided, and fetching it would need the internet once.
+- Motion planning is not built. viam-server's own motion service plans without moving
+  anything and returns each step's joint positions, for every arm in the frame
+  system, with no poses; drawing a plan needs each arm's kinematic model, which
+  viam-server serves. Its planner ignores an obstacle, for whatever parts of the arm
+  already touch it where the move starts, for the whole move, so a plan can pass
+  through it. Running a stored plan through the motion service checks nothing unless
+  asked to check where it starts, and sends every other arm back to where it stood
+  when the plan was made. Planning was timed only on a heavily loaded computer: tens
+  to hundreds of milliseconds, about a second with an obstacle in the way. Nothing
+  has been tried on a real arm.
+- Viam's standalone visualizer takes draw calls from Go programs over Connect
+  (protobuf over HTTP) at `localhost:3030`, with no key, served by a process of its
+  own; its older client posted to `localhost:3000`. Taking them unchanged means the
+  app listening there, where any program on this computer could draw. Nothing of this
+  is built, and the visualizer itself was read, not run.
 - Nothing has been tried with viam-server's ML model and vision services: which
   model formats a stock viam-server runs without extra modules, and what its vision
   service returns.

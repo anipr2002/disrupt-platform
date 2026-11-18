@@ -1,0 +1,27 @@
+{
+  "name": "only the top wall, which the arm must pass through to reach the goal",
+  "goal_turn": [
+    1.2,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "boxes": [
+    {
+      "label": "wall",
+      "at": "goal",
+      "offset": [
+        0,
+        0,
+        70
+      ],
+      "dims": [
+        160,
+        160,
+        20
+      ]
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+{
+  "cases": [
+    {
+      "name": "none",
+      "plan": {
+        "n": 5,
+        "min": 26.825,
+        "median": 158.297,
+        "max": 198.119
+      },
+      "steps_per_plan": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "max_off_line_at_steps_mm": 0.00016436635595087272,
+      "max_off_line_between_steps_mm": 29.79257608009828,
+      "max_turn_at_steps_deg": 0.00023779437621772822,
+      "max_turn_between_steps_deg": 0.043533862732181614,
+      "end_path_mm": {
+        "n": 5,
+        "min": 307.8201313793664,
+        "median": 307.8201313793664,
+        "max": 307.8201313793664
+      },
+      "straight_line_mm": 300.00000000000006,
+      "load": "434.26 305.47 201.51",
+      "max_final_end_error_mm": 0.0002913973656427586,
+      "max_final_end_error_deg": 0.00023779437621699687
+    },
+    {
+      "name": "linear: 1 mm, 2 degrees",
+      "plan": {
+        "n": 5,
+        "min": 184.169,
+        "median": 359.942,
+        "max": 538.675
+      },
+      "steps_per_plan": [
+        137,
+        137,
+        137,
+        137,
+        137
+      ],
+      "max_off_line_at_steps_mm": 0.0005689010727170758,
+      "max_off_line_between_steps_mm": 0.0019532242898474017,
+      "max_turn_at_steps_deg": 0.0005287151458435934,
+      "max_turn_between_steps_deg": 0.0005287151458435934,
+      "end_path_mm": {
+        "n": 5,
+        "min": 300.00023798109567,
+        "median": 300.00023798109567,
+        "max": 300.00023798109567
+      },
+      "straight_line_mm": 300.00000000000006,
+      "load": "454.26 311.75 204.34",
+      "max_final_end_error_mm": 0.00019720539063364015,
+      "max_final_end_error_deg": 8.414428070832515e-05
+    },
+    {
+      "name": "linear: 10 mm, 10 degrees",
+      "plan": {
+        "n": 5,
+        "min": 33.417,
+        "median": 40.64,
+        "max": 90.615
+      },
+      "steps_per_plan": [
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "max_off_line_at_steps_mm": 0.00044577262050846605,
+      "max_off_line_between_steps_mm": 0.03166759158775362,
+      "max_turn_at_steps_deg": 0.00042112456965413906,
+      "max_turn_between_steps_deg": 0.00042112456965413906,
+      "end_path_mm": {
+        "n": 5,
+        "min": 300.008193046122,
+        "median": 300.008193046122,
+        "max": 300.008193046122
+      },
+      "straight_line_mm": 300.00000000000006,
+      "load": "454.26 311.75 204.34",
+      "max_final_end_error_mm": 0.00044577262051477453,
+      "max_final_end_error_deg": 0.00016326564554964776
+    },
+    {
+      "name": "orientation: 2 degrees",
+      "plan": {
+        "n": 5,
+        "min": 17.693,
+        "median": 21.835,
+        "max": 38.951
+      },
+      "steps_per_plan": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "max_off_line_at_steps_mm": 0.00016436635595087272,
+      "max_off_line_between_steps_mm": 29.79257608009828,
+      "max_turn_at_steps_deg": 0.00023779437621772822,
+      "max_turn_between_steps_deg": 0.043533862732181614,
+      "end_path_mm": {
+        "n": 5,
+        "min": 307.8201313793664,
+        "median": 307.8201313793664,
+        "max": 307.8201313793664
+      },
+      "straight_line_mm": 300.00000000000006,
+      "load": "454.26 311.75 204.34",
+      "max_final_end_error_mm": 0.0002913973656427586,
+      "max_final_end_error_deg": 0.00023779437621699687
+    },
+    {
+      "name": "pseudolinear: factor 0.1, 0.1",
+      "plan": {
+        "n": 0,
+        "min": 0,
+        "median": 0,
+        "max": 0
+      },
+      "failures": [
+        "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { arm orientation constraint violated dist: 0.00027 > 0.00000 from: &{-0.010043175940833364 0.7070272331652061 0.707035454992903 -0.010606203974708229} to: &{-0.01004317594083229 0.707027233165206 0.7070354549929033 -0.010606203974706966} currPose: &{-0.010041898311789865 0.7070279054797204 0.7070347749463328 -0.010607 ...",
+        "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { arm orientation constraint violated dist: 0.00015 > 0.00000 from: &{-0.010043175940833364 0.7070272331652061 0.707035454992903 -0.010606203974708229} to: &{-0.01004317594083229 0.707027233165206 0.7070354549929033 -0.010606203974706966} currPose: &{-0.010042487081527348 0.7070275637733802 0.7070351489842093 -0.010605 ...",
+        "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { arm orientation constraint violated dist: 0.00027 > 0.00000 from: &{-0.010043175940833364 0.7070272331652061 0.707035454992903 -0.010606203974708229} to: &{-0.01004317594083229 0.707027233165206 0.7070354549929033 -0.010606203974706966} currPose: &{-0.010041898311789865 0.7070279054797204 0.7070347749463328 -0.010607 ...",
+        "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { arm orientation constraint violated dist: 0.00027 > 0.00000 from: &{-0.010043175940833364 0.7070272331652061 0.707035454992903 -0.010606203974708229} to: &{-0.01004317594083229 0.707027233165206 0.7070354549929033 -0.010606203974706966} currPose: &{-0.010041898311789865 0.7070279054797204 0.7070347749463328 -0.010607 ...",
+        "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { arm orientation constraint violated dist: 0.00015 > 0.00000 from: &{-0.010043175940833364 0.7070272331652061 0.707035454992903 -0.010606203974708229} to: &{-0.01004317594083229 0.707027233165206 0.7070354549929033 -0.010606203974706966} currPose: &{-0.010042487081527348 0.7070275637733802 0.7070351489842093 -0.010605 ..."
+      ],
+      "steps_per_plan": null,
+      "max_off_line_at_steps_mm": 0,
+      "max_off_line_between_steps_mm": 0,
+      "max_turn_at_steps_deg": 0,
+      "max_turn_between_steps_deg": 0,
+      "end_path_mm": {
+        "n": 0,
+        "min": 0,
+        "median": 0,
+        "max": 0
+      },
+      "straight_line_mm": 300.00000000000006,
+      "load": "454.26 311.75 204.34",
+      "max_final_end_error_mm": 0,
+      "max_final_end_error_deg": 0
+    }
+  ],
+  "goal": {
+    "X": -440.9499172042469,
+    "Y": 66.62068585961099,
+    "Z": 284.05219307527636,
+    "OX": -0.029199513043049442,
+    "OY": -0.0007963267107330063,
+    "OZ": -0.9995732861085368,
+    "Theta": -88.43848771845482
+  },
+  "start": {
+    "X": -640.949917204247,
+    "Y": -133.37931414038908,
+    "Z": 384.05219307527636,
+    "OX": -0.029199513043049442,
+    "OY": -0.0007963267107330063,
+    "OZ": -0.9995732861085368,
+    "Theta": -88.43848771845482
+  }
+}

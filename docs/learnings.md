@@ -1992,3 +1992,270 @@ with livelier ones (p 0.3, i 2). `measure_step_error_against_the_true_speed` in
   again. The app now asks it what it reads when its numbers go back, and every two
   seconds in any case; before, it went on believing the old list, and read the newly
   sampled components itself as well.
+
+## 2026-11-18: motion planning on a stock viam-server, and Viam's visualizer
+
+**Trust level.** Tried against viam-server 1.16.0 on an M1 Pro with 8 cores, with
+Viam's Go SDK from the same release reaching it straight over gRPC on this computer,
+and Viam's source for that release read beside it. The arm was viam-server's fake arm
+with `"arm-model": "ur5e"`, and, for anything that needed a move to take time, an arm
+in a spike module that walks its joints at 0.4 rad/s like a controller would. The
+computer was very busy with other work throughout: load averages of 27 to 588 on 8
+cores, stated beside each timing. Timings are therefore upper bounds and vary tenfold
+from run to run. Nothing was tried on a real arm, over WebRTC, or through Viam's cloud.
+The experiments and how to run them are in `spikes/motion-planning/`.
+
+### 1. Planning needs a frame and a kinematic model, and takes tens to hundreds of ms
+
+- viam-server always has a motion service called `builtin`; nothing need be
+  configured.
+- The arm must be in the frame system, which takes a `frame` in its configuration
+  (`{"parent": "world"}` is enough). Without one the motion service answers "component
+  named arm-noframe not found in robot frame system".
+- It must have a kinematic model. A fake arm takes one by name (`ur5e`, `ur20`,
+  `xarm6`, `lite6`). The plain fake arm has none to speak of and every pose goal fails
+  with "zero IK solutions produced". A goal out of reach fails at once with "asked for
+  a pose too far max: 1016.72, asked for: 2022.37".
+- Anything mounted on the arm with its own `frame` (a gripper, with `"parent": "arm"`)
+  can be the thing moved to a pose; the arm moves to put it there.
+- Time to plan, through DoCommand, 10 tries each, minimum, median and maximum:
+
+  | Move | Load (1 min) | Time |
+  |---|---|---|
+  | End moved 238 mm, nothing in the way | 27 to 32 | 11, 25, 817 ms |
+  | The same | 110 to 114 | 21, 72, 420 ms |
+  | Base and shoulder turned, end moved 1.0 m | 32 | 22, 97, 846 ms |
+  | The same | 114 to 123 | 36, 115, 220 ms |
+  | A box in the way, planned around | 186 | 248, 709, 954 ms |
+  | The same, 3 tries | 358 | 307, 316, 348 ms |
+  | Straight line within 1 mm and 2° | 434 to 454 | 184, 360, 539 ms (5 tries) |
+  | Straight line within 10 mm and 10° | 454 | 33, 41, 91 ms (5 tries) |
+
+- The same request gave the same plan every time, step for step: 10 of 10 with a box
+  in the way, 5 of 5 for each constraint, 5 of 5 in the preview test. Viam does not
+  promise it.
+
+### 2. A plan can be had without running it, and run exactly as previewed
+
+- **Planning only.** The built-in motion service takes `DoCommand {"plan": <a
+  MoveRequest in protobuf JSON>}` (RDK `services/motion/builtin/builtin.go`) and
+  answers `{"plan": [step, step, ...]}`, each step a map from frame name to that
+  frame's inputs: joint angles in radians (millimetres for a sliding joint). Nothing
+  moves.
+- **A plan holds joints only**: no poses, no times, no speeds. It holds every frame in
+  the frame system that has inputs, not only the arm being moved: with four arms on the
+  machine, every step held all four. The first step is where the arm is now. With
+  nothing in the way and no constraint, a plan is just two steps, start and goal; the
+  arm is left to go straight between them in joint space.
+- **Poses are for the client to work out**, and it can. `GetKinematics` now returns a
+  `KinematicModel`: links, each with its pose relative to its parent, its collision
+  geometries (capsules and spheres for the UR5e) and its visual meshes; and joints,
+  each with its parent, type, axis and limits in degrees. For the UR5e it is 780 KB,
+  nearly all of it meshes. A short walk of that tree, written in the spike without the
+  RDK's own forward kinematics, put the arm's end exactly where the RDK does (0 mm,
+  7 × 10⁻¹⁵ degrees, 50 random joint sets) and its geometries too, but only once each
+  link's geometry was hung from the link's *parent*, as the RDK does
+  (`referenceframe/frame_system.go`, "Geometries attach at the frame's parent"). Hung
+  from the link itself they were up to 241 mm out.
+- **Running a stored plan.** `DoCommand {"execute": <the plan as returned>,
+  "executeCheckStart": 0.01}` handed the arm exactly the previewed joints in one
+  `MoveThroughJointPositions` call, equal to within 2.2 × 10⁻¹⁶ rad (one unit in the
+  last place; the arm's API carries degrees). So what was approved is what moves, with
+  three catches:
+  - Without `executeCheckStart`, nothing is checked. An arm turned 0.3 rad since the
+    plan was made was sent from where it stood to the plan's first step, along a path
+    nobody planned. With it, the call was refused in 1.6 ms: "component quick is not
+    within 0.01 of the current position".
+  - It sends **every** frame in the plan to its planned inputs: the three arms that
+    were not being moved each got a call to go where they had been at planning time.
+    An arm moved since would be moved back, unplanned. With the start check, any arm
+    that has moved makes the whole call fail.
+  - It takes no obstacles and checks nothing against them.
+- Handing the same steps to the arm's own `MoveThroughJointPositions` gave the same
+  result, called only that arm, and is covered by the session's safety net (section 4),
+  which `execute` is not.
+- `StopPlan` answers "StopPlan not supported by builtin", and by the source so do
+  `GetPlan`, `ListPlanStatuses` and `PlanHistory`. They serve `MoveOnMap` and
+  `MoveOnGlobe`, which the built-in service does not offer either.
+- Viam's own visualizer previews a move exactly this way: `plan`, a translucent copy of
+  the arm stepped along the joints, then `execute` with `executeCheckStart`
+  (section 5).
+
+### 3. Obstacles and constraints
+
+Obstacles are boxes in the request's `WorldState`, in the world frame. Clearance was
+measured over the path the arm takes, 20 points between each pair of steps, against
+the arm's collision geometries.
+
+- **An obstacle in the way is planned around.** A 150 mm box where the free path
+  went (the free path passes 110 mm into it) gave a 6-step path that keeps at least
+  15.4 mm clear, 789 mm long against 785 mm.
+- **A goal that cannot be reached is refused, naming why**: "all IK solutions failed
+  constraints. Failures: { obstacle constraint: violation between around the goal and
+  gripper_origin geometries: 98.85% }", after 1.1 s at load 186. A goal inside a box,
+  a goal walled in on six sides, and one wall across the only way in were all refused
+  like this.
+- **An obstacle the arm already touches where it starts is ignored, for those parts of
+  the arm, for the whole move.** The RDK says so ("Geometries in collision at move
+  start should thereafter be ignored", `motionplan/constraint_checker.go`), and it
+  holds: one box touching the arm's end at the start and lying across the free path
+  gave a plan in which the end link stays up to 110 mm inside the box until two thirds
+  of the way, and the wrist up to 48 mm. It is per pair of geometries: a second box,
+  across the path with a label of its own, was still avoided by 15.4 mm. A plan shown
+  for approval must therefore show which obstacles the arm already touches, because
+  the planner will not keep away from them.
+- **Obstacle labels must be unique.** The Go SDK refuses two with one label before
+  sending anything, and viam-server refuses the same request sent past the SDK
+  ("cannot specify multiple geometries with the same name"). The spike's first try
+  ignored the SDK's error and planned with no obstacles at all, which looked like the
+  planner going through walls; our own code must not drop that error.
+- **Constraints**, a 300 mm straight move with the end's orientation unchanged, 5
+  tries each, the worst of them:
+
+  | Constraint | Steps | Off the line between steps | Turned | Path |
+  |---|---|---|---|---|
+  | None | 2 | 29.8 mm | 0.04° | 307.8 mm |
+  | Linear, 1 mm and 2° | 137 | under 0.01 mm | 0.00° | 300.0 mm |
+  | Linear, 10 mm and 10° | 32 | 0.03 mm | 0.00° | 300.0 mm |
+  | Orientation, 2° | 2 | 29.8 mm | 0.04° | 307.8 mm |
+  | Pseudolinear, factors 0.1 and 0.1 | refused every time | | | |
+
+  A linear constraint comes back as many short steps, close enough that the arm going
+  straight in joint space between them stays on the line. A pseudolinear constraint's
+  orientation tolerance is a factor of how far the orientation changes, so with none it
+  is zero and nothing passes ("arm orientation constraint violated dist: 0.00027 >
+  0.00000").
+
+### 4. What stops a move
+
+A slow arm was moved from a second process, which 0.8 s into the move was killed,
+frozen with SIGSTOP (its connection stays open but it sends nothing more, as on a
+dropped network), or made to close its connection; or a third party called `StopAll`,
+the arm's `Stop`, or the motion service's `StopPlan`. The move was started three ways:
+the motion service's `Move` (plan and run), its `execute` of a stored plan, and the
+arm's own `MoveThroughJointPositions`. Each arm driver behaves one of three ways when
+its call is cancelled: stops, returns but keeps moving, or ignores it. Every
+combination was run three times, at load averages of 66 to 562. The table gives the
+milliseconds from the action to the last movement a third connection saw, median and
+range; "ran to the end" means the arm reached its goal every time, 5 to 9 s after the
+action.
+
+| Started by, then | Driver stops | Driver returns, keeps moving | Driver ignores it |
+|---|---|---|---|
+| `Move`, client killed | 15 (2 to 364) | 6 (5 to 9) | 16 (5 to 16) |
+| `Move`, client closed its connection | 4 (1 to 1,141) | 5 (1 to 13) | 54 (2 to 73) |
+| `Move`, client frozen | ran to the end | ran to the end | ran to the end |
+| `Move`, client frozen, having moved the arm itself earlier | 1,960 (1,933 to 1,972) | | 1,775 (1,647 to 1,884) |
+| `Move`, `StopAll` from elsewhere | 9 (3 to 14) | 11 (3 to 20) | 29 (6 to 33) |
+| `Move`, the arm's `Stop` from elsewhere | 4 (4 to 75) | 8 (2 to 9) | 5 (3 to 6) |
+| `Move`, `StopPlan` from elsewhere | ran to the end | ran to the end | ran to the end |
+| `execute`, client killed | 19 (3 to 43) | 15 (1 to 16) | 24 (1 to 41) |
+| `execute`, client frozen | ran to the end | ran to the end | ran to the end |
+| `execute`, `StopAll` | 8 (5 to 61) | 12 (6 to 22) | 10 (5 to 213) |
+| The arm's own move, client killed | 3 (1 to 15) | 1,996 (1,990 to 1,998) | 1,994 (1,988 to 2,039) |
+| The arm's own move, client frozen | 1,995 (1,988 to 2,270) | 2,000 (1,985 to 2,001) | 2,008 (1,987 to 2,026) |
+| The arm's own move, `StopAll` | 16 (11 to 169) | 14 (2 to 345) | 36 (4 to 53) |
+
+The slowest times came at loads over 340, where the dying client itself took half a
+second to close and a `StopAll` call took 313 ms to return; at this load the watching
+connection's own reads arrive late too, so every time here is an upper bound.
+
+- **A client that disconnects stops a motion-service move**, with a median of 13 ms
+  (1 to 73 ms in 25 of 27 tries, 0.4 and 1.1 s in two at loads over 340), whatever the
+  arm's driver does about cancellation. viam-server cancels the request, and the
+  motion service, seeing its call to the arm fail, calls the arm's `Stop`
+  (`builtin.go`, `execute`). So Viam's documented gap, a move that keeps running after
+  its client disconnects, did not happen here; this supersedes that line of the
+  2026-11-13 entry on Viam's harness, which was read from Viam's guide. Untried: a
+  client over WebRTC, and an arm driver built into viam-server that ignores
+  cancellation, which the motion service would wait for.
+- **A client that falls silent leaves a motion-service move running to its end.**
+  viam-server ends the session after 2 s, but it stops only what that session moved
+  directly: arm and motor methods are marked `safety_heartbeat_monitored` in Viam's
+  API, and none of the motion service's are. Moving the arm directly earlier in the
+  same session ties the arm to it, and then the move stops when the session ends
+  (1.6 to 2.0 s). This is the real gap behind Viam's warning.
+- **The arm's own `MoveThroughJointPositions` from a client that disconnects** is
+  stopped only by the driver: one that stops on cancellation stops at once, one that
+  does not runs on until the session ends and viam-server calls `Stop`, 2.0 s later.
+- **`StopAll` ends every one of these moves**, with a median of 14 ms (2 to 61 ms in
+  24 of 27 tries, up to 345 ms at loads over 450). It cancels every call in progress
+  on the machine and then calls `Stop` on everything that can move
+  (`robot/impl/local_robot.go`). The arm's own `Stop` ends a motion-service move too.
+  `StopPlan` answers "StopPlan not supported by builtin" and the move runs on.
+- **`StopAll` does not end the motion service's teleop pipeline.** Teleop (`DoCommand`
+  `teleop_start`, then `teleop_move` with each new pose) plans and moves on workers of
+  its own, not inside a call. In one try at load 588, `StopAll` stopped a teleop move
+  within 10 ms and the arm stayed still for the 4 s watched, but `teleop_status` still
+  said running, and the next `teleop_move` set the arm going again. After
+  `{"teleop_stop": true}`, the next `teleop_move` was refused ("teleop pipeline is not
+  running").
+
+**What the app's Stop must add.** The app's Stop already calls `StopAll`, which covers
+moves started through the motion service. It must also send `{"teleop_stop": true}`
+to every motion service, since `StopAll` leaves teleop ready to take the next pose.
+After a Stop, agent access should refuse further moves until the operator allows them
+again, since an agent's next call would otherwise set the arm going within
+milliseconds. Never rely on `StopPlan`.
+
+**What it means for running an approved plan.** Running it with `execute` leaves the
+silent-client gap open and moves every other arm in the plan. Handing the approved
+steps to the arm's own `MoveThroughJointPositions`, inside the app's session, after
+checking the arm is still at the first step, runs the same joints, touches nothing
+else, and is stopped by viam-server 2 s after the app falls silent. A plan that moves
+more than one component (an arm on a gantry) would need its steps sent to each in turn,
+as `execute` does; that is not tried.
+
+### 5. Viam's visualizer
+
+Read, not run: `viamrobotics/visualization` (formerly `viam-labs/motion-tools`) at
+commit 8da99e8 of 2026-11-16, and its last release with the older client, v1.45.1.
+
+- **User programs are Go only.** The current package is
+  `github.com/viamrobotics/visualization/client/api`: `DrawGeometry`,
+  `DrawGeometriesInFrame`, `DrawFrameSystem` (a frame system at given joints),
+  `DrawFrames`, `DrawWorldState`, `DrawRobot`, `DrawPointCloud`, `DrawLine`,
+  `DrawPoints`, `DrawPosesAsArrows`, `DrawNurbs`, `DrawGLTF`, the `Remove*` calls,
+  `UpdateEntity`, `SetCamera` and `Record`/`Replay`. There is no Python client.
+- **The transport is Connect-RPC**, binary protobuf over HTTP/1.1 (or HTTP/2 without
+  TLS), `POST /draw.v1.DrawService/<Method>`, to `localhost:3030`. The host is fixed;
+  `DRAW_SERVICE_PORT` moves the port. No authentication. Before its first call the
+  client checks for a listener for 250 ms and otherwise fails with "visualizer not
+  running". The server is its own Go process (`cmd/draw-server`); the browser page is
+  just another client of it, streaming `StreamEntityChanges`.
+- **What is drawn**: an entity is either Viam's own `common.v1.Transform` (a box,
+  sphere, capsule, mesh as PLY or STL bytes, or point cloud as PCD bytes, at a pose in
+  a named parent frame) or the visualizer's `draw.v1.Drawing` (a polyline, points,
+  arrows, NURBS curve or GLTF model, positions as little-endian float32 in mm). Colours
+  and opacity ride in metadata. Each entity has a UUID; one not given is made from its
+  name and parent, so drawing again under the same name replaces it. Poses and sizes
+  are in mm, orientations are Viam's orientation vector in degrees, Z is up; PCD and
+  PLY bytes are in metres.
+- **The older client** (`client/client`, removed after v1.45.1) posts JSON or bytes
+  to `http://localhost:3000/` followed by one of `geometry`, `geometries`, `frames`,
+  `points`, `poses`, `line`, `nurbs`, `gltf`, `camera`, `remove` and `remove-all`;
+  `SetURL` moves it. A Bun server relayed those to the page over a WebSocket.
+- **To accept these calls unchanged**, the app would serve `draw.v1.DrawService`
+  (the unary methods: add, add many, update, remove, remove all, set scene,
+  relationships) on `localhost:3030`, and the older paths on 3000 if old programs
+  matter, and hand what arrives to the Scene. That is a new listener with no key,
+  which any program on this computer could draw to; the alternative is for the Scene
+  to subscribe to a running draw server of Viam's, as their page does.
+- **It already previews plans** (its "MoveFrame" panel) the way section 2 describes,
+  and replays the plan files RDK writes. The Go client itself has no call for a plan;
+  `DrawFrameSystem` at each step's joints is the nearest.
+- Its `LICENSE` says MIT; its `package.json` says Apache-2.0. Settle which before
+  copying anything, such as its protobuf files.
+
+### Still unknown
+
+- Everything in section 4 over WebRTC, which is how a machine set up through Viam's
+  cloud is usually reached, and with an arm driver built into viam-server.
+- How real arm drivers (Viam's UR and xArm modules) behave when a call is cancelled
+  and when told to stop mid-trajectory.
+- Planning times on a quiet computer: every timing here was taken at a load of 27 or
+  more on 8 cores.
+- Whether plans stay the same from one request to the next in general; they did in
+  every try here.
+- Running a plan that moves more than one component without the motion service.
+- Viam's visualizer was read, not run, so its calls were not seen on the wire.

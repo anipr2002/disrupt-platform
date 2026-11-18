@@ -1,0 +1,21 @@
+{
+  "name": "one box touching the arm at the start and lying across the middle of the free path",
+  "goal_turn": [
+    1.2,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "boxes": [
+    {
+      "label": "box",
+      "span": [
+        "start",
+        "mid"
+      ],
+      "pad": 150
+    }
+  ]
+}

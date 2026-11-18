@@ -1,0 +1,214 @@
+{
+  "load": "405.93 246.48 161.61",
+  "goal": {
+    "X": 5596.436911517262,
+    "Y": -606.9666734255406,
+    "Z": 345.5607500825614,
+    "OX": -0.019772246830472646,
+    "OY": -0.021501254694931825,
+    "OZ": -0.9995732861085366,
+    "Theta": -88.43848771845505
+  },
+  "plan_took_ms": 209.053,
+  "frames_with_input_count": [
+    "quick(6)",
+    "slow-ignore(6)",
+    "slow-return(6)",
+    "slow-stop(6)"
+  ],
+  "previewed_steps": [
+    [
+      0,
+      -1.1999999999999997,
+      1.4,
+      -1.8,
+      -1.57,
+      0
+    ],
+    [
+      0.7999993425352756,
+      -1.0000008142185113,
+      1.2000019843493552,
+      -1.800005230386441,
+      -1.5699944908141152,
+      0.000004371773716790929
+    ]
+  ],
+  "previewed_end_poses_world": [
+    {
+      "X": 5359.050082795751,
+      "Y": -133.37931414038928,
+      "Z": 384.05219307527625,
+      "OX": -0.029199513043049363,
+      "OY": -0.0007963267107331477,
+      "OZ": -0.9995732861085364,
+      "Theta": -88.43848771845452
+    },
+    {
+      "X": 5596.436899090115,
+      "Y": -606.9667975892933,
+      "Z": 345.5609041551677,
+      "OX": -0.019771136434920362,
+      "OY": -0.021507991295472793,
+      "OZ": -0.9995731631424012,
+      "Theta": -88.42765829830601
+    }
+  ],
+  "execute_with_start_check": {
+    "took_ms": 244.936,
+    "calls_per_arm": {
+      "quick": 1,
+      "slow-ignore": 1,
+      "slow-return": 1,
+      "slow-stop": 1
+    },
+    "received_by_moved_arm": [
+      [
+        0,
+        -1.1999999999999997,
+        1.4,
+        -1.8,
+        -1.57,
+        0
+      ],
+      [
+        0.7999993425352756,
+        -1.0000008142185113,
+        1.2000019843493552,
+        -1.8000052303864407,
+        -1.5699944908141152,
+        0.000004371773716790928
+      ]
+    ],
+    "identical_to_preview": false,
+    "max_input_difference": 2.220446049250313e-16,
+    "final_joints_minus_last_step": 2.220446049250313e-16
+  },
+  "arm_move_through_joint_positions": {
+    "took_ms": 208.664,
+    "calls_per_arm": {
+      "quick": 1,
+      "slow-ignore": 0,
+      "slow-return": 0,
+      "slow-stop": 0
+    },
+    "received_by_moved_arm": [
+      [
+        0,
+        -1.1999999999999997,
+        1.4,
+        -1.8,
+        -1.57,
+        0
+      ],
+      [
+        0.7999993425352756,
+        -1.0000008142185113,
+        1.2000019843493552,
+        -1.8000052303864407,
+        -1.5699944908141152,
+        0.000004371773716790928
+      ]
+    ],
+    "identical_to_preview": false,
+    "max_input_difference": 2.220446049250313e-16,
+    "final_joints_minus_last_step": 2.220446049250313e-16
+  },
+  "execute_after_arm_moved_with_check": {
+    "took_ms": 1.639,
+    "error": "rpc error: code = Unknown desc = component quick is not within 0.01 of the current position. Expected inputs [0 -1.1999999999999997 1.4 -1.8 -1.57 0] current inputs [0.29999999999999993 -1.1999999999999997 1.4 -1.8 -1.57 0]",
+    "calls_per_arm": {
+      "quick": 0,
+      "slow-ignore": 0,
+      "slow-return": 0,
+      "slow-stop": 0
+    },
+    "identical_to_preview": false,
+    "max_input_difference": 0,
+    "final_joints_minus_last_step": 0.49999934253527567
+  },
+  "execute_after_arm_moved_without_check": {
+    "took_ms": 642.824,
+    "calls_per_arm": {
+      "quick": 1,
+      "slow-ignore": 1,
+      "slow-return": 1,
+      "slow-stop": 1
+    },
+    "received_by_moved_arm": [
+      [
+        0,
+        -1.1999999999999997,
+        1.4,
+        -1.8,
+        -1.57,
+        0
+      ],
+      [
+        0.7999993425352756,
+        -1.0000008142185113,
+        1.2000019843493552,
+        -1.8000052303864407,
+        -1.5699944908141152,
+        0.000004371773716790928
+      ]
+    ],
+    "identical_to_preview": false,
+    "max_input_difference": 2.220446049250313e-16,
+    "final_joints_minus_last_step": 2.220446049250313e-16
+  },
+  "same_goal_planned_again": [
+    {
+      "steps": 2,
+      "same_as_first": true,
+      "took_ms": 21.628
+    },
+    {
+      "steps": 2,
+      "same_as_first": true,
+      "took_ms": 34.306
+    },
+    {
+      "steps": 2,
+      "same_as_first": true,
+      "took_ms": 45.758
+    },
+    {
+      "steps": 2,
+      "same_as_first": true,
+      "took_ms": 23.558
+    },
+    {
+      "steps": 2,
+      "same_as_first": true,
+      "took_ms": 139.466
+    }
+  ],
+  "other_arms_inputs_in_plan_step0": [
+    [
+      0,
+      -1.1999999999999997,
+      1.4,
+      -1.8,
+      -1.57,
+      0
+    ],
+    [
+      0,
+      -1.1999999999999997,
+      1.4,
+      -1.8,
+      -1.57,
+      0
+    ],
+    [
+      0,
+      -1.1999999999999997,
+      1.4,
+      -1.8,
+      -1.57,
+      0
+    ]
+  ],
+  "notes": null
+}

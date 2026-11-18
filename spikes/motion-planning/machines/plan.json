@@ -1,0 +1,34 @@
+{
+  "network": { "bind_address": "localhost:18098" },
+  "components": [
+    {
+      "name": "arm",
+      "api": "rdk:component:arm",
+      "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" },
+      "frame": { "parent": "world" }
+    },
+    {
+      "name": "gripper",
+      "api": "rdk:component:gripper",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "arm",
+        "translation": { "x": 0, "y": 0, "z": 100 },
+        "geometry": { "type": "box", "x": 50, "y": 80, "z": 100 }
+      }
+    },
+    {
+      "name": "arm-noframe",
+      "api": "rdk:component:arm",
+      "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" }
+    },
+    {
+      "name": "plain",
+      "api": "rdk:component:arm",
+      "model": "rdk:builtin:fake",
+      "frame": { "parent": "world", "translation": { "x": 3000, "y": 0, "z": 0 } }
+    }
+  ]
+}

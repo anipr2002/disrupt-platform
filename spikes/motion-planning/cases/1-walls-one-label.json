@@ -1,0 +1,12 @@
+{
+  "name": "six walls around the goal, all labelled wall",
+  "goal_turn": [1.2, 0, 0, 0, 0, 0],
+  "boxes": [
+    { "label": "wall", "at": "goal", "offset": [70, 0, 0], "dims": [20, 160, 160] },
+    { "label": "wall", "at": "goal", "offset": [-70, 0, 0], "dims": [20, 160, 160] },
+    { "label": "wall", "at": "goal", "offset": [0, 70, 0], "dims": [160, 20, 160] },
+    { "label": "wall", "at": "goal", "offset": [0, -70, 0], "dims": [160, 20, 160] },
+    { "label": "wall", "at": "goal", "offset": [0, 0, 70], "dims": [160, 160, 20] },
+    { "label": "wall", "at": "goal", "offset": [0, 0, -70], "dims": [160, 160, 20] }
+  ]
+}

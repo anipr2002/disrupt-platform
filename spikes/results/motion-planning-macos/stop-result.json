@@ -1,0 +1,4109 @@
+[
+ {
+  "scenario": "move/slow-stop/kill",
+  "load": "197.26 179.24 121.39",
+  "moving_from_ms": -800.741,
+  "last_moved_ms": 15.231,
+  "action_took_ms": 0.016,
+  "reached_goal": false,
+  "end_from_goal_mm": 1234.6178646741785,
+  "base_turned_rad": -0.03370675317443212,
+  "arm_events": [
+   {
+    "at_ms": -811.809,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.168,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 3.825,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -892.888,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4007.156
+ },
+ {
+  "scenario": "move/slow-stop/freeze",
+  "load": "194.68 179.01 121.65",
+  "moving_from_ms": -801.368,
+  "last_moved_ms": 5297.501,
+  "action_took_ms": 0.029,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -812.026,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5281.618,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -885.282,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 6804.674
+ },
+ {
+  "scenario": "move/slow-stop/close",
+  "load": "192.17 178.96 122.30",
+  "moving_from_ms": -800.836,
+  "last_moved_ms": 1.158,
+  "action_took_ms": 0.017,
+  "reached_goal": false,
+  "end_from_goal_mm": 1128.5354429626295,
+  "base_turned_rad": 0.3220000000000002,
+  "arm_events": [
+   {
+    "at_ms": -820.649,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.991,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 1.348,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -879.875,
+    "what": "calling"
+   },
+   {
+    "at_ms": 0.154,
+    "what": "closing"
+   },
+   {
+    "at_ms": 0.803,
+    "what": "closed "
+   },
+   {
+    "at_ms": 0.851,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4008.532
+ },
+ {
+  "scenario": "move/slow-stop/stopall",
+  "load": "189.68 178.66 122.52",
+  "moving_from_ms": -802.112,
+  "last_moved_ms": 3.397,
+  "action_took_ms": 2.577,
+  "reached_goal": false,
+  "end_from_goal_mm": 1129.1988327232118,
+  "base_turned_rad": 0.32000000000000023,
+  "arm_events": [
+   {
+    "at_ms": -816.823,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.968,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 1.499,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.676,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -860.079,
+    "what": "calling"
+   },
+   {
+    "at_ms": 2.159,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4008.715
+ },
+ {
+  "scenario": "move/slow-stop/armstop",
+  "load": "188.58 178.62 122.84",
+  "moving_from_ms": -802.294,
+  "last_moved_ms": 3.829,
+  "action_took_ms": 2.876,
+  "reached_goal": false,
+  "end_from_goal_mm": 1129.8610932850304,
+  "base_turned_rad": 0.3180000000000002,
+  "arm_events": [
+   {
+    "at_ms": -818.068,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.901,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2.43,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 3.292,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -879.346,
+    "what": "calling"
+   },
+   {
+    "at_ms": 4.971,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4009.489
+ },
+ {
+  "scenario": "move/slow-stop/stopplan",
+  "load": "185.57 178.16 123.00",
+  "moving_from_ms": -802.106,
+  "last_moved_ms": 5604.884,
+  "action_took_ms": 1.184,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -817.661,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5591.215,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -861.559,
+    "what": "calling"
+   },
+   {
+    "at_ms": 5595.154,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 7107.264
+ },
+ {
+  "scenario": "execute/slow-stop/kill",
+  "load": "180.72 177.28 123.01",
+  "moving_from_ms": -802.44,
+  "last_moved_ms": 18.862,
+  "action_took_ms": 0.038,
+  "reached_goal": false,
+  "end_from_goal_mm": 1133.810906474446,
+  "base_turned_rad": 0.30600000000000016,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -822.966,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 6.075,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 6.638,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -850.675,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4002.333
+ },
+ {
+  "scenario": "direct/slow-stop/kill",
+  "load": "177.78 176.73 123.14",
+  "moving_from_ms": -802.032,
+  "last_moved_ms": 0.858,
+  "action_took_ms": 0.023,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709246666733,
+  "base_turned_rad": 0.32400000000000023,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.406,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.262,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 1993.089,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -815.419,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4007.772
+ },
+ {
+  "scenario": "execute/slow-stop/freeze",
+  "load": "166.75 174.46 122.65",
+  "moving_from_ms": -800.184,
+  "last_moved_ms": 5235.595,
+  "action_took_ms": 0.041,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -816.008,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5222.685,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -849.756,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 6736.667
+ },
+ {
+  "scenario": "direct/slow-stop/freeze",
+  "load": "148.61 170.30 121.78",
+  "moving_from_ms": -800.089,
+  "last_moved_ms": 1994.523,
+  "action_took_ms": 0.023,
+  "reached_goal": false,
+  "end_from_goal_mm": 781.9446786097852,
+  "base_turned_rad": 1.1200000000000008,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -811.399,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1994.655,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2001.358,
+    "what": "call cancelled while moving (stop)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -817.151,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4009.574
+ },
+ {
+  "scenario": "execute/slow-stop/stopall",
+  "load": "139.03 167.95 121.23",
+  "moving_from_ms": -800.221,
+  "last_moved_ms": 4.698,
+  "action_took_ms": 4.112,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709246666733,
+  "base_turned_rad": 0.32400000000000023,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -813.272,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.782,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 1.325,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.659,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -826.313,
+    "what": "calling"
+   },
+   {
+    "at_ms": 2.451,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4009.059
+ },
+ {
+  "scenario": "direct/slow-stop/stopall",
+  "load": "131.82 165.97 120.81",
+  "moving_from_ms": -802.056,
+  "last_moved_ms": 16.409,
+  "action_took_ms": 14.557,
+  "reached_goal": false,
+  "end_from_goal_mm": 1140.3031543007348,
+  "base_turned_rad": 0.2860000000000002,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.565,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.821,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 10.021,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2003.104,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -818.901,
+    "what": "calling"
+   },
+   {
+    "at_ms": 4.309,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4003.147
+ },
+ {
+  "scenario": "move/slow-return/kill",
+  "load": "126.95 164.40 120.52",
+  "moving_from_ms": -801.093,
+  "last_moved_ms": 5.999,
+  "action_took_ms": 0.017,
+  "reached_goal": false,
+  "end_from_goal_mm": 1277.8606529764909,
+  "base_turned_rad": -0.3020000000000002,
+  "arm_events": [
+   {
+    "at_ms": -815,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.712,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 3.09,
+    "what": "call cancelled while moving (return)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1055.803,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4010.376
+ },
+ {
+  "scenario": "move/slow-return/freeze",
+  "load": "120.15 162.37 120.06",
+  "moving_from_ms": -801.41,
+  "last_moved_ms": 7047.525,
+  "action_took_ms": 0.019,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.00011970417293125615,
+  "base_turned_rad": -0.3296765547471301,
+  "arm_events": [
+   {
+    "at_ms": -815,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7039.801,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -842.732,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 8548.441
+ },
+ {
+  "scenario": "move/slow-return/close",
+  "load": "105.94 157.94 118.98",
+  "moving_from_ms": -802.041,
+  "last_moved_ms": 1.066,
+  "action_took_ms": 0.025,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709194723574,
+  "base_turned_rad": 0.32400000000000023,
+  "arm_events": [
+   {
+    "at_ms": -814.361,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.756,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.209,
+    "what": "call cancelled while moving (return)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -863.574,
+    "what": "calling"
+   },
+   {
+    "at_ms": 0.188,
+    "what": "closing"
+   },
+   {
+    "at_ms": 0.572,
+    "what": "closed "
+   },
+   {
+    "at_ms": 0.615,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4006.912
+ },
+ {
+  "scenario": "move/slow-return/stopall",
+  "load": "100.66 155.98 118.52",
+  "moving_from_ms": -800.862,
+  "last_moved_ms": 2.534,
+  "action_took_ms": 2.033,
+  "reached_goal": false,
+  "end_from_goal_mm": 1128.5354377713347,
+  "base_turned_rad": 0.3220000000000002,
+  "arm_events": [
+   {
+    "at_ms": -812.558,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.542,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 0.938,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.418,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -864.509,
+    "what": "calling"
+   },
+   {
+    "at_ms": 1.519,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4007.513
+ },
+ {
+  "scenario": "move/slow-return/armstop",
+  "load": "95.16 153.92 118.01",
+  "moving_from_ms": -800.179,
+  "last_moved_ms": 1.771,
+  "action_took_ms": 1.13,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709194723574,
+  "base_turned_rad": 0.32400000000000023,
+  "arm_events": [
+   {
+    "at_ms": -814.203,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.627,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 0.87,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 1.393,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -859.311,
+    "what": "calling"
+   },
+   {
+    "at_ms": 1.889,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4005.913
+ },
+ {
+  "scenario": "move/slow-return/stopplan",
+  "load": "90.74 152.03 117.55",
+  "moving_from_ms": -800.582,
+  "last_moved_ms": 5206.639,
+  "action_took_ms": 0.464,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 0.000533950768746785,
+  "base_turned_rad": 2.399999773681563,
+  "arm_events": [
+   {
+    "at_ms": -814.261,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5200.135,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -877.507,
+    "what": "calling"
+   },
+   {
+    "at_ms": 5210.262,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 6709.472
+ },
+ {
+  "scenario": "execute/slow-return/kill",
+  "load": "85.80 149.99 117.03",
+  "moving_from_ms": -800.48,
+  "last_moved_ms": 1.017,
+  "action_took_ms": 0.019,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709194723574,
+  "base_turned_rad": 0.32400000000000023,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.59,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.286,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 1.677,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -813.77,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4012.314
+ },
+ {
+  "scenario": "direct/slow-return/kill",
+  "load": "82.29 148.19 116.59",
+  "moving_from_ms": -801.052,
+  "last_moved_ms": 1995.747,
+  "action_took_ms": 0.018,
+  "reached_goal": false,
+  "end_from_goal_mm": 781.9447012123734,
+  "base_turned_rad": 1.1200000000000008,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -813.534,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.144,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 1995.86,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -815.655,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4003.608
+ },
+ {
+  "scenario": "execute/slow-return/freeze",
+  "load": "77.78 146.17 116.06",
+  "moving_from_ms": -800.6,
+  "last_moved_ms": 5215.517,
+  "action_took_ms": 0.018,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.000533950768746785,
+  "base_turned_rad": 2.399999773681563,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -814.826,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5203.9,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -826.15,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 6720.489
+ },
+ {
+  "scenario": "direct/slow-return/freeze",
+  "load": "75.89 143.52 115.48",
+  "moving_from_ms": -801.749,
+  "last_moved_ms": 2001.131,
+  "action_took_ms": 0.031,
+  "reached_goal": false,
+  "end_from_goal_mm": 819.2382819167661,
+  "base_turned_rad": 1.0480000000000007,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -815.044,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1993.562,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1994.131,
+    "what": "call cancelled while moving (return)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -818.916,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4005.207
+ },
+ {
+  "scenario": "execute/slow-return/stopall",
+  "load": "72.85 141.77 115.02",
+  "moving_from_ms": -801.21,
+  "last_moved_ms": 11.875,
+  "action_took_ms": 10.413,
+  "reached_goal": false,
+  "end_from_goal_mm": 1137.0712386300968,
+  "base_turned_rad": 0.2960000000000002,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -808.518,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.512,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 4.969,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 8.177,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -813.504,
+    "what": "calling"
+   },
+   {
+    "at_ms": 7.003,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4001.423
+ },
+ {
+  "scenario": "direct/slow-return/stopall",
+  "load": "71.02 140.25 114.64",
+  "moving_from_ms": -800.357,
+  "last_moved_ms": 13.785,
+  "action_took_ms": 11.622,
+  "reached_goal": false,
+  "end_from_goal_mm": 1137.7198974821833,
+  "base_turned_rad": 0.29400000000000015,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.082,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 4.555,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 8.66,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1997.589,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -817.051,
+    "what": "calling"
+   },
+   {
+    "at_ms": 4.683,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4002.665
+ },
+ {
+  "scenario": "move/slow-ignore/kill",
+  "load": "67.98 138.47 114.16",
+  "moving_from_ms": -802.424,
+  "last_moved_ms": 5.487,
+  "action_took_ms": 0.02,
+  "reached_goal": false,
+  "end_from_goal_mm": 1279.2720659996176,
+  "base_turned_rad": -0.3120000000000003,
+  "arm_events": [
+   {
+    "at_ms": -812.055,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5.64,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 6.208,
+    "what": "call cancelled while moving (ignore)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -957.816,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4000.676
+ },
+ {
+  "scenario": "move/slow-ignore/freeze",
+  "load": "66.46 136.98 113.78",
+  "moving_from_ms": -802.066,
+  "last_moved_ms": 7314.281,
+  "action_took_ms": 0.028,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.00040986545011867034,
+  "base_turned_rad": -0.32967729949549235,
+  "arm_events": [
+   {
+    "at_ms": -818.344,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7305.704,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -897.416,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 8833.355
+ },
+ {
+  "scenario": "move/slow-ignore/close",
+  "load": "74.12 136.24 113.78",
+  "moving_from_ms": -814.523,
+  "last_moved_ms": 54.337,
+  "action_took_ms": 0.017,
+  "reached_goal": false,
+  "end_from_goal_mm": 1161.5200394453384,
+  "base_turned_rad": 0.21800000000000017,
+  "arm_events": [
+   {
+    "at_ms": -828.262,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 25.257,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 37.083,
+    "what": "call cancelled while moving (ignore)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -966.93,
+    "what": "calling"
+   },
+   {
+    "at_ms": 26.531,
+    "what": "closing"
+   },
+   {
+    "at_ms": 26.534,
+    "what": "closed "
+   },
+   {
+    "at_ms": 26.535,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4022.167
+ },
+ {
+  "scenario": "move/slow-ignore/stopall",
+  "load": "106.94 142.01 115.95",
+  "moving_from_ms": -813.563,
+  "last_moved_ms": 29.107,
+  "action_took_ms": 27.395,
+  "reached_goal": false,
+  "end_from_goal_mm": 1137.7198684302539,
+  "base_turned_rad": 0.29400000000000015,
+  "arm_events": [
+   {
+    "at_ms": -831.395,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 14.173,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 23.968,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 24.975,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1201.847,
+    "what": "calling"
+   },
+   {
+    "at_ms": 26.411,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4012.638
+ },
+ {
+  "scenario": "move/slow-ignore/armstop",
+  "load": "141.06 148.50 118.40",
+  "moving_from_ms": -800.987,
+  "last_moved_ms": 5.789,
+  "action_took_ms": 4.722,
+  "reached_goal": false,
+  "end_from_goal_mm": 1133.8108708768996,
+  "base_turned_rad": 0.30600000000000016,
+  "arm_events": [
+   {
+    "at_ms": -811.256,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.649,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 4.429,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 5.399,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -978.404,
+    "what": "calling"
+   },
+   {
+    "at_ms": 6.534,
+    "what": "returned rpc error: code = Unknown desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Unknown desc = stopped"
+   }
+  ],
+  "observed_for_ms": 4001.44
+ },
+ {
+  "scenario": "move/slow-ignore/stopplan",
+  "load": "180.69 156.59 121.43",
+  "moving_from_ms": -801.012,
+  "last_moved_ms": 6887.15,
+  "action_took_ms": 4.691,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 0.0004940372851153818,
+  "base_turned_rad": 2.3999999506897827,
+  "arm_events": [
+   {
+    "at_ms": -815.524,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 6871.64,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -903.677,
+    "what": "calling"
+   },
+   {
+    "at_ms": 6896.109,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 8388.98
+ },
+ {
+  "scenario": "execute/slow-ignore/kill",
+  "load": "243.25 170.81 126.89",
+  "moving_from_ms": -800.694,
+  "last_moved_ms": 1.153,
+  "action_took_ms": 0.018,
+  "reached_goal": false,
+  "end_from_goal_mm": 1129.1987954491474,
+  "base_turned_rad": 0.32000000000000023,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -810.645,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.747,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 2.105,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -820.345,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4004.337
+ },
+ {
+  "scenario": "direct/slow-ignore/kill",
+  "load": "251.32 173.68 128.16",
+  "moving_from_ms": -800.163,
+  "last_moved_ms": 1988.315,
+  "action_took_ms": 0.033,
+  "reached_goal": false,
+  "end_from_goal_mm": 782.9943916122471,
+  "base_turned_rad": 1.1180000000000008,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -809.69,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.995,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 1992.454,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -814.943,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4011.482
+ },
+ {
+  "scenario": "execute/slow-ignore/freeze",
+  "load": "250.89 174.88 128.85",
+  "moving_from_ms": -801.032,
+  "last_moved_ms": 5193.717,
+  "action_took_ms": 0.049,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.0004940372851153818,
+  "base_turned_rad": 2.3999999506897827,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.287,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5192.562,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -830.185,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 6697.157
+ },
+ {
+  "scenario": "direct/slow-ignore/freeze",
+  "load": "246.18 175.17 129.22",
+  "moving_from_ms": -802.067,
+  "last_moved_ms": 2008.457,
+  "action_took_ms": 0.026,
+  "reached_goal": false,
+  "end_from_goal_mm": 806.9225433293024,
+  "base_turned_rad": 1.0720000000000007,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -815.122,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1999.768,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2000.549,
+    "what": "call cancelled while moving (ignore)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -817.013,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4003.399
+ },
+ {
+  "scenario": "execute/slow-ignore/stopall",
+  "load": "240.80 175.23 129.51",
+  "moving_from_ms": -800.956,
+  "last_moved_ms": 4.861,
+  "action_took_ms": 3.945,
+  "reached_goal": false,
+  "end_from_goal_mm": 1154.1837909360656,
+  "base_turned_rad": 0.24200000000000016,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -807.737,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.036,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.413,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.755,
+    "what": "call cancelled while moving (ignore)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -810.084,
+    "what": "calling"
+   },
+   {
+    "at_ms": 2.779,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4004.693
+ },
+ {
+  "scenario": "direct/slow-ignore/stopall",
+  "load": "263.40 181.00 131.81",
+  "moving_from_ms": -801.828,
+  "last_moved_ms": 4.419,
+  "action_took_ms": 3.463,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.870886913175,
+  "base_turned_rad": 0.32400000000000023,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -814.393,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.981,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 2.528,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1992.264,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -817.947,
+    "what": "calling"
+   },
+   {
+    "at_ms": 1.154,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4002.106
+ },
+ {
+  "scenario": "move-touched/slow-stop/freeze",
+  "load": "270.17 183.78 133.08",
+  "moving_from_ms": -800.297,
+  "last_moved_ms": 1933.049,
+  "action_took_ms": 0.023,
+  "reached_goal": false,
+  "end_from_goal_mm": 921.7773299107395,
+  "base_turned_rad": 0.8380000000000006,
+  "arm_events": [
+   {
+    "at_ms": -909.213,
+    "what": "move started through 1 positions"
+   },
+   {
+    "at_ms": -907.464,
+    "what": "move finished"
+   },
+   {
+    "at_ms": -816.082,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1931.822,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1932.203,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 1932.847,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -906.141,
+    "what": "touched"
+   },
+   {
+    "at_ms": -906.122,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4001.693
+ },
+ {
+  "scenario": "move-touched/slow-ignore/freeze",
+  "load": "290.90 189.51 135.40",
+  "moving_from_ms": -801.624,
+  "last_moved_ms": 1775.203,
+  "action_took_ms": 0.019,
+  "reached_goal": false,
+  "end_from_goal_mm": 962.6764430106502,
+  "base_turned_rad": 0.7480000000000006,
+  "arm_events": [
+   {
+    "at_ms": -1010.626,
+    "what": "move started through 1 positions"
+   },
+   {
+    "at_ms": -986.017,
+    "what": "move finished"
+   },
+   {
+    "at_ms": -816.649,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1771.626,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1773.955,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 1775.156,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -955.656,
+    "what": "touched"
+   },
+   {
+    "at_ms": -955.637,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4001.646
+ },
+ {
+  "scenario": "move/slow-stop/none",
+  "load": "338.39 202.98 140.81",
+  "moving_from_ms": -816.337,
+  "last_moved_ms": 8289.541,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -833.948,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 8222.852,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -886.845,
+    "what": "calling"
+   },
+   {
+    "at_ms": 8270.377,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 9830.063
+ },
+ {
+  "scenario": "move/slow-stop/kill",
+  "load": "506.09 279.35 175.36",
+  "moving_from_ms": -800.511,
+  "last_moved_ms": 363.541,
+  "action_took_ms": 0.975,
+  "reached_goal": false,
+  "end_from_goal_mm": 1123.8601529400164,
+  "base_turned_rad": 0.33600000000000024,
+  "arm_events": [
+   {
+    "at_ms": -815.987,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 77.524,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 266.727,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1415.591,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4518.281
+ },
+ {
+  "scenario": "move/slow-stop/freeze",
+  "load": "535.86 293.22 181.50",
+  "moving_from_ms": -800.391,
+  "last_moved_ms": 6958.754,
+  "action_took_ms": 19.013,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -2495.264,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 4915.068,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -10274.461,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 10302.012
+ },
+ {
+  "scenario": "move/slow-stop/close",
+  "load": "347.45 276.86 180.75",
+  "moving_from_ms": -802.668,
+  "last_moved_ms": 1141.284,
+  "action_took_ms": 8.772,
+  "reached_goal": false,
+  "end_from_goal_mm": 1040.936317945377,
+  "base_turned_rad": 0.5620000000000005,
+  "arm_events": [
+   {
+    "at_ms": -1735.746,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 553.389,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 929.03,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -4791.115,
+    "what": "calling"
+   },
+   {
+    "at_ms": 120.87,
+    "what": "closing"
+   },
+   {
+    "at_ms": 534.681,
+    "what": "closed "
+   },
+   {
+    "at_ms": 556.797,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4806.135
+ },
+ {
+  "scenario": "move/slow-stop/stopall",
+  "load": "235.36 255.47 178.69",
+  "moving_from_ms": -800.429,
+  "last_moved_ms": 13.825,
+  "action_took_ms": 12.587,
+  "reached_goal": false,
+  "end_from_goal_mm": 1149.8275212109897,
+  "base_turned_rad": 0.25600000000000017,
+  "arm_events": [
+   {
+    "at_ms": -844.275,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.359,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 4.844,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 5.442,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -996.156,
+    "what": "calling"
+   },
+   {
+    "at_ms": 8.368,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4001.226
+ },
+ {
+  "scenario": "move/slow-stop/armstop",
+  "load": "270.75 262.23 181.98",
+  "moving_from_ms": -801.068,
+  "last_moved_ms": 3.913,
+  "action_took_ms": 2.419,
+  "reached_goal": false,
+  "end_from_goal_mm": 1147.9432765977185,
+  "base_turned_rad": 0.2620000000000002,
+  "arm_events": [
+   {
+    "at_ms": -815.728,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.277,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.809,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 2.92,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -937.297,
+    "what": "calling"
+   },
+   {
+    "at_ms": 4.141,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4003.392
+ },
+ {
+  "scenario": "move/slow-stop/stopplan",
+  "load": "296.56 267.72 184.39",
+  "moving_from_ms": -818.907,
+  "last_moved_ms": 7076.222,
+  "action_took_ms": 24.705,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -891.166,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7063.701,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -982.154,
+    "what": "calling"
+   },
+   {
+    "at_ms": 7096.963,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 8581.764
+ },
+ {
+  "scenario": "execute/slow-stop/kill",
+  "load": "345.06 279.02 189.37",
+  "moving_from_ms": -810.084,
+  "last_moved_ms": 42.942,
+  "action_took_ms": 0.018,
+  "reached_goal": false,
+  "end_from_goal_mm": 1136.4214478337133,
+  "base_turned_rad": 0.2980000000000002,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -863.43,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 16.896,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 35.948,
+    "what": "call cancelled while moving (stop)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -887.687,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4002.36
+ },
+ {
+  "scenario": "direct/slow-stop/kill",
+  "load": "370.20 285.32 192.12",
+  "moving_from_ms": -800.314,
+  "last_moved_ms": 3.369,
+  "action_took_ms": 0.018,
+  "reached_goal": false,
+  "end_from_goal_mm": 1130.5222239858251,
+  "base_turned_rad": 0.31600000000000017,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -803.165,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.46,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 2002.346,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -828.451,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4108.513
+ },
+ {
+  "scenario": "execute/slow-stop/freeze",
+  "load": "387.72 290.36 194.44",
+  "moving_from_ms": -810.748,
+  "last_moved_ms": 7742.417,
+  "action_took_ms": 0.02,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -824.327,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7693.395,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -861.601,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 9246.806
+ },
+ {
+  "scenario": "direct/slow-stop/freeze",
+  "load": "423.66 301.24 199.42",
+  "moving_from_ms": -803.212,
+  "last_moved_ms": 2269.973,
+  "action_took_ms": 0.022,
+  "reached_goal": false,
+  "end_from_goal_mm": 824.3350466398601,
+  "base_turned_rad": 1.0380000000000007,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -817.918,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2107.629,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2169.841,
+    "what": "call cancelled while moving (stop)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -845.422,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4007.244
+ },
+ {
+  "scenario": "execute/slow-stop/stopall",
+  "load": "434.26 305.47 201.51",
+  "moving_from_ms": -806.628,
+  "last_moved_ms": 61.298,
+  "action_took_ms": 52.803,
+  "reached_goal": false,
+  "end_from_goal_mm": 1157.8727833868318,
+  "base_turned_rad": 0.23000000000000015,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -912.202,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 6.526,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 10.293,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 17.396,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1022.185,
+    "what": "calling"
+   },
+   {
+    "at_ms": 27.483,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4009.8
+ },
+ {
+  "scenario": "direct/slow-stop/stopall",
+  "load": "454.26 311.75 204.34",
+  "moving_from_ms": -814.729,
+  "last_moved_ms": 169.118,
+  "action_took_ms": 154.749,
+  "reached_goal": false,
+  "end_from_goal_mm": 1143.5065573325492,
+  "base_turned_rad": 0.2760000000000002,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -836.769,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 29.017,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 41.53,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1996.717,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -847.949,
+    "what": "calling"
+   },
+   {
+    "at_ms": 36.391,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4005.429
+ },
+ {
+  "scenario": "move/slow-return/kill",
+  "load": "469.45 317.27 206.91",
+  "moving_from_ms": -821.038,
+  "last_moved_ms": 9.497,
+  "action_took_ms": 0.035,
+  "reached_goal": false,
+  "end_from_goal_mm": 1135.1184422493043,
+  "base_turned_rad": 0.3020000000000002,
+  "arm_events": [
+   {
+    "at_ms": -829.385,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 11.225,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 11.905,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1261.041,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4020.78
+ },
+ {
+  "scenario": "move/slow-return/freeze",
+  "load": "487.27 323.49 209.75",
+  "moving_from_ms": -801.69,
+  "last_moved_ms": 6223.751,
+  "action_took_ms": 0.036,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.000533950768746785,
+  "base_turned_rad": 2.399999773681563,
+  "arm_events": [
+   {
+    "at_ms": -813.375,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 6210.901,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -898.998,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 7732.206
+ },
+ {
+  "scenario": "move/slow-return/close",
+  "load": "510.42 333.83 214.75",
+  "moving_from_ms": -800.196,
+  "last_moved_ms": 13.141,
+  "action_took_ms": 0.015,
+  "reached_goal": false,
+  "end_from_goal_mm": 1142.2286171202347,
+  "base_turned_rad": 0.2800000000000002,
+  "arm_events": [
+   {
+    "at_ms": -821.738,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.45,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 4.074,
+    "what": "call cancelled while moving (return)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1209.424,
+    "what": "calling"
+   },
+   {
+    "at_ms": 0.747,
+    "what": "closing"
+   },
+   {
+    "at_ms": 2.726,
+    "what": "closed "
+   },
+   {
+    "at_ms": 2.727,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4009.756
+ },
+ {
+  "scenario": "move/slow-return/stopall",
+  "load": "513.27 337.35 216.69",
+  "moving_from_ms": -800.855,
+  "last_moved_ms": 11.47,
+  "action_took_ms": 9.432,
+  "reached_goal": false,
+  "end_from_goal_mm": 1157.2608424009159,
+  "base_turned_rad": 0.23200000000000015,
+  "arm_events": [
+   {
+    "at_ms": -811.168,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.629,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 1.016,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.375,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -870.615,
+    "what": "calling"
+   },
+   {
+    "at_ms": 2.002,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4009.57
+ },
+ {
+  "scenario": "move/slow-return/armstop",
+  "load": "505.88 338.74 217.89",
+  "moving_from_ms": -803.007,
+  "last_moved_ms": 7.706,
+  "action_took_ms": 5.191,
+  "reached_goal": false,
+  "end_from_goal_mm": 1133.810901320492,
+  "base_turned_rad": 0.30600000000000016,
+  "arm_events": [
+   {
+    "at_ms": -819.831,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.579,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 3.919,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 6.575,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -905.501,
+    "what": "calling"
+   },
+   {
+    "at_ms": 8.255,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4006.358
+ },
+ {
+  "scenario": "move/slow-return/stopplan",
+  "load": "500.76 340.46 219.20",
+  "moving_from_ms": -806.321,
+  "last_moved_ms": 6310.667,
+  "action_took_ms": 8.22,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 0.000533950768746785,
+  "base_turned_rad": 2.399999773681563,
+  "arm_events": [
+   {
+    "at_ms": -816.564,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 6309.257,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -881.962,
+    "what": "calling"
+   },
+   {
+    "at_ms": 6403.988,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 7813.372
+ },
+ {
+  "scenario": "execute/slow-return/kill",
+  "load": "494.66 344.46 222.04",
+  "moving_from_ms": -806.685,
+  "last_moved_ms": 14.698,
+  "action_took_ms": 0.016,
+  "reached_goal": false,
+  "end_from_goal_mm": 1146.0486955308597,
+  "base_turned_rad": 0.2680000000000002,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -820.17,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.595,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 3.198,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -823.374,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4003.728
+ },
+ {
+  "scenario": "direct/slow-return/kill",
+  "load": "488.77 345.74 223.21",
+  "moving_from_ms": -800.169,
+  "last_moved_ms": 1997.604,
+  "action_took_ms": 0.016,
+  "reached_goal": false,
+  "end_from_goal_mm": 808.983403427363,
+  "base_turned_rad": 1.0680000000000007,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -811.197,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.298,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 1996.64,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -815.746,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4000.944
+ },
+ {
+  "scenario": "execute/slow-return/freeze",
+  "load": "477.33 345.74 223.93",
+  "moving_from_ms": -824.231,
+  "last_moved_ms": 6672.217,
+  "action_took_ms": 0.081,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.000533950768746785,
+  "base_turned_rad": 2.399999773681563,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -887.882,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 6671.108,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -956.075,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 8172.813
+ },
+ {
+  "scenario": "direct/slow-return/freeze",
+  "load": "472.82 346.99 225.08",
+  "moving_from_ms": -801.892,
+  "last_moved_ms": 2000.334,
+  "action_took_ms": 0.028,
+  "reached_goal": false,
+  "end_from_goal_mm": 838.496011913071,
+  "base_turned_rad": 1.0100000000000007,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -813.672,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1988.888,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1999.131,
+    "what": "call cancelled while moving (return)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -816.976,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4033.89
+ },
+ {
+  "scenario": "execute/slow-return/stopall",
+  "load": "483.61 353.47 228.81",
+  "moving_from_ms": -802.044,
+  "last_moved_ms": 5.88,
+  "action_took_ms": 4.591,
+  "reached_goal": false,
+  "end_from_goal_mm": 1153.5649434632696,
+  "base_turned_rad": 0.24400000000000016,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -860.186,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.151,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 1.784,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2.682,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1003.397,
+    "what": "calling"
+   },
+   {
+    "at_ms": 3.825,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4009.407
+ },
+ {
+  "scenario": "direct/slow-return/stopall",
+  "load": "483.40 355.59 230.29",
+  "moving_from_ms": -800.817,
+  "last_moved_ms": 2.455,
+  "action_took_ms": 1.943,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709194723574,
+  "base_turned_rad": 0.32400000000000023,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -811.777,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.35,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 1.562,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1995.968,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -814.46,
+    "what": "calling"
+   },
+   {
+    "at_ms": 0.486,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4003.661
+ },
+ {
+  "scenario": "move/slow-ignore/kill",
+  "load": "478.72 356.74 231.43",
+  "moving_from_ms": -800.365,
+  "last_moved_ms": 15.617,
+  "action_took_ms": 0.043,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.870886913175,
+  "base_turned_rad": 0.32400000000000023,
+  "arm_events": [
+   {
+    "at_ms": -813.519,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.768,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 4.329,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -846.812,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4005.357
+ },
+ {
+  "scenario": "move/slow-ignore/freeze",
+  "load": "468.10 356.56 232.10",
+  "moving_from_ms": -800.929,
+  "last_moved_ms": 5216.828,
+  "action_took_ms": 0.158,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.0004940372851153818,
+  "base_turned_rad": 2.3999999506897827,
+  "arm_events": [
+   {
+    "at_ms": -812.507,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5212.686,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -859.847,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 6718.686
+ },
+ {
+  "scenario": "move/slow-ignore/close",
+  "load": "456.64 356.03 232.64",
+  "moving_from_ms": -801.082,
+  "last_moved_ms": 1.987,
+  "action_took_ms": 0.021,
+  "reached_goal": false,
+  "end_from_goal_mm": 1129.1987954491474,
+  "base_turned_rad": 0.32000000000000023,
+  "arm_events": [
+   {
+    "at_ms": -815.665,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.895,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 1.628,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -882.24,
+    "what": "calling"
+   },
+   {
+    "at_ms": 0.137,
+    "what": "closing"
+   },
+   {
+    "at_ms": 0.583,
+    "what": "closed "
+   },
+   {
+    "at_ms": 1.183,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4001.754
+ },
+ {
+  "scenario": "move/slow-ignore/stopall",
+  "load": "444.33 355.15 233.05",
+  "moving_from_ms": -802.077,
+  "last_moved_ms": 6.334,
+  "action_took_ms": 5.118,
+  "reached_goal": false,
+  "end_from_goal_mm": 1128.5354054488696,
+  "base_turned_rad": 0.3220000000000002,
+  "arm_events": [
+   {
+    "at_ms": -812.09,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.205,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 1.932,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 3.382,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -866.611,
+    "what": "calling"
+   },
+   {
+    "at_ms": 3.481,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4012.235
+ },
+ {
+  "scenario": "move/slow-ignore/armstop",
+  "load": "429.09 353.47 233.18",
+  "moving_from_ms": -800.708,
+  "last_moved_ms": 3.133,
+  "action_took_ms": 1.935,
+  "reached_goal": false,
+  "end_from_goal_mm": 1129.8610562506121,
+  "base_turned_rad": 0.3180000000000002,
+  "arm_events": [
+   {
+    "at_ms": -812.076,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.913,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1.35,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 2.627,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -898.428,
+    "what": "calling"
+   },
+   {
+    "at_ms": 3.73,
+    "what": "returned rpc error: code = Unknown desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Unknown desc = stopped"
+   }
+  ],
+  "observed_for_ms": 4000.404
+ },
+ {
+  "scenario": "move/slow-ignore/stopplan",
+  "load": "410.51 350.88 232.96",
+  "moving_from_ms": -802.354,
+  "last_moved_ms": 8185.36,
+  "action_took_ms": 1.722,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 0.0004940372851153818,
+  "base_turned_rad": 2.3999999506897827,
+  "arm_events": [
+   {
+    "at_ms": -815.402,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 8183.816,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1013.975,
+    "what": "calling"
+   },
+   {
+    "at_ms": 8196.562,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 9690.237
+ },
+ {
+  "scenario": "execute/slow-ignore/kill",
+  "load": "431.37 357.21 236.58",
+  "moving_from_ms": -809.791,
+  "last_moved_ms": 23.695,
+  "action_took_ms": 0.016,
+  "reached_goal": false,
+  "end_from_goal_mm": 1160.9150592754977,
+  "base_turned_rad": 0.22000000000000017,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -817.016,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 17.633,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 44.707,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -819.788,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4008.115
+ },
+ {
+  "scenario": "direct/slow-ignore/kill",
+  "load": "441.11 360.46 238.44",
+  "moving_from_ms": -802.463,
+  "last_moved_ms": 1993.571,
+  "action_took_ms": 0.021,
+  "reached_goal": false,
+  "end_from_goal_mm": 840.5055205335317,
+  "base_turned_rad": 1.0060000000000007,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -822.497,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.498,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 1987.208,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -828.477,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4011.204
+ },
+ {
+  "scenario": "execute/slow-ignore/freeze",
+  "load": "443.42 362.28 239.79",
+  "moving_from_ms": -802.076,
+  "last_moved_ms": 7214.735,
+  "action_took_ms": 0.076,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.0004940372851153818,
+  "base_turned_rad": 2.3999999506897827,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -815.887,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7202.283,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -849.32,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 8719.412
+ },
+ {
+  "scenario": "direct/slow-ignore/freeze",
+  "load": "451.13 366.53 242.73",
+  "moving_from_ms": -802.95,
+  "last_moved_ms": 1986.937,
+  "action_took_ms": 0.017,
+  "reached_goal": false,
+  "end_from_goal_mm": 878.0408495783687,
+  "base_turned_rad": 0.9300000000000007,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -813.879,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1986.659,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1987.27,
+    "what": "call cancelled while moving (ignore)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -819.483,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4000.1
+ },
+ {
+  "scenario": "execute/slow-ignore/stopall",
+  "load": "454.40 368.62 244.19",
+  "moving_from_ms": -817.807,
+  "last_moved_ms": 213.415,
+  "action_took_ms": 145.75,
+  "reached_goal": false,
+  "end_from_goal_mm": 1159.0931557011397,
+  "base_turned_rad": 0.22600000000000015,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -828.177,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5.161,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 14.525,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 41.71,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -838.492,
+    "what": "calling"
+   },
+   {
+    "at_ms": 41.772,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4014.441
+ },
+ {
+  "scenario": "direct/slow-ignore/stopall",
+  "load": "467.34 372.72 246.37",
+  "moving_from_ms": -807.786,
+  "last_moved_ms": 53.339,
+  "action_took_ms": 51.596,
+  "reached_goal": false,
+  "end_from_goal_mm": 1171.6265006061958,
+  "base_turned_rad": 0.18400000000000014,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -861.057,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 10.248,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 36.883,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1938.13,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -877.935,
+    "what": "calling"
+   },
+   {
+    "at_ms": 15.48,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4008.769
+ },
+ {
+  "scenario": "move-touched/slow-stop/freeze",
+  "load": "468.76 374.59 247.77",
+  "moving_from_ms": -803.494,
+  "last_moved_ms": 1959.61,
+  "action_took_ms": 0.026,
+  "reached_goal": false,
+  "end_from_goal_mm": 984.5612516624498,
+  "base_turned_rad": 0.6980000000000005,
+  "arm_events": [
+   {
+    "at_ms": -871.949,
+    "what": "move started through 1 positions"
+   },
+   {
+    "at_ms": -867.858,
+    "what": "move finished"
+   },
+   {
+    "at_ms": -813.705,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1960.633,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1961.197,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 1962.687,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -866.886,
+    "what": "touched"
+   },
+   {
+    "at_ms": -866.877,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4012.466
+ },
+ {
+  "scenario": "move-touched/slow-ignore/freeze",
+  "load": "475.98 377.65 249.59",
+  "moving_from_ms": -820.47,
+  "last_moved_ms": 1647.127,
+  "action_took_ms": 0.025,
+  "reached_goal": false,
+  "end_from_goal_mm": 973.2570473437737,
+  "base_turned_rad": 0.7240000000000006,
+  "arm_events": [
+   {
+    "at_ms": -1150.001,
+    "what": "move started through 1 positions"
+   },
+   {
+    "at_ms": -1144.224,
+    "what": "move finished"
+   },
+   {
+    "at_ms": -832.194,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1641.032,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1641.563,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 1642.479,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1143,
+    "what": "touched"
+   },
+   {
+    "at_ms": -1142.983,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4004.248
+ },
+ {
+  "scenario": "move/slow-stop/none",
+  "load": "489.12 382.00 251.88",
+  "moving_from_ms": -801.589,
+  "last_moved_ms": 9006.394,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -818.796,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 8952.187,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -921.983,
+    "what": "calling"
+   },
+   {
+    "at_ms": 8956.094,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 10507.868
+ },
+ {
+  "scenario": "move/slow-stop/kill",
+  "load": "523.39 394.65 258.65",
+  "moving_from_ms": -800.286,
+  "last_moved_ms": 2.11,
+  "action_took_ms": 0.027,
+  "reached_goal": false,
+  "end_from_goal_mm": 1152.3237468708198,
+  "base_turned_rad": 0.24800000000000016,
+  "arm_events": [
+   {
+    "at_ms": -817.675,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.802,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 3.505,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -941.82,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4004.304
+ },
+ {
+  "scenario": "move/slow-stop/freeze",
+  "load": "542.18 400.68 261.58",
+  "moving_from_ms": -806.974,
+  "last_moved_ms": 7835.451,
+  "action_took_ms": 0.048,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -813.892,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7818.286,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -884.833,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 9347.238
+ },
+ {
+  "scenario": "move/slow-stop/close",
+  "load": "541.76 405.17 264.79",
+  "moving_from_ms": -802.055,
+  "last_moved_ms": 4.08,
+  "action_took_ms": 0.014,
+  "reached_goal": false,
+  "end_from_goal_mm": 1153.5649482520325,
+  "base_turned_rad": 0.24400000000000016,
+  "arm_events": [
+   {
+    "at_ms": -813.557,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.761,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 2.94,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -863.77,
+    "what": "calling"
+   },
+   {
+    "at_ms": 0.301,
+    "what": "closing"
+   },
+   {
+    "at_ms": 1.567,
+    "what": "closed "
+   },
+   {
+    "at_ms": 1.57,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4036.316
+ },
+ {
+  "scenario": "move/slow-stop/stopall",
+  "load": "542.82 407.66 266.49",
+  "moving_from_ms": -800.369,
+  "last_moved_ms": 9.493,
+  "action_took_ms": 7.49,
+  "reached_goal": false,
+  "end_from_goal_mm": 1129.1988327232118,
+  "base_turned_rad": 0.32000000000000023,
+  "arm_events": [
+   {
+    "at_ms": -814.258,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 0.91,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 2.074,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 3.921,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -872.611,
+    "what": "calling"
+   },
+   {
+    "at_ms": 4.354,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4002.847
+ },
+ {
+  "scenario": "move/slow-stop/armstop",
+  "load": "546.68 410.70 268.39",
+  "moving_from_ms": -804.834,
+  "last_moved_ms": 74.714,
+  "action_took_ms": 29.097,
+  "reached_goal": false,
+  "end_from_goal_mm": 1143.5065573325492,
+  "base_turned_rad": 0.2760000000000002,
+  "arm_events": [
+   {
+    "at_ms": -817.976,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 18.741,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 23.444,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 40.517,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -866.179,
+    "what": "calling"
+   },
+   {
+    "at_ms": 149.206,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4011.906
+ },
+ {
+  "scenario": "move/slow-stop/stopplan",
+  "load": "551.35 413.93 270.37",
+  "moving_from_ms": -800.802,
+  "last_moved_ms": 7109.735,
+  "action_took_ms": 10.231,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -815.46,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7083.355,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -926.329,
+    "what": "calling"
+   },
+   {
+    "at_ms": 7109.586,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 8627.171
+ },
+ {
+  "scenario": "execute/slow-stop/kill",
+  "load": "561.85 420.78 274.48",
+  "moving_from_ms": -802.631,
+  "last_moved_ms": 2.729,
+  "action_took_ms": 0.029,
+  "reached_goal": false,
+  "end_from_goal_mm": 1162.1238829857332,
+  "base_turned_rad": 0.21600000000000014,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.847,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.667,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 3.91,
+    "what": "call cancelled while moving (stop)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -845.022,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4013.199
+ },
+ {
+  "scenario": "direct/slow-stop/kill",
+  "load": "556.82 422.08 275.79",
+  "moving_from_ms": -808.244,
+  "last_moved_ms": 15.281,
+  "action_took_ms": 0.019,
+  "reached_goal": false,
+  "end_from_goal_mm": 1140.9461180816966,
+  "base_turned_rad": 0.2840000000000002,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -819.753,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 16.488,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 1990.909,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -825.994,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4007.353
+ },
+ {
+  "scenario": "execute/slow-stop/freeze",
+  "load": "556.27 424.20 277.40",
+  "moving_from_ms": -843.891,
+  "last_moved_ms": 6264.98,
+  "action_took_ms": 0.243,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -857.83,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 6256.905,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -860.953,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 7768.18
+ },
+ {
+  "scenario": "direct/slow-stop/freeze",
+  "load": "545.45 426.25 279.84",
+  "moving_from_ms": -813.754,
+  "last_moved_ms": 1987.871,
+  "action_took_ms": 0.031,
+  "reached_goal": false,
+  "end_from_goal_mm": 904.89032371337,
+  "base_turned_rad": 0.8740000000000006,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -824.657,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1987.282,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1987.843,
+    "what": "call cancelled while moving (stop)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -827.786,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4003.073
+ },
+ {
+  "scenario": "execute/slow-stop/stopall",
+  "load": "547.58 428.67 281.55",
+  "moving_from_ms": -801.63,
+  "last_moved_ms": 8.189,
+  "action_took_ms": 6.694,
+  "reached_goal": false,
+  "end_from_goal_mm": 1130.5222239858251,
+  "base_turned_rad": 0.31600000000000017,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.104,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.598,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 2.567,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 3.209,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -831.048,
+    "what": "calling"
+   },
+   {
+    "at_ms": 4.497,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-stop to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.399999925343756 -1.1999999360692797 1.4000000776210904 -1.8000001565735833 -1.5699998943079148 -3.8929821941668454e-07]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4010.002
+ },
+ {
+  "scenario": "direct/slow-stop/stopall",
+  "load": "534.32 427.89 282.14",
+  "moving_from_ms": -802.264,
+  "last_moved_ms": 10.892,
+  "action_took_ms": 9.023,
+  "reached_goal": false,
+  "end_from_goal_mm": 1130.5222239858251,
+  "base_turned_rad": 0.31600000000000017,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.699,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.34,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 4.676,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1990.653,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -817.288,
+    "what": "calling"
+   },
+   {
+    "at_ms": 3.012,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4006.47
+ },
+ {
+  "scenario": "move/slow-return/kill",
+  "load": "519.08 426.50 282.50",
+  "moving_from_ms": -802.122,
+  "last_moved_ms": 4.912,
+  "action_took_ms": 0.141,
+  "reached_goal": false,
+  "end_from_goal_mm": 1128.5354377713347,
+  "base_turned_rad": 0.3220000000000002,
+  "arm_events": [
+   {
+    "at_ms": -812.286,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5.597,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 6.864,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -871.02,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4006.822
+ },
+ {
+  "scenario": "move/slow-return/freeze",
+  "load": "504.50 425.01 282.82",
+  "moving_from_ms": -801.148,
+  "last_moved_ms": 5275.061,
+  "action_took_ms": 0.023,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.000533950768746785,
+  "base_turned_rad": 2.399999773681563,
+  "arm_events": [
+   {
+    "at_ms": -811.346,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 5268.246,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -883.358,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 6777.682
+ },
+ {
+  "scenario": "move/slow-return/close",
+  "load": "488.28 422.97 282.94",
+  "moving_from_ms": -801.15,
+  "last_moved_ms": 4.724,
+  "action_took_ms": 0.037,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709194723574,
+  "base_turned_rad": 0.32400000000000023,
+  "arm_events": [
+   {
+    "at_ms": -813.009,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.833,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 2.954,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -886.799,
+    "what": "calling"
+   },
+   {
+    "at_ms": 0.392,
+    "what": "closing"
+   },
+   {
+    "at_ms": 1.626,
+    "what": "closed "
+   },
+   {
+    "at_ms": 1.765,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4007.558
+ },
+ {
+  "scenario": "move/slow-return/stopall",
+  "load": "465.52 419.33 282.47",
+  "moving_from_ms": -802.43,
+  "last_moved_ms": 19.77,
+  "action_took_ms": 17.509,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709194723574,
+  "base_turned_rad": 0.32400000000000023,
+  "arm_events": [
+   {
+    "at_ms": -812.269,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.758,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 2.926,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 3.698,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -866.833,
+    "what": "calling"
+   },
+   {
+    "at_ms": 4.889,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4011.634
+ },
+ {
+  "scenario": "move/slow-return/armstop",
+  "load": "440.49 414.91 281.71",
+  "moving_from_ms": -803.778,
+  "last_moved_ms": 9.301,
+  "action_took_ms": 7.09,
+  "reached_goal": false,
+  "end_from_goal_mm": 1127.8709194723574,
+  "base_turned_rad": 0.32400000000000023,
+  "arm_events": [
+   {
+    "at_ms": -817.285,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.65,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 5.349,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 8.042,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -892.079,
+    "what": "calling"
+   },
+   {
+    "at_ms": 9.685,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4003.944
+ },
+ {
+  "scenario": "move/slow-return/stopplan",
+  "load": "417.79 410.63 280.98",
+  "moving_from_ms": -802.066,
+  "last_moved_ms": 7190.302,
+  "action_took_ms": 1.257,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 0.000533950768746785,
+  "base_turned_rad": 2.399999773681563,
+  "arm_events": [
+   {
+    "at_ms": -814.612,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7152.575,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -917.203,
+    "what": "calling"
+   },
+   {
+    "at_ms": 7182.49,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 8697.758
+ },
+ {
+  "scenario": "execute/slow-return/kill",
+  "load": "400.49 406.97 281.19",
+  "moving_from_ms": -802.103,
+  "last_moved_ms": 16.356,
+  "action_took_ms": 0.054,
+  "reached_goal": false,
+  "end_from_goal_mm": 1129.861088100878,
+  "base_turned_rad": 0.3180000000000002,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -814.582,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.592,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 4.461,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -845.916,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4011.025
+ },
+ {
+  "scenario": "direct/slow-return/kill",
+  "load": "401.66 407.10 281.97",
+  "moving_from_ms": -800.327,
+  "last_moved_ms": 1990.163,
+  "action_took_ms": 0.022,
+  "reached_goal": false,
+  "end_from_goal_mm": 804.8587429945247,
+  "base_turned_rad": 1.0760000000000007,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.119,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.678,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 1994.559,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -815.32,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4001.194
+ },
+ {
+  "scenario": "execute/slow-return/freeze",
+  "load": "400.08 406.69 282.56",
+  "moving_from_ms": -806.433,
+  "last_moved_ms": 8889.737,
+  "action_took_ms": 0.094,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.000533950768746785,
+  "base_turned_rad": 2.399999773681563,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -820.126,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 8842.762,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -822.263,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 10447.999
+ },
+ {
+  "scenario": "direct/slow-return/freeze",
+  "load": "432.91 413.57 287.18",
+  "moving_from_ms": -815.888,
+  "last_moved_ms": 1984.581,
+  "action_took_ms": 0.018,
+  "reached_goal": false,
+  "end_from_goal_mm": 947.4504191587642,
+  "base_turned_rad": 0.7820000000000006,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -829.886,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1980.903,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1981.493,
+    "what": "call cancelled while moving (return)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -834.182,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4004.656
+ },
+ {
+  "scenario": "execute/slow-return/stopall",
+  "load": "443.81 416.15 288.83",
+  "moving_from_ms": -802.923,
+  "last_moved_ms": 21.523,
+  "action_took_ms": 19.674,
+  "reached_goal": false,
+  "end_from_goal_mm": 1150.453299058826,
+  "base_turned_rad": 0.25400000000000017,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -825.768,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.006,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 8.774,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 15.298,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -869.373,
+    "what": "calling"
+   },
+   {
+    "at_ms": 16.492,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-return to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999997736815626 -1.2000004012354268 1.4000022313746447 -1.8000040152779684 -1.5700018279002306 1.7661843714565748e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4039.862
+ },
+ {
+  "scenario": "direct/slow-return/stopall",
+  "load": "458.32 419.62 290.80",
+  "moving_from_ms": -834.747,
+  "last_moved_ms": 345.336,
+  "action_took_ms": 313.347,
+  "reached_goal": false,
+  "end_from_goal_mm": 1195.672154993011,
+  "base_turned_rad": 0.09800000000000005,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -846.99,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 16.994,
+    "what": "call cancelled while moving (return)"
+   },
+   {
+    "at_ms": 85.858,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1987.192,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -852.72,
+    "what": "calling"
+   },
+   {
+    "at_ms": 21.752,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4032.667
+ },
+ {
+  "scenario": "move/slow-ignore/kill",
+  "load": "463.02 421.23 292.13",
+  "moving_from_ms": -802.084,
+  "last_moved_ms": 16.163,
+  "action_took_ms": 0.033,
+  "reached_goal": false,
+  "end_from_goal_mm": 1136.4214131930594,
+  "base_turned_rad": 0.2980000000000002,
+  "arm_events": [
+   {
+    "at_ms": -827.121,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.9,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 3.535,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1011.34,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4005.365
+ },
+ {
+  "scenario": "move/slow-ignore/freeze",
+  "load": "471.26 423.64 293.73",
+  "moving_from_ms": -801.514,
+  "last_moved_ms": 9074.975,
+  "action_took_ms": 0.052,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.0004940372851153818,
+  "base_turned_rad": 2.3999999506897827,
+  "arm_events": [
+   {
+    "at_ms": -812.672,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 9063.989,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -951.975,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 10583.998
+ },
+ {
+  "scenario": "move/slow-ignore/close",
+  "load": "500.30 432.32 299.10",
+  "moving_from_ms": -821.821,
+  "last_moved_ms": 72.992,
+  "action_took_ms": 0.022,
+  "reached_goal": false,
+  "end_from_goal_mm": 1148.5724768092145,
+  "base_turned_rad": 0.2600000000000002,
+  "arm_events": [
+   {
+    "at_ms": -835.611,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 26.518,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 44.438,
+    "what": "call cancelled while moving (ignore)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -995.165,
+    "what": "calling"
+   },
+   {
+    "at_ms": 18.98,
+    "what": "closing"
+   },
+   {
+    "at_ms": 26.253,
+    "what": "closed "
+   },
+   {
+    "at_ms": 26.254,
+    "what": "returned rpc error: code = Unavailable desc = not connected to remote robot at localhost:18099"
+   }
+  ],
+  "observed_for_ms": 4033.537
+ },
+ {
+  "scenario": "move/slow-ignore/stopall",
+  "load": "506.12 434.66 300.70",
+  "moving_from_ms": -804.038,
+  "last_moved_ms": 33.08,
+  "action_took_ms": 15.706,
+  "reached_goal": false,
+  "end_from_goal_mm": 1137.7198684302539,
+  "base_turned_rad": 0.29400000000000015,
+  "arm_events": [
+   {
+    "at_ms": -815.133,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.697,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 6.96,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 13.621,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1356.434,
+    "what": "calling"
+   },
+   {
+    "at_ms": 11.847,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4009.867
+ },
+ {
+  "scenario": "move/slow-ignore/armstop",
+  "load": "516.68 438.03 302.68",
+  "moving_from_ms": -802.157,
+  "last_moved_ms": 4.563,
+  "action_took_ms": 2.797,
+  "reached_goal": false,
+  "end_from_goal_mm": 1169.278864700884,
+  "base_turned_rad": 0.19200000000000014,
+  "arm_events": [
+   {
+    "at_ms": -876.189,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1.538,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2.207,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 3.693,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -1618.51,
+    "what": "calling"
+   },
+   {
+    "at_ms": 5.874,
+    "what": "returned rpc error: code = Unknown desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Unknown desc = stopped"
+   }
+  ],
+  "observed_for_ms": 4012.367
+ },
+ {
+  "scenario": "move/slow-ignore/stopplan",
+  "load": "521.91 440.42 304.31",
+  "moving_from_ms": -801.905,
+  "last_moved_ms": 7611.596,
+  "action_took_ms": 1.3,
+  "action_error": "rpc error: code = Unknown desc = StopPlan not supported by builtin",
+  "reached_goal": true,
+  "end_from_goal_mm": 0.0004940372851153818,
+  "base_turned_rad": 2.3999999506897827,
+  "arm_events": [
+   {
+    "at_ms": -811.232,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7544.701,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -923.261,
+    "what": "calling"
+   },
+   {
+    "at_ms": 7739.712,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 9113.96
+ },
+ {
+  "scenario": "execute/slow-ignore/kill",
+  "load": "528.70 444.48 307.34",
+  "moving_from_ms": -802.948,
+  "last_moved_ms": 41.032,
+  "action_took_ms": 0.027,
+  "reached_goal": false,
+  "end_from_goal_mm": 1182.5211385287519,
+  "base_turned_rad": 0.1460000000000001,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -810.071,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 22.911,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 35,
+    "what": "call cancelled while moving (ignore)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -828.305,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4013.39
+ },
+ {
+  "scenario": "direct/slow-ignore/kill",
+  "load": "537.61 447.73 309.29",
+  "moving_from_ms": -808.306,
+  "last_moved_ms": 2039.133,
+  "action_took_ms": 0.028,
+  "reached_goal": false,
+  "end_from_goal_mm": 1016.6430659776909,
+  "base_turned_rad": 0.6220000000000004,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -849.152,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 17.585,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 2005.948,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -884.669,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4006.481
+ },
+ {
+  "scenario": "execute/slow-ignore/freeze",
+  "load": "554.45 454.34 313.25",
+  "moving_from_ms": -800.374,
+  "last_moved_ms": 7896.204,
+  "action_took_ms": 0.124,
+  "reached_goal": true,
+  "end_from_goal_mm": 0.0004940372851153818,
+  "base_turned_rad": 2.3999999506897827,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -809.824,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 7857.496,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -821.166,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 9406.653
+ },
+ {
+  "scenario": "direct/slow-ignore/freeze",
+  "load": "557.04 458.20 316.27",
+  "moving_from_ms": -800.364,
+  "last_moved_ms": 2026.133,
+  "action_took_ms": 0.032,
+  "reached_goal": false,
+  "end_from_goal_mm": 988.0059736867984,
+  "base_turned_rad": 0.6900000000000005,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -812.428,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1996.881,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2015.643,
+    "what": "call cancelled while moving (ignore)"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -816.104,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4005.971
+ },
+ {
+  "scenario": "execute/slow-ignore/stopall",
+  "load": "554.55 459.32 317.50",
+  "moving_from_ms": -800.399,
+  "last_moved_ms": 9.875,
+  "action_took_ms": 8.869,
+  "reached_goal": false,
+  "end_from_goal_mm": 1128.5354054488696,
+  "base_turned_rad": 0.3220000000000002,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -809.198,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 2.11,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 2.92,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 3.265,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -829.863,
+    "what": "calling"
+   },
+   {
+    "at_ms": 3.717,
+    "what": "returned rpc error: code = Canceled desc = error moving component slow-ignore to inputs [[0 -1.1999999999999997 1.4 -1.8 -1.57 0] [2.3999999506897822 -1.2000012578276615 1.4000014295883716 -1.8000030545366603 -1.5699985178076246 -3.6647412103464746e-06]]: rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4063.004
+ },
+ {
+  "scenario": "direct/slow-ignore/stopall",
+  "load": "550.34 460.03 318.58",
+  "moving_from_ms": -801.787,
+  "last_moved_ms": 35.593,
+  "action_took_ms": 33.419,
+  "reached_goal": false,
+  "end_from_goal_mm": 1169.278864700884,
+  "base_turned_rad": 0.19200000000000014,
+  "planned_steps": 2,
+  "arm_events": [
+   {
+    "at_ms": -813.313,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 3.41,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 25.649,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1996.754,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -823.346,
+    "what": "calling"
+   },
+   {
+    "at_ms": 6.188,
+    "what": "returned rpc error: code = Canceled desc = context canceled"
+   }
+  ],
+  "observed_for_ms": 4040.04
+ },
+ {
+  "scenario": "move-touched/slow-stop/freeze",
+  "load": "552.08 461.89 320.06",
+  "moving_from_ms": -801.777,
+  "last_moved_ms": 1971.678,
+  "action_took_ms": 0.029,
+  "reached_goal": false,
+  "end_from_goal_mm": 917.1162198227579,
+  "base_turned_rad": 0.8480000000000008,
+  "arm_events": [
+   {
+    "at_ms": -940.411,
+    "what": "move started through 1 positions"
+   },
+   {
+    "at_ms": -933.048,
+    "what": "move finished"
+   },
+   {
+    "at_ms": -815.995,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1880.025,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1895.225,
+    "what": "call cancelled while moving (stop)"
+   },
+   {
+    "at_ms": 1971.086,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -929.281,
+    "what": "touched"
+   },
+   {
+    "at_ms": -929.261,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4073.901
+ },
+ {
+  "scenario": "move-touched/slow-ignore/freeze",
+  "load": "550.47 463.05 321.31",
+  "moving_from_ms": -801.308,
+  "last_moved_ms": 1884.221,
+  "action_took_ms": 0.043,
+  "reached_goal": false,
+  "end_from_goal_mm": 826.3678759967802,
+  "base_turned_rad": 1.0340000000000007,
+  "arm_events": [
+   {
+    "at_ms": -936.867,
+    "what": "move started through 1 positions"
+   },
+   {
+    "at_ms": -934.598,
+    "what": "move finished"
+   },
+   {
+    "at_ms": -815.084,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 1879.603,
+    "what": "stop called"
+   },
+   {
+    "at_ms": 1880.252,
+    "what": "call cancelled while moving (ignore)"
+   },
+   {
+    "at_ms": 1882.15,
+    "what": "stop called"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -933.084,
+    "what": "touched"
+   },
+   {
+    "at_ms": -933.063,
+    "what": "calling"
+   }
+  ],
+  "observed_for_ms": 4003.756
+ },
+ {
+  "scenario": "move/slow-stop/none",
+  "load": "548.83 464.16 322.53",
+  "moving_from_ms": -807.072,
+  "last_moved_ms": 6392.026,
+  "reached_goal": true,
+  "end_from_goal_mm": 7.736825555462395e-05,
+  "base_turned_rad": 2.399999925343756,
+  "arm_events": [
+   {
+    "at_ms": -817.812,
+    "what": "move started through 2 positions"
+   },
+   {
+    "at_ms": 6384.218,
+    "what": "move finished"
+   }
+  ],
+  "mover_said": [
+   {
+    "at_ms": -990.228,
+    "what": "calling"
+   },
+   {
+    "at_ms": 6386.144,
+    "what": "returned "
+   }
+  ],
+  "observed_for_ms": 7900.011
+ }
+]

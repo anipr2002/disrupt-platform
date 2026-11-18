@@ -1,0 +1,65 @@
+{
+  "load": "588.37 484.43 336.42",
+  "stopall_took_ms": 8.44,
+  "last_moved_after_stopall_ms": 9.6,
+  "moved_again_with_no_new_command": false,
+  "moved_on_the_next_teleop_move": true,
+  "status_after_stopall": {
+    "components": [
+      "slow-stop"
+    ],
+    "error": "rpc error: code = Canceled desc = context canceled",
+    "exec_count": 2,
+    "last_exec_ms": 825.564084,
+    "last_exec_wait_ms": 380.320375,
+    "last_inputs_ms": 0.002625,
+    "last_plan_ms": 388.574792,
+    "plan_count": 2,
+    "running": true
+  },
+  "next_move_refused_after_teleop_stop": true,
+  "teleop_move_after_teleop_stop": "rpc error: code = Unknown desc = teleop pipeline is not running; call teleop_start first",
+  "arm_events": [
+    {
+      "at_ms": -1204.137,
+      "what": "move started through 1 positions"
+    },
+    {
+      "at_ms": -1202.69,
+      "what": "move finished"
+    },
+    {
+      "at_ms": -815.871,
+      "what": "move started through 1 positions"
+    },
+    {
+      "at_ms": 4.247,
+      "what": "stop called"
+    },
+    {
+      "at_ms": 4.733,
+      "what": "call cancelled while moving (stop)"
+    },
+    {
+      "at_ms": 5.827,
+      "what": "stop called"
+    },
+    {
+      "at_ms": 4103.439,
+      "what": "move started through 1 positions"
+    },
+    {
+      "at_ms": 4112.953,
+      "what": "call cancelled while moving (stop)"
+    },
+    {
+      "at_ms": 4113.467,
+      "what": "stop called"
+    },
+    {
+      "at_ms": 4116.418,
+      "what": "stop called"
+    }
+  ],
+  "notes": null
+}

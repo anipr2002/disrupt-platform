@@ -1,0 +1,208 @@
+{
+  "start": {
+    "X": -640.949917204247,
+    "Y": -133.37931414038908,
+    "Z": 384.05219307527636,
+    "OX": -0.029199513043049442,
+    "OY": -0.0007963267107330063,
+    "OZ": -0.9995732861085368,
+    "Theta": -88.43848771845482
+  },
+  "goals": [
+    {
+      "goal": "near: end moved (150, 150, -100) mm, same orientation",
+      "pose": {
+        "X": -490.94991720424696,
+        "Y": 16.620685859610916,
+        "Z": 284.05219307527636,
+        "OX": -0.029199513043049442,
+        "OY": -0.0007963267107330063,
+        "OZ": -0.9995732861085368,
+        "Theta": -88.43848771845482
+      },
+      "plan_docommand": {
+        "n": 10,
+        "min": 20.816,
+        "median": 72.025,
+        "max": 420.085
+      },
+      "move": {
+        "n": 10,
+        "min": 47.886,
+        "median": 187.065,
+        "max": 522.901
+      },
+      "steps_per_plan": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "end_path_mm_per_plan": [
+        238.00730201339093,
+        238.00730201339093,
+        238.00730201339093,
+        238.00730201339093,
+        238.00730201339093,
+        238.00730201339093,
+        238.00730201339093,
+        238.00730201339093,
+        238.00730201339093,
+        238.00730201339093
+      ],
+      "load_before": "110.41 84.81 73.72",
+      "load_after": "113.98 85.97 74.20"
+    },
+    {
+      "goal": "far: where joints +[1.2, 0.3, -0.3, 0.2, 0, 0] rad put the end",
+      "pose": {
+        "X": -140.16546738854797,
+        "Y": -728.6142078860255,
+        "Z": 302.3993389203448,
+        "OX": 0.06233110032786675,
+        "OY": 0.15812741512579354,
+        "OZ": -0.9854494175337223,
+        "Theta": 89.73546671168681
+      },
+      "plan_docommand": {
+        "n": 10,
+        "min": 36.45,
+        "median": 115.105,
+        "max": 220.489
+      },
+      "move": {
+        "n": 10,
+        "min": 37.022,
+        "median": 91.832,
+        "max": 131.064
+      },
+      "steps_per_plan": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "end_path_mm_per_plan": [
+        1004.9058043817232,
+        1004.9058043817232,
+        1004.9058043817232,
+        1004.9058043817232,
+        1004.9058043817232,
+        1004.9058043817232,
+        1004.9058043817232,
+        1004.9058043817232,
+        1004.9058043817232,
+        1004.9058043817232
+      ],
+      "load_before": "113.98 85.97 74.20",
+      "load_after": "122.87 88.28 75.08"
+    }
+  ],
+  "sample_docommand_response": [
+    {
+      "arm": [
+        0,
+        -1.1999999999999997,
+        1.4,
+        -1.8,
+        -1.57,
+        0
+      ],
+      "plain": [
+        0
+      ]
+    },
+    {
+      "arm": [
+        -0.3106862758020606,
+        -1.4863740652450352,
+        2.0367518796413573,
+        -2.1487364155072313,
+        -1.5611117234265979,
+        -0.31056412929993243
+      ],
+      "plain": [
+        0
+      ]
+    }
+  ],
+  "sample_arm_steps": [
+    [
+      0,
+      -1.1999999999999997,
+      1.4,
+      -1.8,
+      -1.57,
+      0
+    ],
+    [
+      -0.3106862758020606,
+      -1.4863740652450352,
+      2.0367518796413573,
+      -2.1487364155072313,
+      -1.5611117234265979,
+      -0.31056412929993243
+    ]
+  ],
+  "sample_frames_with_input_count": [
+    "arm(6)",
+    "plain(1)"
+  ],
+  "errors": {
+    "a fake arm with a frame but no arm-model, asked to move 20 mm": "rpc error: code = Unknown desc = zero IK solutions produced, goal positions appears to be physically unreachable",
+    "a fake arm with arm-model but no frame": "rpc error: code = Unknown desc = component named arm-noframe not found in robot frame system",
+    "a goal 2 m from the arm's base": "rpc error: code = Unknown desc = asked for a pose too far max: 1016.72, asked for: 2022.37",
+    "the gripper mounted on the arm, to the near goal": "planned, 2 steps"
+  },
+  "kinematics": {
+    "format": "KINEMATICS_FILE_FORMAT_SVA",
+    "model_json_bytes": 779959,
+    "links": 7,
+    "joints": [
+      "shoulder_pan_joint",
+      "shoulder_lift_joint",
+      "elbow_joint",
+      "wrist_1_joint",
+      "wrist_2_joint",
+      "wrist_3_joint"
+    ],
+    "joint_types": [
+      "JOINT_TYPE_REVOLUTE",
+      "JOINT_TYPE_REVOLUTE",
+      "JOINT_TYPE_REVOLUTE",
+      "JOINT_TYPE_REVOLUTE",
+      "JOINT_TYPE_REVOLUTE",
+      "JOINT_TYPE_REVOLUTE"
+    ],
+    "output_frames": null,
+    "collision_geometries": 7,
+    "visual_geometries": 7,
+    "trials": 50,
+    "max_end_position_error_mm": 0,
+    "max_end_orientation_error_deg": 6.6042040722724814e-15,
+    "max_geometry_centre_error_mm": 0,
+    "error_if_hung_from_the_link_mm": 240.60037322213824,
+    "geometries_matched_per_trial": 7,
+    "rdk_geometry_labels": [
+      "arm:base_link",
+      "arm:shoulder_link",
+      "arm:upper_arm_link",
+      "arm:forearm_link",
+      "arm:wrist_1_link",
+      "arm:wrist_2_link",
+      "arm:ee_link"
+    ]
+  }
+}

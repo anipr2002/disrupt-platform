@@ -1,0 +1,150 @@
+{
+  "load": "185.95 113.44 85.37",
+  "start": {
+    "X": -640.949917204247,
+    "Y": -133.37931414038908,
+    "Z": 384.05219307527636,
+    "OX": -0.029199513043049442,
+    "OY": -0.0007963267107330063,
+    "OZ": -0.9995732861085368,
+    "Theta": -88.43848771845482
+  },
+  "goal": {
+    "X": -107.93843869179695,
+    "Y": -645.7214037473659,
+    "Z": 384.05219307527636,
+    "OX": -0.00983846235848893,
+    "OY": -0.027503642606063163,
+    "OZ": -0.9995732861085365,
+    "Theta": -88.43848771845478
+  },
+  "box_centre": {
+    "X": -453.6872375507164,
+    "Y": -471.99024746658245,
+    "Z": 384.0521573632862,
+    "OX": 0,
+    "OY": 0,
+    "OZ": 1,
+    "Theta": 0
+  },
+  "box_dims_mm": {
+    "X": 150,
+    "Y": 150,
+    "Z": 150
+  },
+  "free_path_against_box": {
+    "took_ms": 69.997,
+    "steps": 2,
+    "end_path_mm": 785.4989837115844,
+    "least_clearance_mm": -110.25202686574097,
+    "touches_obstacle": true
+  },
+  "plans_with_box": [
+    {
+      "took_ms": 659.641,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 954.301,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 709.078,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 402.463,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 248.156,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 602.916,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 880.974,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 771.856,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 750.953,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    },
+    {
+      "took_ms": 467.283,
+      "steps": 6,
+      "end_path_mm": 789.4372906817653,
+      "least_clearance_mm": 15.40758037013645,
+      "touches_obstacle": false
+    }
+  ],
+  "plan_with_box": {
+    "n": 10,
+    "min": 248.156,
+    "median": 709.078,
+    "max": 954.301
+  },
+  "move_with_box": {
+    "took_ms": 696.553,
+    "steps": 0,
+    "end_path_mm": 0.00015608965280904498,
+    "least_clearance_mm": 0,
+    "touches_obstacle": false
+  },
+  "goal_inside_a_box": {
+    "took_ms": 1091.881,
+    "steps": 0,
+    "end_path_mm": 0,
+    "least_clearance_mm": 0,
+    "touches_obstacle": false,
+    "error": "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { obstacle constraint: violation between around the goal and gripper_origin geometries: 98.85% }, "
+  },
+  "start_inside_a_box": {
+    "took_ms": 11.826,
+    "steps": 2,
+    "end_path_mm": 785.4989837115844,
+    "least_clearance_mm": -85.25202689548456,
+    "touches_obstacle": true
+  },
+  "goal_walled_off": {
+    "took_ms": 63.083,
+    "steps": 2,
+    "end_path_mm": 0,
+    "least_clearance_mm": 0,
+    "touches_obstacle": false
+  },
+  "load_after": "186.31 115.92 86.58"
+}

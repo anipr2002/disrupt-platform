@@ -1,0 +1,351 @@
+[
+  {
+    "name": "the box across the middle alone",
+    "load": "358.14 209.32 143.42",
+    "runs": [
+      {
+        "took_ms": 316.279,
+        "steps": 6,
+        "boxes": [
+          {
+            "label": "0:in the way",
+            "least_clearance_mm": 15.40758037013645,
+            "clearance_at_start_mm": 194.754869671192
+          }
+        ]
+      },
+      {
+        "took_ms": 306.558,
+        "steps": 6,
+        "boxes": [
+          {
+            "label": "0:in the way",
+            "least_clearance_mm": 15.40758037013645,
+            "clearance_at_start_mm": 194.754869671192
+          }
+        ]
+      },
+      {
+        "took_ms": 347.595,
+        "steps": 6,
+        "boxes": [
+          {
+            "label": "0:in the way",
+            "least_clearance_mm": 15.40758037013645,
+            "clearance_at_start_mm": 194.754869671192
+          }
+        ]
+      }
+    ],
+    "plan": {
+      "n": 3,
+      "min": 306.558,
+      "median": 316.279,
+      "max": 347.595
+    },
+    "load_after": "358.14 209.32 143.42"
+  },
+  {
+    "name": "six walls around the goal, all labelled wall",
+    "load": "358.14 209.32 143.42",
+    "runs": [
+      {
+        "took_ms": 1.192,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = cannot specify multiple geometries with the same name: wall"
+      },
+      {
+        "took_ms": 0.453,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = cannot specify multiple geometries with the same name: wall"
+      },
+      {
+        "took_ms": 0.431,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = cannot specify multiple geometries with the same name: wall"
+      }
+    ],
+    "plan": {
+      "n": 0,
+      "min": 0,
+      "median": 0,
+      "max": 0
+    },
+    "load_after": "358.14 209.32 143.42"
+  },
+  {
+    "name": "six walls around the goal, each labelled differently",
+    "load": "358.14 209.32 143.42",
+    "runs": [
+      {
+        "took_ms": 1060.725,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { obstacle constraint: violation between gripper_origin and wall 5 geometries: 94.41% }, "
+      },
+      {
+        "took_ms": 1050.156,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { obstacle constraint: violation between gripper_origin and wall 5 geometries: 97.38% }, "
+      },
+      {
+        "took_ms": 1004.644,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { obstacle constraint: violation between gripper_origin and wall 5 geometries: 90.26% }, "
+      }
+    ],
+    "plan": {
+      "n": 0,
+      "min": 0,
+      "median": 0,
+      "max": 0
+    },
+    "load_after": "372.78 214.83 145.74"
+  },
+  {
+    "name": "only the top wall, which the arm must pass through to reach the goal",
+    "load": "372.78 214.83 145.74",
+    "runs": [
+      {
+        "took_ms": 1004.284,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { obstacle constraint: violation between arm:wrist_1_link and wall geometries: 100.00% }, "
+      },
+      {
+        "took_ms": 1003.588,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { obstacle constraint: violation between arm:wrist_1_link and wall geometries: 100.00% }, "
+      },
+      {
+        "took_ms": 1003.038,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = all IK solutions failed constraints. Failures: { obstacle constraint: violation between arm:wrist_1_link and wall geometries: 100.00% }, "
+      }
+    ],
+    "plan": {
+      "n": 0,
+      "min": 0,
+      "median": 0,
+      "max": 0
+    },
+    "load_after": "382.17 219.40 147.76"
+  },
+  {
+    "name": "one box touching the arm at the start and lying across the middle of the free path",
+    "load": "382.17 219.40 147.76",
+    "runs": [
+      {
+        "took_ms": 59.418,
+        "steps": 5,
+        "boxes": [
+          {
+            "label": "0:box",
+            "least_clearance_mm": -110.25202689548453,
+            "clearance_at_start_mm": -110.25202689548453,
+            "links_inside": [
+              {
+                "link": "arm:wrist_1_link",
+                "deepest_mm": 18.353693084528498,
+                "from": 0,
+                "to": 0.35
+              },
+              {
+                "link": "arm:wrist_2_link",
+                "deepest_mm": 48.353693077028254,
+                "from": 0,
+                "to": 0.6125
+              },
+              {
+                "link": "arm:ee_link",
+                "deepest_mm": 110.25202689548453,
+                "from": 0,
+                "to": 0.6625
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "took_ms": 73.431,
+        "steps": 5,
+        "boxes": [
+          {
+            "label": "0:box",
+            "least_clearance_mm": -110.25202689548453,
+            "clearance_at_start_mm": -110.25202689548453,
+            "links_inside": [
+              {
+                "link": "arm:wrist_1_link",
+                "deepest_mm": 18.353693084528498,
+                "from": 0,
+                "to": 0.3125
+              },
+              {
+                "link": "arm:wrist_2_link",
+                "deepest_mm": 48.353693077028254,
+                "from": 0,
+                "to": 0.425
+              },
+              {
+                "link": "arm:ee_link",
+                "deepest_mm": 110.25202689548453,
+                "from": 0,
+                "to": 0.6625
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "took_ms": 48.954,
+        "steps": 5,
+        "boxes": [
+          {
+            "label": "0:box",
+            "least_clearance_mm": -110.25202689548453,
+            "clearance_at_start_mm": -110.25202689548453,
+            "links_inside": [
+              {
+                "link": "arm:wrist_1_link",
+                "deepest_mm": 18.353693084528498,
+                "from": 0,
+                "to": 0.35
+              },
+              {
+                "link": "arm:wrist_2_link",
+                "deepest_mm": 48.353693077028254,
+                "from": 0,
+                "to": 0.6125
+              },
+              {
+                "link": "arm:ee_link",
+                "deepest_mm": 110.25202689548453,
+                "from": 0,
+                "to": 0.6625
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "plan": {
+      "n": 3,
+      "min": 48.954,
+      "median": 59.418,
+      "max": 73.431
+    },
+    "load_after": "382.17 219.40 147.76"
+  },
+  {
+    "name": "a small box at the start and another across the middle, labelled differently",
+    "load": "382.17 219.40 147.76",
+    "runs": [
+      {
+        "took_ms": 88.804,
+        "steps": 6,
+        "boxes": [
+          {
+            "label": "0:at start",
+            "least_clearance_mm": -85.25202689548456,
+            "clearance_at_start_mm": -85.25202689548456,
+            "links_inside": [
+              {
+                "link": "arm:ee_link",
+                "deepest_mm": 85.25202689548456,
+                "from": 0,
+                "to": 0.26
+              }
+            ]
+          },
+          {
+            "label": "1:in the way",
+            "least_clearance_mm": 15.40758037013645,
+            "clearance_at_start_mm": 194.754869671192
+          }
+        ]
+      },
+      {
+        "took_ms": 78.326,
+        "steps": 6,
+        "boxes": [
+          {
+            "label": "0:at start",
+            "least_clearance_mm": -85.25202689548456,
+            "clearance_at_start_mm": -85.25202689548456,
+            "links_inside": [
+              {
+                "link": "arm:ee_link",
+                "deepest_mm": 85.25202689548456,
+                "from": 0,
+                "to": 0.26
+              }
+            ]
+          },
+          {
+            "label": "1:in the way",
+            "least_clearance_mm": 15.40758037013645,
+            "clearance_at_start_mm": 194.754869671192
+          }
+        ]
+      },
+      {
+        "took_ms": 73.952,
+        "steps": 6,
+        "boxes": [
+          {
+            "label": "0:at start",
+            "least_clearance_mm": -85.25202689548456,
+            "clearance_at_start_mm": -85.25202689548456,
+            "links_inside": [
+              {
+                "link": "arm:ee_link",
+                "deepest_mm": 85.25202689548456,
+                "from": 0,
+                "to": 0.26
+              }
+            ]
+          },
+          {
+            "label": "1:in the way",
+            "least_clearance_mm": 15.40758037013645,
+            "clearance_at_start_mm": 194.754869671192
+          }
+        ]
+      }
+    ],
+    "plan": {
+      "n": 3,
+      "min": 73.952,
+      "median": 78.326,
+      "max": 88.804
+    },
+    "load_after": "382.17 219.40 147.76"
+  },
+  {
+    "name": "the same two boxes, both labelled box",
+    "load": "382.17 219.40 147.76",
+    "runs": [
+      {
+        "took_ms": 0.359,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = cannot specify multiple geometries with the same name: box"
+      },
+      {
+        "took_ms": 0.263,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = cannot specify multiple geometries with the same name: box"
+      },
+      {
+        "took_ms": 0.234,
+        "steps": 0,
+        "error": "rpc error: code = Unknown desc = cannot specify multiple geometries with the same name: box"
+      }
+    ],
+    "plan": {
+      "n": 0,
+      "min": 0,
+      "median": 0,
+      "max": 0
+    },
+    "load_after": "382.17 219.40 147.76"
+  }
+]

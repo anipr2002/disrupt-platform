@@ -1,0 +1,34 @@
+{
+  "network": { "bind_address": "localhost:18099" },
+  "modules": [{ "type": "local", "name": "slowarm", "executable_path": "@MODULE@" }],
+  "components": [
+    {
+      "name": "slow-stop",
+      "api": "rdk:component:arm",
+      "model": "disrupt-spike:arm:slow",
+      "attributes": { "arm-model": "ur5e", "speed_rad_s": 0.4, "on_cancel": "stop", "start": [0, -1.2, 1.4, -1.8, -1.57, 0] },
+      "frame": { "parent": "world", "translation": { "x": 0, "y": 0, "z": 0 } }
+    },
+    {
+      "name": "slow-return",
+      "api": "rdk:component:arm",
+      "model": "disrupt-spike:arm:slow",
+      "attributes": { "arm-model": "ur5e", "speed_rad_s": 0.4, "on_cancel": "return", "start": [0, -1.2, 1.4, -1.8, -1.57, 0] },
+      "frame": { "parent": "world", "translation": { "x": 2000, "y": 0, "z": 0 } }
+    },
+    {
+      "name": "slow-ignore",
+      "api": "rdk:component:arm",
+      "model": "disrupt-spike:arm:slow",
+      "attributes": { "arm-model": "ur5e", "speed_rad_s": 0.4, "on_cancel": "ignore", "start": [0, -1.2, 1.4, -1.8, -1.57, 0] },
+      "frame": { "parent": "world", "translation": { "x": 4000, "y": 0, "z": 0 } }
+    },
+    {
+      "name": "quick",
+      "api": "rdk:component:arm",
+      "model": "disrupt-spike:arm:slow",
+      "attributes": { "arm-model": "ur5e", "speed_rad_s": 4, "on_cancel": "stop", "start": [0, -1.2, 1.4, -1.8, -1.57, 0] },
+      "frame": { "parent": "world", "translation": { "x": 6000, "y": 0, "z": 0 } }
+    }
+  ]
+}

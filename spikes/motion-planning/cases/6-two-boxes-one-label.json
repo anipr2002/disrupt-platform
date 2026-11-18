@@ -1,0 +1,41 @@
+{
+  "name": "the same two boxes, both labelled box",
+  "goal_turn": [
+    1.2,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "boxes": [
+    {
+      "label": "box",
+      "at": "start",
+      "offset": [
+        0,
+        0,
+        0
+      ],
+      "dims": [
+        100,
+        100,
+        100
+      ]
+    },
+    {
+      "label": "box",
+      "at": "mid",
+      "offset": [
+        0,
+        0,
+        0
+      ],
+      "dims": [
+        150,
+        150,
+        150
+      ]
+    }
+  ]
+}

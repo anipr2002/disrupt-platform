@@ -1,0 +1,41 @@
+{
+  "name": "a small box at the start and another across the middle, labelled differently",
+  "goal_turn": [
+    1.2,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "boxes": [
+    {
+      "label": "at start",
+      "at": "start",
+      "offset": [
+        0,
+        0,
+        0
+      ],
+      "dims": [
+        100,
+        100,
+        100
+      ]
+    },
+    {
+      "label": "in the way",
+      "at": "mid",
+      "offset": [
+        0,
+        0,
+        0
+      ],
+      "dims": [
+        150,
+        150,
+        150
+      ]
+    }
+  ]
+}
