@@ -206,6 +206,32 @@ async fn this_app_should_read_the_components_again_once_the_sampler_is_taken_out
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_sampler_reads_should_follow_its_configuration_as_it_changes() {
+    let only_the_sensor = r#"[
+    { "name": "sampler", "api": "rdk:service:generic", "model": "disrupt:robot:sampler",
+      "attributes": { "components": ["sensor1"], "rate_hz": 1000 } }
+]"#;
+    let mut machine = FakeMachine::start_with_module_and_services(only_the_sensor, MOTOR);
+    let (engine, connector) = sampled(&machine).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    machine.configure_services(SAMPLER, MOTOR);
+
+    assert!(
+        eventually(SOON, || connector
+            .status()
+            .sampling
+            .is_some_and(|s| s.components.len() == 3))
+        .await,
+        "status is {:?}",
+        connector.status()
+    );
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let times = recent_times(&engine, "enc1/position", 1.0);
+    assert!(times.len() > 600, "{} samples in a second", times.len());
+}
+
 /// A sensor that reads the machine's clock, and the sampler reading it.
 const CLOCK: &str = r#"[
     { "name": "clock1", "api": "rdk:component:sensor", "model": "disrupt:sim:clock" }

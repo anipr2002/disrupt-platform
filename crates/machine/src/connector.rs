@@ -1274,6 +1274,9 @@ const SAMPLES_EVERY: Duration = Duration::from_millis(50);
 /// How many failed asks in a row mean the sampler has gone, as when its configuration
 /// is taken out.
 const SAMPLER_GONE_AFTER: u32 = 20;
+/// How often the machine's sampler is asked again what it reads, in case its
+/// configuration changed.
+const SAMPLER_ASKED_EVERY: Duration = Duration::from_secs(2);
 /// The most samples kept of one signal the sampler reads: 16 bytes each, so 32 MB.
 const MOST_SAMPLED: usize = 2_000_000;
 
@@ -1329,6 +1332,7 @@ async fn serve_sampler(
             continue;
         };
         let sent_ns = now_ns();
+        let asked = next;
         let batch = match sample::samples(client, &sampling.service, next).await {
             Ok(batch) => batch,
             Err(_) => {
@@ -1349,6 +1353,25 @@ async fn serve_sampler(
         clock.observe(sent_ns, now_ns(), batch.now_ns);
         let offset = clock.offset_ns().unwrap_or(0);
         next = batch.next;
+        // viam-server builds it afresh when its configuration changes, and what it
+        // reads may change with it. It then numbers from the start again; and if it
+        // was quick enough for that to go unseen, asking now and then still notices.
+        let restarted = asked != START_FROM_NOW && batch.next < asked;
+        if restarted || looked_at.elapsed() >= SAMPLER_ASKED_EVERY {
+            looked_at = tokio::time::Instant::now();
+            if let Some(said) = sample::hello(client, &sampling.service).await
+                && (said.components != sampling.components || said.rate_hz != sampling.rate_hz)
+            {
+                *sampling = Sampling {
+                    dropped: sampling.dropped,
+                    ..said
+                };
+                shared.update(generation, |inner| {
+                    inner.sampled = sampling.components.iter().cloned().collect();
+                    inner.status.sampling = Some(sampling.clone());
+                });
+            }
+        }
         sampling.dropped += batch.dropped;
         let capacity = sampled_capacity(shared.capacity, sampling.rate_hz);
         for series in &batch.series {

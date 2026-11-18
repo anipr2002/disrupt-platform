@@ -983,11 +983,17 @@ struct WireStep {
     overshoot: f64,
     settling_ms: Option<f64>,
     steady_error: Option<f64>,
+    /// Whether the motor's position was read on the machine by Disrupt's sampler.
+    sampled: bool,
 }
 
 fn ms(ns: i64) -> f64 {
     ns as f64 / 1e6
 }
+
+/// The columns a step's speeds are thinned to, at most two speeds each: more than the
+/// Tuning panel's chart is wide.
+const STEP_COLUMNS: usize = 400;
 
 fn step_reply(id: u32, run: StepRun) -> Reply {
     let m = run.measures;
@@ -996,8 +1002,9 @@ fn step_reply(id: u32, run: StepRun) -> Reply {
         from_ns: run.from_ns.to_string(),
         held_ms: ms(run.until_ns - run.from_ns),
         target: m.target,
-        speeds: run
-            .speeds
+        // The chart is a few hundred pixels wide; a step read a thousand times a second
+        // has far more speeds than that.
+        speeds: disrupt_engine::step::thin(&run.speeds, STEP_COLUMNS)
             .iter()
             .map(|s| [ms(s.t_ns - run.from_ns), s.value])
             .collect(),
@@ -1005,6 +1012,7 @@ fn step_reply(id: u32, run: StepRun) -> Reply {
         overshoot: m.overshoot,
         settling_ms: m.settling_ns.map(ms),
         steady_error: m.steady_error,
+        sampled: run.sampled,
     }))
 }
 

@@ -55,6 +55,10 @@ pub struct StepRun {
     pub speeds: Vec<Speed>,
     /// What the speed did, measured over the step.
     pub measures: Measures,
+    /// Whether the motor's position was read on the machine by Disrupt's sampler and
+    /// timed there, rather than read by this app; the speed was measured over
+    /// [`step::SAMPLED_WINDOW_NS`] if so, and [`step::POLLED_WINDOW_NS`] if not.
+    pub sampled: bool,
 }
 
 /// How long before the step the speeds start, to show the motor at rest.
@@ -285,14 +289,29 @@ impl Connector {
             from_ns - BEFORE.as_nanos() as i64,
             until_ns + AFTER.as_nanos() as i64,
         )?;
-        let speeds = step::speeds(&positions);
-        let measures = step::measure(&speeds, rpm, from_ns, until_ns);
+        let sampled = self.is_sampled(motor);
+        let window = if sampled {
+            step::SAMPLED_WINDOW_NS
+        } else {
+            step::POLLED_WINDOW_NS
+        };
+        let speeds = step::speeds(&positions, window);
+        let measures = step::measure(&speeds, rpm, from_ns, until_ns, window);
         Ok(StepRun {
             from_ns,
             until_ns,
             speeds,
             measures,
+            sampled,
         })
+    }
+
+    /// Whether Disrupt's sampler on the machine reads `component`, so its readings are
+    /// timed there.
+    pub fn is_sampled(&self, component: &str) -> bool {
+        self.status()
+            .sampling
+            .is_some_and(|s| s.components.iter().any(|c| c == component))
     }
 
     /// The positions of `motor` read from `t0_ns` to `t1_ns`.

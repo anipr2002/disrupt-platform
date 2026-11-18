@@ -1929,3 +1929,60 @@ long. Reproduce with `cargo run --release -p disrupt-engine --example cloud_benc
   as `f32`, then red, green, blue as bytes. WebKit views the positions as a
   `Float32Array` on the message itself, so a renderer can hand them to the GPU without
   copying or decoding.
+
+## 2026-11-18: measuring a step from sampled positions
+
+Measured with viam-server 1.16.0 on an M1 Pro, the machine on the same computer as
+the app, while another project kept it busy (load average 6 to 19). The simulated
+motor (`max_rpm` 120, `time_constant_ms` 80, `delay_ms` 5, 1,000 ticks a turn) was
+stepped to 60 rpm for 2 s, 48 times read by this app and 48 times sampled on the
+machine at 1,000 a second, half with gains auto-tune found (p 0.09, i 0.6) and half
+with livelier ones (p 0.3, i 2). `measure_step_error_against_the_true_speed` in
+`crates/machine/tests/step_accuracy.rs` (run with `--release -- --ignored
+--nocapture`).
+
+- **The truth comes from the simulation, not a model.** The simulated encoder now
+  keeps its motor's true speed at each 2 ms step of the last ten seconds, timed by the
+  machine's clock, and gives it with `DoCommand {"history": true}`. The step's true
+  measures are those of that speed, with no window. A calculated response would be
+  wrong here: viam-server's loop and the simulation are both starved under load, so
+  the auto-tuned gains rose in 480 to 600 ms and overshot by 0.3 to 42 % from one
+  step to the next.
+- **Error of each measure against the truth**, median and 90th percentile of the
+  absolute difference over 48 steps (rise and settling in ms, overshoot in percentage
+  points of the target):
+
+  | | Rise | Overshoot | Settling | Steady error |
+  |---|---|---|---|---|
+  | Before: read by this app, speed over 200 ms | 37, 84 | 7.0, 24.5 | 205, 1,600 | 0.1, 0.4 rpm |
+  | Sampled, over 200 ms | 15, 53 | 2.1, 15 | 24, 486 | 0.0, 0.3 rpm |
+  | Sampled, over 100 ms | 8.5, 24 | 1.7, 14 | 22, 309 | 0.1, 0.1 rpm |
+  | Sampled, over 75 ms | 5.3, 18 | 1.1, 9.1 | 19, 261 | 0.0, 0.2 rpm |
+  | **After: sampled, over 50 ms** | **7.9, 16** | **1.4, 9.3** | **23, 37** | 0.1, 0.3 rpm |
+  | Sampled, over 30 ms | 20, 62 | 4.2, 16 | 505, 1,435 | 0.1, 0.4 rpm |
+
+  Polled readings over 100 ms were 26, 64 for rise and 74, 1,070 for settling; over 30
+  ms or less a polled window holds too few readings to measure at all. Either way, two
+  of the 48 steps were called settled when the truth was not, or the other way.
+- **50 ms is the window for sampled positions** (`step::SAMPLED_WINDOW_NS`). It and
+  75 ms are close; 50 ms keeps settling within 37 ms nine times in ten where 75 ms
+  manages 261 ms, and its rise is never more than 60 ms off where 75 ms was once 152 ms
+  off, though one of its 48 overshoots read 84 points high against 16 for 75 ms. From
+  30 ms down it fails: the simulation's own 2 ms loop is starved under load, so the motor's
+  position stalls and jumps by up to 50 ms of turning at once, and a short window
+  reads each jump as a spike of speed. A real motor does not jump, so on hardware a
+  shorter window may do; that is untried. 200 ms stays for readings this app takes.
+- **A short window costs little.** The median of every slope in 50 ms is about 1,200
+  slopes a reading; for a 30 s step read 1,000 times a second that took 0.18 s in a
+  debug build and 0.10 s in a release one, selecting the middle rather than sorting.
+- **A step's speeds are thinned before they are sent**, to the lowest and highest in
+  each of 400 spans of it: a 2 s sampled step has about 2,700, a 30 s one about
+  31,000, and the chart is under 300 pixels wide.
+- **Accuracy needs a quiet computer.** Run beside the other tests of tuning, each
+  with its own viam-server and simulated motor, a check that a sampled step's rise is
+  within 40 ms of the truth failed (4, 45 and 387 ms off); alone it passed. It sits in
+  a test file of its own, which cargo runs by itself.
+- **A sampler whose list changes is built afresh**, and numbers its samples from 1
+  again. The app now asks it what it reads when its numbers go back, and every two
+  seconds in any case; before, it went on believing the old list, and read the newly
+  sampled components itself as well.

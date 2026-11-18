@@ -145,3 +145,39 @@ async fn a_stop_sent_right_behind_a_step_should_end_it() {
         "{step}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sampled_step_should_say_so_and_send_no_more_speeds_than_a_chart_shows() {
+    let sampler = r#"[
+    { "name": "sampler", "api": "rdk:service:generic", "model": "disrupt:robot:sampler",
+      "attributes": { "components": ["motor1", "enc1"], "rate_hz": 1000 } }
+]"#;
+    let machine = support::FakeMachine::start_with_module_and_services(sampler, MOTOR);
+    let mut socket = connected(&machine).await;
+    let mut found = false;
+    for _ in 0..300 {
+        send(&mut socket, r#"{"type":"machine","id":2}"#).await;
+        if next_text(&mut socket).await["sampling"].is_object() {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(found, "the sampler was never found");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    send(
+        &mut socket,
+        r#"{"type":"step","id":3,"motor":"motor1","rpm":60,"seconds":2}"#,
+    )
+    .await;
+    let step = next_text(&mut socket).await;
+
+    // Read about 2,700 times over the step, from before it to after.
+    let speeds = step["speeds"].as_array().map_or(0, Vec::len);
+    assert_eq!(
+        (step["sampled"].as_bool(), (400..=800).contains(&speeds)),
+        (Some(true), true),
+        "{speeds} speeds"
+    );
+}

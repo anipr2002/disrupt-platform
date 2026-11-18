@@ -2180,6 +2180,7 @@ describe("DataLink.step", () => {
         overshoot: 0.04,
         settling_ms: null,
         steady_error: -0.3,
+        sampled: true,
       }),
     );
 
@@ -2201,6 +2202,7 @@ describe("DataLink.step", () => {
       overshoot: 0.04,
       settlingMs: null,
       steadyError: -0.3,
+      sampled: true,
     });
   });
 

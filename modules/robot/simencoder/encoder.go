@@ -93,8 +93,9 @@ type Encoder struct {
 	ticks    float64
 	logger   logging.Logger
 
-	mu    sync.Mutex
-	motor *plant.Motor
+	mu      sync.Mutex
+	motor   *plant.Motor
+	history *History
 
 	cancel  context.CancelFunc
 	running sync.WaitGroup
@@ -124,12 +125,13 @@ func New(
 		return nil, err
 	}
 	e := &Encoder{
-		Named:  conf.ResourceName().AsNamed(),
-		dir:    dir,
-		pwm:    pwm,
-		ticks:  float64(c.TicksPerRotation),
-		logger: logger,
-		motor:  plant.New(c.params(), c.Seed),
+		Named:   conf.ResourceName().AsNamed(),
+		dir:     dir,
+		pwm:     pwm,
+		ticks:   float64(c.TicksPerRotation),
+		logger:  logger,
+		motor:   plant.New(c.params(), c.Seed),
+		history: NewHistory(Kept),
 	}
 	// Not ctx: viam-server cancels that one as soon as this returns.
 	running, cancel := context.WithCancel(context.Background())
@@ -186,6 +188,7 @@ func (e *Encoder) simulate(ctx context.Context) {
 			last = now
 			e.mu.Lock()
 			e.motor.Step(dt, power)
+			e.history.Record(now.UnixNano(), e.motor.Speed())
 			e.mu.Unlock()
 		}
 	}
@@ -220,12 +223,17 @@ func (e *Encoder) Properties(ctx context.Context, extra map[string]interface{}) 
 
 // DoCommand answers {"state": true} with what the simulation knows and an encoder
 // cannot say: the power reaching the motor, its true speed and how far it has turned.
+// {"history": true} gives its true speed at each step of the last ten seconds, to
+// check a measured speed against (see History).
 func (e *Encoder) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
-	if _, ok := cmd["state"]; !ok {
-		return nil, errors.New(`unknown command; try {"state": true}`)
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if _, ok := cmd["history"]; ok {
+		return e.history.Answer(), nil
+	}
+	if _, ok := cmd["state"]; !ok {
+		return nil, errors.New(`unknown command; try {"state": true} or {"history": true}`)
+	}
 	return map[string]interface{}{
 		"power":       e.motor.Power(),
 		"speed_rpm":   e.motor.Speed(),

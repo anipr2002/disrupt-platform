@@ -1,98 +1,14 @@
 //! Tuning a motor's control loop on a machine this app runs, with Disrupt's simulated
 //! motor under a real viam-server.
 
-#![expect(
-    clippy::expect_used,
-    reason = "test setup should fail loudly; helpers outside #[test] functions are not covered by clippy.toml"
-)]
-
+mod simulated;
 mod support;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use disrupt_engine::Engine;
-use disrupt_machine::{Connector, Gains, MachineError, State, gains_in};
-use support::eventually;
-
-const SOON: Duration = Duration::from_secs(15);
-
-/// The gains viam-server's auto-tune found for this motor.
-const TUNED: Gains = Gains {
-    p: 0.09,
-    i: 0.6,
-    d: 0.0,
-};
-
-/// A machine's configuration in a folder of its own, removed when dropped.
-struct Machine {
-    dir: PathBuf,
-    path: PathBuf,
-}
-
-impl Machine {
-    fn new(gains: Gains) -> Self {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-        let port = listener.local_addr().expect("an address").port();
-        drop(listener);
-        let dir = std::env::temp_dir().join(format!("disrupt-tune-{port}"));
-        std::fs::create_dir_all(&dir).expect("the temporary folder is writable");
-        let path = dir.join("machine.json");
-        let module = support::robot_module();
-        let Gains { p, i, d } = gains;
-        let config = format!(
-            r#"{{
-  "network": {{ "bind_address": "localhost:{port}" }},
-  "modules": [ {{ "type": "local", "name": "disrupt", "executable_path": {module:?} }} ],
-  "components": [
-    {{ "name": "board1", "api": "rdk:component:board", "model": "rdk:builtin:fake" }},
-    {{ "name": "enc1", "api": "rdk:component:encoder", "model": "disrupt:sim:encoder",
-      "attributes": {{ "board": "board1", "pins": {{ "dir": "11", "pwm": "13" }},
-        "ticks_per_rotation": 1000, "max_rpm": 120, "time_constant_ms": 80,
-        "delay_ms": 5, "deadband": 0.05 }} }},
-    {{ "name": "motor1", "api": "rdk:component:motor", "model": "rdk:builtin:gpio",
-      "attributes": {{ "board": "board1", "pins": {{ "dir": "11", "pwm": "13" }},
-        "encoder": "enc1", "ticks_per_rotation": 1000, "max_rpm": 120,
-        "control_parameters": {{ "p": {p}, "i": {i}, "d": {d} }} }} }}
-  ]
-}}"#
-        );
-        std::fs::write(&path, config).expect("writes");
-        Self { dir, path }
-    }
-
-    async fn run(&self) -> Connector {
-        let connector = Connector::new(Arc::new(Engine::new(1)), Duration::from_secs(60));
-        connector.run(&self.path).await.expect("starts viam-server");
-        // viam-server answers before its module has built the motor's encoder.
-        assert!(
-            eventually(SOON, || {
-                let status = connector.status();
-                status.state == State::Connected
-                    && status.resources.iter().any(|r| r.name == "motor1")
-            })
-            .await,
-            "status is {:?}",
-            connector.status()
-        );
-        // A step is measured from a little before it, so let the motor's position be
-        // read at rest for a while first.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        connector
-    }
-
-    fn saved_gains(&self) -> Option<Gains> {
-        let text = std::fs::read_to_string(&self.path).expect("reads");
-        gains_in(&text, "motor1").expect("a configuration")
-    }
-}
-
-impl Drop for Machine {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
+use disrupt_machine::{Gains, MachineError};
+use simulated::{Machine, TUNED, until_sampled};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn gains_should_be_read_from_the_configuration() {
@@ -242,4 +158,24 @@ async fn a_stop_asked_for_before_a_step_begins_should_end_it() {
         .expect("the simulated encoder answers");
     let rpm = state["speed_rpm"].as_f64().expect("a speed");
     assert!(rpm.abs() < 1.0, "turning at {rpm} rpm");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_should_say_whether_the_motor_was_sampled() {
+    let polled = Machine::new(TUNED);
+    let sampled = Machine::sampled(TUNED);
+    let polled_connector = polled.run().await;
+    let sampled_connector = sampled.run().await;
+    until_sampled(&sampled_connector).await;
+
+    let polled_run = polled_connector
+        .step("motor1", 60.0, Duration::from_secs(1))
+        .await
+        .expect("the step runs");
+    let sampled_run = sampled_connector
+        .step("motor1", 60.0, Duration::from_secs(1))
+        .await
+        .expect("the step runs");
+
+    assert_eq!((polled_run.sampled, sampled_run.sampled), (false, true));
 }

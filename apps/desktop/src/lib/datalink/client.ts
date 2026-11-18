@@ -637,6 +637,11 @@ export interface StepRun {
   settlingMs: number | null;
   /** The mean speed over the step's last quarter, less the target, or null. */
   steadyError: number | null;
+  /**
+   * Whether the motor's position was read on the machine by Disrupt's sampler and
+   * timed there, so speed was measured over a shorter window.
+   */
+  sampled: boolean;
 }
 
 /** What a component said once it had done what it was told. */
@@ -833,6 +838,7 @@ type TextReply =
       overshoot: number;
       settling_ms: number | null;
       steady_error: number | null;
+      sampled: boolean;
     }
   | { type: "shell_opened"; id: number; shell: number }
   | { type: "shell_written"; id: number }
@@ -1780,6 +1786,7 @@ export class DataLink {
         overshoot: reply.overshoot,
         settlingMs: reply.settling_ms,
         steadyError: reply.steady_error,
+        sampled: reply.sampled,
       });
     } else if (reply.type === "shell_opened") {
       settle(this.shellOpens, reply.id, reply.shell);
