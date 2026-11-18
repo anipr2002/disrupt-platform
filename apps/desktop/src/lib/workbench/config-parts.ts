@@ -296,3 +296,145 @@ export function setDebug(text: string, on: boolean): Changed {
   if (patterns.length > 0) config.log = patterns;
   return { text: write(config, text) };
 }
+
+/** Disrupt's sampler, as a configuration lists it under `services`. */
+export const SAMPLER_SERVICE = {
+  api: "rdk:service:generic",
+  model: "disrupt:robot:sampler",
+} as const;
+
+/**
+ * How many times a second a sampler added here reads: what Tuning's window for
+ * measuring speed from sampled positions was chosen for.
+ */
+export const SAMPLER_RATE_HZ = 1000;
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The encoder the motor called `motor` reads, or null when it reads none. */
+export function encoderOf(text: string, motor: string): string | null {
+  const got = read(text);
+  if ("problem" in got) return null;
+  const found = entriesOf(got.config, "components").find(
+    (entry) => isPart(entry) && entry.name === motor,
+  );
+  const attributes = isObject(found) ? found.attributes : null;
+  const encoder = isObject(attributes) ? attributes.encoder : null;
+  return typeof encoder === "string" && encoder !== "" ? encoder : null;
+}
+
+/**
+ * Whether the configuration loads Disrupt's module: a part of one of its models, or an
+ * entry under `modules` named for it.
+ */
+function loadsRobotModule(config: Config): boolean {
+  const ours = (entry: unknown) =>
+    isObject(entry) &&
+    typeof entry.model === "string" &&
+    entry.model.startsWith("disrupt:");
+  const named = (entry: unknown) => {
+    if (!isObject(entry)) return false;
+    const path =
+      typeof entry.executable_path === "string" ? entry.executable_path : "";
+    const file = path.split("/").pop() ?? "";
+    return (
+      entry.name === "disrupt" ||
+      file.startsWith("disrupt-robot") ||
+      (typeof entry.module_id === "string" &&
+        entry.module_id.split(":").pop() === "disrupt-robot")
+    );
+  };
+  return (
+    entriesOf(config, "components").some(ours) ||
+    entriesOf(config, "services").some(ours) ||
+    entriesOf(config, "modules").some(named)
+  );
+}
+
+/** Whether `text` loads Disrupt's module, so its sampler can be added without it. */
+export function hasRobotModule(text: string): boolean {
+  const got = read(text);
+  return "config" in got && loadsRobotModule(got.config);
+}
+
+/**
+ * `text` with Disrupt's sampler reading `components` on the machine: added to the list
+ * of a sampler already there, or as a new one reading 1,000 times a second. Disrupt's
+ * module is added from `modulePath` when the configuration does not load it yet;
+ * without a path, that is the problem.
+ */
+export function sampleComponents(
+  text: string,
+  components: readonly string[],
+  modulePath: string | null,
+): Changed {
+  const got = read(text);
+  if ("problem" in got) return got;
+  const { config } = got;
+  for (const key of ["services", "modules"]) {
+    if (config[key] !== undefined && !Array.isArray(config[key])) {
+      return { problem: `Fix the file first: ${key} is not a list` };
+    }
+  }
+  const changed: Config = { ...config };
+
+  if (!loadsRobotModule(config)) {
+    const path = modulePath?.trim() ?? "";
+    if (path === "") {
+      return { problem: "Give the path of disrupt-robot on the machine" };
+    }
+    if (!path.startsWith("/")) {
+      return { problem: "Give the full path of disrupt-robot, from /" };
+    }
+    const modules = entriesOf(config, "modules");
+    const taken = modules.flatMap((entry) =>
+      isObject(entry) && typeof entry.name === "string" ? [entry.name] : [],
+    );
+    const name = taken.includes("disrupt")
+      ? nextPartName("disrupt", taken)
+      : "disrupt";
+    changed.modules = [
+      ...modules,
+      { type: "local", name, executable_path: path },
+    ];
+  }
+
+  const services = entriesOf(config, "services");
+  const at = services.findIndex(
+    (entry) => isObject(entry) && entry.model === SAMPLER_SERVICE.model,
+  );
+  if (at >= 0) {
+    const sampler = services[at] as Record<string, unknown>;
+    const attributes = isObject(sampler.attributes) ? sampler.attributes : {};
+    const listed = Array.isArray(attributes.components)
+      ? attributes.components
+      : [];
+    const added = components.filter((name) => !listed.includes(name));
+    changed.services = services.map((entry, i) =>
+      i === at
+        ? {
+            ...sampler,
+            attributes: { ...attributes, components: [...listed, ...added] },
+          }
+        : entry,
+    );
+  } else {
+    const taken = namesIn(config);
+    const name = taken.includes("sampler")
+      ? nextPartName("sampler", taken)
+      : "sampler";
+    changed.services = [
+      ...services,
+      {
+        name,
+        ...SAMPLER_SERVICE,
+        attributes: {
+          components: [...components],
+          rate_hz: SAMPLER_RATE_HZ,
+        },
+      },
+    ];
+  }
+  return { text: write(changed, text) };
+}

@@ -4,12 +4,14 @@ import { SERIES_COLORS } from "./palette";
 import {
   chartScales,
   gainText,
+  isSampled,
   measureTexts,
   parseGain,
   parseGains,
   pathOf,
   RUNS_KEPT,
   type Run,
+  readingWords,
   sameGains,
   withRun,
 } from "./tuning";
@@ -29,6 +31,7 @@ function step(change: Partial<StepRun> = {}): StepRun {
     overshoot: 0.045,
     settlingMs: 820.6,
     steadyError: -0.3,
+    sampled: false,
     ...change,
   };
 }
@@ -148,5 +151,46 @@ describe("pathOf", () => {
     const scales = chartScales([step()], 200, 100);
 
     expect(pathOf(step().speeds, scales).split(" L").length).toBe(4);
+  });
+});
+
+describe("readingWords", () => {
+  const sampling = {
+    service: "sampler",
+    components: ["motor1", "enc1"],
+    rateHz: 1000,
+    dropped: 0,
+  };
+
+  it("says a sampled motor is read and timed on the machine", () => {
+    expect(readingWords(sampling, "motor1")).toBe(
+      "Sampled on the machine 1,000 times a second, and timed there.",
+    );
+  });
+
+  it("says a motor this app reads is read and timed here, and what that blurs", () => {
+    expect(readingWords(sampling, "motor2")).toBe(
+      "Read by this app 50 times a second, and timed here, which blurs a rise faster than about 0.1 s.",
+    );
+  });
+
+  it("says the same with no sampler on the machine", () => {
+    expect(readingWords(null, "motor1")).toMatch(/^Read by this app/);
+  });
+});
+
+describe("isSampled", () => {
+  it("is true only for a motor the sampler reads", () => {
+    const sampling = {
+      service: "sampler",
+      components: ["motor1"],
+      rateHz: 1000,
+      dropped: 0,
+    };
+    expect([
+      isSampled(sampling, "motor1"),
+      isSampled(sampling, "motor2"),
+      isSampled(null, "motor1"),
+    ]).toEqual([true, false, false]);
   });
 });

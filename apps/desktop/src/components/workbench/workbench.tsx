@@ -679,6 +679,8 @@ export function Workbench() {
               {tunable && (
                 <TuningPanel
                   link={live.link}
+                  sampling={status?.sampling ?? null}
+                  editProblem={addShellProblem(files)}
                   motors={motors}
                   selected={tuned}
                   onSelect={setTuned}

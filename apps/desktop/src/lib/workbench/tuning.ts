@@ -4,8 +4,32 @@
  * over each other on. Kept free of React so they can be tested.
  */
 
-import type { Gains, StepRun } from "@/lib/datalink/client";
+import type { Gains, MachineSampling, StepRun } from "@/lib/datalink/client";
 import { SERIES_COLORS } from "./palette";
+
+/** Whether Disrupt's sampler on the machine reads `motor`. */
+export function isSampled(
+  sampling: MachineSampling | null,
+  motor: string,
+): boolean {
+  return sampling?.components.includes(motor) ?? false;
+}
+
+/**
+ * How the tuned motor's position reaches this app, which decides how finely a step
+ * can be measured: sampled on the machine and timed there, or read by this app and
+ * timed here.
+ */
+export function readingWords(
+  sampling: MachineSampling | null,
+  motor: string,
+): string {
+  if (sampling && isSampled(sampling, motor)) {
+    const rate = sampling.rateHz.toLocaleString("en-US");
+    return `Sampled on the machine ${rate} times a second, and timed there.`;
+  }
+  return "Read by this app 50 times a second, and timed here, which blurs a rise faster than about 0.1 s.";
+}
 
 /** How many runs are kept to compare, newest first. */
 export const RUNS_KEPT = 4;

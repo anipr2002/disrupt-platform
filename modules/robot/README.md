@@ -39,7 +39,10 @@ counts while its motor runs, so nothing else will do.
 | `seed` | Seeds the noise, so a run can be repeated |
 
 `DoCommand {"state": true}` answers with what an encoder cannot say: the power
-reaching the motor, its true speed and how far it has turned.
+reaching the motor, its true speed and how far it has turned. `{"history": true}`
+gives its true speed at each 2 ms step of the last ten seconds, by the machine's
+clock (`t0_ns` as text, then `dt_ns` and `speed_rpm`), to check a measured step
+against what the motor really did.
 
 ## Building and testing
 
@@ -114,7 +117,13 @@ leaves those components to it, and puts the times on its own clock.
 `DoCommand {"disrupt": "hello"}` says what it reads; `{"disrupt": "samples", "after": n}`
 gives every sample after the one numbered `n`, grouped by signal. Times are text, and
 each sample is its distance in nanoseconds from the batch's first, since DoCommand
-carries numbers as 64-bit floats.
+carries numbers as 64-bit floats. It starts afresh, numbering from 1, whenever
+viam-server rebuilds it, as it does when its attributes change; Disrupt notices and
+asks again what it reads.
+
+Disrupt's Tuning page adds it, or adds to its list, with **Sample on the machine**:
+the tuned motor and its encoder, at 1,000 a second, the rate Tuning's 50 ms window for
+measuring speed was chosen for.
 
 ## `disrupt:sim:clock`
 

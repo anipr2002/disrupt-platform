@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import type { DataLink } from "@/lib/datalink/client";
+import type { DataLink, MachineSampling } from "@/lib/datalink/client";
 import { FOCUS } from "../ui/styles";
 import { Tuning } from "./tuning";
 
@@ -10,6 +10,10 @@ export const TUNING_PANEL_ID = "tuning-panel";
 
 interface Props {
   link: DataLink;
+  /** What Disrupt's sampler on the machine reads, if one runs there. */
+  sampling: MachineSampling | null;
+  /** Why the configuration cannot be changed here, or null when it can. */
+  editProblem: string | null;
   /** The motors on the machine, by name. */
   motors: string[];
   /** The motor being tuned; the first, when null or gone. */
@@ -26,6 +30,8 @@ interface Props {
  */
 export function TuningPanel({
   link,
+  sampling,
+  editProblem,
   motors,
   selected,
   onSelect,
@@ -68,6 +74,8 @@ export function TuningPanel({
           key={motor}
           link={link}
           motor={motor}
+          sampling={sampling}
+          editProblem={editProblem}
           stops={stops}
           empty={
             <p data-testid="tuning-none" className="text-pretty text-zinc-500">

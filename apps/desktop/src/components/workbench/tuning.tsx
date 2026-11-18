@@ -2,7 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
-import type { DataLink, Gains } from "@/lib/datalink/client";
+import type { DataLink, Gains, MachineSampling } from "@/lib/datalink/client";
 import {
   chartScales,
   gainText,
@@ -14,6 +14,7 @@ import {
   withRun,
 } from "@/lib/workbench/tuning";
 import { FOCUS, NUMBER, PRESS } from "../ui/styles";
+import { TuningSampling } from "./tuning-sampling";
 
 const FIELD = `h-8 min-w-0 rounded-lg bg-zinc-100 px-2.5 text-right text-zinc-900 tabular-nums ${NUMBER} ${FOCUS}`;
 const PRIMARY = `h-8 flex-1 rounded-full bg-zinc-900 px-3.5 text-[13px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40 ${PRESS} ${FOCUS}`;
@@ -48,11 +49,17 @@ const asText = (gains: Gains) => ({
 export function Tuning({
   link,
   motor,
+  sampling = null,
+  editProblem = null,
   stops,
   empty = null,
 }: {
   link: DataLink;
   motor: string;
+  /** What Disrupt's sampler on the machine reads, if one runs there. */
+  sampling?: MachineSampling | null;
+  /** Why the configuration cannot be changed here, or null when it can. */
+  editProblem?: string | null;
   /** Counts presses of Stop. */
   stops: number;
   /** Shown once it is known the motor has no loop to tune. */
@@ -157,6 +164,13 @@ export function Tuning({
       className="flex flex-col gap-3"
     >
       <h3 className="font-medium text-zinc-900">Control loop</h3>
+
+      <TuningSampling
+        link={link}
+        motor={motor}
+        sampling={sampling}
+        editProblem={editProblem}
+      />
 
       <form
         className="flex flex-col gap-3"
@@ -328,7 +342,11 @@ function RunsTable({ runs }: { runs: readonly Run[] }) {
               <td className={CELL}>{texts.steadyError}</td>
             </tr>
             <tr>
-              <td colSpan={5} className="pb-1.5 pl-3.5 text-xs text-zinc-400">
+              <td
+                colSpan={5}
+                data-testid="step-run-gains"
+                className="pb-1.5 pl-3.5 text-xs text-zinc-400"
+              >
                 P{" "}
                 <span className={`text-zinc-600 ${NUMBER}`}>
                   {gainText(run.gains.p)}
@@ -341,6 +359,7 @@ function RunsTable({ runs }: { runs: readonly Run[] }) {
                 <span className={`text-zinc-600 ${NUMBER}`}>
                   {gainText(run.gains.d)}
                 </span>
+                {run.run.sampled ? " · sampled" : " · polled"}
               </td>
             </tr>
           </tbody>

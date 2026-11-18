@@ -248,3 +248,126 @@ test("offers each motor, and says which has no loop to tune", async ({
   await motors.getByRole("button", { name: "motor1" }).click();
   await expect(tuning(page)).toBeVisible();
 });
+
+/** Changes the configuration in `file` before the machine is run. */
+function rewrite(
+  file: string,
+  change: (config: Record<string, unknown>) => void,
+) {
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  change(config);
+  writeFileSync(file, JSON.stringify(config, null, 2));
+  return file;
+}
+
+const reading = (page: Page) => page.getByTestId("tuning-reading");
+const SAMPLED = "Sampled on the machine 1,000 times a second, and timed there.";
+
+test("samples the motor on the machine, and says so, from one press", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const file = machineFile(0.09, 0.6);
+  await tuneMotorOf(page, file);
+  await expect(reading(page)).toHaveText(/^Read by this app 50 times a second/);
+
+  await tuning(page)
+    .getByRole("button", { name: "Sample on the machine" })
+    .click();
+
+  await expect(reading(page)).toHaveText(SAMPLED, { timeout: 30_000 });
+  await expect(
+    tuning(page).getByRole("button", { name: "Sample on the machine" }),
+  ).toHaveCount(0);
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  expect(saved.services).toEqual([
+    {
+      name: "sampler",
+      api: "rdk:service:generic",
+      model: "disrupt:robot:sampler",
+      attributes: { components: ["motor1", "enc1"], rate_hz: 1000 },
+    },
+  ]);
+  // A step now measures readings timed on the machine, and its run says so.
+  await tuning(page).getByRole("button", { name: "Step", exact: true }).click();
+  await expect(runs(page)).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.getByTestId("step-run-gains")).toContainText("· sampled");
+  await page.screenshot({ path: "test-results/tuning-sampled.png" });
+});
+
+test("adds the motor to a sampler already on the machine", async ({ page }) => {
+  test.setTimeout(90_000);
+  const file = rewrite(machineFile(0.09, 0.6), (config) => {
+    config.components = [
+      ...(config.components as unknown[]),
+      {
+        name: "sensor1",
+        api: "rdk:component:sensor",
+        model: "rdk:builtin:fake",
+      },
+    ];
+    config.services = [
+      {
+        name: "fast",
+        api: "rdk:service:generic",
+        model: "disrupt:robot:sampler",
+        attributes: { components: ["sensor1"], rate_hz: 1000 },
+      },
+    ];
+  });
+  await tuneMotorOf(page, file);
+  await expect(reading(page)).toHaveText(/^Read by this app/);
+
+  await tuning(page)
+    .getByRole("button", { name: "Sample on the machine" })
+    .click();
+
+  await expect(reading(page)).toHaveText(SAMPLED, { timeout: 30_000 });
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  expect(saved.services).toHaveLength(1);
+  expect(saved.services[0].attributes.components).toEqual([
+    "sensor1",
+    "motor1",
+    "enc1",
+  ]);
+});
+
+test("asks where Disrupt's module is on a machine that does not load it", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  // viam-server's own fake encoder: a loop to tune, though it never turns.
+  const file = rewrite(machineFile(0.09, 0.6), (config) => {
+    delete config.modules;
+    const components = config.components as {
+      name: string;
+      model: string;
+      attributes?: unknown;
+    }[];
+    components[1] = {
+      name: "enc1",
+      model: "rdk:builtin:fake",
+      api: "rdk:component:encoder",
+    } as never;
+  });
+  await tuneMotorOf(page, file);
+
+  await tuning(page)
+    .getByRole("button", { name: "Sample on the machine" })
+    .click();
+  await expect(tuning(page)).toContainText(
+    "This machine does not load Disrupt's module.",
+  );
+  await tuning(page)
+    .getByLabel(/Where is disrupt-robot on it/)
+    .fill(MODULE);
+  await tuning(page)
+    .getByRole("button", { name: "Add the module and sample" })
+    .click();
+
+  await expect(reading(page)).toHaveText(SAMPLED, { timeout: 30_000 });
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  expect(saved.modules).toEqual([
+    { type: "local", name: "disrupt", executable_path: MODULE },
+  ]);
+});

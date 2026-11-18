@@ -90,14 +90,16 @@ here first, with the reason.
 - **Agent access**. The door an AI agent comes through. It offers the
   machine connection and the engine as tools, applies the operator's limits, asks for
   approval where required, and records every call.
-- **Robot module** (begun). Our own code on the robot for what the stock API does
+- **Robot module**. Our own code on the robot for what the stock API does
   poorly: source timestamps, batching, no dropped samples. It holds a sampler that
   reads the components it is given on the machine, up to 2,000 times a second, times
   each reading there and hands them over in numbered batches, so none is lost
-  unnoticed; a simulated motor, so control loops can be run and tuned with no
-  hardware; a sensor of the machine's clock, to check times against; and an access
-  service that serves the machine's log and configuration file, which the stock API
-  cannot.
+  unnoticed; Tuning measures a step from those readings over a much shorter window
+  than from the app's own, and can add the sampler to a machine's configuration. It
+  also holds a simulated motor, so control loops can be run and tuned with no
+  hardware, which keeps its true speed so a measured step can be checked; a sensor of
+  the machine's clock, to check times against; and an access service that serves the
+  machine's log and configuration file, which the stock API cannot.
 - **Cloud** (not built yet). Accounts and shared state, plus a gateway that robots and
   desktops reach over the internet.
 
@@ -298,7 +300,7 @@ may change. Whoever picks one up decides how to break it down.
 | 2 | Connect to a real machine: add it on the home screen and find it there again, list what is on it, control each kind of component, edit its configuration and see its history, see its logs, and troubleshoot it | In progress |
 | 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | Done |
 | 4 | Record a session and replay it later, including what agents did; mark episodes in it and query it | Done |
-| 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | In progress |
+| 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | Done |
 | 6 | 3D scenes and video on the same timeline as the traces: frames, obstacles, point clouds, vision results, and a preview of planned motion before it runs | |
 | 7 | The rest of the harness: memory, skills, a built-in assistant, a place to write and run control code, a simulated machine | |
 | 8 | Cloud: sign in, reach machines remotely, sync, share with a team | |
@@ -484,18 +486,23 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - Raw samples cost 16 bytes each, so the performance aim (1,000 signals at 1 kHz for an
   hour) would need 57.6 GB and cannot be held in memory at full detail.
 - An encoded motor's control loop can be tuned, on a machine the app runs, against our
-  simulated motor or a real one; it has been tried only against the simulated one.
-  Speed is measured from position read 50 times a second and timed on this computer,
-  so a rise much faster than a tenth of a second is blurred. With the sampler reading
-  the motor and its encoder, the readings come a thousand times a second, timed on the
-  machine, but tuning still measures speed over 200 ms, as it did before; shrinking
-  that is not done. Not built: tuning a sensor-controlled base, and
-  any way to end viam-server's auto-tune but shutting the machine down, since Stop
-  does not.
+  simulated motor or a real one; it has been tried only against the simulated one,
+  on the same computer as the app. Read by this app, 50 times a second and timed
+  here, speed is measured over 200 ms, which blurs a rise much faster than a tenth of
+  a second; sampled on the machine it is measured over 50 ms, which put rise within
+  16 ms of the truth nine times in ten instead of 84 ms. That window was chosen on a
+  simulated motor whose position jumps when the computer is busy; on hardware a
+  shorter one may do, untried. Tuning is not offered for a machine run elsewhere,
+  even with the access service, though its gains could be changed there. Not built:
+  tuning a sensor-controlled base, and any way to end viam-server's auto-tune but
+  shutting the machine down, since Stop does not.
 - Disrupt's sampler reads motors, encoders, servos and sensors (movement and power
-  sensors too); not arms, gantries, switches or input controllers. It must be put in
-  the configuration by hand, naming each component, since a module reaches only the
-  components it is given. Its times are put on this computer's clock from the round
+  sensors too); not arms, gantries, switches or input controllers. Tuning adds it for
+  the tuned motor and its encoder; for anything else it must be put in the
+  configuration by hand, naming each component, since a module reaches only the
+  components it is given. When the configuration does not load our module, Tuning
+  asks for the path of its binary on the machine: the app neither carries the module
+  nor installs it. Its times are put on this computer's clock from the round
   trips of fetching them, which is as good as half the shortest recent round trip;
   it has been tried only with the machine on this computer. Each read of a component
   outside the module goes through viam-server, so the more components it reads, the

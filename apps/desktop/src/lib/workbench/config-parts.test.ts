@@ -3,12 +3,16 @@ import {
   addPart,
   addShellService,
   COMPONENT_KINDS,
+  encoderOf,
+  hasRobotModule,
   isDebug,
   modelFor,
   nextPartName,
   partNameProblem,
   partsOf,
   removePart,
+  SAMPLER_RATE_HZ,
+  sampleComponents,
   setDebug,
 } from "./config-parts";
 
@@ -313,5 +317,187 @@ describe("addShellService", () => {
     expect(addShellService("{")).toEqual({
       problem: expect.stringContaining("Fix the file first"),
     });
+  });
+});
+
+describe("sampling components on the machine", () => {
+  const BOARD = {
+    name: "board1",
+    api: "rdk:component:board",
+    model: "rdk:builtin:fake",
+  };
+  const ENCODED = {
+    name: "motor1",
+    api: "rdk:component:motor",
+    model: "rdk:builtin:gpio",
+    attributes: { board: "board1", encoder: "enc1" },
+  };
+  const ENCODER = {
+    name: "enc1",
+    api: "rdk:component:encoder",
+    model: "disrupt:sim:encoder",
+  };
+  const REAL_ENCODER = { ...ENCODER, model: "rdk:builtin:incremental" };
+  const MODULE = {
+    type: "local",
+    name: "disrupt",
+    executable_path: "/opt/disrupt/disrupt-robot",
+  };
+  const SAMPLER = {
+    name: "sampler",
+    api: "rdk:service:generic",
+    model: "disrupt:robot:sampler",
+    attributes: { components: ["sensor1"], rate_hz: 500 },
+  };
+  const parsed = (changed: ReturnType<typeof sampleComponents>) => {
+    if (!("text" in changed)) throw new Error(changed.problem);
+    return JSON.parse(changed.text);
+  };
+
+  it("finds the encoder a motor reads", () => {
+    expect(encoderOf(config([BOARD, ENCODED, ENCODER]), "motor1")).toBe("enc1");
+  });
+
+  it("finds no encoder for a motor without one", () => {
+    expect(encoderOf(config([MOTOR]), "motor-1")).toBeNull();
+  });
+
+  it("knows the module is there from a part of Disrupt's", () => {
+    expect(hasRobotModule(config([BOARD, ENCODED, ENCODER]))).toBe(true);
+  });
+
+  it("knows the module is there from its entry under modules", () => {
+    expect(
+      hasRobotModule(
+        config([BOARD, ENCODED, REAL_ENCODER], { modules: [MODULE] }),
+      ),
+    ).toBe(true);
+  });
+
+  it("finds no module on a machine with nothing of Disrupt's", () => {
+    expect(hasRobotModule(config([BOARD, ENCODED, REAL_ENCODER]))).toBe(false);
+  });
+
+  it("adds a sampler reading the components a thousand times a second", () => {
+    const changed = parsed(
+      sampleComponents(
+        config([BOARD, ENCODED, ENCODER]),
+        ["motor1", "enc1"],
+        null,
+      ),
+    );
+
+    expect(changed.services).toEqual([
+      {
+        name: "sampler",
+        api: "rdk:service:generic",
+        model: "disrupt:robot:sampler",
+        attributes: {
+          components: ["motor1", "enc1"],
+          rate_hz: SAMPLER_RATE_HZ,
+        },
+      },
+    ]);
+    expect(SAMPLER_RATE_HZ).toBe(1000);
+  });
+
+  it("adds to the list of a sampler already there, keeping its rate", () => {
+    const changed = parsed(
+      sampleComponents(
+        config([BOARD, ENCODED, ENCODER], { services: [SAMPLER] }),
+        ["motor1", "enc1"],
+        null,
+      ),
+    );
+
+    expect(changed.services).toEqual([
+      {
+        ...SAMPLER,
+        attributes: { components: ["sensor1", "motor1", "enc1"], rate_hz: 500 },
+      },
+    ]);
+  });
+
+  it("does not list a component twice", () => {
+    const sampling = {
+      ...SAMPLER,
+      attributes: { components: ["enc1"] },
+    };
+    const changed = parsed(
+      sampleComponents(
+        config([BOARD, ENCODED, ENCODER], { services: [sampling] }),
+        ["motor1", "enc1"],
+        null,
+      ),
+    );
+
+    expect(changed.services[0].attributes.components).toEqual([
+      "enc1",
+      "motor1",
+    ]);
+  });
+
+  it("names the sampler so no other part shares its name", () => {
+    const named = { ...BOARD, name: "sampler" };
+    const changed = parsed(
+      sampleComponents(config([named, ENCODED, ENCODER]), ["motor1"], null),
+    );
+
+    expect(changed.services[0].name).toBe("sampler-1");
+  });
+
+  it("adds the module from the path given when the machine has none", () => {
+    const changed = parsed(
+      sampleComponents(
+        config([BOARD, ENCODED, REAL_ENCODER]),
+        ["motor1", "enc1"],
+        " /opt/disrupt/disrupt-robot ",
+      ),
+    );
+
+    expect(changed.modules).toEqual([MODULE]);
+    expect(changed.services).toHaveLength(1);
+  });
+
+  it("leaves the module alone when the machine has it", () => {
+    const changed = parsed(
+      sampleComponents(
+        config([BOARD, ENCODED, REAL_ENCODER], { modules: [MODULE] }),
+        ["motor1"],
+        "/elsewhere/disrupt-robot",
+      ),
+    );
+
+    expect(changed.modules).toEqual([MODULE]);
+  });
+
+  it("asks for the module's path when the machine has none", () => {
+    expect(
+      sampleComponents(
+        config([BOARD, ENCODED, REAL_ENCODER]),
+        ["motor1"],
+        null,
+      ),
+    ).toEqual({
+      problem: "Give the path of disrupt-robot on the machine",
+    });
+  });
+
+  it("refuses a path that is not a full one", () => {
+    expect(
+      sampleComponents(
+        config([BOARD, ENCODED, REAL_ENCODER]),
+        ["motor1"],
+        "disrupt-robot",
+      ),
+    ).toEqual({
+      problem: "Give the full path of disrupt-robot, from /",
+    });
+  });
+
+  it("refuses a file whose services are not a list", () => {
+    expect(
+      sampleComponents(config([ENCODED], { services: {} }), ["motor1"], null),
+    ).toEqual({ problem: "Fix the file first: services is not a list" });
   });
 });
