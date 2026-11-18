@@ -366,9 +366,11 @@ test.describe("episodes", () => {
       .getByRole("button", { name: "End measurement" })
       .click();
     await expect(measurement(page)).toBeHidden();
+    // The view follows live data again, so the mark slides left and never holds still
+    // for Playwright's check that it has stopped moving. A person clicks it as it goes.
     await episodeMarks(page)
       .getByRole("button", { name: "Go to overshoot" })
-      .click();
+      .click({ force: true });
     await expect(
       measurement(page).getByLabel("Note on the episode"),
     ).toHaveValue("kd 0.05\nload 2 kg");
