@@ -2427,3 +2427,51 @@ answers (`apps/desktop/e2e/fixtures/capture-scene-poses.py`).
   machine, and shape. The two messages are written out in `crates/machine/src/
   obstacles.rs` rather than generated, so the build's list of definitions did not grow
   for two calls.
+
+## 2026-11-18: drawing point clouds in the Scene
+
+Built as a layer through the Scene's seam, and tried in WebKit against viam-server
+1.16.0's fake camera, in end-to-end tests and with `spikes/point-clouds/frame-time.mjs`.
+
+**Trust level.** The frame times are from headless WebKit driven by Playwright, not
+the desktop window, three runs each at load average 56 to 65 while other agents built;
+WebKit times to the whole millisecond.
+
+- **A full budget of points fits a frame, even with a new cloud every frame.** One
+  `THREE.Points` drawn as the layer draws it (2-pixel points, pixel ratio 2, a
+  1200 × 800 canvas), timed as the draw and a one-pixel `readPixels`, which waits for
+  the GPU:
+
+  | Points | Still, p50 / p95 | New cloud each frame, p50 / p95 |
+  |---|---|---|
+  | 250,000 | 1 / 3 ms | 3 to 4 / 4 ms |
+  | 500,000 | 1 to 2 / 2 to 4 ms | 6 / 7 to 8 ms |
+  | 1,000,000 | 2 / 3 to 6 ms | 8 to 9 / 11 to 14 ms |
+
+  The upload is what costs. Clouds arrive at the camera's rate, not every frame, so a
+  million points leave the plots their 60 frames a second.
+- **The buffers are made once, at the budget, and filled in place.** Positions as
+  `Float32Array` and colours as normalised `Uint16Array`, marked dynamic, with an
+  update range of only the points sent; only a view that grows past its budget makes
+  them again. Nothing is copied or decoded between the message and the GPU but the
+  one `set` of each array.
+- **A camera's colours must be made linear.** three.js takes vertex colours as linear
+  light and encodes them to sRGB on the way out, so a camera's sRGB bytes drawn as
+  they come look washed out. They go through a table into 16 bits, which keeps the
+  dark shades eight bits would merge.
+- **The budget is the view's pixels, shared between the cameras.** In the test, a view
+  of about 464 × 675 CSS pixels with two cameras gave each 156,600 points; the fake
+  camera's 921,600 were thinned to 81,893, 52 % of its share, as the thinning promises
+  more than half.
+- **Clouds are taken only while the Scene shows them live.** A recording made while
+  another page is open holds none, and with the pointer over the plots the scene draws
+  the copy kept by then, which is not recorded again. The end-to-end test of playback
+  first failed for the first reason: starting a named recording opens the Recordings
+  page.
+- **The seam needed two more fields.** The Scene's `say` puts a line under the frames
+  through React state, for what changes now and then; a cloud's line changes with every
+  cloud, so the layer is also given a place it writes into directly, and the view's
+  size, which sets the budget. Both sit beside `say` in `LayerContext`.
+- **Yellow proves the points are drawn.** The fake camera's cloud runs from yellow to
+  blue and nothing else in the scene is yellow, so the test counts yellow pixels on the
+  canvas; with the buffers left unfilled it counted none.
