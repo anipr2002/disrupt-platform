@@ -11,11 +11,20 @@
  *
  * The group is in the world's frame: millimetres, with z up, as viam measures. To draw
  * something seen from a part, such as the points a camera saw, place it with that
- * frame's world placement at the moment shown: `placementMatrix(frameAt(scene, "cam1"))`.
+ * frame's world placement at the moment shown:
+ * `placementMatrix(frameAt(scene, "cam1").world, points.matrix)`, with the object's
+ * `matrixAutoUpdate` off. `shapeGeometry` in `renderer.ts` makes a box, sphere or
+ * capsule laid out as viam lays them out.
  *
  * Live data stays out of React here as everywhere: a layer keeps what it shows in its
  * group and calls `redraw` when that changed, and the scene draws again on its next
- * frame.
+ * frame. `say` puts one line under the list of frames, for what the person should
+ * know, such as how many things the layer shows; it is React state, so call it only
+ * when the line changes.
+ *
+ * `layers/reported-obstacles.ts` is a layer to copy: it asks the machine for
+ * obstacles twice a second while live, keeps one mesh per obstacle and only moves it,
+ * and hides itself while the scene shows a moment past, as its data is only of now.
  */
 
 import * as THREE from "three";
