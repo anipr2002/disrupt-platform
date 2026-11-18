@@ -1741,3 +1741,20 @@ viam-server 1.16.0 and fake components on an M1 Pro.
   machine is connected. An end-to-end test that leaves one set makes every later test
   that connects mark an episode when it disconnects, so each test deletes the alerts
   it set, by number, which works with no machine connected.
+
+## 2026-11-18: a recording with nothing plotted showed no agent calls
+
+Found with an end-to-end test that ends a recording before any sample reaches it, and
+fixed.
+
+- The timeline learns which stretch of time is on screen only from the reply to a
+  frame request, and it asked for a frame only when a plot held a signal. With nothing
+  to plot, the log and agent panels had no stretch to ask about and stayed empty, live
+  as well as in playback. It now asks with no signals, which costs a header.
+- A `Latest` window ended one past the newest sample of the signals asked for, so
+  asking for none ended it at 1 ns past 1970. With none asked for, it now ends at the
+  newest sample of any signal.
+- In playback the newest sample is the wrong end anyway: an agent's call or a log
+  entry after the last sample, or in place of any, fell outside the window. A
+  recording played back now ends its window where the last thing in it happened, as
+  its summary records.

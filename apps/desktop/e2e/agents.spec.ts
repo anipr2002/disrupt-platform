@@ -370,3 +370,30 @@ test("show what an agent did when the recording of it is played back", async ({
   ).toBeAttached();
   await page.screenshot({ path: "test-results/agent-calls-playback.png" });
 });
+
+test("show what an agent did in a recording that ended before any sample reached it", async ({
+  page,
+}) => {
+  const name = `agent at once ${Date.now()}`;
+  await engine((link) => link.record(name));
+  const listed = await agent.call("signals");
+  expect(listed.isError ?? false, said(listed)).toBe(false);
+  // Ended at once, so the call is the only thing in it.
+  await engine((link) => link.endRecording());
+
+  await page.getByTestId("recordings").click();
+  await page.getByRole("button", { name: `Play back ${name}` }).click();
+
+  await expect(page.getByTestId("playback")).toContainText("Playing back");
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  const calls = page.getByRole("list", { name: "Agent calls" });
+  await expect(calls.locator('li[data-tool="signals"]').last()).toContainText(
+    "List the signals",
+  );
+  await expect(
+    page.getByTestId("agent-marks").locator("span").first(),
+  ).toBeAttached();
+  await page.screenshot({
+    path: "test-results/agent-calls-playback-empty.png",
+  });
+});

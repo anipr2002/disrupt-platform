@@ -1942,9 +1942,19 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             span_ns,
             buckets,
         } => {
-            let window = match t1_ns {
-                None => Window::Latest { span_ns },
-                Some(raw) => match raw.parse::<i64>() {
+            // A recording ends where the last thing in it happened, which may be an
+            // agent's call or a log entry after its last sample, or in place of any.
+            let end_of_recording = match view {
+                View::Recording(replay) => replay.span().map(|(_, end)| end.saturating_add(1)),
+                View::Live(_) => None,
+            };
+            let window = match (t1_ns, end_of_recording) {
+                (None, Some(t1_ns)) => Window::Range {
+                    t0_ns: t1_ns.saturating_sub(span_ns),
+                    t1_ns,
+                },
+                (None, None) => Window::Latest { span_ns },
+                (Some(raw), _) => match raw.parse::<i64>() {
                     Ok(t1_ns) => Window::Range {
                         t0_ns: t1_ns.saturating_sub(span_ns),
                         t1_ns,

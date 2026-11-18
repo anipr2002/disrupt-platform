@@ -418,11 +418,15 @@ impl Engine {
         let (t0_ns, t1_ns) = match query.window {
             Window::Range { t0_ns, t1_ns } => (t0_ns, t1_ns),
             Window::Latest { span_ns } => {
-                let newest = entries
-                    .iter()
-                    .filter_map(|s| lock(&s.ring).newest())
-                    .max()
-                    .unwrap_or(0);
+                // Asked for no signals, as a renderer with nothing plotted is, the
+                // window still has to end somewhere that means something: at the
+                // newest sample of any signal, not at the start of time.
+                let newest = if entries.is_empty() {
+                    series.iter().filter_map(|s| lock(&s.ring).newest()).max()
+                } else {
+                    entries.iter().filter_map(|s| lock(&s.ring).newest()).max()
+                }
+                .unwrap_or(0);
                 // The window is half-open, so end one past the newest sample to include it.
                 let t1_ns = newest.saturating_add(1);
                 (t1_ns.saturating_sub(span_ns), t1_ns)
@@ -1438,6 +1442,25 @@ mod tests {
         });
 
         assert!(matches!(result, Err(EngineError::InvalidQuery(_))));
+    }
+
+    #[test]
+    fn query_should_end_a_latest_window_asking_for_no_signals_at_the_newest_sample_of_any() {
+        let engine = Engine::new(8);
+        let early = engine.register("early", "");
+        let late = engine.register("late", "");
+        engine.append(early, &[10], &[1.0]).expect("append");
+        engine.append(late, &[40], &[1.0]).expect("append");
+
+        let frame = engine
+            .query(&Query {
+                signals: vec![],
+                window: Window::Latest { span_ns: 30 },
+                buckets: 1,
+            })
+            .expect("query is valid");
+
+        assert_eq!((frame.t0_ns, frame.t1_ns), (11, 41));
     }
 
     #[test]

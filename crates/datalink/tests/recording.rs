@@ -25,6 +25,12 @@ type Socket =
 
 /// A data link that records into `folder`. Returns its port.
 async fn start_server(folder: &std::path::Path) -> u16 {
+    start_server_with_desk(folder).await.0
+}
+
+/// A data link that records into `folder`. Returns its port and the desk agents'
+/// calls are kept on.
+async fn start_server_with_desk(folder: &std::path::Path) -> (u16, Arc<Desk>) {
     let engine = Arc::new(Engine::new(1));
     let connector = Arc::new(Connector::new(Arc::clone(&engine), Duration::from_secs(60)));
     let desk = Arc::new(Desk::default());
@@ -44,7 +50,7 @@ async fn start_server(folder: &std::path::Path) -> u16 {
         engine,
         connector,
         agents: disrupt_datalink::Agents {
-            desk,
+            desk: Arc::clone(&desk),
             command: None,
             problem: None,
         },
@@ -52,7 +58,7 @@ async fn start_server(folder: &std::path::Path) -> u16 {
         machines: Arc::new(disrupt_machine::MadeMachines::off()),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, "secret".into()));
-    port
+    (port, desk)
 }
 
 async fn open(port: u16, query: &str) -> Socket {
@@ -782,4 +788,58 @@ async fn an_alert_should_not_be_set_on_a_recording_played_back() {
     .await;
 
     assert_eq!(refused["type"].as_str(), Some("error"), "{refused}");
+}
+
+/// The window a binary frame says it covers, from its header.
+fn window_of(frame: &Message) -> (i64, i64) {
+    let Message::Binary(bytes) = frame else {
+        panic!("expected a frame, got {frame:?}");
+    };
+    let at = |from: usize| {
+        i64::from_le_bytes(
+            bytes[from..from + 8]
+                .try_into()
+                .expect("the header holds the window"),
+        )
+    };
+    (at(8), at(16))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_with_no_samples_should_be_shown_up_to_its_end() {
+    // A camera alone gives no signals, so the recording holds only what the agent did.
+    let machine = support::FakeMachine::start(
+        r#"[{ "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake" }]"#,
+    );
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, desk) = start_server_with_desk(folder.path()).await;
+    let mut live = open(port, "").await;
+    connect(&mut live, &machine).await;
+    exchange(&mut live, r#"{"type":"record","id":3,"name":"agent only"}"#).await;
+    let call = desk.begin(
+        "Codex",
+        "signals",
+        "List the signals".into(),
+        serde_json::json!({}),
+        None,
+    );
+    desk.finish(call, Ok("none".into()));
+    exchange(&mut live, r#"{"type":"end_recording","id":4}"#).await;
+    let (_, end_ns) = span_of(&mut live, "kept/agent only.mcap").await;
+    let mut played = open(port, "&recording=kept/agent%20only.mcap").await;
+
+    let frame = send(
+        &mut played,
+        r#"{"type":"frame","id":5,"signals":[],"span_ns":10000000000,"buckets":1}"#,
+    )
+    .await;
+
+    let (t0_ns, t1_ns) = window_of(&frame);
+    assert_eq!(t1_ns, end_ns + 1);
+    let calls = exchange(
+        &mut played,
+        &format!(r#"{{"type":"calls","id":6,"t0_ns":"{t0_ns}","t1_ns":"{t1_ns}","limit":10}}"#),
+    )
+    .await;
+    assert_eq!(calls["calls"][0]["words"], "List the signals", "{calls}");
 }

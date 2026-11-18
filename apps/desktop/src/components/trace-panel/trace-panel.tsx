@@ -488,12 +488,14 @@ export function TracePanel({
         };
       });
 
-      // Ask only for what is on screen, and only when it could have changed.
+      // Ask only for what is on screen, and only when it could have changed. Asked
+      // even with nothing plotted, since the reply also says which stretch of time is
+      // on screen, and the log and agent panels show that stretch.
       const view = viewRef.current;
       const wanted = signalsInView(plots, canvasBox.height);
       requested = wanted.length;
       const key = `${view.spanNs}|${view.endNs ?? "live"}|${buckets}|${wanted}`;
-      if (wanted.length > 0 && pacer.shouldRequest(key, view.endNs === null)) {
+      if (pacer.shouldRequest(key, view.endNs === null)) {
         const requestedAt = performance.now();
         link
           .frame({

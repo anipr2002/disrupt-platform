@@ -417,9 +417,7 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - A connected machine is recorded on its own, and the operator can record by hand,
   keep a recording, and play one back in place of the live view. Not built: deleting
   a recording or setting the size limit from the app. Recordings are kept in the app's
-  data folder. A recording with no samples in it, such as one started and ended by
-  hand within a quarter of a second, opens but shows none of the agents' calls it
-  holds.
+  data folder.
 - An alert watches one signal of the machine connected for going above or below a
   value, and marks an episode each time it does, named after what was watched, with
   the peak in its note. That is all it does: nothing sounds or pops up, the app must
