@@ -1,0 +1,25 @@
+{
+  "network": { "bind_address": "localhost:18096" },
+  "components": [
+    { "name": "cam", "api": "rdk:component:camera", "model": "rdk:builtin:fake" },
+    { "name": "anim", "api": "rdk:component:camera", "model": "rdk:builtin:fake",
+      "attributes": { "animated": true, "width": 640, "height": 480 } },
+    { "name": "shapes", "api": "rdk:component:camera", "model": "rdk:builtin:image_file",
+      "attributes": { "color_image_file_path": "shapes.png" } }
+  ],
+  "services": [
+    { "name": "fake-vision", "api": "rdk:service:vision", "model": "rdk:builtin:fake" },
+    { "name": "yellow", "api": "rdk:service:vision", "model": "rdk:builtin:color_detector",
+      "attributes": { "detect_color": "#ffff00", "hue_tolerance_pct": 0.05, "segment_size_px": 100, "camera_name": "cam" } },
+    { "name": "red", "api": "rdk:service:vision", "model": "rdk:builtin:color_detector",
+      "attributes": { "detect_color": "#dc1e1e", "hue_tolerance_pct": 0.05, "segment_size_px": 100, "label": "red", "camera_name": "shapes" } },
+    { "name": "moving-yellow", "api": "rdk:service:vision", "model": "rdk:builtin:color_detector",
+      "attributes": { "detect_color": "#ffff00", "hue_tolerance_pct": 0.05, "segment_size_px": 100, "camera_name": "anim" } },
+    { "name": "segmenter", "api": "rdk:service:vision", "model": "rdk:builtin:obstacles_pointcloud",
+      "attributes": { "camera_name": "cam" } },
+    { "name": "ml-detector", "api": "rdk:service:vision", "model": "rdk:builtin:mlmodel",
+      "attributes": { "mlmodel_name": "tflite", "camera_name": "cam" } },
+    { "name": "tflite", "api": "rdk:service:mlmodel", "model": "rdk:builtin:tflite_cpu",
+      "attributes": { "model_path": "none.tflite" } }
+  ]
+}

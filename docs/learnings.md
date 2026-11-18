@@ -2259,3 +2259,87 @@ commit 8da99e8 of 2026-11-16, and its last release with the older client, v1.45.
   every try here.
 - Running a plan that moves more than one component without the motion service.
 - Viam's visualizer was read, not run, so its calls were not seen on the wire.
+
+## 2026-11-18: viam-server's vision services
+
+Code: `spikes/vision` (raw gRPC through Viam's Go API types), then the product's own
+tests. Tried with viam-server 1.16.0 on an M1 Pro, everything on this computer. The
+timings were taken with the computer busy with other projects (load average 10 to 20
+when they ran; it reached 500 later the same day), from 100 calls one after another.
+
+**Trust level.** Fake and colour-detecting services only, on loopback. Nothing with a
+real model, a real camera or a network between was tried.
+
+- **A stock viam-server runs three kinds of vision service, and none that needs a
+  model works without a module.** Its own are `fake`, `color_detector` and `mlmodel`.
+  `mlmodel` needs an ML model service, and viam-server 1.16 has none built in:
+  `rdk:builtin:tflite_cpu` is "not registered; there may be no module in config that
+  provides this model", so a detector built on it fails with "dependency tflite is not
+  ready yet". The point cloud segmenters are modules too (`obstacles_pointcloud` is
+  not registered). So on a stock machine `GetObjectPointClouds` and `GetDetections3D`
+  always answer "does not implement a 3D segmenter", and `CaptureAllFromCamera` asked
+  for point clouds returns none without an error.
+- **What each returns.** The fake service always finds `a_detection` at 0.92, boxed
+  around the middle half of the picture, and labels the whole picture
+  `a_classification` at 0.85. The colour detector boxes each patch of its colour
+  bigger than `segment_size_px`, always at confidence 1, labelled with its `label`
+  (without one it named the colour, `yellow` for `#ffff00`); on a fixed picture of a
+  red square from 80 to 239 across and 120 to 279 down it gave exactly that box. A box
+  comes both in pixels and as fractions of the picture. The fake camera's picture, a
+  yellow-to-blue gradient, gives a colour detector one quarter-disc to find, which
+  says little, so the tests use `rdk:builtin:image_file` serving a fixed picture
+  (`crates/machine/tests/fixtures/shapes.png`).
+- **Which camera a service is for.** `GetProperties` gives its default camera: the
+  colour detector's `camera_name`, and for the fake service always `fake_camera`,
+  which no machine has unless one is named so. Any service can still be asked about
+  any camera; the colour detector asked about another camera found nothing and said
+  nothing was wrong.
+- **The colour detector does not wait for its camera.** It checks `camera_name` when
+  built without declaring the camera a dependency, so it may fail its first build
+  ("could not find camera") and be built on viam-server's next try, five seconds
+  later. The app asks for a camera's services again every five seconds.
+- **Timings**, median of 100 calls one after another:
+
+  | Call | Picture | Median | 90th percentile | A second |
+  |---|---|---|---|---|
+  | `GetImages`, fake camera | 1280 × 720 | 13.5 ms | 13.9 ms | 73 |
+  | `GetImages`, image file | 640 × 480 | 5.5 ms | 6.6 ms | 175 |
+  | `GetImages`, animated fake | 640 × 480 | 27 ms | 37 ms | 33 |
+  | `GetDetectionsFromCamera`, fake service | 1280 × 720 | 0.3 ms | 0.6 ms | 2,440 |
+  | `GetDetectionsFromCamera`, colour detector | 1280 × 720 | 45 ms | 57 ms | 21 |
+  | `GetDetectionsFromCamera`, colour detector | 640 × 480 | 12.5 ms | 18 ms | 69 |
+  | `CaptureAllFromCamera`, picture and both results, fake service | 1280 × 720 | 14.1 ms | 20.5 ms | 63 |
+  | the same, colour detector | 1280 × 720 | 64 ms | 81 ms | 15 |
+  | the same, colour detector | 640 × 480 | 16 ms | 19 ms | 60 |
+  | `GetDetections` on a JPEG we hold, colour detector | 1280 × 720 | 54 ms | 67 ms | 17 |
+
+  The fake service answers from the camera's picture without encoding it, which is
+  why it is faster than the camera's own `GetImages`, whose time is mostly JPEG.
+  With a service taking the pictures, a camera is shown at the service's rate: about
+  15 a second for a colour detector on 720p. A real model on a robot's CPU will be
+  slower, so the service's call is given ten seconds rather than the usual two.
+- **`CaptureAllFromCamera` pairs its results with its picture.** In viam-server it
+  takes one `Images` from the camera and runs the detector and the classifier on the
+  first picture of it, which it returns. Measured on the animated fake camera, whose
+  picture slides one pixel every 20 ms: the left edge of its box against a detection
+  run again on the picture it returned differed by 0 or 1 pixel (JPEG) in 40 rounds of
+  40; a picture asked for, then a detection asked for 100 ms later, differed by 6 to
+  8 pixels. Its 3D results come from a separate point cloud read, so they do not pair.
+  It returns only the camera's first sensor's picture, named by the camera rather than
+  the sensor, so the app takes the sensor's name from the camera's own last answer.
+- **A detection run on a picture we hold is not what the robot's code gets.** The
+  detector sees the camera's raw frame in `CaptureAllFromCamera` and
+  `GetDetectionsFromCamera`, but a decoded JPEG in `GetDetections`: on the gradient,
+  a box's soft bottom edge moved from 354 to between 363 and 369. With the cost above,
+  this is why the app takes the picture through the service rather than handing the
+  service a picture it took itself. The cost of that choice: with two services on one
+  camera, each takes its own picture, so the app shows one service at a time.
+- **Results travel inside the picture's message.** The data link's picture header is
+  JSON, so what a service found is a `vision` field in it, and a picture and its
+  results can never arrive apart. Without the field the header is laid out as before,
+  so the magic number did not change.
+- **Recorded beside Foxglove's picture message, not inside it.** Each picture's results
+  are a `disrupt.VisionResults` message on `/vision/<camera>` with the picture's own
+  log time and sensor, and played back they are read at exactly that time. Foxglove
+  shows the picture without the boxes; writing its `ImageAnnotations` too was left
+  for later.
