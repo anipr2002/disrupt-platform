@@ -237,6 +237,13 @@ async fn a_recording_should_play_back_each_picture_with_what_was_found_in_it() {
     let machine = support::FakeMachine::start_with_services(SERVICES, &components());
     let folder = tempfile::tempdir().expect("temporary folder");
     let (port, mut live) = connected(&machine, folder.path()).await;
+    // The recorder starts its file on its first tick after the machine connects, and a
+    // picture taken before then is in no file. When viam-server builds the detector at
+    // once, the pictures would be taken before that.
+    let recording = until(&mut live, r#"{"type":"recording","id":5}"#, |r| {
+        !r["auto"].is_null()
+    })
+    .await;
     let looked = send(
         &mut live,
         r#"{"type":"image","id":3,"component":"shapes","vision":"red-finder"}"#,
@@ -245,7 +252,6 @@ async fn a_recording_should_play_back_each_picture_with_what_was_found_in_it() {
     let (t_ns, _) = picture(&looked);
     let plain = send(&mut live, r#"{"type":"image","id":4,"component":"shapes"}"#).await;
     let (plain_ns, _) = picture(&plain);
-    let recording = exchange(&mut live, r#"{"type":"recording","id":5}"#).await;
     let file = recording["auto"]["file"]
         .as_str()
         .expect("a recording is going")
