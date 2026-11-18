@@ -320,11 +320,14 @@ export function SceneView({
       if (renderer.resize()) {
         dirtyRef.current = true;
         if (homeRef.current && placedRef.current) {
+          // A view the person has not moved yet is fitted again to the new size.
+          const unmoved = orbitRef.current === homeRef.current;
           homeRef.current = fitOrbit(
             boundsOf(placedRef.current),
             renderer.aspect,
             FOV,
           );
+          if (unmoved) orbitRef.current = homeRef.current;
         }
       }
       const moment = sceneMoment(cursorRef.current, playback);
@@ -366,6 +369,15 @@ export function SceneView({
         const view = viewRef.current;
         if (view) {
           view.dataset.drawn = String(drawn);
+          // Where the eye is, for tests: turn, tilt and distance, then what it looks at.
+          view.dataset.orbit = [
+            orbit.azimuth,
+            orbit.elevation,
+            orbit.distance,
+            ...orbit.target,
+          ]
+            .map((n) => n.toFixed(3))
+            .join(" ");
           if (drawn % 30 === 0) {
             view.dataset.drawP50 = String(drawMs.percentile(50));
             view.dataset.drawP95 = String(drawMs.percentile(95));

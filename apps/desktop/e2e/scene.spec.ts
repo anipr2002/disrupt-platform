@@ -165,21 +165,37 @@ test("measures the distance between two frames", async ({ page }) => {
   );
 });
 
-test("turns, moves and resets the view from the keyboard", async ({ page }) => {
+test("turns, moves and resets the view from the keyboard, at once", async ({
+  page,
+}) => {
   await openScene(page);
-  const canvas = page.getByTestId("scene-view");
-  await expect(canvas).toHaveAttribute("data-drawn", /^[1-9]/);
-  await canvas.focus();
-  const before = await canvas.screenshot();
+  const view = page.getByTestId("scene-view");
+  await expect(view).toHaveAttribute("data-orbit", /\d/);
+  const orbit = async () =>
+    ((await view.getAttribute("data-orbit")) ?? "").split(" ").map(Number);
+  const [azimuth, elevation, distance, ...target] = await orbit();
+  await view.focus();
 
+  // Each key moves the view by its whole step on the next frame drawn, not over time.
   await page.keyboard.press("ArrowLeft");
-  const turned = await canvas.screenshot();
-  expect(turned.equals(before)).toBe(false);
+  await expect
+    .poll(async () => (await orbit())[0])
+    .toBeCloseTo(azimuth + 15, 3);
+  await page.keyboard.press("ArrowUp");
+  await expect
+    .poll(async () => (await orbit())[1])
+    .toBeCloseTo(elevation - 15, 3);
+  await page.keyboard.press("+");
+  await expect
+    .poll(async () => (await orbit())[2])
+    .toBeCloseTo(distance / 1.25, 2);
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect
+    .poll(async () => (await orbit())[3])
+    .not.toBeCloseTo(target[0], 1);
 
   await page.keyboard.press("0");
-  await expect
-    .poll(async () => (await canvas.screenshot()).equals(before))
-    .toBe(true);
+  await expect.poll(orbit).toEqual([azimuth, elevation, distance, ...target]);
 });
 
 test("follows the moment under the plots' pointer", async ({ page }) => {
