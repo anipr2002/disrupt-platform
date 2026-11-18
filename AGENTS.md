@@ -28,7 +28,7 @@ with a Rust core and a Next.js UI.
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
-| `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware, and an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot |
+| `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; and a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against |
 | `inspo/` | The owner's design references. Look at them before designing anything |
 | `spikes/` | Throwaway experiments, outside both workspaces. Do not build on them |
 
@@ -214,7 +214,7 @@ The references and house style:
   `tuning.spec.ts` alone (`?port=4785&token=tuning`), which runs a machine with the
   simulated motor on 18088. The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
-  motors too. They also run two real viam-servers with fake
+  motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of
   component the control panel drives, and one on 18081 that wants an API key. The
   tests of machines the app runs itself have the engine start viam-server on 18085

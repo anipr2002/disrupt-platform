@@ -17,6 +17,7 @@ use crate::command::{self, Command, Outcome};
 use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::pictures::{KeptPicture, PictureBook};
+use crate::sample::{self, Clock, Sampling};
 use crate::shell::{SHELL, Shell, TermSize};
 use crate::versions::{ConfigVersion, ConfigVersions, Source};
 use crate::watch::{self, Kind};
@@ -131,6 +132,9 @@ pub struct Status {
     /// Set when Disrupt's access service runs on the machine, serving its log and its
     /// configuration, which viam-server's API cannot (see [`Access`]).
     pub access: Option<Access>,
+    /// Set when Disrupt's sampler runs on the machine, reading the components it names
+    /// there and timing each reading by the machine's clock (see [`Sampling`]).
+    pub sampling: Option<Sampling>,
     /// How each component, service and module stands, as viam-server last said while
     /// connected. A part that failed is here, with why, though it is not among
     /// `resources`. `None` until it has said, and from a viam-server too old to say.
@@ -160,6 +164,7 @@ impl Status {
             key_problem: None,
             run: None,
             access: None,
+            sampling: None,
             health: None,
         }
     }
@@ -187,6 +192,8 @@ struct Inner {
     log_after: i64,
     /// What changed in the machine's health. Kept across reconnects, like the log.
     health: HealthBook,
+    /// Components the machine's sampler reads, which this app's own readers leave alone.
+    sampled: HashSet<String>,
 }
 
 struct Shared {
@@ -294,6 +301,7 @@ impl Connector {
                     exited: None,
                     log_after: -1,
                     health: HealthBook::default(),
+                    sampled: HashSet::new(),
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
@@ -1100,6 +1108,9 @@ async fn connected(
         inner.status.key_problem = None;
         inner.status.session = window.is_some();
         inner.status.resources = described(&resources, &inner.status.resources);
+        // Found again on this connection, if it is still there.
+        inner.status.sampling = None;
+        inner.sampled.clear();
     });
     if !wanted {
         return (MachineError::NotConnected, false);
@@ -1178,6 +1189,7 @@ async fn connected(
         error = heartbeats => error,
         error = rechecks => error,
         never = serve_access(shared, generation, &client) => match never {},
+        never = serve_sampler(shared, generation, &client, address) => match never {},
     };
     (lost, true)
 }
@@ -1245,6 +1257,178 @@ async fn serve_access(
     }
 }
 
+/// How often the machine's sampler is asked for what it has read.
+const SAMPLES_EVERY: Duration = Duration::from_millis(50);
+/// How many failed asks in a row mean the sampler has gone, as when its configuration
+/// is taken out.
+const SAMPLER_GONE_AFTER: u32 = 20;
+/// The most samples kept of one signal the sampler reads: 16 bytes each, so 32 MB.
+const MOST_SAMPLED: usize = 2_000_000;
+
+/// Finds Disrupt's sampler among the machine's generic services, and while it is there
+/// fetches what it has read and puts it in the engine, by this computer's clock, under
+/// the names this app's own readers use. Those readers leave its components alone.
+async fn serve_sampler(
+    shared: &Arc<Shared>,
+    generation: u64,
+    client: &Client,
+    address: &str,
+) -> std::convert::Infallible {
+    let mut tried: HashSet<String> = HashSet::new();
+    let mut found: Option<Sampling> = None;
+    let mut next: u64 = 0;
+    let mut failures: u32 = 0;
+    let mut clock = Clock::default();
+    let mut ids: HashMap<String, SignalId> = HashMap::new();
+    let mut newest: HashMap<SignalId, i64> = HashMap::new();
+    let mut round = tokio::time::interval(SAMPLES_EVERY);
+    round.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut looked_at = tokio::time::Instant::now() - LOG_EVERY;
+    loop {
+        round.tick().await;
+        let Some(sampling) = found.as_mut() else {
+            if looked_at.elapsed() < LOG_EVERY {
+                continue;
+            }
+            looked_at = tokio::time::Instant::now();
+            let services: Vec<String> = shared
+                .lock()
+                .status
+                .resources
+                .iter()
+                .filter(|r| r.api == access::GENERIC_SERVICE && !tried.contains(&r.name))
+                .map(|r| r.name.clone())
+                .collect();
+            for service in services {
+                tried.insert(service.clone());
+                if let Some(said) = sample::hello(client, &service).await {
+                    shared.update(generation, |inner| {
+                        inner.sampled = said.components.iter().cloned().collect();
+                        inner.status.sampling = Some(said.clone());
+                    });
+                    found = Some(said);
+                    // From what it reads next, not what it kept before: those times
+                    // are older than what this app has already read itself.
+                    next = START_FROM_NOW;
+                    failures = 0;
+                    break;
+                }
+            }
+            continue;
+        };
+        let sent_ns = now_ns();
+        let batch = match sample::samples(client, &sampling.service, next).await {
+            Ok(batch) => batch,
+            Err(_) => {
+                failures += 1;
+                if failures >= SAMPLER_GONE_AFTER {
+                    // Gone, or no longer a sampler: this app reads its components again.
+                    tried.remove(&sampling.service);
+                    found = None;
+                    shared.update(generation, |inner| {
+                        inner.sampled.clear();
+                        inner.status.sampling = None;
+                    });
+                }
+                continue;
+            }
+        };
+        failures = 0;
+        clock.observe(sent_ns, now_ns(), batch.now_ns);
+        let offset = clock.offset_ns().unwrap_or(0);
+        next = batch.next;
+        sampling.dropped += batch.dropped;
+        let capacity = sampled_capacity(shared.capacity, sampling.rate_hz);
+        for series in &batch.series {
+            let unit = unit_for(shared, &series.name, &series.unit);
+            let id = *ids.entry(series.name.clone()).or_insert_with(|| {
+                let id = shared.engine.signal(address, &series.name, &unit, capacity);
+                // A signal this app read itself before keeps far fewer samples.
+                let _ = shared.engine.reserve(id, capacity);
+                shared.update(generation, |inner| {
+                    inner.signals.insert(id);
+                });
+                id
+            });
+            let floor = newest
+                .get(&id)
+                .copied()
+                .or_else(|| shared.engine.latest_of(id))
+                .unwrap_or(i64::MIN);
+            // On this computer's clock. A sample earlier than one already kept, as
+            // the offset is refined, is left out rather than moved.
+            let (times, values): (Vec<i64>, Vec<f64>) = series
+                .times_ns
+                .iter()
+                .zip(&series.values)
+                .map(|(t, v)| (t.saturating_add(offset), *v))
+                .filter(|(t, _)| *t >= floor)
+                .unzip();
+            if let Some(&last) = times.last() {
+                newest.insert(id, last);
+                let _ = shared.engine.append(id, &times, &values);
+            }
+        }
+        let dropped = sampling.dropped;
+        let problems = batch.problems.clone();
+        shared.update(generation, |inner| {
+            if let Some(shown) = inner.status.sampling.as_mut() {
+                shown.dropped = dropped;
+            }
+            for resource in &mut inner.status.resources {
+                if inner.sampled.contains(&resource.name) {
+                    resource.problem = problems
+                        .iter()
+                        .find(|(component, _)| *component == resource.name)
+                        .map(|(_, why)| why.clone());
+                }
+            }
+        });
+    }
+}
+
+/// Asked as `after`, makes the sampler answer with nothing but the number of its
+/// newest sample: past any it will reach, and exact as a JSON number.
+const START_FROM_NOW: u64 = 1 << 52;
+
+/// How many samples of a signal read `rate_hz` times a second keep as much history as
+/// `capacity` samples read by this app's own readers.
+fn sampled_capacity(capacity: usize, rate_hz: u32) -> usize {
+    let seconds = capacity as f64 / READS_PER_SECOND;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a positive count, capped well below usize::MAX"
+    )]
+    let wanted = (seconds * f64::from(rate_hz)).ceil() as usize;
+    wanted.clamp(capacity, MOST_SAMPLED)
+}
+
+/// The unit of the sampled signal `name`: the sampler's, or, for a reading it leaves
+/// to this app, the one this app gives that reading when it reads it itself.
+fn unit_for(shared: &Shared, name: &str, unit: &str) -> String {
+    if !unit.is_empty() {
+        return unit.to_owned();
+    }
+    let Some((component, reading)) = name.split_once('/') else {
+        return String::new();
+    };
+    let inner = shared.lock();
+    inner
+        .status
+        .resources
+        .iter()
+        .find(|r| r.name == component)
+        .and_then(|r| {
+            watch::Kind::of(&ResourceName {
+                api: r.api.clone(),
+                name: r.name.clone(),
+            })
+        })
+        .map(|kind| watch::reading_unit(kind, reading).to_owned())
+        .unwrap_or_default()
+}
+
 /// `resources` as shown to a person: components first, keeping any problem already
 /// known for one that is still there.
 fn described(resources: &[ResourceName], before: &[Resource]) -> Vec<Resource> {
@@ -1283,6 +1467,10 @@ async fn read_forever(
     let mut newest_ns = i64::MIN;
     loop {
         tick.tick().await;
+        // The machine's sampler reads it faster, and times each reading better.
+        if shared.lock().sampled.contains(&resource.name) {
+            continue;
+        }
         let asked_ns = now_ns();
         let result = watch::read(&client, kind, &resource.name).await;
         // Halfway between asking and hearing back is the best guess at when the value

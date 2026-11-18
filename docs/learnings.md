@@ -1783,3 +1783,44 @@ this computer, asked through our engine and through Viam's Python SDK.
 - So which part a component is on can only be learned from the configuration: what
   the main part's own `components` hold is its own, and anything else came from a
   remote, whose prefix, when it has one, starts the name.
+
+## 2026-11-18: timing readings on the machine, with Disrupt's sampler
+
+Measured with viam-server 1.16.0 on an M1 Pro, the machine on the same computer as
+the app, while the computer was busy (load average 32 to 41, mostly another project's
+dev server).
+
+- **Measure timing against the machine's clock, not a simulated motor.** The first
+  try fitted a straight line to the simulated motor's position at a steady speed and
+  took each sample's distance from it as its timing error. Under load the simulation's
+  own 2 ms loop is starved, so its position stalls and catches up, and that showed as
+  errors of up to 80 ms in the sampler's raw times, before any clock conversion. A
+  sensor whose reading is the machine's clock when it is read (`disrupt:sim:clock`)
+  gives each sample's error directly: its reading less its time.
+- **The numbers** (`measure_timing_error_with_and_without_the_sampler` in
+  `crates/machine/tests/sampler.rs`, run with `-- --ignored --nocapture`), three
+  rounds of two seconds each:
+
+  | | Samples in 2 s | Error, RMS | 99th percentile | Worst |
+  |---|---|---|---|---|
+  | Read by this app, 50 a second | 99 to 100 | 0.78 to 2.71 ms | 4.2 to 26.3 ms | 4.2 to 26.3 ms |
+  | Sampled on the machine, 1,000 a second | 1,853 to 1,969 | 0.087 to 0.127 ms | 0.13 to 0.17 ms | 0.15 to 0.80 ms |
+
+  On one computer the app's own error is only its round trips; across a network it
+  grows with the network's delay, while the sampler's does not.
+- **A batch of 50 ms of samples takes about 2 ms to fetch** through DoCommand, as a
+  JSON-like struct, for three components at 1,000 a second.
+- **DoCommand carries every number as a 64-bit float**, which cannot hold a time in
+  nanoseconds since 1970 exactly (2^53 ns is 104 days). The sampler sends each batch's
+  first time as text and every sample as its distance from it.
+- **A module reaches only the components named as its dependencies.** viam-server 1.16
+  has no way for a resource to look one up by name later, so the sampler must be told
+  which components to read in its configuration.
+- **The sampler reads in a little under 2,000 a second on its own**, but reads through
+  viam-server cost a call each: three components at 1,000 a second gave 1,815 to 1,970
+  samples of each in two seconds on the busy computer, with each reading still timed
+  where it was taken.
+- **A signal keeps the size it was first given**, so one this app read 50 times a
+  second would keep a twentieth of its history once the sampler takes over. The engine
+  now grows a signal (`Engine::reserve`), keeping its samples and numbering, so the
+  recorder following it carries on.

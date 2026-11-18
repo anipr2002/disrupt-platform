@@ -2643,3 +2643,92 @@ test.describe("a machine with a remote part", () => {
     await expect.poll(() => newestHere("arm-motor1/power")).toBe(0);
   });
 });
+
+test.describe("a machine with Disrupt's sampler", () => {
+  // viam-server started by the test, with Disrupt's module reading a sensor of the
+  // machine's own clock on the machine, 1,000 times a second.
+  const PORT = 18091;
+  const ADDRESS = `localhost:${PORT}`;
+  const ROOT = path.resolve(__dirname, "../../..");
+  const MODULE = path.join(ROOT, "target/robot-module/disrupt-robot-sampler");
+  let viamServer: ChildProcess | null = null;
+
+  test.beforeAll(async () => {
+    execFileSync("go", ["build", "-o", MODULE, "."], {
+      cwd: path.join(ROOT, "modules/robot"),
+      stdio: "inherit",
+    });
+    const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-sampler-"));
+    const configFile = path.join(dir, "viam.json");
+    writeFileSync(
+      configFile,
+      JSON.stringify(
+        {
+          network: { bind_address: ADDRESS },
+          modules: [
+            { type: "local", name: "disrupt", executable_path: MODULE },
+          ],
+          components: [
+            {
+              name: "clock1",
+              api: "rdk:component:sensor",
+              model: "disrupt:sim:clock",
+            },
+          ],
+          services: [
+            {
+              name: "sampler",
+              api: "rdk:service:generic",
+              model: "disrupt:robot:sampler",
+              attributes: { components: ["clock1"], rate_hz: 1000 },
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+    viamServer = spawn("viam-server", ["-config", configFile], {
+      stdio: "ignore",
+    });
+    await expect.poll(() => listening(PORT), { timeout: 30_000 }).toBe(true);
+  });
+
+  test.afterAll(() => {
+    viamServer?.kill("SIGTERM");
+  });
+
+  test("say the machine's components are read and timed on it, and keep each reading", async ({
+    page,
+  }) => {
+    await connect(page, ADDRESS);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+
+    await expect(page.getByTestId("machine-sampling")).toHaveText(
+      "Read on the machine 1,000 times a second, and timed there: clock1.",
+      { timeout: 20_000 },
+    );
+    await page.screenshot({ path: "test-results/machine-sampling.png" });
+
+    // A second's worth of the clock's readings, each stamped with the time it says.
+    const second = async () =>
+      engine(async (link) => {
+        const { signals } = await link.catalog();
+        const signal = signals.find(
+          (s) => s.source === ADDRESS && s.name === "clock1/unix_ms",
+        );
+        if (!signal) return 0;
+        const now = BigInt(Date.now()) * 1_000_000n;
+        const [reading] = await link.read({
+          signals: [signal.id],
+          t0Ns: now - 1_500_000_000n,
+          t1Ns: now - 500_000_000n,
+        });
+        return reading.summary?.count ?? 0;
+      });
+    await expect.poll(second, { timeout: 15_000 }).toBeGreaterThan(600);
+  });
+});

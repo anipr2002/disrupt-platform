@@ -476,6 +476,7 @@ describe("DataLink, machine requests", () => {
     ],
     run: null,
     access: null,
+    sampling: null,
     health: null,
   };
   const { key_id: keyId, key_problem: keyProblem, ...rest } = wire;
@@ -681,6 +682,34 @@ describe("DataLink, machine requests", () => {
         configProblem: null,
         editable: false,
         editProblem: "from Viam's cloud",
+      },
+    });
+  });
+
+  it("reads what the machine's sampler reads", async () => {
+    const { link, socket } = await connected();
+    const asking = link.machine();
+
+    socket.reply(
+      JSON.stringify({
+        type: "machine",
+        id: 1,
+        ...wire,
+        sampling: {
+          service: "sampler",
+          components: ["motor1", "enc1"],
+          rate_hz: 1000,
+          dropped: 12,
+        },
+      }),
+    );
+
+    await expect(asking).resolves.toMatchObject({
+      sampling: {
+        service: "sampler",
+        components: ["motor1", "enc1"],
+        rateHz: 1000,
+        dropped: 12,
       },
     });
   });

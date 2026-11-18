@@ -91,10 +91,13 @@ here first, with the reason.
   machine connection and the engine as tools, applies the operator's limits, asks for
   approval where required, and records every call.
 - **Robot module** (begun). Our own code on the robot for what the stock API does
-  poorly: source timestamps, batching, no dropped samples. So far it holds a
-  simulated motor, so control loops can be run and tuned with no hardware, and an
-  access service that serves the machine's log and configuration file, which the
-  stock API cannot.
+  poorly: source timestamps, batching, no dropped samples. It holds a sampler that
+  reads the components it is given on the machine, up to 2,000 times a second, times
+  each reading there and hands them over in numbered batches, so none is lost
+  unnoticed; a simulated motor, so control loops can be run and tuned with no
+  hardware; a sensor of the machine's clock, to check times against; and an access
+  service that serves the machine's log and configuration file, which the stock API
+  cannot.
 - **Cloud** (not built yet). Accounts and shared state, plus a gateway that robots and
   desktops reach over the internet.
 
@@ -472,10 +475,22 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - An encoded motor's control loop can be tuned, on a machine the app runs, against our
   simulated motor or a real one; it has been tried only against the simulated one.
   Speed is measured from position read 50 times a second and timed on this computer,
-  so a rise much faster than a tenth of a second is blurred; source timestamps from
-  the robot module would fix that. Not built: tuning a sensor-controlled base, and
+  so a rise much faster than a tenth of a second is blurred. With the sampler reading
+  the motor and its encoder, the readings come a thousand times a second, timed on the
+  machine, but tuning still measures speed over 200 ms, as it did before; shrinking
+  that is not done. Not built: tuning a sensor-controlled base, and
   any way to end viam-server's auto-tune but shutting the machine down, since Stop
   does not.
+- Disrupt's sampler reads motors, encoders, servos and sensors (movement and power
+  sensors too); not arms, gantries, switches or input controllers. It must be put in
+  the configuration by hand, naming each component, since a module reaches only the
+  components it is given. Its times are put on this computer's clock from the round
+  trips of fetching them, which is as good as half the shortest recent round trip;
+  it has been tried only with the machine on this computer. Each read of a component
+  outside the module goes through viam-server, so the more components it reads, the
+  slower it goes. It keeps ten seconds of samples: what it read before the app found
+  it is not fetched, and an app that falls further behind loses the oldest, counted
+  in the machine popover.
 - The flame graph comes from a simulated profiler. How to sample call stacks from a
   real viam-server and its modules (Go's profiler, our robot module, or both) is not
   designed or tried.

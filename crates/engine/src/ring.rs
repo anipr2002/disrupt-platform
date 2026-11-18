@@ -85,6 +85,9 @@ pub(crate) struct Ring {
     /// Number of samples ever appended. The sample with sequence number `s` lives at
     /// physical index `s % capacity` until it is overwritten.
     total: u64,
+    /// Samples appended before this ring took over from a smaller one, which callers
+    /// count but which are numbered from zero here.
+    before: u64,
     /// `levels[k]` summarises blocks of `FANOUT^(k + 1)` samples.
     levels: Vec<Level>,
 }
@@ -108,8 +111,28 @@ impl Ring {
             timestamps: vec![0; capacity].into_boxed_slice(),
             values: vec![0.0; capacity].into_boxed_slice(),
             total: 0,
+            before: 0,
             levels,
         }
+    }
+
+    /// A ring of `capacity` holding the samples this one stores, numbered on from them,
+    /// so a reader following [`Ring::after`] carries on where it was.
+    pub(crate) fn grown(&self, capacity: usize) -> Self {
+        let mut grown = Self::new(capacity);
+        grown.before = self.before + self.first_seq();
+        let kept: Vec<Sample> = (self.first_seq()..self.total)
+            .map(|seq| self.sample(seq))
+            .collect();
+        let (times, values): (Vec<i64>, Vec<f64>) = kept.iter().map(|s| (s.t_ns, s.value)).unzip();
+        // Already in time order, as this ring took them.
+        let _ = grown.append(&times, &values);
+        grown
+    }
+
+    /// How many samples it holds at most.
+    pub(crate) fn capacity_samples(&self) -> usize {
+        self.timestamps.len()
     }
 
     fn capacity(&self) -> u64 {
@@ -277,7 +300,7 @@ impl Ring {
 
     /// How many samples were ever appended.
     pub(crate) fn appended(&self) -> u64 {
-        self.total
+        self.before + self.total
     }
 
     /// Up to `limit` samples in the order they were appended, starting with sequence
@@ -285,9 +308,13 @@ impl Ring {
     /// Returns them, the sequence number to ask from next time, and how many samples
     /// from `from` on were overwritten before they were asked for.
     pub(crate) fn after(&self, from: u64, limit: usize) -> (Vec<Sample>, u64, u64) {
-        let start = from.max(self.first_seq());
-        let end = self.total.min(start.saturating_add(limit as u64));
-        let samples = (start..end).map(|seq| self.sample(seq)).collect();
+        // Numbered as callers count, which includes the samples before `before`.
+        let first = self.before + self.first_seq();
+        let start = from.max(first);
+        let end = (self.before + self.total).min(start.saturating_add(limit as u64));
+        let samples = (start..end)
+            .map(|seq| self.sample(seq - self.before))
+            .collect();
         (samples, end, start.saturating_sub(from))
     }
 

@@ -22,6 +22,7 @@ import {
   recentId,
   seenWhen,
 } from "@/lib/workbench/recent-machines";
+import { droppedWords, samplingWords } from "@/lib/workbench/sampling";
 import { KeyIcon, XIcon } from "../icons/bulk.generated";
 import { FLOATING, FOCUS, PRESS } from "../ui/styles";
 import {
@@ -441,6 +442,17 @@ function MachineView({
         <p className="mt-1 text-zinc-700">
           Sessions are off on this machine, so anything it moves keeps moving if
           this app closes.
+        </p>
+      )}
+      {state === "connected" && samplingWords(status?.sampling ?? null) && (
+        <p data-testid="machine-sampling" className="mt-1 text-zinc-500">
+          {samplingWords(status?.sampling ?? null)}
+          {droppedWords(status?.sampling ?? null) && (
+            <span className="text-zinc-700">
+              {" "}
+              {droppedWords(status?.sampling ?? null)}
+            </span>
+          )}
         </p>
       )}
       {state === "connected" && status?.health?.starting && (

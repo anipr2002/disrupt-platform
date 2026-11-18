@@ -114,6 +114,12 @@ impl FakeMachine {
         Self::start_from(components, None, false, None, Some(services.to_owned()))
     }
 
+    /// Starts viam-server with Disrupt's module, the services `services` (a JSON list)
+    /// and `components`, which may use the module's models.
+    pub fn start_with_module_and_services(services: &str, components: &str) -> Self {
+        Self::start_from(components, None, true, None, Some(services.to_owned()))
+    }
+
     fn start_with(components: &str, auth: Option<String>, module: bool) -> Self {
         Self::start_from(components, auth, module, None, None)
     }
@@ -172,6 +178,13 @@ impl FakeMachine {
             self.port
         );
         std::fs::write(&self.config, config).expect("the temporary folder is writable");
+    }
+
+    /// Replaces the machine's services and components. viam-server notices the file
+    /// change itself.
+    pub fn configure_services(&mut self, services: &str, components: &str) {
+        self.services = Some(services.to_owned());
+        self.configure(components);
     }
 
     /// The configuration file viam-server reads.

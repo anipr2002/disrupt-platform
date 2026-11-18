@@ -71,6 +71,7 @@ const connected = (change: Partial<MachineStatus> = {}): MachineStatus => ({
   ],
   run: null,
   access: null,
+  sampling: null,
   health: null,
   ...change,
 });

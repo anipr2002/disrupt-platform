@@ -58,7 +58,7 @@ page's facts.
 | | `status` | What is built, limits that apply everywhere, what is planned | `plan.md`: milestones and known gaps |
 | Machines | `machines/add-a-machine` | The home screen: connect, API keys, run a file, make a machine, errors | `connect-form.tsx`, `lib/workbench/machine.ts`, `home.ts`, `crates/machine/src/made.rs` |
 | | `machines/stop` | Stop, what it leaves running, sessions | `stop-button.tsx`, `crates/machine/src/connector.rs` |
-| | `machines/robot-module` | The access service and the simulated motor | `modules/robot/README.md` |
+| | `machines/robot-module` | The sampler and the clock sensor, the access service, the simulated motor | `modules/robot/README.md`, `modules/robot/sampler/sampler.go`, `crates/machine/src/sample.rs`, `lib/workbench/sampling.ts` |
 | Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log, agent and camera panels | `components/trace-panel/`, `lib/workbench/camera.ts`, `crates/machine/src/lib.rs`, `crates/machine/src/pictures.rs` |
 | | `workbench/control` | Controls per kind of component, which part each is on, camera, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx`, `lib/workbench/use-machine-parts.ts` |
 | | `workbench/tuning` | Step responses, gains, auto-tune | `tuning.tsx`, `crates/machine/src/tune.rs`, `crates/engine/src/step.rs` |

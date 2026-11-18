@@ -84,6 +84,7 @@ mod pictures;
 mod proto;
 mod reach;
 mod readings;
+mod sample;
 mod shell;
 mod tune;
 mod versions;
@@ -103,6 +104,7 @@ pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use pictures::{KeptPicture, PICTURE_MEMORY};
 pub use reach::{ANSWER_WITHIN, answers};
+pub use sample::Sampling;
 pub use shell::{SHELL, Shell, ShellOutput, TermSize};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
 pub use versions::{ConfigVersion, ConfigVersions, MOST_VERSIONS, Source};

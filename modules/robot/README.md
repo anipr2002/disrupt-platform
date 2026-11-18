@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
 Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
-two models.
+four models.
 
 ## `disrupt:sim:encoder`
 
@@ -93,3 +93,31 @@ Disrupt asks it, through DoCommand: `{"disrupt": "hello"}` for what it serves;
 `{"disrupt": "log", "after": n}` for the log's whole lines from byte `n`, or from
 near the end when `n` is negative, and where to go on; `{"disrupt": "read_config"}`;
 and `{"disrupt": "write_config", "text": "{…}"}`.
+
+## `disrupt:robot:sampler`
+
+A generic service that reads the components it names on the machine, up to 2,000
+times a second, times each reading halfway through its own call by the machine's
+clock, and keeps ten seconds of them for Disrupt to fetch in batches. Disrupt then
+leaves those components to it, and puts the times on its own clock.
+
+```json
+{ "name": "sampler", "api": "rdk:service:generic", "model": "disrupt:robot:sampler",
+  "attributes": { "components": ["motor1", "enc1"], "rate_hz": 1000 } }
+```
+
+| Attribute | Meaning |
+|---|---|
+| `components` | The components to read: motors, encoders, servos and sensors of any kind |
+| `rate_hz` | Reads a second, at most 2,000; 200 if left out |
+
+`DoCommand {"disrupt": "hello"}` says what it reads; `{"disrupt": "samples", "after": n}`
+gives every sample after the one numbered `n`, grouped by signal. Times are text, and
+each sample is its distance in nanoseconds from the batch's first, since DoCommand
+carries numbers as 64-bit floats.
+
+## `disrupt:sim:clock`
+
+A sensor whose one reading, `unix_ms`, is the machine's clock when it is read, in
+milliseconds since 1970. A sample of it should equal its own time, so the difference
+shows how far the times Disrupt gives are off.

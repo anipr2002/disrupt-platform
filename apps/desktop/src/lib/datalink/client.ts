@@ -61,6 +61,11 @@ export interface MachineStatus {
    */
   access: MachineAccess | null;
   /**
+   * Set when Disrupt's sampler runs on the machine, reading the components it names
+   * there and timing each reading by the machine's clock.
+   */
+  sampling: MachineSampling | null;
+  /**
    * How each component, service and module stands, as viam-server last said while
    * connected; null until it has, while it cannot be asked, and from a viam-server too
    * old to say. See `disrupt_machine::Health`.
@@ -172,6 +177,18 @@ export interface ShellOutput {
    * `closed`, or what viam-server said. Null while it runs.
    */
   ended: string | null;
+}
+
+/** What Disrupt's sampler on a machine reads. See `disrupt_machine::Sampling`. */
+export interface MachineSampling {
+  /** The service's name in the machine's configuration. */
+  service: string;
+  /** The components it reads, which this app then does not read itself. */
+  components: string[];
+  /** How many times a second it reads them. */
+  rateHz: number;
+  /** Samples lost because this app fell further behind than the sampler keeps. */
+  dropped: number;
 }
 
 /** What Disrupt's access service on a machine serves, and why not when it cannot. */
@@ -711,8 +728,17 @@ type TextReply =
       key_id: string | null;
       key_problem: KeyProblem | null;
       access: WireAccess | null;
+      sampling: {
+        service: string;
+        components: string[];
+        rate_hz: number;
+        dropped: number;
+      } | null;
       health: WireHealth | null;
-    } & Omit<MachineStatus, "keyId" | "keyProblem" | "access" | "health">)
+    } & Omit<
+      MachineStatus,
+      "keyId" | "keyProblem" | "access" | "sampling" | "health"
+    >)
   | { type: "stopped"; id: number }
   | { type: "controlled"; id: number; holding: boolean | null }
   | { type: "command_result"; id: number; result: Record<string, unknown> }
@@ -1582,6 +1608,12 @@ export class DataLink {
           configProblem: reply.access.config_problem,
           editable: reply.access.editable,
           editProblem: reply.access.edit_problem,
+        },
+        sampling: reply.sampling && {
+          service: reply.sampling.service,
+          components: reply.sampling.components,
+          rateHz: reply.sampling.rate_hz,
+          dropped: reply.sampling.dropped,
         },
         health: reply.health && machineHealth(reply.health),
       });

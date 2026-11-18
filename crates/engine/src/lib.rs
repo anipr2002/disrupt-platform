@@ -381,6 +381,15 @@ impl Engine {
         lock(&entry.ring).append(timestamps_ns, values)
     }
 
+    /// When the newest sample of signal `id` was taken, or `None` when it has none or
+    /// there is no such signal.
+    pub fn latest_of(&self, id: SignalId) -> Option<i64> {
+        let series = self.series.read().unwrap_or_else(PoisonError::into_inner);
+        series
+            .get(id.0 as usize)
+            .and_then(|s| lock(&s.ring).newest())
+    }
+
     /// Timestamp of the newest sample across all signals, or `None` if there is no data.
     pub fn latest_ns(&self) -> Option<i64> {
         let series = self.series.read().unwrap_or_else(PoisonError::into_inner);
@@ -556,6 +565,23 @@ impl Engine {
             next,
             missed,
         })
+    }
+
+    /// Makes signal `id` keep at least its newest `capacity` samples from now on,
+    /// keeping what it stores. A signal first read slowly and then many times faster,
+    /// as one is when a sampler on the machine takes over, would otherwise hold a
+    /// fraction of the history the rest do. Readers of [`Engine::samples_after`] carry
+    /// on where they were. Never shrinks a signal.
+    pub fn reserve(&self, id: SignalId, capacity: usize) -> Result<(), EngineError> {
+        let series = self.series.read().unwrap_or_else(PoisonError::into_inner);
+        let entry = series
+            .get(id.0 as usize)
+            .ok_or(EngineError::UnknownSignal(id))?;
+        let mut ring = lock(&entry.ring);
+        if ring.capacity_samples() < capacity {
+            *ring = ring.grown(capacity);
+        }
+        Ok(())
     }
 
     /// Up to `limit` stored samples of signal `id` taken from `t0_ns` to `t1_ns`, both
@@ -754,6 +780,82 @@ mod tests {
         let drained = engine.samples_after(id, now, 100).expect("known signal");
 
         assert_eq!(times(&drained), vec![10]);
+    }
+
+    #[test]
+    fn reserve_should_keep_the_samples_stored_and_keep_more_after() {
+        let engine = Engine::new(4);
+        let id = engine.register("test", "");
+        engine
+            .append(id, &[0, 10, 20, 30, 40, 50], &[0.0; 6])
+            .expect("in order");
+
+        engine.reserve(id, 8).expect("known signal");
+        engine
+            .append(id, &[60, 70, 80, 90], &[0.0; 4])
+            .expect("in order");
+
+        let all = engine.samples_after(id, 0, 100).expect("known signal");
+        assert_eq!(times(&all), vec![20, 30, 40, 50, 60, 70, 80, 90]);
+    }
+
+    #[test]
+    fn reserve_should_carry_on_the_count_of_samples_appended() {
+        let engine = Engine::new(4);
+        let id = engine.register("test", "");
+        engine
+            .append(id, &[0, 10, 20, 30, 40, 50], &[0.0; 6])
+            .expect("in order");
+        let before = engine.appended(id).expect("known signal");
+
+        engine.reserve(id, 8).expect("known signal");
+        engine.append(id, &[60], &[0.0]).expect("in order");
+
+        assert_eq!(engine.appended(id), Ok(before + 1));
+        let next = engine.samples_after(id, before, 100).expect("known signal");
+        assert_eq!((times(&next), next.next, next.missed), (vec![60], 7, 0));
+    }
+
+    #[test]
+    fn reserve_should_give_the_same_picture_of_what_was_stored() {
+        let engine = Engine::new(64);
+        let id = engine.register("test", "");
+        let ts: Vec<i64> = (0..64).map(|i| i * 10).collect();
+        let vals: Vec<f64> = (0..64).map(|i| f64::from(i % 7)).collect();
+        engine.append(id, &ts, &vals).expect("in order");
+        let before = engine.query(&range(id, 0, 640, 4)).expect("valid");
+
+        engine.reserve(id, 1_000).expect("known signal");
+
+        assert_eq!(engine.query(&range(id, 0, 640, 4)), Ok(before));
+    }
+
+    #[test]
+    fn latest_of_should_give_the_newest_sample_of_that_signal_only() {
+        let engine = Engine::new(8);
+        let early = engine.register("early", "");
+        let late = engine.register("late", "");
+        engine.append(early, &[10], &[0.0]).expect("in order");
+        engine.append(late, &[40], &[0.0]).expect("in order");
+
+        assert_eq!(
+            (engine.latest_of(early), engine.latest_of(SignalId(9))),
+            (Some(10), None)
+        );
+    }
+
+    #[test]
+    fn reserve_should_never_shrink_a_signal() {
+        let engine = Engine::new(8);
+        let id = engine.register("test", "");
+        engine
+            .append(id, &[0, 10, 20, 30, 40, 50], &[0.0; 6])
+            .expect("in order");
+
+        engine.reserve(id, 2).expect("known signal");
+
+        let all = engine.samples_after(id, 0, 100).expect("known signal");
+        assert_eq!(all.samples.len(), 6);
     }
 
     #[test]

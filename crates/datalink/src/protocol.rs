@@ -1061,6 +1061,26 @@ impl From<disrupt_machine::Access> for WireAccess {
     }
 }
 
+/// What Disrupt's sampler on the machine reads, as it travels.
+#[derive(Serialize)]
+struct WireSampling {
+    service: String,
+    components: Vec<String>,
+    rate_hz: u32,
+    dropped: u64,
+}
+
+impl From<disrupt_machine::Sampling> for WireSampling {
+    fn from(sampling: disrupt_machine::Sampling) -> Self {
+        Self {
+            service: sampling.service,
+            components: sampling.components,
+            rate_hz: sampling.rate_hz,
+            dropped: sampling.dropped,
+        }
+    }
+}
+
 /// How each part of the machine stands, as it travels. See `disrupt_machine::Health`.
 #[derive(Serialize)]
 struct WireHealth {
@@ -1247,6 +1267,7 @@ fn machine(id: u32, status: Status) -> TextReply {
             exit: run.exit,
         }),
         access: status.access.map(WireAccess::from),
+        sampling: status.sampling.map(WireSampling::from),
         health: status.health.map(WireHealth::from),
     }
 }
@@ -1327,6 +1348,7 @@ enum TextReply {
         resources: Vec<WireResource>,
         run: Option<WireRun>,
         access: Option<WireAccess>,
+        sampling: Option<WireSampling>,
         health: Option<WireHealth>,
     },
     Logs {
@@ -2922,7 +2944,7 @@ mod tests {
         assert_eq!(
             reply,
             Reply::Text(
-                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null,"access":null,"health":null}"#
+                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null,"access":null,"sampling":null,"health":null}"#
                     .to_owned()
             )
         );
@@ -2940,6 +2962,7 @@ mod tests {
             key_problem: Some(KeyProblem::Refused),
             run: None,
             access: None,
+            sampling: None,
             health: None,
         };
 
@@ -2968,6 +2991,7 @@ mod tests {
                 editable: true,
                 edit_problem: None,
             }),
+            sampling: None,
             health: None,
         };
 
@@ -2976,6 +3000,37 @@ mod tests {
         assert!(
             matches!(&reply, Reply::Text(json) if json.contains(
                 r#""access":{"service":"disrupt","log_file":null,"log_problem":"viam-server writes no log file","config_file":"/etc/viam.json","config_problem":null,"editable":true,"edit_problem":null}"#
+            )),
+            "{reply:?}"
+        );
+    }
+
+    #[test]
+    fn machine_should_say_what_the_sampler_reads() {
+        let status = Status {
+            state: State::Connected,
+            address: Some("pi:8080".to_owned()),
+            resources: Vec::new(),
+            problem: None,
+            session: true,
+            key_id: None,
+            key_problem: None,
+            run: None,
+            access: None,
+            sampling: Some(disrupt_machine::Sampling {
+                service: "sampler".to_owned(),
+                components: vec!["motor1".to_owned()],
+                rate_hz: 1000,
+                dropped: 3,
+            }),
+            health: None,
+        };
+
+        let reply = text(&machine(7, status));
+
+        assert!(
+            matches!(&reply, Reply::Text(json) if json.contains(
+                r#""sampling":{"service":"sampler","components":["motor1"],"rate_hz":1000,"dropped":3}"#
             )),
             "{reply:?}"
         );
@@ -2997,6 +3052,7 @@ mod tests {
                 exit: Some("exit status: 1".to_owned()),
             }),
             access: None,
+            sampling: None,
             health: None,
         };
 
@@ -3136,6 +3192,7 @@ mod tests {
             key_problem: None,
             run: None,
             access: None,
+            sampling: None,
             health: Some(Health {
                 starting: false,
                 parts: vec![disrupt_machine::PartHealth {

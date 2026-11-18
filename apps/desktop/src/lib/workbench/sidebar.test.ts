@@ -19,6 +19,7 @@ const status = (more: Partial<MachineStatus>): MachineStatus => ({
   resources: [],
   run: null,
   access: null,
+  sampling: null,
   health: null,
   ...more,
 });

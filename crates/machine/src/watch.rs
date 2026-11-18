@@ -116,6 +116,15 @@ fn motor_values(position: Option<f64>, power: f64) -> Vec<Value> {
     values
 }
 
+/// The unit this app gives the reading `path` of a component of `kind`, for a reading
+/// read elsewhere, as the machine's sampler reads them.
+pub(crate) fn reading_unit(kind: Kind, path: &str) -> &'static str {
+    match kind {
+        Kind::Readings(service) => unit_of(service, path),
+        _ => "",
+    }
+}
+
 /// The unit of a reading, for the kinds whose readings Viam documents with units.
 /// Anything else is left blank rather than guessed.
 fn unit_of(service: &str, path: &str) -> &'static str {
