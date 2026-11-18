@@ -59,7 +59,7 @@ page's facts.
 | Machines | `machines/add-a-machine` | The home screen: connect, API keys, run a file, make a machine, errors | `connect-form.tsx`, `lib/workbench/machine.ts`, `home.ts`, `crates/machine/src/made.rs` |
 | | `machines/stop` | Stop, what it leaves running, sessions | `stop-button.tsx`, `crates/machine/src/connector.rs` |
 | | `machines/robot-module` | The access service and the simulated motor | `modules/robot/README.md` |
-| Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log and agent panels | `components/trace-panel/`, `crates/machine/src/lib.rs` |
+| Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log, agent and camera panels | `components/trace-panel/`, `lib/workbench/camera.ts`, `crates/machine/src/lib.rs`, `crates/machine/src/pictures.rs` |
 | | `workbench/control` | Controls per kind of component, camera, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx` |
 | | `workbench/tuning` | Step responses, gains, auto-tune | `tuning.tsx`, `crates/machine/src/tune.rs`, `crates/engine/src/step.rs` |
 | | `workbench/logs` | Filters, levels, debug logging | `logs-page.tsx`, `lib/workbench/log-search.ts`, `config-parts.ts` |
@@ -68,6 +68,7 @@ page's facts.
 | | `workbench/connect` | Address, key, SDK code, agent command | `connect-page.tsx`, `lib/workbench/sdk-code.ts` |
 | Recordings | `recordings/record-and-play-back` | Automatic and named recordings, keeping, playback | `crates/recorder/src/`, `recordings-page.tsx` |
 | | `recordings/episodes` | Marking, naming and finding episodes | `crates/recorder/src/episodes.rs`, `measure-panel.tsx` |
+| | `recordings/find-and-alerts` | Finding where a signal crossed a value in the recordings, and alerts that mark episodes live | `crates/recorder/src/find.rs`, `alerts.rs`, `find-recordings.tsx`, `lib/workbench/find.ts`, `FIND_LIMIT` in `crates/datalink/src/protocol.rs` |
 | Agents | `agents/connect-an-agent` | The MCP command, how the bridge works, errors | `crates/agent/src/socket.rs`, `agents-page.tsx` |
 | | `agents/rules-and-approval` | Groups, rules, the request card, the record | `crates/agent/src/desk.rs`, `agent-requests.tsx`, `lib/workbench/agents.ts` |
 | | `agents/tools` | Every tool and its arguments | `crates/agent/src/tools.rs`, `moves.rs` |
@@ -101,7 +102,7 @@ page that shows it. Pages show a picture in a `<Frame>` with a caption and alt t
 | Picture | Shown on |
 |---|---|
 | `timeline` | `index`, `workbench/timeline` |
-| `timeline-measure`, `timeline-log` | `workbench/timeline` |
+| `timeline-measure`, `timeline-log`, `timeline-camera` | `workbench/timeline` |
 | `machines` | `machines/add-a-machine` |
 | `control-motor` | `quickstart`, `workbench/control` |
 | `control-camera` | `workbench/control` |
@@ -111,6 +112,7 @@ page that shows it. Pages show a picture in a `<Frame>` with a caption and alt t
 | `shell` | `workbench/shell` |
 | `playback` | `recordings/record-and-play-back` |
 | `episode` | `recordings/episodes` |
+| `find`, `alert` | `recordings/find-and-alerts` |
 | `agent-request`, `agent-calls` | `agents/rules-and-approval` |
 
 Three things the script does on purpose, which a picture taken by hand must do too:
@@ -136,14 +138,13 @@ Written when the work behind them exists, each in the group named.
 | Scene | Work on a machine | Milestone 6 |
 | Agent memory and skills, the built-in assistant | Agents | Milestone 7 |
 | Code | Work on a machine | Milestone 7 |
-| Query recordings, alerts | Recordings | Milestone 4, the rest of it |
 | Sign in, remote machines, teams | A new group | Milestone 8 |
 | Fleet, Data, Models | New groups | Milestones 9 and 10 |
 | Command line | Reference | A command line for users. `mcp` is the only subcommand today |
 
 Also owed to pages that exist:
 
-- **More pictures.** Fourteen are in; see "Pictures" below. The script also takes
+- **More pictures.** Seventeen are in; see "Pictures" below. The script also takes
   ones no page uses yet: the profile panel, the arm's controls, the form for a new
   machine, the command palette, Connect, the Recordings list and the agents' rules.
 - **A logo and a favicon.** `assets/icon.svg` is a placeholder.

@@ -527,6 +527,63 @@ test("recordings, an episode, and playing one back", async ({ page }) => {
   await page.getByRole("button", { name: "Back to live" }).click();
 });
 
+test("a camera beside the plots, finding in the recordings, and an alert", async ({
+  page,
+}) => {
+  await openBench(page);
+  await arrange(page, BENCH_PLOTS);
+
+  // Pictures are kept only while a camera is shown, so it is shown before the
+  // machine moves, and the pointer then picks a moment of what was kept.
+  await page.getByRole("button", { name: "Camera", exact: true }).click();
+  const picture = page.getByTestId("camera-panel-picture");
+  await expect(picture).toHaveAttribute("data-t-ns", /\d+/, {
+    timeout: 15_000,
+  });
+  await stir();
+  const box = await plots(page).first().getByTestId("plot-body").boundingBox();
+  if (!box) throw new Error("no plot to point at");
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
+  await expect(picture).toHaveAttribute("data-moment", /^at\|/);
+  await shot(page, "timeline-camera");
+  await page.getByRole("button", { name: "Camera", exact: true }).click();
+
+  // The recordings made so far hold the motor at half power for a while.
+  await page.getByTestId("recordings").click();
+  const section = page.getByTestId("find-recordings");
+  await section.getByLabel("Signal to look in").selectOption("motor-1/power");
+  await section.getByLabel("Side of the value").selectOption("above");
+  await section.getByLabel("Value", { exact: true }).fill("0.4");
+  await section.getByRole("button", { name: "Find", exact: true }).click();
+  await expect(page.getByTestId("find-summary")).toContainText("searched.");
+  await expect(page.getByTestId("found-recording").first()).toBeVisible();
+  await page.mouse.move(0, 0);
+  await shot(page, "find", { height: 560 });
+
+  // Watched from now on: the motor goes past the value and stays there.
+  await section.getByRole("button", { name: "Watch", exact: true }).click();
+  const alert = section.getByTestId("alert");
+  await expect(alert).toBeVisible();
+  await engine((link) =>
+    link.control("motor-1", { do: "motor_power", power: 0.6 }),
+  );
+  await expect(alert).toHaveAttribute("data-tripped", "true", {
+    timeout: 10_000,
+  });
+  await page.mouse.move(0, 0);
+  await shot(page, "alert", { height: 560 });
+
+  // Back under the value for over a second ends the stretch, which marks an
+  // episode; the alert is deleted so nothing after this is watched.
+  await engine((link) => link.stop());
+  await expect(alert).toHaveAttribute("data-tripped", "false", {
+    timeout: 10_000,
+  });
+  await page.waitForTimeout(1500);
+  await alert.getByRole("button", { name: /^Stop watching / }).click();
+  await expect(alert).toHaveCount(0);
+});
+
 test("tuning a simulated motor, three steps compared", async ({ page }) => {
   if (!existsSync(MODULE)) {
     execFileSync("go", ["build", "-o", MODULE, "."], {
