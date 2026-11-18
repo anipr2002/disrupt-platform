@@ -132,9 +132,17 @@ The home screen does not search the network (`plan.md`, known gaps), but connect
 looks a cloud address up by mDNS as Viam's SDKs do. Check that on a Linux desktop with
 Avahi running, alongside the system's own resolver.
 
+## Point clouds in the Scene
+
+Drawing a camera's point cloud was timed only in WebKit on macOS
+(`spikes/point-clouds/frame-time.mjs`): a million points cost 2 ms a frame still and
+8 to 14 ms with a new cloud each frame, most of it the upload. Run the same script
+in WebKitGTK on a machine with a real GPU, and check that 2-pixel points
+(`PointsMaterial` with `sizeAttenuation` off) draw at that size there.
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec
 playwright install --with-deps webkit`, `viam-server` and `go` on the `PATH`, and the
-ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4785, 18080 to 18089,
+ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4787, 18080 to 18100,
 and 8080 upwards for machines made in the tests.
