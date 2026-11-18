@@ -59,6 +59,16 @@ export interface LayerContext {
    * takes it away with null. For what changes now and then, not every frame.
    */
   say: (line: string | null) => void;
+  /**
+   * A place at the bottom right of the view that is the layer's own, for what changes
+   * as often as the layer draws, such as how many of a cloud's points are shown and
+   * when it was taken. The layer writes into it directly, as the scene writes its
+   * moment, never through React; empty, it takes no room. `say` is for what changes
+   * now and then.
+   */
+  note: HTMLElement;
+  /** How many pixels the view covers: no layer is worth more points than that. */
+  pixels: () => number;
 }
 
 /** A layer attached to one scene. */

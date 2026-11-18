@@ -26,3 +26,10 @@ process.env.DISRUPT_E2E_SCENE_RECORDINGS ??= mkdtempSync(
   path.join(tmpdir(), "disrupt-e2e-scene-recordings-"),
 );
 export const SCENE_RECORDINGS_FOLDER = process.env.DISRUPT_E2E_SCENE_RECORDINGS;
+
+/** Where the point cloud tests' engine records, apart from the others'. Made the same way. */
+process.env.DISRUPT_E2E_POINTS_RECORDINGS ??= mkdtempSync(
+  path.join(tmpdir(), "disrupt-e2e-points-recordings-"),
+);
+export const POINTS_RECORDINGS_FOLDER =
+  process.env.DISRUPT_E2E_POINTS_RECORDINGS;

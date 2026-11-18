@@ -1,0 +1,30 @@
+{
+  "network": { "bind_address": "localhost:18094" },
+  "components": [
+    {
+      "name": "sensor1",
+      "api": "rdk:component:sensor",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "cam1",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 0, "y": 0, "z": 1000 },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": { "x": 0, "y": 0, "z": -1, "th": 0 }
+        },
+        "geometry": { "type": "box", "x": 60, "y": 40, "z": 30 }
+      }
+    },
+    {
+      "name": "wrist",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake",
+      "attributes": { "width": 64, "height": 48 }
+    }
+  ]
+}

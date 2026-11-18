@@ -81,6 +81,8 @@ export function SceneView({
   const distanceRef = useRef<HTMLSpanElement>(null);
   const unknownRef = useRef<HTMLParagraphElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
+  /** Each layer's line of the panel, by the layer's id. */
+  const notesRef = useRef(new Map<string, HTMLElement>());
 
   const [system, setSystem] = useState<FrameSystem | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -225,6 +227,11 @@ export function SceneView({
               ? current
               : { ...current, [layer.id]: line },
           ),
+        note: notesRef.current.get(layer.id) ?? document.createElement("p"),
+        pixels: () => {
+          const view = viewRef.current;
+          return view ? view.clientWidth * view.clientHeight : 0;
+        },
       });
     });
     const signalIds = [...ids.values()];
@@ -605,6 +612,24 @@ export function SceneView({
             data-testid="scene-moment"
             className={`text-zinc-900 ${NUMBER}`}
           />
+        </div>
+
+        {/* What each layer shows, written by the layer itself. */}
+        <div
+          data-testid="scene-notes"
+          className="pointer-events-none absolute right-4 bottom-3 flex flex-col items-end gap-1 text-zinc-500"
+        >
+          {SCENE_LAYERS.map((layer) => (
+            <p
+              key={layer.id}
+              data-layer={layer.id}
+              ref={(note) => {
+                if (note) notesRef.current.set(layer.id, note);
+                else notesRef.current.delete(layer.id);
+              }}
+              className="flex flex-col items-end gap-1 empty:hidden"
+            />
+          ))}
         </div>
 
         {/* Placed by a wrapper: the pill's own style positions it relative. */}

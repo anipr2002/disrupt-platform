@@ -3,6 +3,7 @@ import { AGENT_SOCKET } from "./e2e/agent-socket";
 import { CONFIG_VERSIONS_FOLDER, MACHINES_FOLDER } from "./e2e/machines-folder";
 import {
   AGENT_RECORDINGS_FOLDER,
+  POINTS_RECORDINGS_FOLDER,
   RECORDINGS_FOLDER,
   SCENE_RECORDINGS_FOLDER,
 } from "./e2e/recordings-folder";
@@ -194,6 +195,30 @@ export default defineConfig({
       // it, a camera and obstacles, each with a frame, for the scene tests.
       command: "viam-server -config e2e/fixtures/scene-machine.json",
       port: 18100,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the point cloud tests, whose cameras' clouds it
+      // keeps and records into a folder made fresh for each run.
+      // Pages reach it with `?port=4787&token=points`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4787",
+        DISRUPT_TOKEN: "points",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: POINTS_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // A real viam-server with viam-server's fake camera at its own size, with a
+      // frame, and a small one with none, for the point cloud tests.
+      command: "viam-server -config e2e/fixtures/points-machine.json",
+      port: 18094,
       timeout: 60_000,
       reuseExistingServer: !process.env.CI,
     },

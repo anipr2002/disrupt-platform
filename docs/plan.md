@@ -468,9 +468,12 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   grid that fits. Twice a second a camera's cloud is kept thinned to 50,000 points, in
   the last 64 MB, to look back at, and that copy is what a recording holds, as
   Foxglove's point cloud. So a cloud looked back at or played back is coarser than one
-  seen live, and between two kept clouds there is nothing. Nothing on screen asks for
-  a cloud yet: the Scene is to draw them. The points are in the camera's own frame;
-  where the camera is on the machine is not applied. A cloud over 32 MiB, about two
+  seen live, and between two kept clouds there is nothing. The Scene draws the cloud
+  of every camera that has a frame, where its frame is at the moment shown, in its
+  own colours or else by height, the cameras sharing the view's pixels; a camera with
+  no frame is named and not drawn, and clouds are taken only while the Scene is
+  shown. The Scene's home view fits the machine's frames, not its clouds, so a cloud
+  can reach past the edge until the view is moved. A cloud over 32 MiB, about two
   million coloured points, is refused, as Viam's own clients refuse it. Agents cannot
   look at a cloud.
 - The finished recordings can be searched for the stretches during which one signal
