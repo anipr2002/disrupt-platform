@@ -1039,8 +1039,13 @@ fn finding_should_say_the_recording_being_written_was_not_searched() {
     let search = rig.recordings.find(&above(2.0), 10).expect("searched");
 
     assert_eq!(
-        (search.found.len(), search.searched, search.unread),
-        (0, 0, 1)
+        (
+            search.found.len(),
+            search.searched,
+            search.writing,
+            search.unread
+        ),
+        (0, 0, 1, 0)
     );
 }
 

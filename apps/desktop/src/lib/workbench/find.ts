@@ -81,10 +81,20 @@ export function foundSummary(
   return `${stretches} in ${recordingsWords(found.recordings.length)}, of ${found.searched} searched.`;
 }
 
-/** That some recordings could not be searched, or null when all were. */
+/**
+ * What was not searched, or null when everything was: the recording being made, which
+ * is searched once it ends, and any that could not be read.
+ */
 export function unreadText(found: Found): string | null {
-  if (found.unread === 0) return null;
-  return `${recordingsWords(found.unread)} not searched: being written, or unreadable.`;
+  const said = [
+    found.writing > 0
+      ? "The recording being made now is searched once it ends."
+      : null,
+    found.unread > 0
+      ? `${recordingsWords(found.unread)} could not be read.`
+      : null,
+  ].filter((words) => words !== null);
+  return said.length === 0 ? null : said.join(" ");
 }
 
 /** The word before a stretch's furthest sample: the highest above, the lowest below. */

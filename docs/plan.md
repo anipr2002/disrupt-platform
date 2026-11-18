@@ -435,8 +435,9 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   the signal has stayed back for a second, so chatter around the value is one episode
   and the episode appears a second late. One signal against one value, as with
   finding; at most 50 alerts; agents cannot set them, though they see the episodes.
-- A camera is shown under the plots, live while they follow live data and otherwise
-  at the moment under the pointer or at the right-hand edge, from a recording played
+- A camera is shown under the plots at the moment under the pointer, even while they
+  follow live data; with the pointer off the plots it is live while they follow live
+  data, and otherwise at the right-hand edge. Pictures come from a recording played
   back or from the last 64 MB of pictures kept in memory. Pictures are taken, kept and
   recorded only while a camera is shown, here or on Control, at the rate it answers:
   a camera nobody was watching has nothing to show for that time. One camera at a

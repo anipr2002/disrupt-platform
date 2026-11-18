@@ -96,8 +96,9 @@ pub struct Search {
     pub found: Vec<Found>,
     /// How many recordings hold the signal and were read through.
     pub searched: usize,
-    /// How many recordings could not be searched: being written, never finished, or
-    /// unreadable.
+    /// How many recordings are being written, and so are searched once they end.
+    pub writing: usize,
+    /// How many recordings could not be searched: never finished, or unreadable.
     pub unread: usize,
 }
 
@@ -217,7 +218,11 @@ fn search_one(
 pub(crate) fn search(folder: &Path, listed: &[Listing], wanted: &Wanted, limit: usize) -> Search {
     let mut search = Search::default();
     for listing in listed {
-        if listing.writing || listing.problem.is_some() {
+        if listing.writing {
+            search.writing += 1;
+            continue;
+        }
+        if listing.problem.is_some() {
             search.unread += 1;
             continue;
         }

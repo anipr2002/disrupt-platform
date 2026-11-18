@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import { cameraMoment, pictureLag, sameSources } from "@/lib/workbench/camera";
+import { sentence } from "@/lib/workbench/sentence";
 import { FOCUS, NUMBER } from "../ui/styles";
 import { clockTime } from "./axis";
 import type { ShownWindow } from "./profile-panel";
@@ -25,12 +26,6 @@ const RETRY_MS = 1000;
 const MILLISECOND = 1e6;
 
 const utcOffsetNs = () => -new Date().getTimezoneOffset() * 60e9;
-
-/** What the engine said, as a sentence. */
-const sentence = (message: string) => {
-  const words = message.charAt(0).toUpperCase() + message.slice(1);
-  return words.endsWith(".") ? words : `${words}.`;
-};
 
 /**
  * What a camera saw, under the plots and in step with them: at the moment under the

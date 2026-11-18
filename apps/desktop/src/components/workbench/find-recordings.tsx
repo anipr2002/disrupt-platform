@@ -23,6 +23,7 @@ import {
   unreadText,
 } from "@/lib/workbench/find";
 import { canPlay, recordingTitle } from "@/lib/workbench/recordings";
+import { errorSentence } from "@/lib/workbench/sentence";
 import { TrashIcon } from "../icons/bulk.generated";
 import { formatNumber } from "../trace-panel/readout";
 import { FOCUS, ICON_BUTTON, NUMBER } from "../ui/styles";
@@ -136,7 +137,7 @@ export function FindRecordings({
     try {
       await setAlert({ signal: picked.name, side: state.side, value });
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : String(error));
+      setProblem(errorSentence(error));
     }
     await refreshAlerts();
   };
@@ -145,7 +146,7 @@ export function FindRecordings({
     try {
       await deleteAlert(alert);
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : String(error));
+      setProblem(errorSentence(error));
     }
     await refreshAlerts();
   };
@@ -163,7 +164,7 @@ export function FindRecordings({
       const found = await find(wanted);
       onState({ ...state, result: { wanted, unit: picked.unit, found } });
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : String(error));
+      setProblem(errorSentence(error));
     } finally {
       setBusy(false);
     }

@@ -1460,7 +1460,9 @@ enum TextReply {
         recordings: Vec<WireFound>,
         /// How many recordings hold the signal and were read through.
         searched: usize,
-        /// How many could not be searched: being written, unfinished or unreadable.
+        /// How many are being written, and are searched once they end.
+        writing: usize,
+        /// How many could not be searched: unfinished or unreadable.
         unread: usize,
     },
     RecordedSignals {
@@ -1808,6 +1810,7 @@ fn found_reply(id: u32, search: Search) -> Reply {
         id,
         recordings: search.found.into_iter().map(Into::into).collect(),
         searched: search.searched,
+        writing: search.writing,
         unread: search.unread,
     })
 }

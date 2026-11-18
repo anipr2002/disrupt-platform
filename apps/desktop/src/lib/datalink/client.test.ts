@@ -1930,7 +1930,8 @@ describe("DataLink.find", () => {
           },
         ],
         searched: 2,
-        unread: 1,
+        writing: 1,
+        unread: 0,
       }),
     );
 
@@ -1956,7 +1957,8 @@ describe("DataLink.find", () => {
         },
       ],
       searched: 2,
-      unread: 1,
+      writing: 1,
+      unread: 0,
     });
   });
 

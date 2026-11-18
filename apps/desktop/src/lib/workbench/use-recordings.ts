@@ -99,7 +99,9 @@ export function useRecordings(
   const list = useCallback(async () => (link ? link.recordings() : []), [link]);
   const find = useCallback(
     async (wanted: Wanted) =>
-      link ? link.find(wanted) : { recordings: [], searched: 0, unread: 0 },
+      link
+        ? link.find(wanted)
+        : { recordings: [], searched: 0, writing: 0, unread: 0 },
     [link],
   );
   const recordedSignals = useCallback(

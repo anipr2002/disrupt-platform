@@ -31,6 +31,7 @@ function found(
       more: rest.more ?? 0,
     })),
     searched: rest.searched ?? stretchesIn.length,
+    writing: rest.writing ?? 0,
     unread: rest.unread ?? 0,
   };
 }
@@ -110,9 +111,21 @@ describe("unreadText", () => {
     expect(unreadText(found([1]))).toBeNull();
   });
 
-  it("says how many were not searched, and why that happens", () => {
-    expect(unreadText(found([1], { unread: 1 }))).toBe(
-      "1 recording not searched: being written, or unreadable.",
+  it("says the recording being made is searched once it ends", () => {
+    expect(unreadText(found([1], { writing: 1 }))).toBe(
+      "The recording being made now is searched once it ends.",
+    );
+  });
+
+  it("says how many recordings could not be read", () => {
+    expect(unreadText(found([1], { unread: 2 }))).toBe(
+      "2 recordings could not be read.",
+    );
+  });
+
+  it("says both when both happened", () => {
+    expect(unreadText(found([1], { writing: 1, unread: 1 }))).toBe(
+      "The recording being made now is searched once it ends. 1 recording could not be read.",
     );
   });
 });

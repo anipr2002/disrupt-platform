@@ -511,7 +511,9 @@ export interface Found {
   recordings: FoundIn[];
   /** How many recordings hold the signal and were read through. */
   searched: number;
-  /** How many could not be searched: being written, unfinished or unreadable. */
+  /** How many are being written, and are searched once they end. */
+  writing: number;
+  /** How many could not be searched: unfinished or unreadable. */
   unread: number;
 }
 
@@ -783,6 +785,7 @@ type TextReply =
         more: number;
       }[];
       searched: number;
+      writing: number;
       unread: number;
     }
   | { type: "recorded_signals"; id: number; signals: RecordedSignal[] }
@@ -1683,6 +1686,7 @@ export class DataLink {
           })),
         })),
         searched: reply.searched,
+        writing: reply.writing,
         unread: reply.unread,
       });
     } else if (reply.type === "recorded_signals") {
