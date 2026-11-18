@@ -24,6 +24,11 @@ added here when it is written.
 - **CSS the UI relies on**: `:has()` (the radio pills, the home screen's rows),
   `text-wrap: balance|pretty`, `color-mix` from Tailwind's opacity steps, the
   `inset` shadows on log rows. Look at Machines, Logs, Configure and Control.
+- **A closed Control panel stops asking its camera.** `camera-view.tsx` asks for
+  pictures only while `checkVisibility()` says the picture is shown, which WebKitGTK
+  has from 2.44. On an older one it keeps asking while the panel is closed, as it did
+  before, taking and recording pictures nobody sees. Open a camera on Control, go to
+  Timeline, and check the camera's pictures stop.
 - **Fonts.** Inter and Geist Mono are bundled; check they are used, not a system
   fallback, and that numbers keep their width (`placeReading`).
 

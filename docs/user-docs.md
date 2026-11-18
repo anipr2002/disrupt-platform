@@ -59,14 +59,14 @@ page's facts.
 | Machines | `machines/add-a-machine` | The home screen: connect, API keys, run a file, make a machine, errors | `connect-form.tsx`, `lib/workbench/machine.ts`, `home.ts`, `crates/machine/src/made.rs` |
 | | `machines/stop` | Stop, what it leaves running, sessions | `stop-button.tsx`, `crates/machine/src/connector.rs` |
 | | `machines/robot-module` | The sampler and the clock sensor, the access service, the simulated motor | `modules/robot/README.md`, `modules/robot/sampler/sampler.go`, `modules/robot/simencoder/history.go`, `crates/machine/src/sample.rs`, `lib/workbench/sampling.ts` |
-| Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log, agent and camera panels | `components/trace-panel/`, `lib/workbench/camera.ts`, `crates/machine/src/lib.rs`, `crates/machine/src/pictures.rs` |
-| | `workbench/control` | Controls per kind of component, which part each is on, camera, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx`, `lib/workbench/use-machine-parts.ts` |
+| Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log, agent and camera panels, vision results under the plots | `components/trace-panel/`, `lib/workbench/camera.ts`, `lib/workbench/vision.ts`, `crates/machine/src/lib.rs`, `crates/machine/src/pictures.rs` |
+| | `workbench/control` | Controls per kind of component, which part each is on, camera and vision results over it, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx`, `camera-view.tsx`, `vision-layer.ts`, `lib/workbench/vision.ts`, `crates/machine/src/vision.rs`, `lib/workbench/use-machine-parts.ts` |
 | | `workbench/tuning` | Step responses, gains, auto-tune, sampling the motor on the machine | `tuning.tsx`, `tuning-sampling.tsx`, `lib/workbench/tuning.ts`, `lib/workbench/config-parts.ts` (`sampleComponents`), `crates/machine/src/tune.rs`, `crates/engine/src/step.rs`, `docs/learnings.md` (2026-11-18, measuring a step from sampled positions) |
 | | `workbench/logs` | Filters, levels, debug logging | `logs-page.tsx`, `lib/workbench/log-search.ts`, `config-parts.ts` |
 | | `workbench/configure` | Components, remote parts, the JSON editor, saving, history | `config-panel.tsx`, `config-components.tsx`, `config-parts.tsx`, `lib/workbench/machine-parts.ts`, `config-history-view.tsx` |
 | | `workbench/shell` | The shell drawer and its limits | `shell-drawer.tsx`, `lib/workbench/shell.ts` |
 | | `workbench/connect` | Address, key, SDK code, agent command | `connect-page.tsx`, `lib/workbench/sdk-code.ts` |
-| Recordings | `recordings/record-and-play-back` | Automatic and named recordings, keeping, playback | `crates/recorder/src/`, `recordings-page.tsx` |
+| Recordings | `recordings/record-and-play-back` | Automatic and named recordings, keeping, playback, what a recording holds | `crates/recorder/src/` (`format.rs` for its topics), `recordings-page.tsx` |
 | | `recordings/episodes` | Marking, naming and finding episodes | `crates/recorder/src/episodes.rs`, `measure-panel.tsx` |
 | | `recordings/find-and-alerts` | Finding where a signal crossed a value in the recordings, and alerts that mark episodes live | `crates/recorder/src/find.rs`, `alerts.rs`, `find-recordings.tsx`, `lib/workbench/find.ts`, `FIND_LIMIT` in `crates/datalink/src/protocol.rs` |
 | Agents | `agents/connect-an-agent` | The MCP command, how the bridge works, errors | `crates/agent/src/socket.rs`, `agents-page.tsx` |

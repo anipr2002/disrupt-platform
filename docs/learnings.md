@@ -2343,3 +2343,10 @@ real model, a real camera or a network between was tried.
   log time and sensor, and played back they are read at exactly that time. Foxglove
   shows the picture without the boxes; writing its `ImageAnnotations` too was left
   for later.
+- **A closed Control panel kept asking its camera.** The side panel stays mounted
+  while closed, so the camera view of the component chosen there, the first by
+  default, asked for a picture every frame on every page, and each was recorded: a
+  recording made while one camera was shown under the plots held a second camera at
+  sixty pictures a second, through its vision service. The end-to-end test of
+  playback found it, by picking that camera. The view now asks only while
+  `checkVisibility()` says its picture is on screen.

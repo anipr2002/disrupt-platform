@@ -200,7 +200,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run six engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run seven engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -213,7 +213,11 @@ The references and house style:
   `recordings.spec.ts` alone (`?port=4784&token=recordings`), which records into a
   folder made fresh for each run (`e2e/recordings-folder.ts`); and one for
   `tuning.spec.ts` alone (`?port=4785&token=tuning`), which runs a machine with the
-  simulated motor on 18088. The tests of a machine with a remote part start their own
+  simulated motor on 18088; and one for `vision.spec.ts` alone
+  (`?port=4788&token=vision`), which records into a folder made fresh for each run
+  (`e2e/vision-folder.ts`) and connects to a viam-server of its own on 18096 whose
+  vision services look at a fixed picture (`e2e/fixtures/vision-machine.json`).
+  The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of

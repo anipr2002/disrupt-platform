@@ -3,9 +3,18 @@
 import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
+import type { Picture } from "@/lib/datalink/picture";
 import { cameraMoment, pictureLag, sameSources } from "@/lib/workbench/camera";
 import { sentence } from "@/lib/workbench/sentence";
+import {
+  OFF,
+  problemText,
+  shownService,
+  visionAsked,
+} from "@/lib/workbench/vision";
 import { FOCUS, NUMBER } from "../ui/styles";
+import { useVisionServices } from "../workbench/use-vision-services";
+import { drawVision, fitLayer } from "../workbench/vision-layer";
 import { clockTime } from "./axis";
 import type { ShownWindow } from "./profile-panel";
 
@@ -35,6 +44,10 @@ const utcOffsetNs = () => -new Date().getTimezoneOffset() * 60e9;
  * Like the traces, pictures go straight onto a canvas and the line beside them is
  * written in place, so moving the pointer does not re-render the panel. One picture
  * is asked for at a time; a moment passed over while one was coming is skipped.
+ *
+ * What a vision service found in a picture is drawn over it, live and at any moment
+ * past, since each picture is kept and recorded with its results. Live, the pictures
+ * are taken through the service whose configuration names the camera.
  */
 export function CameraPanel({
   link,
@@ -54,9 +67,26 @@ export function CameraPanel({
     failed: boolean;
   } | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
   const when = useRef<HTMLSpanElement>(null);
   const lag = useRef<HTMLSpanElement>(null);
   const liveMark = useRef<HTMLSpanElement>(null);
+  const services = useVisionServices(link, camera, !playback);
+  const [chosenVision, setChosenVision] = useState<Record<string, string>>({});
+  const [visionProblem, setVisionProblem] = useState<string | null>(null);
+  const shownVision = shownService(services, chosenVision[camera]);
+  const asked = visionAsked(shownVision, source, sources);
+
+  // The boxes stay over the picture as the panel is resized.
+  useEffect(() => {
+    const drawing = canvas.current;
+    if (!drawing) return;
+    const refit = new ResizeObserver(() => {
+      if (layer.current) fitLayer(layer.current, drawing);
+    });
+    refit.observe(drawing);
+    return () => refit.disconnect();
+  }, []);
 
   // A new camera starts with its first sensor.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the camera changing is what resets them
@@ -74,7 +104,8 @@ export function CameraPanel({
     let drawn = "";
     let retryAt = 0;
 
-    const draw = async (bytes: Uint8Array, mime: string) => {
+    const draw = async (picture: Picture) => {
+      const { bytes, mime } = picture;
       const bitmap = await createImageBitmap(
         new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime }),
       );
@@ -88,6 +119,10 @@ export function CameraPanel({
         drawing.height = bitmap.height;
       }
       drawing.getContext("2d")?.drawImage(bitmap, 0, 0);
+      if (layer.current) {
+        fitLayer(layer.current, drawing);
+        drawVision(layer.current, picture.vision, bitmap.width, bitmap.height);
+      }
       bitmap.close();
     };
 
@@ -106,16 +141,22 @@ export function CameraPanel({
       busy = true;
       const asking =
         moment.kind === "live"
-          ? link.image(camera, source)
+          ? link.image(
+              camera,
+              asked === undefined ? source : undefined,
+              undefined,
+              asked,
+            )
           : link.image(camera, source, moment.tNs);
       asking
         .then(async (picture) => {
           if (!live) return;
           const pictureKey = `${picture.tNs}|${picture.source}`;
           if (pictureKey !== drawn) {
-            await draw(picture.bytes, picture.mime);
+            await draw(picture);
             drawn = pictureKey;
           }
+          setVisionProblem(problemText(picture.vision));
           if (!live) return;
           if (when.current) {
             when.current.textContent = clockTime(
@@ -161,7 +202,7 @@ export function CameraPanel({
       live = false;
       cancelAnimationFrame(animation);
     };
-  }, [link, camera, source, playback, windowRef, pointerRef]);
+  }, [link, camera, source, asked, playback, windowRef, pointerRef]);
 
   return (
     <section
@@ -169,21 +210,31 @@ export function CameraPanel({
       data-testid="camera-panel"
       className="flex h-64 shrink-0 gap-5 border-t border-zinc-100 px-6 py-3"
     >
-      <canvas
-        ref={canvas}
-        data-testid="camera-panel-picture"
-        role="img"
-        aria-label={`What ${camera} saw`}
-        // A 4:3 space until the first picture says its real size.
-        width={640}
-        height={480}
-        // A picture of another moment than the one shown is dimmed, so it is not
-        // taken for that moment.
-        className={clsx(
-          "h-full w-auto max-w-[60%] shrink-0 rounded-lg bg-zinc-100 object-contain",
-          missing && "opacity-40",
-        )}
-      />
+      <div className="relative flex h-full max-w-[60%] shrink-0">
+        <canvas
+          ref={canvas}
+          data-testid="camera-panel-picture"
+          role="img"
+          aria-label={`What ${camera} saw`}
+          // A 4:3 space until the first picture says its real size.
+          width={640}
+          height={480}
+          // A picture of another moment than the one shown is dimmed, so it is not
+          // taken for that moment.
+          className={clsx(
+            "h-full w-auto max-w-full rounded-lg bg-zinc-100 object-contain",
+            missing && "opacity-40",
+          )}
+        />
+        <div
+          ref={layer}
+          data-testid="vision-layer"
+          className={clsx(
+            "pointer-events-none absolute overflow-hidden rounded-lg",
+            missing && "opacity-40",
+          )}
+        />
+      </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2 text-[13px]">
         <header className="flex flex-wrap items-center gap-2">
           <h2 className="font-semibold tracking-tighter text-zinc-900">
@@ -210,6 +261,18 @@ export function CameraPanel({
             onPick={setSource}
           />
         )}
+        {services.length > 0 && (
+          <Choice
+            legend="Vision service"
+            name="vision"
+            options={[...services, OFF]}
+            labelOf={(option) => (option === OFF ? "Off" : option)}
+            value={shownVision ?? OFF}
+            onPick={(option) =>
+              setChosenVision((all) => ({ ...all, [camera]: option }))
+            }
+          />
+        )}
         <p data-testid="camera-when" className="flex items-baseline gap-2">
           <span
             ref={liveMark}
@@ -233,6 +296,11 @@ export function CameraPanel({
             {missing.words}
           </p>
         )}
+        {visionProblem && (
+          <p data-testid="vision-problem" className="break-words text-red-600">
+            {visionProblem}
+          </p>
+        )}
       </div>
     </section>
   );
@@ -245,12 +313,15 @@ function Choice({
   options,
   value,
   onPick,
+  labelOf = (option) => option || "default",
 }: {
   legend: string;
   name: string;
   options: string[];
   value: string;
   onPick: (option: string) => void;
+  /** How an option reads; an unnamed sensor reads as `default`. */
+  labelOf?: (option: string) => string;
 }) {
   return (
     <fieldset className="flex w-fit rounded-full bg-zinc-100 p-0.5">
@@ -276,7 +347,7 @@ function Choice({
               onChange={() => onPick(option)}
               className="sr-only"
             />
-            {option || "default"}
+            {labelOf(option)}
           </label>
         );
       })}

@@ -563,9 +563,20 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   own; its older client posted to `localhost:3000`. Taking them unchanged means the
   app listening there, where any program on this computer could draw. Nothing of this
   is built, and the visualizer itself was read, not run.
-- Nothing has been tried with viam-server's ML model and vision services: which
-  model formats a stock viam-server runs without extra modules, and what its vision
-  service returns.
+- A camera that a vision service's configuration names is shown through that service,
+  on Control and under the plots: the service takes each picture and says what it
+  found in it, as boxes with a label and confidence and as labels for the whole
+  picture, drawn over that picture, and kept, recorded and played back with it. The
+  camera then goes at the service's pace, about 15 pictures a second for a colour
+  detector on 720p. One service at a time per camera, chosen or turned off by the
+  operator; a service sees only the camera's first sensor; a service whose
+  configuration names no camera is not offered on any, though agents can name it.
+  Agents' `image` takes a `vision` service and gets what it found, under the rule for
+  looking. A stock viam-server runs only its fake service, a colour detector, and
+  `mlmodel`, which needs an ML model service from a module: nothing with a real model
+  has been tried. 3D segments are not shown, since no stock service gives them and
+  they belong in the Scene; tracking and depth are not built. Foxglove shows a
+  recording's pictures without the boxes.
 - What we know about Viam's harness comes from reading their site and documentation,
   not from using it. Their home page describes memory and skills in more detail than
   their documentation supports.

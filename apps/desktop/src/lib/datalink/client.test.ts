@@ -2151,6 +2151,58 @@ describe("DataLink.cameras", () => {
   });
 });
 
+describe("DataLink.image, through a vision service", () => {
+  it("names the service and leaves the sensor to it", async () => {
+    const { link, socket } = await connected();
+    void link.image("cam1", undefined, undefined, "finder");
+
+    expect(socket.sent).toEqual([
+      { type: "image", id: 1, component: "cam1", vision: "finder" },
+    ]);
+  });
+});
+
+describe("DataLink.visionServices", () => {
+  it("reads the vision services whose own camera it is", async () => {
+    const { link, socket } = await connected();
+    const listing = link.visionServices("cam1");
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "vision",
+        id: sent.id,
+        services: [
+          {
+            name: "finder",
+            detections: true,
+            classifications: false,
+            segments: false,
+          },
+        ],
+      }),
+    );
+
+    expect([sent, await listing]).toEqual([
+      { type: "vision", id: sent.id, camera: "cam1" },
+      [
+        {
+          name: "finder",
+          detections: true,
+          classifications: false,
+          segments: false,
+        },
+      ],
+    ]);
+  });
+
+  it("counts as waiting until the list arrives", async () => {
+    const { link } = await connected();
+    void link.visionServices("cam1");
+
+    expect(link.waiting).toBe(1);
+  });
+});
+
 describe("DataLink.image, played back", () => {
   it("sends the time asked for as a string, digit for digit", async () => {
     const { link, socket } = await connected();

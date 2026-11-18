@@ -5,6 +5,7 @@ import {
   AGENT_RECORDINGS_FOLDER,
   RECORDINGS_FOLDER,
 } from "./e2e/recordings-folder";
+import { VISION_RECORDINGS_FOLDER } from "./e2e/vision-folder";
 
 /**
  * End-to-end tests run the real UI in a browser against the real engine, with no
@@ -144,6 +145,30 @@ export default defineConfig({
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of their own for the vision tests, which connect to the machine
+      // below and record into a folder made fresh for each run.
+      // Pages reach it with `?port=4788&token=vision`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4788",
+        DISRUPT_TOKEN: "vision",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: VISION_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // A viam-server whose vision services look at a fixed picture of a red square
+      // and a blue bar, and the fake one, which labels any picture.
+      command: "viam-server -config e2e/fixtures/vision-machine.json",
+      port: 18096,
+      timeout: 60_000,
       reuseExistingServer: !process.env.CI,
     },
     {

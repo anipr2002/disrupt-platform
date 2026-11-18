@@ -24,6 +24,18 @@ export interface SignalInfo {
 export type MachineState = "idle" | "connecting" | "connected" | "reconnecting";
 
 /** A component or service on the connected machine. */
+/** A vision service on the machine, as `DataLink.visionServices` lists it. */
+export interface VisionService {
+  /** Its name in the machine's configuration. */
+  name: string;
+  /** Whether it finds things and puts boxes around them. */
+  detections: boolean;
+  /** Whether it labels whole pictures. */
+  classifications: boolean;
+  /** Whether it finds objects in a point cloud. */
+  segments: boolean;
+}
+
 export interface MachineResource {
   /** Its kind, as `namespace:type:subtype`: `rdk:component:motor`. */
   api: string;
@@ -823,6 +835,7 @@ type TextReply =
   | { type: "recorded_signals"; id: number; signals: RecordedSignal[] }
   | { type: "cameras"; id: number; cameras: string[] }
   | { type: "clouds"; id: number; cameras: string[] }
+  | { type: "vision"; id: number; services: VisionService[] }
   | { type: "alerts"; id: number; alerts: WireAlert[] }
   | { type: "alert"; id: number; alert: WireAlert }
   | { type: "alert_deleted"; id: number }
@@ -885,6 +898,7 @@ export class DataLink {
   private readonly finds = new Map<number, Pending<Found>>();
   private readonly signalLists = new Map<number, Pending<RecordedSignal[]>>();
   private readonly cameraLists = new Map<number, Pending<string[]>>();
+  private readonly visionLists = new Map<number, Pending<VisionService[]>>();
   private readonly alertLists = new Map<number, Pending<Alert[]>>();
   private readonly alertReplies = new Map<number, Pending<Alert>>();
   private readonly alertDeletes = new Map<number, Pending<void>>();
@@ -988,6 +1002,7 @@ export class DataLink {
       this.finds.size +
       this.signalLists.size +
       this.cameraLists.size +
+      this.visionLists.size +
       this.alertLists.size +
       this.alertReplies.size +
       this.alertDeletes.size +
@@ -1236,14 +1251,23 @@ export class DataLink {
    * The newest picture from the camera called `component`, from its sensor called
    * `source` when one is named. A camera can be slow, so other requests are answered
    * meanwhile. To show a camera live, ask again when each picture arrives.
+   *
+   * Live, naming a vision service as `vision` has it take the picture, from the
+   * camera's first sensor, and say what it found in it (`Picture.vision`).
    */
-  image(component: string, source?: string, atNs?: bigint): Promise<Picture> {
+  image(
+    component: string,
+    source?: string,
+    atNs?: bigint,
+    vision?: string,
+  ): Promise<Picture> {
     return this.request(this.pictures, {
       type: "image",
       component,
       source,
       // Played back only: the picture taken by then.
       at_ns: atNs?.toString(),
+      vision,
     });
   }
 
@@ -1269,6 +1293,14 @@ export class DataLink {
    */
   clouds(): Promise<string[]> {
     return this.request(this.cloudLists, { type: "clouds" });
+  }
+
+  /**
+   * The vision services whose own camera is `camera`, by name. None for a recording
+   * played back.
+   */
+  visionServices(camera: string): Promise<VisionService[]> {
+    return this.request(this.visionLists, { type: "vision", camera });
   }
 
   /**
@@ -1768,6 +1800,8 @@ export class DataLink {
       settle(this.cameraLists, reply.id, reply.cameras);
     } else if (reply.type === "clouds") {
       settle(this.cloudLists, reply.id, reply.cameras);
+    } else if (reply.type === "vision") {
+      settle(this.visionLists, reply.id, reply.services);
     } else if (reply.type === "alerts") {
       settle(this.alertLists, reply.id, reply.alerts.map(alert));
     } else if (reply.type === "alert") {
@@ -1856,6 +1890,7 @@ export class DataLink {
       this.finds,
       this.signalLists,
       this.cameraLists,
+      this.visionLists,
       this.alertLists,
       this.alertReplies,
       this.alertDeletes,

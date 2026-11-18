@@ -1,0 +1,61 @@
+{
+  "network": { "bind_address": "localhost:18096" },
+  "components": [
+    {
+      "name": "shapes",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:image_file",
+      "attributes": {
+        "color_image_file_path": "e2e/fixtures/vision-shapes.png"
+      }
+    },
+    {
+      "name": "fake_camera",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake",
+      "attributes": { "width": 320, "height": 240 }
+    },
+    {
+      "name": "plain",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake",
+      "attributes": { "width": 320, "height": 240 }
+    },
+    {
+      "name": "sensor1",
+      "api": "rdk:component:sensor",
+      "model": "rdk:builtin:fake"
+    }
+  ],
+  "services": [
+    {
+      "name": "red-finder",
+      "api": "rdk:service:vision",
+      "model": "rdk:builtin:color_detector",
+      "attributes": {
+        "detect_color": "#dc1e1e",
+        "hue_tolerance_pct": 0.05,
+        "segment_size_px": 100,
+        "label": "red square",
+        "camera_name": "shapes"
+      }
+    },
+    {
+      "name": "blue-finder",
+      "api": "rdk:service:vision",
+      "model": "rdk:builtin:color_detector",
+      "attributes": {
+        "detect_color": "#1e3cdc",
+        "hue_tolerance_pct": 0.05,
+        "segment_size_px": 100,
+        "label": "blue bar",
+        "camera_name": "shapes"
+      }
+    },
+    {
+      "name": "fake",
+      "api": "rdk:service:vision",
+      "model": "rdk:builtin:fake"
+    }
+  ]
+}

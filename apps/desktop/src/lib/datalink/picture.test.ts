@@ -2,13 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { decodePicture, isPicture } from "./picture";
 
-/** Bytes written by the data link's own encoder; see the fixture test in `picture.rs`. */
-function datalinkFixture(): ArrayBuffer {
+/** Bytes written by the data link's own encoder; see the fixture tests in `picture.rs`. */
+function datalinkFixture(name = "picture.bin"): ArrayBuffer {
   const file = readFileSync(
-    new URL(
-      "../../../../../crates/datalink/fixtures/picture.bin",
-      import.meta.url,
-    ),
+    new URL(`../../../../../crates/datalink/fixtures/${name}`, import.meta.url),
   );
   return file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength);
 }
@@ -36,6 +33,45 @@ describe("decodePicture, given bytes from the data link's encoder", () => {
     const picture = decodePicture(datalinkFixture());
 
     expect([...picture.bytes]).toEqual([0xff, 0xd8, 0xff, 0xe0, 0x00]);
+  });
+});
+
+describe("decodePicture, given a picture a vision service took", () => {
+  it("says nothing was looked for in a camera's own picture", () => {
+    expect(decodePicture(datalinkFixture()).vision).toBeNull();
+  });
+
+  it("reads what the service found, with each box as it was given", () => {
+    const picture = decodePicture(datalinkFixture("picture-vision.bin"));
+
+    expect(picture.vision).toEqual({
+      service: "finder",
+      detections: [
+        {
+          label: "red square",
+          confidence: 0.92,
+          pixels: [80, 120, 239, 279],
+          fractions: [0.125, 0.25, 0.3734375, 0.58125],
+        },
+        {
+          label: "blue bar",
+          confidence: 0.5,
+          pixels: null,
+          fractions: [0.625, 0.3333, 0.875, 0.75],
+        },
+      ],
+      classifications: [{ label: "a_classification", confidence: 0.85 }],
+      problem: null,
+    });
+  });
+
+  it("still reads the picture after the longer header", () => {
+    const picture = decodePicture(datalinkFixture("picture-vision.bin"));
+
+    expect([picture.requestId, [...picture.bytes]]).toEqual([
+      8,
+      [0xff, 0xd8, 0xff, 0xe0, 0x00],
+    ]);
   });
 });
 
