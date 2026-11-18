@@ -1874,3 +1874,58 @@ from five-second runs, decode times the median of 30.
 What it decided: the engine thins every cloud to what a view can show before it
 crosses the data link, and a recording keeps clouds thinned and at a bounded rate,
 not every cloud whole. Both are in the next entry.
+
+## 2026-11-18: thinning a point cloud for a view, and how much of it to keep
+
+**Trust level.** Design, unit tests and `cloud_bench` on the same M1 Pro, while other
+projects kept the computer very busy: load average 30 to 480 over the afternoon. The
+benchmark figures below are from runs at load average about 31, three runs each, with
+the medians agreeing within 10 %. At load 130 the same steps took up to five times as
+long. Reproduce with `cargo run --release -p disrupt-engine --example cloud_bench`.
+
+- **Rule 1 for clouds is a budget of points, set by the view's pixels.** A cloud is
+  not a time series, so "one pair per pixel column" becomes "no more points than the
+  view has pixels", capped at a million (`MOST_POINTS`). The view says its budget in
+  every request; the engine never sends more.
+- **Thinning keeps one real point per voxel, on the finest grid the budget holds.**
+  The cloud's bounding cube is divided into voxels and the middle point of each voxel,
+  in Z order, is kept with its own colour; nothing is averaged, so every number shown
+  was measured. Each step finer halves the voxels along one axis, so the result always
+  uses more than half the budget. Keeping every n-th point instead would let a dense
+  surface near the camera crowd out one far away; a test of a dense clump beside a
+  sparse cloud fails that way.
+- **Putting the points in Z order once makes every view one pass.** Morton codes of
+  16 bits an axis (a cell of 0.15 mm across 10 m), sorted once when a cloud arrives;
+  the points of any voxel are then neighbours, and the number of voxels at every grid
+  size comes from one pass over the sorted codes.
+
+  | Cloud | Make ready | Thin to 50,000 | 250,000 | 500,000 |
+  |---|---|---|---|---|
+  | viam-server's fake, 1280 × 720 (921,600 points) | 18.5 ms | 0.7 ms (43,396 kept) | 1.2 ms (167,119) | 1.5 ms (314,500) |
+  | a depth camera, 640 × 480 with noise and holes (291,910) | 5.5 to 6 ms | 0.5 ms (47,113) | 0.95 ms (248,414) | whole: 0.1 ms |
+
+- **A radix sort beat rayon's parallel sort, on one core.** Sorting the codes with
+  `par_sort_unstable` took 22 to 46 ms for 921,600 points; a radix sort, three passes
+  of 16 bits, took 20 to 23 ms on one thread, so it also leaves the other cores to the
+  plots. At 21 bits an axis (six passes of 11 bits) both took 36 to 70 ms; the finer
+  grid bought nothing a camera can measure.
+- **What is kept, and recorded, is a thinned copy, twice a second.** At the fake
+  camera's 27 clouds a second, keeping clouds whole would fill 64 MB in a third of a
+  second and a recording at 160 MB a second. So one cloud every 500 ms a camera
+  (`KEEP_EVERY_NS`) is kept thinned to 50,000 points (`KEPT_POINTS`): about 1.15 MB
+  in memory, so 64 MB (`CLOUD_MEMORY`) holds about 28 seconds of one camera, and that
+  same copy is written into the recording as `foxglove.PointCloud`, 16 bytes a point:
+  at most 1.6 MB a second of one camera before compression, about as much as a camera
+  shown at 30 pictures a second. How well thinned clouds compress was not measured.
+  Live, a view still gets the whole
+  cloud thinned only to its own budget; paused or played back, it gets the kept copy,
+  and says how many points the cloud had.
+- **A cloud needs a longer call than a reading.** The machine connection gives up on
+  a call after 2 s. Eighteen tests asking fake cameras for 14.7 MB clouds at once, at
+  load average 340, ran past that; over Wi-Fi at 50 Mbit/s the transfer alone takes
+  2.4 s. `GetPointCloud` gets 10 s.
+- **The binary message puts positions on a four-byte boundary.** `DCL1`: a 32-byte
+  header (id, time, points sent, points the cloud had, voxel edge, flags), then x, y, z
+  as `f32`, then red, green, blue as bytes. WebKit views the positions as a
+  `Float32Array` on the message itself, so a renderer can hand them to the GPU without
+  copying or decoding.

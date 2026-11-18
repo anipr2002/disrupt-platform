@@ -21,7 +21,7 @@ with a Rust core and a Next.js UI.
 
 | Path | What it is |
 |---|---|
-| `crates/engine` | Sample storage and viewport queries. No I/O, no async, no UI |
+| `crates/engine` | Sample storage and viewport queries, and point clouds kept by time and thinned to what a view can show. No I/O, no async, no UI |
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
 | `crates/recorder` | Recording a connected machine to MCAP files on its own thread, the folder they are kept in, opening one to play back, searching them for where a signal crossed a value, the episodes marked over stretches of a machine's time, and the alerts that mark one when a live signal crosses a value |
@@ -64,6 +64,7 @@ internet the first time.
 | Check what the built UI ships | `pnpm --filter @disrupt/desktop check:bundle` (after `pnpm build`) |
 | Query benchmark | `cargo run --release -p disrupt-engine --example query_bench` |
 | Ingest benchmark | `cargo run --release -p disrupt-engine --example ingest_bench` |
+| Point cloud benchmark | `cargo run --release -p disrupt-engine --example cloud_bench` |
 | Frame benchmark (production build, own engine; workload settings in `apps/desktop/playwright.bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:frames` |
 | Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
 | Pictures for the user documentation, into `apps/desktop/test-results/docs-shots/` (own engine and ports; see `docs/user-docs.md`) | `pnpm --filter @disrupt/desktop docs:shots` |

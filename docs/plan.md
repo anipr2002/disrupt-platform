@@ -421,7 +421,7 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   pose), gantries, switches, buttons, boards' output pins and input controllers, shows
   a camera live, and sends a DoCommand to any component. A camera is shown by asking
   for one picture after another, not by viam-server's video stream, which needs
-  WebRTC. Not built: audio, point clouds, reading a board's input pins (viam-server
+  WebRTC. Not built: audio, reading a board's input pins (viam-server
   does not list a board's pins), and a switch's number of positions. Agents can do
   all of it too, and look through a camera; a DoCommand from an agent is put to the
   operator like a move, since a driver may move something in answer.
@@ -446,6 +446,17 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   a camera nobody was watching has nothing to show for that time. One camera at a
   time; a picture is at most as close to the moment as the camera's rate allows, and
   says how much earlier it was taken when that is half a second or more.
+- A camera's point cloud is taken only when something asks for one, at the rate the
+  camera answers, and a view is sent at most as many points as it can show, never more
+  than a million: one real point, with its own colour, from each voxel of the finest
+  grid that fits. Twice a second a camera's cloud is kept thinned to 50,000 points, in
+  the last 64 MB, to look back at, and that copy is what a recording holds, as
+  Foxglove's point cloud. So a cloud looked back at or played back is coarser than one
+  seen live, and between two kept clouds there is nothing. Nothing on screen asks for
+  a cloud yet: the Scene is to draw them. The points are in the camera's own frame;
+  where the camera is on the machine is not applied. A cloud over 32 MiB, about two
+  million coloured points, is refused, as Viam's own clients refuse it. Agents cannot
+  look at a cloud.
 - The finished recordings can be searched for the stretches during which one signal
   was above or below a value; a stretch found opens its recording there, measured,
   with that signal plotted, ready to mark as an episode. One signal against one value

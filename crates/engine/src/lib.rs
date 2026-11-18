@@ -10,6 +10,10 @@
 //! Where the window holds fewer samples than buckets, the pairs are the samples
 //! themselves. See [`SeriesData`].
 //!
+//! A camera's point cloud is not a time series, so it has a module of its own, [`cloud`],
+//! held to the same rule: a view is given no more points than it has pixels, thinned
+//! on a voxel grid, and clouds are kept by time within a set amount of memory.
+//!
 //! The crate does no I/O and knows nothing about async runtimes, sockets or Tauri, so
 //! it can be tested and benchmarked on its own and reused by any front end.
 //!
