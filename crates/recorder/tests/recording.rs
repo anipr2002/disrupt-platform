@@ -8,7 +8,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use disrupt_agent::{Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::{Engine, SignalId};
-use disrupt_machine::{Detection, Image, Level, LogEntry, LogFilter, Seen};
+use disrupt_machine::{
+    Detection, Frame, FrameSystem, Image, Level, LogEntry, LogFilter, Placement, Seen, WORLD,
+};
 use disrupt_recorder::{
     ALERT, Listing, Machine, RecordError, RecordedSignal, Recordings, Replay, Side, Stretch, Wanted,
 };
@@ -20,6 +22,7 @@ const BENCH: &str = "bench:8080";
 struct Bench {
     address: Mutex<Option<String>>,
     log: Mutex<Vec<LogEntry>>,
+    frames: Mutex<Option<(u64, Arc<FrameSystem>)>>,
 }
 
 impl Bench {
@@ -46,6 +49,27 @@ impl Machine for Bench {
             .collect();
         let total = within.len();
         (within.into_iter().take(limit).collect(), total)
+    }
+
+    fn frame_system(&self) -> Option<(u64, Arc<FrameSystem>)> {
+        self.frames.lock().expect("lock").clone()
+    }
+}
+
+/// A frame system of one camera, `x` millimetres along from the world's origin.
+fn camera_at(x: f64) -> FrameSystem {
+    FrameSystem {
+        frames: vec![Frame {
+            name: "cam1".to_owned(),
+            parent: WORLD.to_owned(),
+            offset: Placement {
+                x,
+                ..Placement::ORIGIN
+            },
+            geometry: None,
+            model: None,
+            inputs: Vec::new(),
+        }],
     }
 }
 
@@ -1325,4 +1349,43 @@ fn a_recording_should_name_the_cameras_it_holds_clouds_of() {
         (replay.clouds(), replay.cameras()),
         (vec!["depth1".to_owned()], vec!["cam1".to_owned()])
     );
+}
+
+#[test]
+fn a_recording_should_keep_the_machines_frame_system() {
+    let rig = rig();
+    *rig.bench.frames.lock().expect("lock") = Some((1, Arc::new(camera_at(500.0))));
+    rig.connect();
+    rig.append(100, 1.0);
+
+    rig.disconnect();
+
+    assert_eq!(rig.only_recording().frame_system(), Some(&camera_at(500.0)));
+}
+
+#[test]
+fn a_recording_should_keep_the_frame_system_the_machine_had_last() {
+    let rig = rig();
+    *rig.bench.frames.lock().expect("lock") = Some((1, Arc::new(camera_at(500.0))));
+    rig.connect();
+    rig.append(100, 1.0);
+    // Long enough for the recorder to have written the first one.
+    std::thread::sleep(Duration::from_millis(400));
+    *rig.bench.frames.lock().expect("lock") = Some((2, Arc::new(camera_at(900.0))));
+    std::thread::sleep(Duration::from_millis(400));
+
+    rig.disconnect();
+
+    assert_eq!(rig.only_recording().frame_system(), Some(&camera_at(900.0)));
+}
+
+#[test]
+fn a_recording_of_a_machine_with_no_frames_should_keep_no_frame_system() {
+    let rig = rig();
+    rig.connect();
+    rig.append(100, 1.0);
+
+    rig.disconnect();
+
+    assert_eq!(rig.only_recording().frame_system(), None);
 }

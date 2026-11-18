@@ -15,6 +15,7 @@ use crate::MachineError;
 use crate::access::{self, Access};
 use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
+use crate::frames::{self, FrameSystem, FramesSeen};
 use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::pictures::{KeptPicture, PictureBook};
@@ -143,6 +144,9 @@ pub struct Status {
     /// connected. A part that failed is here, with why, though it is not among
     /// `resources`. `None` until it has said, and from a viam-server too old to say.
     pub health: Option<Health>,
+    /// How many parts have a frame, once the machine's frame system has been read (see
+    /// [`Connector::frame_system`]). `None` until then.
+    pub frames: Option<FramesSeen>,
 }
 
 /// A viam-server this app started from a configuration file.
@@ -170,6 +174,7 @@ impl Status {
             access: None,
             sampling: None,
             health: None,
+            frames: None,
         }
     }
 }
@@ -198,6 +203,11 @@ struct Inner {
     health: HealthBook,
     /// Components the machine's sampler reads, which this app's own readers leave alone.
     sampled: HashSet<String>,
+    /// The machine's frame system, once read on this connection.
+    frames: Option<Arc<FrameSystem>>,
+    /// Counts the frame systems read that differed from the one before, on any
+    /// connection, so a renderer can tell a new one from one it has.
+    frames_revision: u64,
 }
 
 struct Shared {
@@ -308,6 +318,8 @@ impl Connector {
                     log_after: -1,
                     health: HealthBook::default(),
                     sampled: HashSet::new(),
+                    frames: None,
+                    frames_revision: 0,
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
@@ -355,6 +367,7 @@ impl Connector {
             let key = inner.keys.get(&address).cloned();
             inner.generation += 1;
             inner.health.clear();
+            inner.frames = None;
             // A new machine's cameras are not the last one's, whatever their names.
             self.shared
                 .pictures
@@ -409,6 +422,7 @@ impl Connector {
         }
         let mut inner = self.shared.lock();
         inner.generation += 1;
+        inner.frames = None;
         self.shared.gap(&mut inner, now_ns());
         inner.signals.clear();
         self.shared.set_client(&mut inner, None);
@@ -713,6 +727,17 @@ impl Connector {
     /// What the connection is doing now.
     pub fn status(&self) -> Status {
         self.shared.lock().status.clone()
+    }
+
+    /// The connected machine's frame system, with its revision (see
+    /// [`FramesSeen::revision`]), once it has been read. It is read when the machine is
+    /// connected and again whenever a part may have moved its frame.
+    pub fn frame_system(&self) -> Option<(u64, Arc<FrameSystem>)> {
+        let inner = self.shared.lock();
+        inner
+            .frames
+            .as_ref()
+            .map(|system| (inner.frames_revision, Arc::clone(system)))
     }
 
     /// Stops every component on the connected machine that can move, including what
@@ -1250,6 +1275,7 @@ async fn connected(
         error = rechecks => error,
         never = serve_access(shared, generation, &client) => match never {},
         never = serve_sampler(shared, generation, &client, address) => match never {},
+        never = keep_frames(shared, generation, &client) => match never {},
     };
     (lost, true)
 }
@@ -1262,6 +1288,54 @@ async fn refresh_health(shared: &Shared, generation: u64, client: &Client) {
             let health = inner.health.observe(health, now_ns());
             inner.status.health = Some(health);
         });
+    }
+}
+
+/// How often the connection looks for parts that may have moved their frames.
+const FRAMES_EVERY: Duration = Duration::from_secs(1);
+
+/// Keeps the machine's frame system, reading it when connected and again whenever a
+/// part may have moved its frame (see [`frames::parts_key`]). A failed read is tried
+/// again a little later; the last one read is kept meanwhile.
+async fn keep_frames(
+    shared: &Shared,
+    generation: u64,
+    client: &Client,
+) -> std::convert::Infallible {
+    let mut read_for = None;
+    loop {
+        let (key, resources) = {
+            let inner = shared.lock();
+            let resources: Vec<ResourceName> = inner
+                .status
+                .resources
+                .iter()
+                .map(|r| ResourceName {
+                    api: r.api.clone(),
+                    name: r.name.clone(),
+                })
+                .collect();
+            (frames::parts_key(&inner.status), resources)
+        };
+        if read_for != Some(key) {
+            match client.frame_system(&resources).await {
+                Ok(system) => {
+                    read_for = Some(key);
+                    shared.update(generation, |inner| {
+                        if inner.frames.as_deref() != Some(&system) {
+                            inner.frames_revision += 1;
+                            inner.frames = Some(Arc::new(system));
+                        }
+                        inner.status.frames = inner.frames.as_ref().map(|system| FramesSeen {
+                            frames: system.frames.len(),
+                            revision: inner.frames_revision,
+                        });
+                    });
+                }
+                Err(error) => tracing::debug!(%error, "could not read the frame system"),
+            }
+        }
+        tokio::time::sleep(FRAMES_EVERY).await;
     }
 }
 

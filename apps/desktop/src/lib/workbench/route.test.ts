@@ -20,6 +20,7 @@ describe("parseRoute", () => {
     expect(parseRoute("#/control")).toBe("control");
     expect(parseRoute("#/configure")).toBe("configure");
     expect(parseRoute("#/tuning")).toBe("tuning");
+    expect(parseRoute("#/scene")).toBe("scene");
     expect(parseRoute("#/logs")).toBe("logs");
     expect(parseRoute("#/connect")).toBe("connect");
   });

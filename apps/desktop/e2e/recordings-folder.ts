@@ -20,3 +20,9 @@ process.env.DISRUPT_E2E_AGENT_RECORDINGS ??= mkdtempSync(
   path.join(tmpdir(), "disrupt-e2e-agent-recordings-"),
 );
 export const AGENT_RECORDINGS_FOLDER = process.env.DISRUPT_E2E_AGENT_RECORDINGS;
+
+/** Where the scene tests' engine records, apart from the others'. Made the same way. */
+process.env.DISRUPT_E2E_SCENE_RECORDINGS ??= mkdtempSync(
+  path.join(tmpdir(), "disrupt-e2e-scene-recordings-"),
+);
+export const SCENE_RECORDINGS_FOLDER = process.env.DISRUPT_E2E_SCENE_RECORDINGS;

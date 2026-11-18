@@ -251,6 +251,10 @@ pub(crate) enum Request {
     Cameras {
         id: u32,
     },
+    /// The machine's frame system, to draw its scene (see `scene.rs`).
+    Frames {
+        id: u32,
+    },
     /// A camera's point cloud, thinned to at most `points`.
     Cloud {
         id: u32,
@@ -1310,7 +1314,19 @@ fn machine(id: u32, status: Status) -> TextReply {
         access: status.access.map(WireAccess::from),
         sampling: status.sampling.map(WireSampling::from),
         health: status.health.map(WireHealth::from),
+        frames: status.frames.map(|seen| WireFrames {
+            frames: seen.frames,
+            revision: seen.revision,
+        }),
     }
+}
+
+/// How many parts of the machine have a frame, and which reading of its frame system
+/// that is, as it travels.
+#[derive(Serialize)]
+struct WireFrames {
+    frames: usize,
+    revision: u64,
 }
 
 /// One sample, with its time as a decimal string. A gap's value is sent as `null`,
@@ -1391,6 +1407,7 @@ enum TextReply {
         access: Option<WireAccess>,
         sampling: Option<WireSampling>,
         health: Option<WireHealth>,
+        frames: Option<WireFrames>,
     },
     Logs {
         id: u32,
@@ -2217,6 +2234,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             },
         }),
 
+        Request::Frames { id } => crate::scene::frames_reply(id, view, connector),
         Request::Cloud {
             id,
             component,
@@ -3052,7 +3070,7 @@ mod tests {
         assert_eq!(
             reply,
             Reply::Text(
-                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null,"access":null,"sampling":null,"health":null}"#
+                r#"{"type":"machine","id":4,"state":"idle","address":null,"problem":null,"session":false,"key_id":null,"key_problem":null,"resources":[],"run":null,"access":null,"sampling":null,"health":null,"frames":null}"#
                     .to_owned()
             )
         );
@@ -3072,6 +3090,7 @@ mod tests {
             access: None,
             sampling: None,
             health: None,
+            frames: None,
         };
 
         let reply = text(&machine(7, status));
@@ -3101,6 +3120,7 @@ mod tests {
             }),
             sampling: None,
             health: None,
+            frames: None,
         };
 
         let reply = text(&machine(7, status));
@@ -3132,6 +3152,7 @@ mod tests {
                 dropped: 3,
             }),
             health: None,
+            frames: None,
         };
 
         let reply = text(&machine(7, status));
@@ -3162,6 +3183,7 @@ mod tests {
             access: None,
             sampling: None,
             health: None,
+            frames: None,
         };
 
         let reply = text(&machine(7, status));
@@ -3289,6 +3311,34 @@ mod tests {
     }
 
     #[test]
+    fn machine_should_say_how_many_parts_have_a_frame() {
+        let status = Status {
+            frames: Some(disrupt_machine::FramesSeen {
+                frames: 5,
+                revision: 2,
+            }),
+            ..link(&engine()).connector.status()
+        };
+
+        let reply = text(&machine(7, status));
+
+        assert!(
+            matches!(&reply, Reply::Text(json) if json.contains(r#""frames":{"frames":5,"revision":2}"#)),
+            "{reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn frames_should_be_null_before_the_frame_system_is_read() {
+        let reply = ask(&engine(), r#"{"type":"frames","id":54}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"frames","id":54,"revision":null,"system":null}"#.to_owned())
+        );
+    }
+
+    #[test]
     fn machine_should_say_how_each_part_stands() {
         let status = Status {
             state: State::Connected,
@@ -3321,6 +3371,7 @@ mod tests {
                     since_ns: None,
                 }],
             }),
+            frames: None,
         };
 
         let reply = text(&machine(7, status));

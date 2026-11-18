@@ -1,9 +1,10 @@
 // Checks the built app for things that would slow its main screen down without
 // anyone noticing. Run after `next build`: `pnpm --filter @disrupt/desktop check:bundle`.
 //
-// Today it checks one thing: the main screen ships only the icons it uses. The icon
-// module holds all 180, and if the bundler stops dropping the unused ones they all
-// land in the main screen's scripts.
+// It checks two things. The main screen ships only the icons it uses: the icon module
+// holds all 180, and if the bundler stops dropping the unused ones they all land in
+// the main screen's scripts. And three.js, which only the Scene page draws with, is
+// fetched when that page is first shown, not with the main screen.
 
 import { readFileSync } from "node:fs";
 
@@ -24,8 +25,12 @@ const scripts = [
   ...new Set(html.match(/_next\/static\/chunks\/[^"]+\.js/g) ?? []),
 ];
 const shipped = new Set();
+/** A message only three.js's renderer carries, which survives minifying. */
+const THREE_JS = "WebGLRenderer: Error creating WebGL context";
+const withThree = [];
 for (const script of scripts) {
   const code = readFileSync(new URL(script, OUT), "utf8");
+  if (code.includes(THREE_JS)) withThree.push(script);
   // Each icon reaches the bundle as its name followed by its shapes.
   for (const [, name] of code.matchAll(
     /"([a-z0-9-]+)",\s*\[\s*\{\s*"?kind"?:/g,
@@ -50,3 +55,12 @@ if (shipped.size === 0) {
   );
   process.exit(1);
 }
+
+if (withThree.length > 0) {
+  console.error(
+    `three.js is in the main screen's scripts (${withThree.join(", ")}). ` +
+      "Load the scene with next/dynamic, as scene-panel.tsx does.",
+  );
+  process.exit(1);
+}
+console.log("three.js is not in the main screen's scripts.");

@@ -9,6 +9,7 @@ import type {
   SignalInfo,
 } from "@/lib/datalink/client";
 import type { Frame } from "@/lib/datalink/frame";
+import type { PlotCursor } from "@/lib/scene/moment";
 import type { PlayFrom } from "@/lib/workbench/find";
 import {
   addPlot,
@@ -215,6 +216,11 @@ interface Props {
   goTo?: (PlayFrom & { nonce: number }) | null;
   /** The cameras whose pictures can be shown beside the plots, by name. */
   cameras?: string[];
+  /**
+   * Kept up to date with where the plots are in time and the moment under the
+   * pointer, every frame, for a view beside them that follows them, such as the scene.
+   */
+  cursorRef?: React.RefObject<PlotCursor | null>;
 }
 
 /**
@@ -239,6 +245,7 @@ export function TracePanel({
   episodesKey = "",
   goTo = null,
   cameras = [],
+  cursorRef,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
@@ -655,6 +662,14 @@ export function TracePanel({
         x === null
           ? null
           : timeAt(t0Ns, t1Ns, Math.min(Math.max(x / width, 0), 1));
+      if (cursorRef) {
+        cursorRef.current = {
+          t0Ns,
+          t1Ns,
+          following: viewRef.current.endNs === null,
+          pointerNs: pointerTimeRef.current,
+        };
+      }
 
       const crosshair = crosshairRef.current;
       const label = crosshairTimeRef.current;
@@ -834,8 +849,10 @@ export function TracePanel({
       viewport.removeEventListener("wheel", onWheel);
       viewport.removeEventListener("keydown", onKeyDown);
       renderer.dispose();
+      // A view following these plots should not follow a place they no longer show.
+      if (cursorRef) cursorRef.current = null;
     };
-  }, [act, link, onError, setView]);
+  }, [act, link, onError, setView, cursorRef]);
 
   return (
     <div className="flex min-w-0 flex-1">

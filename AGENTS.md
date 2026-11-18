@@ -200,7 +200,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run seven engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run eight engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -213,15 +213,18 @@ The references and house style:
   `recordings.spec.ts` alone (`?port=4784&token=recordings`), which records into a
   folder made fresh for each run (`e2e/recordings-folder.ts`); and one for
   `tuning.spec.ts` alone (`?port=4785&token=tuning`), which runs a machine with the
-  simulated motor on 18088; and one for `vision.spec.ts` alone
-  (`?port=4788&token=vision`), which records into a folder made fresh for each run
-  (`e2e/vision-folder.ts`) and connects to a viam-server of its own on 18096 whose
-  vision services look at a fixed picture (`e2e/fixtures/vision-machine.json`).
-  The tests of a machine with a remote part start their own
+  simulated motor on 18088; and one for `scene.spec.ts` alone
+  (`?port=4786&token=scene`), whose tests move the arm of the machine they connect to;
+  and one for `vision.spec.ts` alone (`?port=4788&token=vision`), which records into a
+  folder made fresh for each run (`e2e/vision-folder.ts`) and connects to a viam-server
+  of its own on 18096 whose vision services look at a fixed picture
+  (`e2e/fixtures/vision-machine.json`). The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of
-  component the control panel drives, and one on 18081 that wants an API key. The
+  component the control panel drives, and one on 18081 that wants an API key; and a
+  third on 18100 (`scene-machine.json`) with a fake UR5e arm, a gripper on it, a
+  camera and obstacles, each with a frame, for the scene tests. The
   tests of machines the app runs itself have the engine start viam-server on 18085
   and 18086 from copies of a configuration in a temporary folder. Test
   against the robot when something depends on what real data looks like.

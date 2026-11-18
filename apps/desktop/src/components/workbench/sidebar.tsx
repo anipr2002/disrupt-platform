@@ -10,6 +10,7 @@ import type { SidebarSection } from "@/lib/workbench/sidebar";
 import {
   AiSquareSparkleIcon,
   BarChartIcon,
+  BoxIcon,
   ClipboardIcon,
   Filter2Icon,
   GamingControllerIcon,
@@ -25,6 +26,7 @@ const ICONS: Record<Route, ComponentType<{ className?: string }>> = {
   timeline: BarChartIcon,
   control: GamingControllerIcon,
   tuning: Filter2Icon,
+  scene: BoxIcon,
   logs: ClipboardIcon,
   configure: GearSettingIcon,
   connect: Link1Icon,

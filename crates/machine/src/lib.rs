@@ -86,6 +86,7 @@ mod access;
 mod client;
 mod command;
 mod connector;
+mod frames;
 mod health;
 mod local;
 mod made;
@@ -107,6 +108,10 @@ pub use command::{Command, Outcome, Pose, can_move};
 pub use connector::{
     Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, Snapshot, State, Status,
     TakenCloud,
+};
+pub use frames::{
+    Frame, FrameSystem, FramesSeen, Geometry, Joint, JointKind, Link, Model, Placement, Rotation,
+    Shape, WORLD,
 };
 pub use health::{
     Change, Health, HealthChange, MOST_CHANGES, ModuleHealth, ModuleState, PartHealth, PartState,

@@ -301,7 +301,7 @@ may change. Whoever picks one up decides how to break it down.
 | 3 | Agent access: any agent on this computer can discover, observe and operate a connected machine within limits the operator sets, and every call it makes shows on the timeline | Done |
 | 4 | Record a session and replay it later, including what agents did; mark episodes in it and query it | Done |
 | 5 | The robot module: high-rate data with timestamps taken at the source, and tuning a control loop against it | Done |
-| 6 | 3D scenes and video on the same timeline as the traces: frames, obstacles, point clouds, vision results, and a preview of planned motion before it runs | |
+| 6 | 3D scenes and video on the same timeline as the traces: frames, obstacles, point clouds, vision results, and a preview of planned motion before it runs | In progress |
 | 7 | The rest of the harness: memory, skills, a built-in assistant, a place to write and run control code, a simulated machine | |
 | 8 | Cloud: sign in, reach machines remotely, sync, share with a team | |
 | 9 | Fleet: reusable configuration, provisioning, staged rollouts, scheduled jobs, alerts, a registry | |
@@ -332,9 +332,22 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   nearly flat for a while after zooming in.
 - Measuring a stretch scans every sample in it: about 1.6 ms for eight signals over
   ten minutes at 1 kHz. Fine for one measurement; not for hours of high-rate data.
-- The sidebar so far lists Machines; a machine's Timeline, Control, Tuning, Logs,
-  Configure and Connect; and Agents and Recordings. The pages of later milestones
-  (Scene, Code, Modules, Data, Models, Fleet, Settings) appear as they are built.
+- The sidebar so far lists Machines; a machine's Timeline, Control, Tuning, Scene,
+  Logs, Configure and Connect; and Agents and Recordings. The pages of later
+  milestones (Code, Modules, Data, Models, Fleet, Settings) appear as they are built.
+- The Scene shows a machine's frame system beside its plots, at the moment they show:
+  each part the configuration gives a frame, its shape, and an arm's or gantry's
+  links placed from the joint positions this app reads, which agree with viam-server's
+  own poses to a micrometre for the UR5e tried. It is offered only for a machine whose
+  configuration gives parts frames. A recording keeps the frame system, so a recording
+  played back has its scene too, but only the frame system the machine had when the
+  recording ended: a frame moved during it is shown where it ended up throughout.
+  Meshes are not drawn, visual or collision, so an
+  arm described only by meshes shows no links; nor are obstacles a machine reports
+  through a world state store, frames of a remote part, or a gripper's fingers. Move
+  mode (dragging an arm to a pose) and build mode (placing frames and obstacles) are
+  not built. Frames' axes are red, green and blue for x, y and z, the one place those
+  colours appear on something that is not data.
 - Connect shows code for Viam's Python and Go SDKs that reaches the machine straight,
   with TLS when it offers it and plain gRPC when not. It was tried, and the tests run
   it, against machines run from a local file, with and without a key, which offer no

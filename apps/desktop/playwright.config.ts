@@ -4,6 +4,7 @@ import { CONFIG_VERSIONS_FOLDER, MACHINES_FOLDER } from "./e2e/machines-folder";
 import {
   AGENT_RECORDINGS_FOLDER,
   RECORDINGS_FOLDER,
+  SCENE_RECORDINGS_FOLDER,
 } from "./e2e/recordings-folder";
 import { VISION_RECORDINGS_FOLDER } from "./e2e/vision-folder";
 
@@ -168,6 +169,31 @@ export default defineConfig({
       // and a blue bar, and the fake one, which labels any picture.
       command: "viam-server -config e2e/fixtures/vision-machine.json",
       port: 18096,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the scene tests, which move the arm of the machine
+      // they connect to, recording into a folder made fresh for each run.
+      // Pages reach it with `?port=4786&token=scene`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4786",
+        DISRUPT_TOKEN: "scene",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        // Its recordings, to play the scene back from.
+        DISRUPT_RECORDINGS: SCENE_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // A real viam-server with a fake arm that has a kinematic model, a gripper on
+      // it, a camera and obstacles, each with a frame, for the scene tests.
+      command: "viam-server -config e2e/fixtures/scene-machine.json",
+      port: 18100,
       timeout: 60_000,
       reuseExistingServer: !process.env.CI,
     },

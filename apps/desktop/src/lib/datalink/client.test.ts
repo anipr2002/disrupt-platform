@@ -478,6 +478,7 @@ describe("DataLink, machine requests", () => {
     access: null,
     sampling: null,
     health: null,
+    frames: { frames: 5, revision: 2 },
   };
   const { key_id: keyId, key_problem: keyProblem, ...rest } = wire;
   const status = { ...rest, keyId, keyProblem };
@@ -2148,6 +2149,32 @@ describe("DataLink.cameras", () => {
     );
 
     expect([sent.type, await listing]).toEqual(["cameras", ["cam1", "wrist"]]);
+  });
+
+  it("reads the machine's frame system with its revision", async () => {
+    const { link, socket } = await connected();
+    const asking = link.frameSystem();
+    const sent = socket.sent[0];
+    const system = {
+      frames: [
+        {
+          name: "cam1",
+          parent: "world",
+          offset: { x: 1, y: 2, z: 3, rotation: { w: 1, x: 0, y: 0, z: 0 } },
+          geometry: null,
+          model: null,
+          inputs: [],
+        },
+      ],
+    };
+    socket.reply(
+      JSON.stringify({ type: "frames", id: sent.id, revision: 3, system }),
+    );
+
+    expect([sent.type, await asking]).toEqual([
+      "frames",
+      { revision: 3, system },
+    ]);
   });
 });
 

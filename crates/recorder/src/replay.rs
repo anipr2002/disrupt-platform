@@ -20,8 +20,8 @@ use mcap::sans_io::summary_reader::{SummaryReadEvent, SummaryReader};
 use crate::RecordError;
 use crate::cloud::{CLOUDS, CloudMessage};
 use crate::format::{
-    ABOUT, CALLS, CAMERAS, CallMessage, LOG, LogMessage, PictureMessage, SIGNALS, SampleMessage,
-    SeenMessage, VISION, from_log_time, log_time,
+    ABOUT, CALLS, CAMERAS, CallMessage, FRAMES, LOG, LogMessage, PictureMessage, SIGNALS,
+    SampleMessage, SeenMessage, VISION, from_log_time, log_time,
 };
 
 /// What the index at the end of a recording says about it.
@@ -138,6 +138,8 @@ pub struct Replay {
     log: Vec<LogEntry>,
     machine: String,
     span: Option<(i64, i64)>,
+    /// The last frame system the machine had while it was recorded.
+    frames: Option<disrupt_machine::FrameSystem>,
 }
 
 /// A picture read back from a recording.
@@ -216,6 +218,7 @@ impl Replay {
         .map_err(|e| RecordError::mcap(path, e))?;
         let mut calls = Vec::new();
         let mut log = Vec::new();
+        let mut frames = None;
         let mut broken = 0_usize;
         read_messages(path, &mut file, reader, |header, data| {
             let t_ns = from_log_time(header.log_time);
@@ -244,6 +247,11 @@ impl Replay {
                     Ok(entry) => log.push(LogEntry::from(entry)),
                     Err(_) => broken += 1,
                 },
+                // In log-time order, so the last read is the last the machine had.
+                FRAMES => match serde_json::from_slice(data) {
+                    Ok(system) => frames = Some(system),
+                    Err(_) => broken += 1,
+                },
                 _ => {}
             }
             true
@@ -261,7 +269,15 @@ impl Replay {
             log,
             machine,
             span,
+            frames,
         })
+    }
+
+    /// The frame system the machine had when its recording ended, to show its scene;
+    /// `None` when its parts had no frames, or for a recording made before frame
+    /// systems were kept.
+    pub fn frame_system(&self) -> Option<&disrupt_machine::FrameSystem> {
+        self.frames.as_ref()
     }
 
     /// The recording's samples, to query as the live engine is queried.

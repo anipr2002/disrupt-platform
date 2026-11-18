@@ -7,6 +7,7 @@
  */
 
 import type { FrameNode } from "../charts/flame";
+import type { FrameSystem } from "../scene/frame-system";
 import { decodeCloud, isCloud, type PointCloud } from "./cloud";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
@@ -84,6 +85,25 @@ export interface MachineStatus {
    * old to say. See `disrupt_machine::Health`.
    */
   health: MachineHealth | null;
+  /**
+   * How many parts have a frame, once the machine's frame system has been read, and
+   * which reading of it that is; ask `frameSystem()` again when `revision` changes. Null
+   * until read, and absent from an engine too old to say.
+   */
+  frames?: MachineFrames | null;
+}
+
+/** What the engine knows of the machine's frame system. */
+export interface MachineFrames {
+  frames: number;
+  revision: number;
+}
+
+/** The machine's frame system, and which reading of it this is. */
+export interface FramesReply {
+  /** Null until the frame system has been read, and for a recording that keeps none. */
+  revision: number | null;
+  system: FrameSystem | null;
 }
 
 /** How a component or service stands, as viam-server tells it. */
@@ -758,6 +778,12 @@ type TextReply =
       "keyId" | "keyProblem" | "access" | "sampling" | "health"
     >)
   | { type: "stopped"; id: number }
+  | {
+      type: "frames";
+      id: number;
+      revision: number | null;
+      system: FrameSystem | null;
+    }
   | { type: "controlled"; id: number; holding: boolean | null }
   | { type: "command_result"; id: number; result: Record<string, unknown> }
   | {
@@ -899,6 +925,7 @@ export class DataLink {
   private readonly signalLists = new Map<number, Pending<RecordedSignal[]>>();
   private readonly cameraLists = new Map<number, Pending<string[]>>();
   private readonly visionLists = new Map<number, Pending<VisionService[]>>();
+  private readonly frameSystems = new Map<number, Pending<FramesReply>>();
   private readonly alertLists = new Map<number, Pending<Alert[]>>();
   private readonly alertReplies = new Map<number, Pending<Alert>>();
   private readonly alertDeletes = new Map<number, Pending<void>>();
@@ -1003,6 +1030,7 @@ export class DataLink {
       this.signalLists.size +
       this.cameraLists.size +
       this.visionLists.size +
+      this.frameSystems.size +
       this.alertLists.size +
       this.alertReplies.size +
       this.alertDeletes.size +
@@ -1404,6 +1432,14 @@ export class DataLink {
   }
 
   /**
+   * The machine's frame system, to draw its scene: where each part sits, its shape,
+   * and the signals that move its joints. See `disrupt_machine::FrameSystem`.
+   */
+  frameSystem(): Promise<FramesReply> {
+    return this.request(this.frameSystems, { type: "frames" });
+  }
+
+  /**
    * The episodes of the machine this link shows with any part from `t0Ns` to `t1Ns`,
    * oldest first, and the one begun and not yet ended.
    */
@@ -1689,6 +1725,7 @@ export class DataLink {
           dropped: reply.sampling.dropped,
         },
         health: reply.health && machineHealth(reply.health),
+        frames: reply.frames ?? null,
       });
     } else if (reply.type === "stopped") {
       const pending = this.stops.get(reply.id);
@@ -1802,6 +1839,11 @@ export class DataLink {
       settle(this.cloudLists, reply.id, reply.cameras);
     } else if (reply.type === "vision") {
       settle(this.visionLists, reply.id, reply.services);
+    } else if (reply.type === "frames") {
+      settle(this.frameSystems, reply.id, {
+        revision: reply.revision,
+        system: reply.system,
+      });
     } else if (reply.type === "alerts") {
       settle(this.alertLists, reply.id, reply.alerts.map(alert));
     } else if (reply.type === "alert") {
@@ -1891,6 +1933,7 @@ export class DataLink {
       this.signalLists,
       this.cameraLists,
       this.visionLists,
+      this.frameSystems,
       this.alertLists,
       this.alertReplies,
       this.alertDeletes,

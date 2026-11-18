@@ -2,11 +2,12 @@
 //!
 //! While a machine is connected, everything read from it is written to a file on its
 //! own: its signals, its log, what agents asked to do and what came of it, the
-//! commands and stops the operator sent, and the pictures of any camera the operator is
+//! commands and stops the operator sent, the pictures of any camera the operator is
 //! watching, at the rate they are shown, each with what a vision service found in it
-//! when one took it, and its point clouds as the machine connection keeps them:
-//! thinned, at most twice a second (see `disrupt_engine::cloud`). Those recordings
-//! take at most a set amount of
+//! when one took it, its point clouds as the machine connection keeps them: thinned,
+//! at most twice a second (see `disrupt_engine::cloud`), and the machine's frame
+//! system, so its scene can be shown as it was. Those recordings take at most a set
+//! amount of
 //! room; the oldest are deleted to make more. A recording can be kept, which moves it
 //! out of reach of that, and the operator can start and end a recording of their own,
 //! which is always kept. See [`Recordings`].
@@ -54,7 +55,7 @@ use std::time::SystemTime;
 use disrupt_agent::{BookedEpisode, Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::Engine;
 use disrupt_engine::cloud::Cloud;
-use disrupt_machine::{Command, Connector, Image, LogEntry, Seen, State};
+use disrupt_machine::{Command, Connector, FrameSystem, Image, LogEntry, Seen, State};
 
 pub use alerts::{ALERT, Alert, MOST_ALERTS, QUIET_NS, Watching};
 pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpisode};
@@ -76,6 +77,11 @@ pub trait Machine: Send + Sync + 'static {
     /// The newest `limit` entries of the machine's log written from `t0_ns` to
     /// `t1_ns`, oldest first, and how many the stretch holds.
     fn logs(&self, t0_ns: i64, t1_ns: i64, limit: usize) -> (Vec<LogEntry>, usize);
+    /// The machine's frame system and its revision, once read; `None` for a machine
+    /// whose parts have no frames, or one not read yet.
+    fn frame_system(&self) -> Option<(u64, Arc<FrameSystem>)> {
+        None
+    }
 }
 
 impl Machine for Connector {
@@ -90,6 +96,10 @@ impl Machine for Connector {
 
     fn logs(&self, t0_ns: i64, t1_ns: i64, limit: usize) -> (Vec<LogEntry>, usize) {
         Connector::logs(self, t0_ns, t1_ns, limit)
+    }
+
+    fn frame_system(&self) -> Option<(u64, Arc<FrameSystem>)> {
+        Connector::frame_system(self)
     }
 }
 

@@ -1,0 +1,517 @@
+{
+  "frames": [
+    {
+      "name": "arm1",
+      "parent": "table",
+      "offset": {
+        "x": -300.0,
+        "y": 100.00000000000003,
+        "z": 20.0,
+        "rotation": {
+          "w": 0.7071067811865476,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.7071067811865475
+        }
+      },
+      "geometry": null,
+      "model": {
+        "links": [
+          {
+            "id": "base_link",
+            "parent": "world",
+            "placement": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 162.5,
+              "rotation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "geometries": [
+              {
+                "label": "base_link",
+                "center": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 130.0,
+                  "rotation": {
+                    "w": 1.0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                },
+                "shape": {
+                  "kind": "capsule",
+                  "radius": 60.0,
+                  "length": 260.0
+                }
+              }
+            ]
+          },
+          {
+            "id": "shoulder_link",
+            "parent": "shoulder_pan_joint",
+            "placement": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0,
+              "rotation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "geometries": [
+              {
+                "label": "shoulder_link",
+                "center": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0,
+                  "rotation": {
+                    "w": 1.0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                },
+                "shape": {
+                  "kind": "sphere",
+                  "radius": 55.0
+                }
+              }
+            ]
+          },
+          {
+            "id": "upper_arm_link",
+            "parent": "shoulder_lift_joint",
+            "placement": {
+              "x": -425.0,
+              "y": 0.0,
+              "z": 0.0,
+              "rotation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "geometries": [
+              {
+                "label": "upper_arm_link",
+                "center": {
+                  "x": -212.5,
+                  "y": -130.0,
+                  "z": 0.0,
+                  "rotation": {
+                    "w": 4.329780281177467e-17,
+                    "x": -0.7071067811865475,
+                    "y": 4.329780281177466e-17,
+                    "z": 0.7071067811865476
+                  }
+                },
+                "shape": {
+                  "kind": "capsule",
+                  "radius": 65.0,
+                  "length": 550.0
+                }
+              }
+            ]
+          },
+          {
+            "id": "forearm_link",
+            "parent": "elbow_joint",
+            "placement": {
+              "x": -392.2,
+              "y": 0.0,
+              "z": 0.0,
+              "rotation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "geometries": [
+              {
+                "label": "forearm_link",
+                "center": {
+                  "x": -196.1,
+                  "y": 0.0,
+                  "z": 0.0,
+                  "rotation": {
+                    "w": 4.329780281177467e-17,
+                    "x": -0.7071067811865475,
+                    "y": 4.329780281177466e-17,
+                    "z": 0.7071067811865476
+                  }
+                },
+                "shape": {
+                  "kind": "capsule",
+                  "radius": 50.0,
+                  "length": 490.0
+                }
+              }
+            ]
+          },
+          {
+            "id": "wrist_1_link",
+            "parent": "wrist_1_joint",
+            "placement": {
+              "x": 0.0,
+              "y": -133.3,
+              "z": 0.0,
+              "rotation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "geometries": [
+              {
+                "label": "wrist_1_link",
+                "center": {
+                  "x": 0.0,
+                  "y": -80.65,
+                  "z": 0.0,
+                  "rotation": {
+                    "w": 0.5000000000000001,
+                    "x": 0.4999999999999999,
+                    "y": 0.5,
+                    "z": -0.5
+                  }
+                },
+                "shape": {
+                  "kind": "capsule",
+                  "radius": 40.0,
+                  "length": 230.0
+                }
+              }
+            ]
+          },
+          {
+            "id": "wrist_2_link",
+            "parent": "wrist_2_joint",
+            "placement": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": -99.7,
+              "rotation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "geometries": [
+              {
+                "label": "wrist_2_link",
+                "center": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0,
+                  "rotation": {
+                    "w": 6.123233995736766e-17,
+                    "x": 0.0,
+                    "y": 1.0,
+                    "z": 0.0
+                  }
+                },
+                "shape": {
+                  "kind": "sphere",
+                  "radius": 70.0
+                }
+              }
+            ]
+          },
+          {
+            "id": "ee_link",
+            "parent": "wrist_3_joint",
+            "placement": {
+              "x": 0.0,
+              "y": -99.6,
+              "z": 0.0,
+              "rotation": {
+                "w": 0.7071067811865476,
+                "x": 0.7071067811865475,
+                "y": 1.1102230246251565e-16,
+                "z": 0.0
+              }
+            },
+            "geometries": [
+              {
+                "label": "ee_link",
+                "center": {
+                  "x": 0.0,
+                  "y": -49.85,
+                  "z": 0.0,
+                  "rotation": {
+                    "w": 0.5000000000000001,
+                    "x": 0.4999999999999999,
+                    "y": 0.5,
+                    "z": -0.5
+                  }
+                },
+                "shape": {
+                  "kind": "capsule",
+                  "radius": 40.0,
+                  "length": 170.0
+                }
+              }
+            ]
+          }
+        ],
+        "joints": [
+          {
+            "id": "shoulder_pan_joint",
+            "parent": "base_link",
+            "kind": "revolute",
+            "axis": [0.0, 0.0, 1.0],
+            "min": -360.0,
+            "max": 360.0
+          },
+          {
+            "id": "shoulder_lift_joint",
+            "parent": "shoulder_link",
+            "kind": "revolute",
+            "axis": [0.0, -1.0, 0.0],
+            "min": -360.0,
+            "max": 360.0
+          },
+          {
+            "id": "elbow_joint",
+            "parent": "upper_arm_link",
+            "kind": "revolute",
+            "axis": [0.0, -1.0, 0.0],
+            "min": -180.0,
+            "max": 180.0
+          },
+          {
+            "id": "wrist_1_joint",
+            "parent": "forearm_link",
+            "kind": "revolute",
+            "axis": [0.0, -1.0, 0.0],
+            "min": -360.0,
+            "max": 360.0
+          },
+          {
+            "id": "wrist_2_joint",
+            "parent": "wrist_1_link",
+            "kind": "revolute",
+            "axis": [0.0, 0.0, -1.0],
+            "min": -360.0,
+            "max": 360.0
+          },
+          {
+            "id": "wrist_3_joint",
+            "parent": "wrist_2_link",
+            "kind": "revolute",
+            "axis": [0.0, -1.0, 0.0],
+            "min": -360.0,
+            "max": 360.0
+          }
+        ]
+      },
+      "inputs": [
+        "arm1/joint0",
+        "arm1/joint1",
+        "arm1/joint2",
+        "arm1/joint3",
+        "arm1/joint4",
+        "arm1/joint5"
+      ]
+    },
+    {
+      "name": "ball",
+      "parent": "table",
+      "offset": {
+        "x": 100.0,
+        "y": 100.0,
+        "z": 70.0,
+        "rotation": {
+          "w": 1.0,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      "geometry": {
+        "label": "ball",
+        "center": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0,
+          "rotation": {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "shape": {
+          "kind": "sphere",
+          "radius": 50.0
+        }
+      },
+      "model": null,
+      "inputs": []
+    },
+    {
+      "name": "cam1",
+      "parent": "world",
+      "offset": {
+        "x": 500.0,
+        "y": -300.0,
+        "z": 800.0,
+        "rotation": {
+          "w": 6.123233995736766e-17,
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0
+        }
+      },
+      "geometry": {
+        "label": "cam1",
+        "center": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0,
+          "rotation": {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "shape": {
+          "kind": "box",
+          "x": 60.0,
+          "y": 40.0,
+          "z": 30.0
+        }
+      },
+      "model": null,
+      "inputs": []
+    },
+    {
+      "name": "gripper1",
+      "parent": "arm1",
+      "offset": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 50.0,
+        "rotation": {
+          "w": 1.0,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      "geometry": {
+        "label": "gripper1",
+        "center": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0,
+          "rotation": {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "shape": {
+          "kind": "capsule",
+          "radius": 20.0,
+          "length": 100.0
+        }
+      },
+      "model": {
+        "links": [
+          {
+            "id": "",
+            "parent": "world",
+            "placement": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0,
+              "rotation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              }
+            },
+            "geometries": [
+              {
+                "label": "",
+                "center": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0,
+                  "rotation": {
+                    "w": 1.0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                },
+                "shape": {
+                  "kind": "capsule",
+                  "radius": 20.0,
+                  "length": 100.0
+                }
+              }
+            ]
+          }
+        ],
+        "joints": []
+      },
+      "inputs": []
+    },
+    {
+      "name": "table",
+      "parent": "world",
+      "offset": {
+        "x": 400.00000000000006,
+        "y": 1.5009243614699263e-15,
+        "z": -20.000000000000004,
+        "rotation": {
+          "w": 0.9887710779360422,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.1494381324735992
+        }
+      },
+      "geometry": {
+        "label": "table top",
+        "center": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0,
+          "rotation": {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "shape": {
+          "kind": "box",
+          "x": 800.0,
+          "y": 600.0,
+          "z": 40.0
+        }
+      },
+      "model": null,
+      "inputs": []
+    }
+  ]
+}

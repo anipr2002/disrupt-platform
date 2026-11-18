@@ -109,6 +109,8 @@ struct Session {
     logs_from: i64,
     /// When the file was last put on disk.
     flushed_at: Instant,
+    /// The revision of the machine's frame system this file has, if any.
+    frames: Option<u64>,
 }
 
 fn now_ns() -> i64 {
@@ -153,6 +155,7 @@ impl Session {
             calls: HashSet::new(),
             logs_from: started_ns,
             flushed_at: Instant::now(),
+            frames: None,
         })
     }
 
@@ -183,6 +186,8 @@ impl Session {
             calls: self.calls.clone(),
             logs_from: self.logs_from,
             flushed_at: Instant::now(),
+            // Each file holds the frame system, so it can be played back on its own.
+            frames: None,
         };
         let old = self.close(ctx)?;
         Ok((old, next))
@@ -233,6 +238,13 @@ impl Session {
         }
         if let Some(last) = entries.last() {
             self.logs_from = last.t_ns.saturating_add(1);
+        }
+
+        if let Some((revision, system)) = ctx.machine.frame_system()
+            && self.frames != Some(revision)
+        {
+            self.writer.frames(now, &system)?;
+            self.frames = Some(revision);
         }
         if self.flushed_at.elapsed() >= FLUSH_EVERY {
             self.writer.flush()?;

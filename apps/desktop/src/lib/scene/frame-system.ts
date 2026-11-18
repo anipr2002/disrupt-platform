@@ -1,0 +1,254 @@
+/**
+ * A machine's frame system as the data link sends it (`disrupt_machine::FrameSystem`),
+ * and where everything in it is at one moment: each frame's place in the world, and
+ * each shape placed there, worked out from the joints' positions at that moment.
+ *
+ * Joint positions are engine signals the app already reads and records, so the same
+ * rules place the scene live, at any moment the plots show, and in a recording played
+ * back. Checked against viam-server's own answers in `frame-system.test.ts`.
+ */
+
+import {
+  aboutAxis,
+  along,
+  compose,
+  ORIGIN,
+  type Placement,
+  type Vector,
+} from "./pose";
+
+/** The frame every other frame hangs from, in the end. */
+export const WORLD = "world";
+
+export type Shape =
+  | { kind: "box"; x: number; y: number; z: number }
+  | { kind: "sphere"; radius: number }
+  | { kind: "capsule"; radius: number; length: number }
+  | { kind: "mesh"; content_type: string }
+  | { kind: "points" };
+
+export interface Geometry {
+  label: string;
+  center: Placement;
+  shape: Shape;
+}
+
+export interface Link {
+  id: string;
+  /** The joint or link it hangs from, or `world` for the model's first. */
+  parent: string;
+  /** Where its end is relative to its start. */
+  placement: Placement;
+  /** Centred relative to where the link starts. */
+  geometries: Geometry[];
+}
+
+export interface Joint {
+  id: string;
+  parent: string;
+  kind: "revolute" | "prismatic" | "continuous";
+  axis: [number, number, number];
+  min: number | null;
+  max: number | null;
+}
+
+export interface Model {
+  links: Link[];
+  joints: Joint[];
+}
+
+export interface Frame {
+  name: string;
+  parent: string;
+  /** Where its origin is in its parent's frame. */
+  offset: Placement;
+  /** Centred relative to its origin. */
+  geometry: Geometry | null;
+  model: Model | null;
+  /** The signals holding its joints' positions, in the order of its joints from the root. */
+  inputs: string[];
+}
+
+export interface FrameSystem {
+  frames: Frame[];
+}
+
+/** One frame where it is at a moment. */
+export interface PlacedFrame {
+  name: string;
+  parent: string;
+  /** Where its origin is in the world, after its joints, if it has any. */
+  world: Placement;
+  /** How many frames it hangs below the world. */
+  depth: number;
+  /** Set when a joint's position is not known at this moment, so it is drawn at zero. */
+  unknown: boolean;
+}
+
+/** One shape where it is at a moment. */
+export interface PlacedGeometry {
+  /** The frame it belongs to. */
+  frame: string;
+  /** The link of the frame's model it belongs to, or null for the frame's own shape. */
+  link: string | null;
+  label: string;
+  shape: Shape;
+  world: Placement;
+}
+
+export interface PlacedScene {
+  /** In order from the world outwards, then by name. */
+  frames: PlacedFrame[];
+  geometries: PlacedGeometry[];
+  /** Frames whose parent is not in the frame system, which cannot be placed. */
+  unplaced: string[];
+}
+
+/** Where a joint's position is read from: a signal's value at the moment, or null. */
+export type InputValue = (signal: string) => number | null;
+
+/** Where each part of a model is, relative to the model's base, for its joints' positions. */
+export interface ModelPose {
+  /** Each link's start, by id. Its geometry is centred relative to it. */
+  starts: Map<string, Placement>;
+  /** Where the model ends: the end of its last link, from which the frame's children hang. */
+  end: Placement;
+}
+
+/**
+ * Places a model's links for the joint positions `values`, in the order of its joints
+ * from the root: degrees for a joint that turns, millimetres for one that slides. A
+ * joint with no value is placed at zero.
+ */
+export function poseModel(model: Model, values: readonly number[]): ModelPose {
+  const children = new Map<string, Array<Link | Joint>>();
+  const ids = new Set([...model.links, ...model.joints].map((part) => part.id));
+  for (const part of [...model.links, ...model.joints]) {
+    // A link that hangs from nothing in the model hangs from its base.
+    const parent = ids.has(part.parent) ? part.parent : WORLD;
+    const list = children.get(parent) ?? [];
+    list.push(part);
+    children.set(parent, list);
+  }
+
+  const starts = new Map<string, Placement>();
+  let end = ORIGIN;
+  let joint = 0;
+  const visit = (parent: string, at: Placement) => {
+    const parts = children.get(parent) ?? [];
+    if (parts.length === 0) end = at;
+    for (const part of parts) {
+      let after: Placement;
+      if ("placement" in part) {
+        starts.set(part.id, at);
+        after = compose(at, part.placement);
+      } else {
+        const value = values[joint] ?? 0;
+        joint += 1;
+        after = compose(at, jointMove(part, value));
+      }
+      visit(part.id, after);
+    }
+  };
+  visit(WORLD, ORIGIN);
+  return { starts, end };
+}
+
+function jointMove(joint: Joint, value: number): Placement {
+  const axis: Vector = joint.axis;
+  if (joint.kind === "prismatic") return along(axis, value);
+  return { ...ORIGIN, rotation: aboutAxis(axis, value) };
+}
+
+/** Whether a model has any shape to draw, in place of its frame's own. */
+function hasShapes(model: Model | null): model is Model {
+  return model?.links.some((link) => link.geometries.length > 0) ?? false;
+}
+
+/**
+ * Where every frame and shape of `system` is, with each joint's position read by
+ * `input`. A frame hangs from its parent's end; a part with a model hangs its model
+ * from its own origin, and its children from the model's end.
+ */
+export function placeScene(
+  system: FrameSystem,
+  input: InputValue,
+): PlacedScene {
+  const byName = new Map(system.frames.map((frame) => [frame.name, frame]));
+  const placed = new Map<string, PlacedFrame>();
+  const geometries: PlacedGeometry[] = [];
+  const unplaced: string[] = [];
+  // A frame's origin, before its joints; its world placement is after them.
+  const visiting = new Set<string>();
+
+  const place = (name: string): PlacedFrame | null => {
+    const known = placed.get(name);
+    if (known) return known;
+    const frame = byName.get(name);
+    if (!frame || visiting.has(name)) return null;
+    visiting.add(name);
+    const parent =
+      frame.parent === WORLD
+        ? { world: ORIGIN, depth: 0 }
+        : place(frame.parent);
+    visiting.delete(name);
+    if (!parent) {
+      unplaced.push(name);
+      return null;
+    }
+
+    const origin = compose(parent.world, frame.offset);
+    const values = frame.inputs.map(input);
+    const unknown = values.some((value) => value === null);
+    const pose = frame.model
+      ? poseModel(
+          frame.model,
+          values.map((value) => value ?? 0),
+        )
+      : null;
+    const world = pose ? compose(origin, pose.end) : origin;
+    const result: PlacedFrame = {
+      name,
+      parent: frame.parent,
+      world,
+      depth: parent.depth + 1,
+      unknown,
+    };
+    placed.set(name, result);
+
+    if (pose && hasShapes(frame.model)) {
+      for (const link of frame.model.links) {
+        const start = compose(origin, pose.starts.get(link.id) ?? ORIGIN);
+        for (const geometry of link.geometries) {
+          geometries.push({
+            frame: name,
+            link: link.id,
+            label: geometry.label,
+            shape: geometry.shape,
+            world: compose(start, geometry.center),
+          });
+        }
+      }
+    } else if (frame.geometry) {
+      geometries.push({
+        frame: name,
+        link: null,
+        label: frame.geometry.label,
+        shape: frame.geometry.shape,
+        world: compose(world, frame.geometry.center),
+      });
+    }
+    return result;
+  };
+
+  for (const frame of system.frames) place(frame.name);
+  const frames = [...placed.values()].sort(
+    (a, b) => a.depth - b.depth || a.name.localeCompare(b.name),
+  );
+  return { frames, geometries, unplaced };
+}
+
+/** Every signal that moves a part of `system`, once each. */
+export function inputSignals(system: FrameSystem): string[] {
+  return [...new Set(system.frames.flatMap((frame) => frame.inputs))];
+}

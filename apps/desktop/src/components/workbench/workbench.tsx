@@ -4,6 +4,8 @@ import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
+import type { PlotCursor } from "@/lib/scene/moment";
+import { useRecordedFrames } from "@/lib/scene/use-recorded-frames";
 import { isCamera } from "@/lib/workbench/camera";
 import {
   type PaletteItem,
@@ -65,6 +67,7 @@ import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
 import { SquareListIcon } from "../icons/bulk.generated";
+import { ScenePanel } from "../scene/scene-panel";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, PILL_BUTTON } from "../ui/styles";
 import { AgentRequests } from "./agent-requests";
@@ -95,6 +98,7 @@ const BESIDE_PLOTS = new Set<MachinePage>([
   "timeline",
   "control",
   "tuning",
+  "scene",
   "configure",
 ]);
 
@@ -191,10 +195,19 @@ export function Workbench() {
     status !== null &&
     status.state !== "idle" &&
     status.address !== null;
+  // Parts with frames, so there is a scene to show: the machine's now, or the one a
+  // recording kept.
+  const frames = played ? null : (status?.frames ?? null);
+  const recordedFrames = useRecordedFrames(replay?.link ?? null);
+  const framed = played
+    ? recordedFrames > 0
+    : status?.state === "connected" && frames !== null && frames.frames > 0;
   const abilities = useMemo(
-    () => ({ drivable, tunable, logged, configurable, reachable }),
-    [drivable, tunable, logged, configurable, reachable],
+    () => ({ drivable, tunable, logged, configurable, reachable, framed }),
+    [drivable, tunable, logged, configurable, reachable, framed],
   );
+  // Where the plots are in time, for the scene, which follows them.
+  const cursorRef = useRef<PlotCursor | null>(null);
   // What the machine open now is called, when this app made it.
   const madeName =
     made.made?.machines.find((m) => m.config === status?.run?.config)?.name ??
@@ -626,6 +639,7 @@ export function Workbench() {
                   episodesKey={String(openEpisode?.episode ?? "")}
                   goTo={played ? goTo : null}
                   cameras={cameras}
+                  cursorRef={cursorRef}
                 />
               </>
             ) : played ? (
@@ -649,6 +663,24 @@ export function Workbench() {
             ) : (
               <div className="flex-1" />
             )}
+            <SidePanel
+              name="scene"
+              open={page === "scene"}
+              motion="instant"
+              side="right"
+              width="w-[50vw]"
+            >
+              {/* Mounted only while shown, so three.js is fetched only for it. */}
+              {page === "scene" && framed && shownLink && (
+                <ScenePanel
+                  link={shownLink}
+                  signals={signals ?? []}
+                  cursorRef={cursorRef}
+                  playback={played !== null}
+                  revision={frames?.revision ?? null}
+                />
+              )}
+            </SidePanel>
             <SidePanel
               name="config"
               open={page === "configure"}

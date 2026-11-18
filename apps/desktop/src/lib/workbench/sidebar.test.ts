@@ -103,11 +103,13 @@ describe("machinePages", () => {
         logged: true,
         configurable: true,
         reachable: true,
+        framed: true,
       }),
     ).toEqual([
       "timeline",
       "control",
       "tuning",
+      "scene",
       "logs",
       "configure",
       "connect",
@@ -135,6 +137,11 @@ describe("shownPage", () => {
     expect(shownPage("configure", NOTHING)).toBe("timeline");
     expect(shownPage("tuning", able({ drivable: true }))).toBe("timeline");
     expect(shownPage("connect", NOTHING)).toBe("timeline");
+    expect(shownPage("scene", NOTHING)).toBe("timeline");
+  });
+
+  it("shows the scene of a machine whose parts have frames", () => {
+    expect(shownPage("scene", able({ framed: true }))).toBe("scene");
   });
 });
 

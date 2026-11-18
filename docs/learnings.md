@@ -2350,3 +2350,58 @@ real model, a real camera or a network between was tried.
   sixty pictures a second, through its vision service. The end-to-end test of
   playback found it, by picking that camera. The view now asks only while
   `checkVisibility()` says its picture is on screen.
+
+## 2026-11-18: a machine's frame system, from a stock viam-server
+
+Tried against viam-server 1.16.0 with fake components (a UR5e arm from its built-in
+kinematics, a gripper, a camera, obstacles), from Viam's Python SDK and then from Rust.
+The scene's unit tests check this app's forward kinematics against viam-server's own
+answers (`apps/desktop/e2e/fixtures/capture-scene-poses.py`).
+
+- **`FrameSystemConfig` gives the whole structure in one call:** one entry for each
+  part whose configuration gives it a `frame`, with its parent, its offset from it (as
+  viam's pose: millimetres and an orientation vector in degrees), its geometry, and for
+  a part with joints its kinematic model (`model`, a tree of links and joints, and the
+  older `kinematics` as JSON). A part with no `frame` in its configuration is not in it
+  at all, so the fake machine the other tests use has no frames, and the Scene page is
+  offered only once the configuration gives some.
+- **The order changes each time viam-server starts**, and offsets carry rounding of
+  about 1e-14 mm that changes too (a table turned by Euler angles came back at
+  y = 1.5009243614699263e-15 one run and …65e-15 the next). The app sorts frames by
+  name, and the fixture test compares within a nanometre.
+- **The arm's visual meshes are about 800 kB a call**: glTF with Draco compression, one
+  per link. Draco needs a decoder in WebAssembly or a large script, and the window's
+  policy allows no WebAssembly, so the app drops them and draws each link's collision
+  shapes (capsules and spheres for the UR5e). An arm described only by meshes shows no
+  links (see known gaps).
+- **`GetPose` gives where any part's frame is now**, in the world or any other frame,
+  for a part with no joints too (a generic, a sensor). For an arm it is the arm's end.
+  **`TransformPose`** does the same for any frame name, including `<arm>_origin`, the
+  arm's base, which is not a part. **`arm.GetGeometries`** gives each link's collision
+  shape where it is now, in the arm's base frame, not the world.
+- **Where things are can be worked out instead of asked for.** A frame's world place is
+  its parent's, then its offset, then, for a part with joints, its model posed by the
+  joints' positions, which this app already reads (`arm1/joint0`, …) at up to 50 a
+  second. Doing that in the UI matched viam-server's `GetPose` for every frame, and
+  `GetGeometries` for every link, to a micrometre and a millionth of a degree, in three
+  arm positions. Two conventions had to be found by comparing: a link's collision
+  shape is centred relative to where the link starts (its parent's end), not where it
+  ends; and a part's own `geometry` is centred on its frame's origin.
+- **Decision: the scene is moved by engine signals, not a channel of its own.** The
+  joints are signals already, so plots, recordings, alerts and finding in recordings
+  get them with nothing added, and the scene at any moment, live, paused or played
+  back, is one `read` of those signals at that moment plus the frame system. Asking
+  viam-server for every frame's pose each frame would have been exact without
+  kinematics in the UI, but it would need a channel of its own to record and play
+  back, and would not agree in time with the joints the plots show.
+- **viam-server has a fake world state store** (`rdk:service:world_state_store`, model
+  `rdk:builtin:fake`), which serves four shapes, one of them moving, through `ListUUIDs`
+  and `GetTransform`, with colour and opacity in each transform's metadata. That service
+  is how modules publish obstacles and visuals for Viam's own 3D view.
+- **A WebGL canvas whose context was let go of never draws again.** In development
+  React runs each effect twice, so the scene's first renderer was disposed, with
+  three.js's `forceContextLoss()`, and the second was made on the same canvas, got its
+  lost context back from `getContext`, and threw ("null is not an object (evaluating
+  'gl.getShaderPrecisionFormat(...)')"), which took the whole window down. Each
+  renderer now makes a canvas of its own and removes it when done, and one that cannot
+  start says so in the panel.

@@ -58,6 +58,7 @@ const PLACE_KEYWORDS: Record<Route, string> = {
   timeline: "plots signals traces log",
   control: "controls drive move components",
   tuning: "pid gains control loop step auto-tune motor",
+  scene: "3d frames poses arm obstacles geometry kinematics",
   logs: "log errors warnings viam-server output search",
   configure: "edit configuration config json",
   connect: "address api key code sdk python go typescript",

@@ -4,8 +4,9 @@
  *
  * A place appears once there is something behind it: Control once the open machine
  * has a component to drive, Tuning once it has a motor whose loop this app can reach,
- * Logs and Configure once it is a machine this app runs from a file, and Connect for a
- * real machine rather than the demo or a recording.
+ * Logs and Configure once it is a machine this app runs from a file, Scene once it has
+ * parts with frames, and Connect for a real machine rather than the demo or a
+ * recording.
  */
 
 import type { MachineStatus } from "@/lib/datalink/client";
@@ -72,6 +73,12 @@ export interface MachineAbilities {
   configurable: boolean;
   /** A real machine, with an address to reach it at from elsewhere. */
   reachable: boolean;
+  /**
+   * Its configuration gives parts frames, so it has a scene to show: a machine whose
+   * frame system has been read, or a recording that kept one. A scene of the world's
+   * grid alone would be an empty page.
+   */
+  framed?: boolean;
 }
 
 /** An open machine with nothing beyond its timeline, such as the demo. */
@@ -89,6 +96,7 @@ export function machinePages(abilities: MachineAbilities): MachinePage[] {
     timeline: true,
     control: abilities.drivable,
     tuning: abilities.tunable,
+    scene: abilities.framed ?? false,
     logs: abilities.logged,
     configure: abilities.configurable,
     connect: abilities.reachable,

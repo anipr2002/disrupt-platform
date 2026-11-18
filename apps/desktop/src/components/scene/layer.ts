@@ -1,0 +1,86 @@
+/**
+ * How other parts of the app draw into the scene: point clouds from cameras, a vision
+ * service's 3D segments, a planned motion shown before it runs.
+ *
+ * A layer is a file in `layers/` that exports a `SceneLayer`, listed once in
+ * `layers/index.ts`. The scene attaches each layer when it opens, giving it a group of
+ * its own in the scene and the link to the engine, then tells it every moment it
+ * shows, with where every frame is at that moment, and disposes of it when it closes.
+ * A layer draws only into its own group and asks the engine for its own data; it never
+ * touches the rest of the scene.
+ *
+ * The group is in the world's frame: millimetres, with z up, as viam measures. To draw
+ * something seen from a part, such as the points a camera saw, place it with that
+ * frame's world placement at the moment shown: `placementMatrix(frameAt(scene, "cam1"))`.
+ *
+ * Live data stays out of React here as everywhere: a layer keeps what it shows in its
+ * group and calls `redraw` when that changed, and the scene draws again on its next
+ * frame.
+ */
+
+import * as THREE from "three";
+import type { DataLink } from "@/lib/datalink/client";
+import type { PlacedFrame, PlacedScene } from "@/lib/scene/frame-system";
+import type { Placement } from "@/lib/scene/pose";
+
+/** The moment the scene shows. */
+export interface SceneMoment {
+  /**
+   * In nanoseconds since 1970, by the clock the engine times samples with: the moment
+   * under the plots' pointer, the right-hand edge of what they show, or the newest
+   * sample while they follow live data. Null before the plots have shown anything.
+   */
+  tNs: bigint | null;
+  /** True while the scene follows the machine live rather than a moment past. */
+  live: boolean;
+}
+
+/** What the scene gives a layer when it attaches it. */
+export interface LayerContext {
+  /** The layer's own group in the scene, in the world's frame. */
+  group: THREE.Group;
+  /** The engine, live or a recording played back, to ask for the layer's data. */
+  link: DataLink;
+  /** Whether `link` plays back a recording, whose machine cannot be asked now. */
+  playback: boolean;
+  /** Asks the scene to draw again, once the layer has changed what is in its group. */
+  redraw: () => void;
+}
+
+/** A layer attached to one scene. */
+export interface LayerView {
+  /**
+   * The scene now shows `moment`, with every frame where `scene` says. Called often
+   * while live, so a layer that fetches should keep one request in flight at a time
+   * and skip moments it cannot keep up with, as the camera beside the plots does.
+   */
+  show(moment: SceneMoment, scene: PlacedScene): void;
+  /** The scene is closing: let go of anything the layer made. */
+  dispose(): void;
+}
+
+export interface SceneLayer {
+  /** Unique among layers. */
+  id: string;
+  /** What the scene calls it, for switching it off and on. */
+  title: string;
+  attach(context: LayerContext): LayerView;
+}
+
+/** Where `frame` is at the moment shown, or null when the scene has no such frame. */
+export function frameAt(scene: PlacedScene, frame: string): PlacedFrame | null {
+  return scene.frames.find((f) => f.name === frame) ?? null;
+}
+
+/** A placement as a matrix, to set an object's `matrix` from. */
+export function placementMatrix(
+  placement: Placement,
+  target = new THREE.Matrix4(),
+): THREE.Matrix4 {
+  const r = placement.rotation;
+  return target.compose(
+    new THREE.Vector3(placement.x, placement.y, placement.z),
+    new THREE.Quaternion(r.x, r.y, r.z, r.w),
+    new THREE.Vector3(1, 1, 1),
+  );
+}

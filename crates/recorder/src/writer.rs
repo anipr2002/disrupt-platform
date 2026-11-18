@@ -17,9 +17,10 @@ use serde::Serialize;
 use crate::RecordError;
 use crate::cloud::{CLOUDS, CloudMessage, POINT_CLOUD};
 use crate::format::{
-    ABOUT, CALL, CALLS, CAMERAS, COMMAND, COMMANDS, CallMessage, CommandMessage, Kind, LOG,
-    LOG_ENTRY, LogMessage, PICTURE, PROFILE, PictureMessage, SAMPLE, SEEN, SIGNALS, STOP, STOPS,
-    SampleMessage, SeenMessage, StopMessage, VISION, log_time, signal_metadata,
+    ABOUT, CALL, CALLS, CAMERAS, COMMAND, COMMANDS, CallMessage, CommandMessage, FRAME_SYSTEM,
+    FRAMES, Kind, LOG, LOG_ENTRY, LogMessage, PICTURE, PROFILE, PictureMessage, SAMPLE, SEEN,
+    SIGNALS, STOP, STOPS, SampleMessage, SeenMessage, StopMessage, VISION, log_time,
+    signal_metadata,
 };
 
 /// What a recording is of, written into the file.
@@ -176,6 +177,15 @@ impl FileWriter {
     /// The operator pressing Stop.
     pub(crate) fn stop(&mut self, t_ns: i64) -> Result<(), RecordError> {
         self.write(STOPS, STOP, BTreeMap::new, t_ns, &StopMessage {})
+    }
+
+    /// The machine's frame system, as it is from `t_ns`.
+    pub(crate) fn frames(
+        &mut self,
+        t_ns: i64,
+        system: &disrupt_machine::FrameSystem,
+    ) -> Result<(), RecordError> {
+        self.write(FRAMES, FRAME_SYSTEM, BTreeMap::new, t_ns, system)
     }
 
     /// A picture from `camera`.

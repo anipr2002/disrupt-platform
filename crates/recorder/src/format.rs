@@ -13,6 +13,7 @@
 //! | `/cameras/<camera>` | `foxglove.CompressedImage` | one picture; `frame_id` is the camera's sensor |
 //! | `/clouds/<camera>` | `foxglove.PointCloud` | one point cloud, as kept to look back at; written by the `cloud` module |
 //! | `/vision/<camera>` | `disrupt.VisionResults` | what a vision service found in the picture of `/cameras/<camera>` with the same log time and sensor |
+//! | `/machine/frames` | `disrupt.FrameSystem` | the machine's frame system, as `disrupt_machine::FrameSystem` writes it, when a file starts and whenever it changes |
 //!
 //! A metadata record named `disrupt` says which machine was recorded, under what name,
 //! and whether the recording was started by hand.
@@ -36,6 +37,7 @@ pub(crate) const COMMANDS: &str = "/machine/commands";
 pub(crate) const STOPS: &str = "/machine/stops";
 pub(crate) const CAMERAS: &str = "/cameras/";
 pub(crate) const VISION: &str = "/vision/";
+pub(crate) const FRAMES: &str = "/machine/frames";
 
 /// A kind of message: its schema's name and the schema itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +69,11 @@ pub(crate) const COMMAND: Kind = Kind {
 pub(crate) const STOP: Kind = Kind {
     name: "disrupt.Stop",
     schema: r#"{"type":"object","properties":{}}"#,
+};
+
+pub(crate) const FRAME_SYSTEM: Kind = Kind {
+    name: "disrupt.FrameSystem",
+    schema: r#"{"type":"object","properties":{"frames":{"type":"array","description":"Each part with a frame: its name, parent, offset from it in millimetres with a quaternion, its geometry, its kinematic model, and the signals that hold its joints' positions"}},"required":["frames"]}"#,
 };
 
 /// Foxglove's own picture message, so a recording's pictures show in Foxglove.
