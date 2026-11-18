@@ -1,0 +1,21 @@
+{
+  "what": "GetPointCloud from viam-server 1.16.0 fake cameras on this computer, through spikes/point-clouds (release build, tonic 0.9.2), and decoding the binary PCD it sends",
+  "machine": "M1 Pro, macOS 26.2, mains power, load average 9 to 14 (other projects' dev servers)",
+  "date": "2026-11-18",
+  "cameras": [
+    {"camera": "rdk:builtin:fake, default 1280 x 720", "points": 921600, "bytes": 14745740, "header_bytes": 140,
+     "format": "PCD 0.7, DATA binary, FIELDS x y z rgb, SIZE 4 4 4 4, TYPE F F F I, WIDTH 921600, HEIGHT 1",
+     "tonic_default_limit": "refused: message length too large: found 14745761 bytes, the limit is: 4194304 bytes",
+     "first_call_ms": 39.9, "one_caller_per_s": 27.4, "one_caller_ms_p50": 35.9, "one_caller_ms_p95": 40.4,
+     "four_callers_per_s": 69.4, "four_callers_ms_p50": 58.7, "four_callers_ms_p95": 77.3,
+     "decode_rust_ms_p50": 2.41, "decode_node_ms_p50": 6.0, "decode_webkit_ms_p50": 5,
+     "zstd3_bytes": 5864264, "zstd3_of_base64_bytes": 5948409},
+    {"camera": "rdk:builtin:fake, 320 x 240", "points": 76800, "bytes": 1228938,
+     "one_caller_per_s": 282.1, "one_caller_ms_p50": 3.4, "four_callers_per_s": 674.3, "four_callers_ms_p50": 5.9,
+     "decode_rust_ms_p50": 0.20, "decode_node_ms_p50": 0.52, "decode_webkit_ms_p50": 1,
+     "zstd3_bytes": 546859, "zstd3_of_base64_bytes": 552708},
+    {"camera": "rdk:builtin:image_file, pointcloud_file_path of the 320 x 240 cloud", "points": 76800, "bytes": 1228938,
+     "one_caller_per_s": 36.1, "one_caller_ms_p50": 26.0, "four_callers_per_s": 108.3, "four_callers_ms_p50": 33.0}
+  ],
+  "properties": "GetProperties: supports_pcd true for all three, mime_types empty, default_reference_frame empty"
+}

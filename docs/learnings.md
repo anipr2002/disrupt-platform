@@ -1824,3 +1824,53 @@ dev server).
   second would keep a twentieth of its history once the sampler takes over. The engine
   now grows a signal (`Engine::reserve`), keeping its samples and numbering, so the
   recorder following it carries on.
+
+## 2026-11-18: what viam-server sends as a point cloud
+
+Code: `spikes/point-clouds` (`run.sh` starts viam-server with fake cameras on port 18094;
+`decode.mjs` times decoding in Node and WebKit). Raw results:
+`spikes/results/point-clouds-macos.json`.
+
+**Trust level.** viam-server 1.16.0 with fake cameras on the same M1 Pro, release
+build, while other projects kept the computer busy (load average 9 to 14). Rates are
+from five-second runs, decode times the median of 30.
+
+- **A cloud is binary PCD, 16 bytes a point.** `GetPointCloud` answers
+  `pointcloud/pcd` whatever is asked: a 140-byte text header (`FIELDS x y z rgb`, `SIZE
+  4 4 4 4`, `TYPE F F F I`, `HEIGHT 1`, `DATA binary`), then x, y and z as 32-bit floats
+  in metres (viam-server's millimetres divided by 1,000 as it writes) and the colour
+  packed into a 32-bit integer, `0x00RRGGBB`. A cloud with no colour has `FIELDS x y z`,
+  12 bytes a point. viam-server never sends ASCII or compressed PCD, though its own
+  reader takes them. Every cloud is unorganised (`HEIGHT 1`), so neighbouring pixels are
+  not known to be neighbouring points.
+- **The fake camera's cloud is one point per pixel: 921,600 at its default 1280 × 720,
+  14.7 MB.** It is a flat gradient from yellow to blue, its depth rising with the
+  distance from one corner, and it is the same cloud every time. A 320 × 240 fake gives
+  76,800 points, 1.2 MB. `GetProperties` says every camera tried `supports_pcd`, with
+  no MIME types and no reference frame named.
+- **Tonic's default limit refuses it.** Tonic 0.9 decodes at most 4 MiB a message
+  unless told otherwise: "message length too large: found 14745761 bytes, the limit is:
+  4194304 bytes". The machine connection must raise the limit, and the same limit would
+  have refused a camera picture over 4 MiB.
+- **How often it can be asked.** One caller gets 27 clouds a second from the
+  1280 × 720 fake (36 ms each, 40 ms at the 95th percentile) and four callers 69; the
+  320 × 240 fake gives 282 a second. The time is viam-server writing the PCD point by
+  point. `rdk:builtin:image_file` with a `pointcloud_file_path` reads and parses the file
+  on every call: 36 a second for 76,800 points.
+- **Decoding is cheap everywhere.** Into positions and colours: 2.4 ms in Rust for
+  921,600 points, 6 ms in Node, about 5 ms in WebKit (which times only to the
+  millisecond); 0.2, 0.5 and 1 ms for 76,800. Decoding is not what limits a cloud; its
+  size on the data link and on the GPU is.
+- **Recorded as they come, clouds would fill the recordings in minutes.** With zstd at
+  level 3, as MCAP chunks are compressed, the fake's 921,600 points take 5.9 MB, about
+  6.4 bytes a point, and base64 first (as a JSON message carries bytes) adds 1 %. At
+  27 a second that is 160 MB a second. The fake is a smooth plane; a real depth camera's
+  noisy points will compress worse.
+- **Other sources built into viam-server.** `image_file` (a PCD file, or a colour and a
+  depth picture with intrinsics), `transform` (projects a depth camera's picture with
+  its intrinsics), and `replay_pcd`, which needs Viam's cloud. Nothing built in moves,
+  so a cloud that changes needs a module or real hardware.
+
+What it decided: the engine thins every cloud to what a view can show before it
+crosses the data link, and a recording keeps clouds thinned and at a bounded rate,
+not every cloud whole. Both are in the next entry.

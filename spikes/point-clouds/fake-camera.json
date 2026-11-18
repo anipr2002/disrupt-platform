@@ -1,0 +1,29 @@
+{
+  "network": {
+    "bind_address": "localhost:18094"
+  },
+  "components": [
+    {
+      "name": "cam1",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "small",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake",
+      "attributes": {
+        "width": 320,
+        "height": 240
+      }
+    },
+    {
+      "name": "file",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:image_file",
+      "attributes": {
+        "pointcloud_file_path": "FILE_PCD"
+      }
+    }
+  ]
+}
