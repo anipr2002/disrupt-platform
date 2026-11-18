@@ -31,6 +31,7 @@
 //! # Ok::<(), disrupt_engine::EngineError>(())
 //! ```
 
+pub mod cloud;
 mod profile;
 mod ring;
 pub mod robot;
