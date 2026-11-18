@@ -8,6 +8,7 @@
 
 import type { FrameNode } from "../charts/flame";
 import type { FrameSystem } from "../scene/frame-system";
+import type { Obstacle } from "../scene/obstacles";
 import { decodeCloud, isCloud, type PointCloud } from "./cloud";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
@@ -784,6 +785,7 @@ type TextReply =
       revision: number | null;
       system: FrameSystem | null;
     }
+  | { type: "obstacles"; id: number; obstacles: Obstacle[] }
   | { type: "controlled"; id: number; holding: boolean | null }
   | { type: "command_result"; id: number; result: Record<string, unknown> }
   | {
@@ -926,6 +928,7 @@ export class DataLink {
   private readonly cameraLists = new Map<number, Pending<string[]>>();
   private readonly visionLists = new Map<number, Pending<VisionService[]>>();
   private readonly frameSystems = new Map<number, Pending<FramesReply>>();
+  private readonly obstacleLists = new Map<number, Pending<Obstacle[]>>();
   private readonly alertLists = new Map<number, Pending<Alert[]>>();
   private readonly alertReplies = new Map<number, Pending<Alert>>();
   private readonly alertDeletes = new Map<number, Pending<void>>();
@@ -1031,6 +1034,7 @@ export class DataLink {
       this.cameraLists.size +
       this.visionLists.size +
       this.frameSystems.size +
+      this.obstacleLists.size +
       this.alertLists.size +
       this.alertReplies.size +
       this.alertDeletes.size +
@@ -1440,6 +1444,14 @@ export class DataLink {
   }
 
   /**
+   * What the machine's world state stores hold now, each placed in a frame. None for
+   * a recording, which keeps none.
+   */
+  obstacles(): Promise<Obstacle[]> {
+    return this.request(this.obstacleLists, { type: "obstacles" });
+  }
+
+  /**
    * The episodes of the machine this link shows with any part from `t0Ns` to `t1Ns`,
    * oldest first, and the one begun and not yet ended.
    */
@@ -1839,6 +1851,8 @@ export class DataLink {
       settle(this.cloudLists, reply.id, reply.cameras);
     } else if (reply.type === "vision") {
       settle(this.visionLists, reply.id, reply.services);
+    } else if (reply.type === "obstacles") {
+      settle(this.obstacleLists, reply.id, reply.obstacles);
     } else if (reply.type === "frames") {
       settle(this.frameSystems, reply.id, {
         revision: reply.revision,
@@ -1934,6 +1948,7 @@ export class DataLink {
       this.cameraLists,
       this.visionLists,
       this.frameSystems,
+      this.obstacleLists,
       this.alertLists,
       this.alertReplies,
       this.alertDeletes,

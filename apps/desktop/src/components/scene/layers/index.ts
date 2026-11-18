@@ -5,5 +5,6 @@
  */
 
 import type { SceneLayer } from "../layer";
+import { reportedObstacles } from "./reported-obstacles";
 
-export const SCENE_LAYERS: SceneLayer[] = [];
+export const SCENE_LAYERS: SceneLayer[] = [reportedObstacles];

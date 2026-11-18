@@ -41,6 +41,7 @@
 //! | `{"type":"image","id":49,"component":"cam1","at_ns":"…"}` | binary picture: the newest one taken by then that is still kept |
 //! | `{"type":"cameras","id":50}` | text: `{"type":"cameras","id":50,"cameras":["cam1"]}`, the cameras this connection can show pictures of, by name |
 //! | `{"type":"frames","id":54}` | text: `{"type":"frames","id":54,"revision":3,"system":{"frames":[…]}}`, the machine's frame system, to draw its scene; see `scene.rs` |
+//! | `{"type":"obstacles","id":55}` | text: `{"type":"obstacles","id":55,"obstacles":[…]}`, what the machine's world state stores hold now; see `scene.rs` |
 //! | `{"type":"cloud","id":63,"component":"cam1","points":200000}` | binary point cloud, layout below: a new one from the camera, at most `points` of it |
 //! | `{"type":"cloud","id":64,"component":"cam1","points":200000,"at_ns":"…"}` | binary point cloud: the newest one taken by then that is still kept |
 //! | `{"type":"clouds","id":65}` | text: `{"type":"clouds","id":65,"cameras":["cam1"]}`, the cameras this connection can show point clouds of, by name |

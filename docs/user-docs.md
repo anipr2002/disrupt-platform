@@ -62,6 +62,7 @@ page's facts.
 | Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log, agent and camera panels, vision results under the plots | `components/trace-panel/`, `lib/workbench/camera.ts`, `lib/workbench/vision.ts`, `crates/machine/src/lib.rs`, `crates/machine/src/pictures.rs` |
 | | `workbench/control` | Controls per kind of component, which part each is on, camera and vision results over it, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx`, `camera-view.tsx`, `vision-layer.ts`, `lib/workbench/vision.ts`, `crates/machine/src/vision.rs`, `lib/workbench/use-machine-parts.ts` |
 | | `workbench/tuning` | Step responses, gains, auto-tune, sampling the motor on the machine | `tuning.tsx`, `tuning-sampling.tsx`, `lib/workbench/tuning.ts`, `lib/workbench/config-parts.ts` (`sampleComponents`), `crates/machine/src/tune.rs`, `crates/engine/src/step.rs`, `docs/learnings.md` (2026-11-18, measuring a step from sampled positions) |
+| | `workbench/scene` | The frame system in 3D, a frame's pose, distance, moving the view, following the timeline, recordings | `components/scene/`, `lib/scene/`, `crates/machine/src/frames.rs`, `obstacles.rs`, `crates/recorder/src/replay.rs` |
 | | `workbench/logs` | Filters, levels, debug logging | `logs-page.tsx`, `lib/workbench/log-search.ts`, `config-parts.ts` |
 | | `workbench/configure` | Components, remote parts, the JSON editor, saving, history | `config-panel.tsx`, `config-components.tsx`, `config-parts.tsx`, `lib/workbench/machine-parts.ts`, `config-history-view.tsx` |
 | | `workbench/shell` | The shell drawer and its limits | `shell-drawer.tsx`, `lib/workbench/shell.ts` |
@@ -135,7 +136,6 @@ Written when the work behind them exists, each in the group named.
 |---|---|---|
 | Install Disrupt | Get started | A build people can download. Until then the quickstart says there is none |
 | Troubleshooting | Reference | Real reports of what goes wrong. Each page holds its own errors for now |
-| Scene | Work on a machine | Milestone 6 |
 | Agent memory and skills, the built-in assistant | Agents | Milestone 7 |
 | Code | Work on a machine | Milestone 7 |
 | Sign in, remote machines, teams | A new group | Milestone 8 |
@@ -143,6 +143,9 @@ Written when the work behind them exists, each in the group named.
 | Command line | Reference | A command line for users. `mcp` is the only subcommand today |
 
 Also owed to pages that exist:
+
+- **A picture of the Scene page.** `workbench/scene` has none yet; the docs-shots
+  machine has no frames, so the script needs a configuration that gives parts some.
 
 - **More pictures.** Seventeen are in; see "Pictures" below. The script also takes
   ones no page uses yet: the profile panel, the arm's controls, the form for a new

@@ -1,5 +1,12 @@
 {
   "network": { "bind_address": "localhost:18100" },
+  "services": [
+    {
+      "name": "world",
+      "api": "rdk:service:world_state_store",
+      "model": "rdk:builtin:fake"
+    }
+  ],
   "components": [
     {
       "name": "table",

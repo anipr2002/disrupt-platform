@@ -7,6 +7,12 @@
 //! when it changes. `system` and `revision` are null until the frame system has been
 //! read, and for a recording that keeps none. A recording played back gives the last
 //! frame system the machine had while it was recorded, as revision 0.
+//!
+//! `{"type":"obstacles","id":2}` is answered with
+//! `{"type":"obstacles","id":2,"obstacles":[{"service","name","parent","placement","geometry"}]}`:
+//! what every world state store on the machine holds now, each placed in a frame
+//! (see `disrupt_machine::Obstacle`). It asks the machine, so it is answered out of
+//! order. A recording keeps none, so one played back answers with none.
 
 use disrupt_machine::Connector;
 use serde_json::json;
@@ -34,4 +40,20 @@ pub(crate) fn frames_reply(id: u32, view: &View, connector: &Connector) -> Reply
         })
         .to_string(),
     )
+}
+
+/// The answer to an `obstacles` request on a connection showing `view`.
+pub(crate) async fn obstacles_reply(id: u32, view: &View, connector: &Connector) -> Reply {
+    let found = match view {
+        View::Live(_) => connector.reported_obstacles().await,
+        View::Recording(_) => Ok(Vec::new()),
+    };
+    match found {
+        Ok(obstacles) => Reply::Text(
+            json!({ "type": "obstacles", "id": id, "obstacles": obstacles }).to_string(),
+        ),
+        Err(error) => Reply::Text(
+            json!({ "type": "error", "id": id, "message": error.to_string() }).to_string(),
+        ),
+    }
 }

@@ -33,6 +33,12 @@ export const FOV = 40;
 /** One grid square, in millimetres. */
 const GRID_STEP = 100;
 
+/** Reused every frame rather than made anew, as the drawing loop runs 60 times a second. */
+const SCALE = new THREE.Vector3();
+const HANDLE_SCALE = new THREE.Vector3(0.35, 0.35, 0.35);
+const POINT = new THREE.Vector3();
+const POINTER = new THREE.Vector2();
+
 interface Drawn {
   key: string;
   mesh: THREE.Mesh;
@@ -55,15 +61,23 @@ export class SceneRenderer {
   private readonly drawn = new Map<string, Drawn>();
   private readonly frameAxes = new Map<string, THREE.LineSegments>();
   private readonly handleOf = new Map<string, THREE.Mesh>();
+  // Faces are pushed a little back in depth, so a box's edges, which lie exactly on
+  // its faces, are drawn over them instead of flickering in and out.
   private readonly shapeMaterial = new THREE.MeshStandardMaterial({
     color: SHAPE,
     roughness: 0.9,
     metalness: 0,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
   });
   private readonly selectedMaterial = new THREE.MeshStandardMaterial({
     color: SELECTED,
     roughness: 0.8,
     metalness: 0,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
   });
   private readonly edgeMaterial = new THREE.LineBasicMaterial({
     color: SHAPE_EDGE,
@@ -146,6 +160,12 @@ export class SceneRenderer {
       this.grid = new THREE.GridHelper(size, size / GRID_STEP, GRID_AXES, GRID);
       // Three's grid lies in x and z; viam's ground is x and y.
       this.grid.rotation.x = Math.PI / 2;
+      // Parts rest on the ground, so their faces lie where the grid does. Drawn first
+      // and leaving no depth behind, the grid shows only where nothing covers it,
+      // instead of flickering through a table's top.
+      const lines = this.grid.material as THREE.Material;
+      lines.depthWrite = false;
+      this.grid.renderOrder = -1;
       this.scene.add(this.grid);
       this.gridSize = size;
     }
@@ -209,14 +229,12 @@ export class SceneRenderer {
       }
       placementMatrix(frame.world, axes.matrix);
       axes.matrix.scale(
-        new THREE.Vector3(this.axisLength, this.axisLength, this.axisLength),
+        SCALE.set(this.axisLength, this.axisLength, this.axisLength),
       );
       axes.matrixWorldNeedsUpdate = true;
       const handle = this.handleOf.get(frame.name);
       if (handle) {
-        handle.matrix
-          .copy(axes.matrix)
-          .scale(new THREE.Vector3(0.35, 0.35, 0.35));
+        handle.matrix.copy(axes.matrix).scale(HANDLE_SCALE);
         handle.matrixWorldNeedsUpdate = true;
       }
     }
@@ -275,7 +293,7 @@ export class SceneRenderer {
     const height = this.canvas.clientHeight;
     if (width === 0 || height === 0) return null;
     this.raycaster.setFromCamera(
-      new THREE.Vector2((x / width) * 2 - 1, -(y / height) * 2 + 1),
+      POINTER.set((x / width) * 2 - 1, -(y / height) * 2 + 1),
       this.camera,
     );
     const hits = this.raycaster.intersectObjects(
@@ -294,7 +312,7 @@ export class SceneRenderer {
    * null when it is behind the eye.
    */
   project(at: Vector): { x: number; y: number } | null {
-    const point = new THREE.Vector3(at[0], at[1], at[2]).project(this.camera);
+    const point = POINT.set(at[0], at[1], at[2]).project(this.camera);
     if (point.z > 1 || point.z < -1) return null;
     return {
       x: ((point.x + 1) / 2) * this.canvas.clientWidth,
@@ -382,8 +400,11 @@ function shapeKey(shape: Shape): string {
   }
 }
 
-/** A shape's geometry, centred on its origin, long axis along z; none for a mesh or points. */
-function shapeGeometry(shape: Shape): THREE.BufferGeometry | null {
+/**
+ * A shape's geometry, centred on its origin, long axis along z, as viam lays shapes
+ * out; none for a mesh or points. Layers draw shapes with it too.
+ */
+export function shapeGeometry(shape: Shape): THREE.BufferGeometry | null {
   switch (shape.kind) {
     case "box":
       return new THREE.BoxGeometry(shape.x, shape.y, shape.z);

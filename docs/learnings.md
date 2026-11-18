@@ -2405,3 +2405,25 @@ answers (`apps/desktop/e2e/fixtures/capture-scene-poses.py`).
   'gl.getShaderPrecisionFormat(...)')"), which took the whole window down. Each
   renderer now makes a canvas of its own and removes it when done, and one that cannot
   start says so in the panel.
+- **Drawing the scene costs about a millisecond.** Production build in WebKit, two
+  device pixels per CSS pixel, the scene machine (a UR5e's seven links, a table, a
+  ball, a camera, a gripper, six frames' axes and the grid: 19 draw calls), the arm
+  moved 20 times a second for 10 s, two rounds each, with the load average falling
+  from 35 to 28 while other agents built. Waiting for the GPU after each draw (a
+  one-pixel read): p50 1 ms, p95 2 ms. The CPU's part alone: p50 0 ms, p95 1 ms.
+  WebKit times to the whole millisecond. The scene drew 50 times a second, once for
+  each new moment the plots showed.
+- **three.js costs the main screen nothing.** It is fetched the first time Scene is
+  shown, as one chunk of 566 kB, 141 kB gzipped; the main screen's scripts are 1.07 MB,
+  319 kB gzipped, with no three.js in them, which `check:bundle` now checks.
+- **The window's policy blocks nothing the scene does.** The production build, served
+  with the policy from `tauri.conf.json` (inline scripts allowed, since Tauri hashes the
+  export's own into it), drew the scene with no violation reported. The same page with
+  the data link's address taken out of the policy reported the refused connection, so
+  the check can see one. A production-mode desktop build also succeeds; its window was
+  not driven.
+- **Obstacles a machine reports come from its world state stores.** `ListUUIDs` names
+  what a store holds and `GetTransform` gives each one's place, in a frame of the
+  machine, and shape. The two messages are written out in `crates/machine/src/
+  obstacles.rs` rather than generated, so the build's list of definitions did not grow
+  for two calls.

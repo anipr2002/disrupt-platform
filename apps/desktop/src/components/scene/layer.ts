@@ -45,6 +45,11 @@ export interface LayerContext {
   playback: boolean;
   /** Asks the scene to draw again, once the layer has changed what is in its group. */
   redraw: () => void;
+  /**
+   * Puts a line under the list of frames, such as how many obstacles are reported, or
+   * takes it away with null. For what changes now and then, not every frame.
+   */
+  say: (line: string | null) => void;
 }
 
 /** A layer attached to one scene. */
@@ -72,6 +77,11 @@ export function frameAt(scene: PlacedScene, frame: string): PlacedFrame | null {
   return scene.frames.find((f) => f.name === frame) ?? null;
 }
 
+/** Reused by every call, since placing runs for every shape at every moment shown. */
+const AT = new THREE.Vector3();
+const TURN = new THREE.Quaternion();
+const UNIT = new THREE.Vector3(1, 1, 1);
+
 /** A placement as a matrix, to set an object's `matrix` from. */
 export function placementMatrix(
   placement: Placement,
@@ -79,8 +89,8 @@ export function placementMatrix(
 ): THREE.Matrix4 {
   const r = placement.rotation;
   return target.compose(
-    new THREE.Vector3(placement.x, placement.y, placement.z),
-    new THREE.Quaternion(r.x, r.y, r.z, r.w),
-    new THREE.Vector3(1, 1, 1),
+    AT.set(placement.x, placement.y, placement.z),
+    TURN.set(r.x, r.y, r.z, r.w),
+    UNIT,
   );
 }

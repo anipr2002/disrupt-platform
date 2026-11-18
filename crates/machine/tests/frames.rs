@@ -252,3 +252,52 @@ fn alike(a: &serde_json::Value, b: &serde_json::Value) -> bool {
         _ => a == b,
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connector_should_give_the_obstacles_a_world_state_store_reports() {
+    let machine = FakeMachine::start_with_services(
+        r#"[ { "name": "world", "api": "rdk:service:world_state_store", "model": "rdk:builtin:fake" } ]"#,
+        SCENE,
+    );
+    let connector = Connector::new(Arc::new(Engine::new(1)), Duration::from_secs(60));
+    connector.connect(&machine.address, None);
+    assert!(eventually(SOON, || connector.status().state == State::Connected).await);
+
+    let obstacles = connector.reported_obstacles().await.expect("answers");
+
+    // viam-server's fake store holds a box, a sphere and a capsule that stay put, and
+    // a box that moves.
+    let mut names: Vec<&str> = obstacles.iter().map(|o| o.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "dynamic-box",
+            "static-box",
+            "static-capsule",
+            "static-sphere"
+        ]
+    );
+    let sphere = obstacles
+        .iter()
+        .find(|o| o.name == "static-sphere")
+        .expect("a sphere");
+    assert_eq!(sphere.service, "world");
+    assert_eq!(
+        sphere.geometry.as_ref().map(|g| g.shape.clone()),
+        Some(Shape::Sphere { radius: 500.0 })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connector_should_report_no_obstacles_from_a_machine_with_no_world_state_store() {
+    let machine = FakeMachine::start(SCENE);
+    let connector = Connector::new(Arc::new(Engine::new(1)), Duration::from_secs(60));
+    connector.connect(&machine.address, None);
+    assert!(eventually(SOON, || connector.status().state == State::Connected).await);
+
+    assert_eq!(
+        connector.reported_obstacles().await.expect("answers"),
+        Vec::new()
+    );
+}

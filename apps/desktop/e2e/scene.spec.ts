@@ -138,6 +138,18 @@ test("picks a frame by clicking its shape", async ({ page }) => {
   await expectPosition(page, atZero.poses.table);
 });
 
+test("draws the obstacles a world state store reports, while live", async ({
+  page,
+}) => {
+  await openScene(page);
+
+  // viam-server's fake store holds a box, a sphere and a capsule, and a box that moves.
+  await expect(page.getByTestId("scene-layer-line")).toHaveText(
+    "4 obstacles reported by world",
+  );
+  await page.screenshot({ path: "test-results/scene-obstacles.png" });
+});
+
 test("measures the distance between two frames", async ({ page }) => {
   await openScene(page);
 

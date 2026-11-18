@@ -342,9 +342,10 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   configuration gives parts frames. A recording keeps the frame system, so a recording
   played back has its scene too, but only the frame system the machine had when the
   recording ended: a frame moved during it is shown where it ended up throughout.
-  Meshes are not drawn, visual or collision, so an
-  arm described only by meshes shows no links; nor are obstacles a machine reports
-  through a world state store, frames of a remote part, or a gripper's fingers. Move
+  Obstacles a machine's world state stores report are drawn while the scene is live,
+  asked for twice a second; they are not recorded, so a recording played back shows
+  none. Meshes are not drawn, visual or collision, so an arm described only by meshes
+  shows no links; nor are frames of a remote part, or a gripper's fingers. Move
   mode (dragging an arm to a pose) and build mode (placing frames and obstacles) are
   not built. Frames' axes are red, green and blue for x, y and z, the one place those
   colours appear on something that is not data.

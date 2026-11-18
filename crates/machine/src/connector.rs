@@ -729,6 +729,11 @@ impl Connector {
         self.shared.lock().status.clone()
     }
 
+    /// The client of the machine connected now, for calls made in other modules.
+    pub(crate) fn client(&self) -> Option<Client> {
+        self.shared.lock().client.clone()
+    }
+
     /// The connected machine's frame system, with its revision (see
     /// [`FramesSeen::revision`]), once it has been read. It is read when the machine is
     /// connected and again whenever a part may have moved its frame.

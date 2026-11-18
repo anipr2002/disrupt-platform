@@ -2151,6 +2151,29 @@ describe("DataLink.cameras", () => {
     expect([sent.type, await listing]).toEqual(["cameras", ["cam1", "wrist"]]);
   });
 
+  it("reads the obstacles the machine reports", async () => {
+    const { link, socket } = await connected();
+    const asking = link.obstacles();
+    const sent = socket.sent[0];
+    const obstacles = [
+      {
+        service: "world",
+        name: "static-box",
+        parent: "world",
+        placement: {
+          x: -5000,
+          y: 0,
+          z: 0,
+          rotation: { w: 1, x: 0, y: 0, z: 0 },
+        },
+        geometry: null,
+      },
+    ];
+    socket.reply(JSON.stringify({ type: "obstacles", id: sent.id, obstacles }));
+
+    expect([sent.type, await asking]).toEqual(["obstacles", obstacles]);
+  });
+
   it("reads the machine's frame system with its revision", async () => {
     const { link, socket } = await connected();
     const asking = link.frameSystem();

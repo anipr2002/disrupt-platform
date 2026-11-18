@@ -183,7 +183,7 @@ impl Placement {
         rotation: Rotation::NONE,
     };
 
-    fn of_pose(pose: Option<&common::Pose>) -> Self {
+    pub(crate) fn of_pose(pose: Option<&common::Pose>) -> Self {
         pose.map_or(Self::ORIGIN, |p| Self {
             x: p.x,
             y: p.y,
@@ -270,7 +270,7 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    fn of(geometry: &common::Geometry) -> Option<Self> {
+    pub(crate) fn of(geometry: &common::Geometry) -> Option<Self> {
         use common::geometry::GeometryType;
         let shape = match geometry.geometry_type.as_ref()? {
             GeometryType::Box(b) => {

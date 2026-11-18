@@ -26,6 +26,7 @@ import {
 } from "@/lib/scene/view";
 import { sentence } from "@/lib/workbench/sentence";
 import { clockTime } from "../trace-panel/axis";
+import { Rolling } from "../trace-panel/stats";
 import { FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
 import type { LayerView, SceneMoment } from "./layer";
 import { SCENE_LAYERS } from "./layers";
@@ -85,6 +86,10 @@ export function SceneView({
   const [problem, setProblem] = useState<string | null>(null);
   /** Why the scene cannot be drawn in this window, when it cannot. */
   const [drawProblem, setDrawProblem] = useState<string | null>(null);
+  /** What each layer says under the list of frames, by layer. */
+  const [layerLines, setLayerLines] = useState<Record<string, string | null>>(
+    {},
+  );
   const [asked, setAsked] = useState(false);
   /** Up to two frames: the one whose pose is shown, and one to measure to. */
   const [selected, setSelected] = useState<string[]>([]);
@@ -197,6 +202,12 @@ export function SceneView({
     let shownKey = "";
     let placedOnce = false;
     let drawn = 0;
+    // How long each draw takes, for the benchmark. Opened with `measure=scene`, each
+    // draw waits for the GPU to finish, so the time is the whole cost; otherwise only
+    // the CPU's part is timed, which costs nothing.
+    const measuring =
+      new URLSearchParams(window.location.search).get("measure") === "scene";
+    const drawMs = new Rolling(600);
     const layers: LayerView[] = SCENE_LAYERS.map((layer) => {
       const group = new THREE.Group();
       group.name = layer.id;
@@ -208,6 +219,12 @@ export function SceneView({
         redraw: () => {
           dirtyRef.current = true;
         },
+        say: (line) =>
+          setLayerLines((current) =>
+            (current[layer.id] ?? null) === line
+              ? current
+              : { ...current, [layer.id]: line },
+          ),
       });
     });
     const signalIds = [...ids.values()];
@@ -341,12 +358,20 @@ export function SceneView({
       if (dirtyRef.current && orbit && placedRef.current) {
         dirtyRef.current = false;
         renderer.setOrbit(orbit);
-        renderer.render();
+        drawMs.add(measuring ? renderer.renderTimed() : renderer.render());
         writeLabels();
         writeSelection();
         // Counted where tests and benchmarks can read it.
         drawn += 1;
-        if (viewRef.current) viewRef.current.dataset.drawn = String(drawn);
+        const view = viewRef.current;
+        if (view) {
+          view.dataset.drawn = String(drawn);
+          if (drawn % 30 === 0) {
+            view.dataset.drawP50 = String(drawMs.percentile(50));
+            view.dataset.drawP95 = String(drawMs.percentile(95));
+            view.dataset.drawCalls = String(renderer.drawCalls);
+          }
+        }
       }
     };
     let frame = requestAnimationFrame(tick);
@@ -501,6 +526,18 @@ export function SceneView({
           <p className="mt-2 px-2 text-xs text-pretty text-zinc-500">
             Meshes are not drawn: {notDrawn.join(", ")}.
           </p>
+        )}
+        {SCENE_LAYERS.map(
+          (layer) =>
+            layerLines[layer.id] && (
+              <p
+                key={layer.id}
+                data-testid="scene-layer-line"
+                className="mt-2 px-2 text-xs text-pretty text-zinc-500"
+              >
+                {layerLines[layer.id]}
+              </p>
+            ),
         )}
       </nav>
 

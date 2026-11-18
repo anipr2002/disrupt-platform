@@ -255,6 +255,10 @@ pub(crate) enum Request {
     Frames {
         id: u32,
     },
+    /// What the machine's world state stores hold now (see `scene.rs`).
+    Obstacles {
+        id: u32,
+    },
     /// A camera's point cloud, thinned to at most `points`.
     Cloud {
         id: u32,
@@ -481,6 +485,8 @@ impl Request {
                 | Self::AutoTune { .. }
                 // Waits for each address to answer or give up.
                 | Self::Probe { .. }
+                // Asks the machine's world state stores.
+                | Self::Obstacles { .. }
                 // Read and write the files of the machines this app made.
                 | Self::Machines { .. }
                 | Self::ConfigVersions { .. }
@@ -2235,6 +2241,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         }),
 
         Request::Frames { id } => crate::scene::frames_reply(id, view, connector),
+        Request::Obstacles { id } => crate::scene::obstacles_reply(id, view, connector).await,
         Request::Cloud {
             id,
             component,
@@ -3325,6 +3332,18 @@ mod tests {
         assert!(
             matches!(&reply, Reply::Text(json) if json.contains(r#""frames":{"frames":5,"revision":2}"#)),
             "{reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn obstacles_should_say_when_no_machine_is_connected() {
+        let reply = ask(&engine(), r#"{"type":"obstacles","id":55}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":55,"message":"not connected to a machine"}"#.to_owned()
+            )
         );
     }
 

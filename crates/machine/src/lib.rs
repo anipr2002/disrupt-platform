@@ -90,6 +90,7 @@ mod frames;
 mod health;
 mod local;
 mod made;
+mod obstacles;
 mod pictures;
 mod point_cloud;
 mod proto;
@@ -119,6 +120,7 @@ pub use health::{
 };
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
+pub use obstacles::Obstacle;
 pub use pictures::{KeptPicture, PICTURE_MEMORY};
 pub use point_cloud::{PCD, decode_pcd};
 pub use reach::{ANSWER_WITHIN, answers};
