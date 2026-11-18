@@ -7,6 +7,7 @@
  */
 
 import type { FrameNode } from "../charts/flame";
+import { decodeCloud, isCloud, type PointCloud } from "./cloud";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
 import { decodePicture, isPicture, type Picture } from "./picture";
@@ -816,6 +817,7 @@ type TextReply =
     }
   | { type: "recorded_signals"; id: number; signals: RecordedSignal[] }
   | { type: "cameras"; id: number; cameras: string[] }
+  | { type: "clouds"; id: number; cameras: string[] }
   | { type: "alerts"; id: number; alerts: WireAlert[] }
   | { type: "alert"; id: number; alert: WireAlert }
   | { type: "alert_deleted"; id: number }
@@ -862,6 +864,8 @@ export class DataLink {
     Pending<Record<string, unknown>>
   >();
   private readonly pictures = new Map<number, Pending<Picture>>();
+  private readonly cloudReplies = new Map<number, Pending<PointCloud>>();
+  private readonly cloudLists = new Map<number, Pending<string[]>>();
   private readonly agentStatuses = new Map<number, Pending<AgentsStatus>>();
   private readonly callPages = new Map<number, Pending<CallPage>>();
   private readonly healthPages = new Map<number, Pending<HealthChangePage>>();
@@ -966,6 +970,8 @@ export class DataLink {
       this.saves.size +
       this.commandResults.size +
       this.pictures.size +
+      this.cloudReplies.size +
+      this.cloudLists.size +
       this.agentStatuses.size +
       this.callPages.size +
       this.healthPages.size +
@@ -1233,6 +1239,30 @@ export class DataLink {
       // Played back only: the picture taken by then.
       at_ns: atNs?.toString(),
     });
+  }
+
+  /**
+   * The newest point cloud from the camera called `component`, thinned by the engine
+   * to at most `points`: no more than the view showing it has pixels. With `atNs`, the
+   * one taken by then, from those kept or the recording played back. A camera can be
+   * slow, so other requests are answered meanwhile; to show a cloud live, ask again
+   * when each arrives.
+   */
+  cloud(component: string, points: number, atNs?: bigint): Promise<PointCloud> {
+    return this.request(this.cloudReplies, {
+      type: "cloud",
+      component,
+      points,
+      at_ns: atNs?.toString(),
+    });
+  }
+
+  /**
+   * The cameras this link can show point clouds of, by name: the machine's that say
+   * they give them, or those a recording played back has clouds of.
+   */
+  clouds(): Promise<string[]> {
+    return this.request(this.cloudLists, { type: "clouds" });
   }
 
   /**
@@ -1552,6 +1582,11 @@ export class DataLink {
           settle(this.pictures, picture.requestId, picture);
           return;
         }
+        if (isCloud(data)) {
+          const cloud = decodeCloud(data);
+          settle(this.cloudReplies, cloud.requestId, cloud);
+          return;
+        }
         frame = decodeFrame(data);
       } catch (error) {
         // A frame we cannot parse means the two sides disagree on the format; nothing
@@ -1725,6 +1760,8 @@ export class DataLink {
       settle(this.signalLists, reply.id, reply.signals);
     } else if (reply.type === "cameras") {
       settle(this.cameraLists, reply.id, reply.cameras);
+    } else if (reply.type === "clouds") {
+      settle(this.cloudLists, reply.id, reply.cameras);
     } else if (reply.type === "alerts") {
       settle(this.alertLists, reply.id, reply.alerts.map(alert));
     } else if (reply.type === "alert") {
@@ -1800,6 +1837,8 @@ export class DataLink {
       this.saves,
       this.commandResults,
       this.pictures,
+      this.cloudReplies,
+      this.cloudLists,
       this.agentStatuses,
       this.callPages,
       this.healthPages,

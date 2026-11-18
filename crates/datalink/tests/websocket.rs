@@ -505,6 +505,86 @@ async fn image_at_a_moment_past_should_give_the_picture_kept_from_then() {
     );
 }
 
+/// The next binary message, as a cloud's request id, when it was taken, the points
+/// sent and the points the cloud had.
+async fn cloud_reply(socket: &mut Socket) -> (u32, i64, u32, u32) {
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+        .await
+        .expect("a reply arrives in time")
+        .expect("the socket is open")
+        .expect("the reply is a valid message");
+    let Message::Binary(bytes) = reply else {
+        panic!("expected a cloud, got {reply:?}");
+    };
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
+    assert_eq!(&bytes[0..4], b"DCL1");
+    (
+        u32_at(4),
+        i64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes")),
+        u32_at(16),
+        u32_at(20),
+    )
+}
+
+/// A camera's point cloud comes back as a binary message of its own, thinned to the
+/// points the view asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_should_send_a_cameras_cloud_thinned_to_the_points_asked_for() {
+    let machine = support::FakeMachine::start(support::COMPONENTS);
+    let mut socket = connected_to(&machine).await;
+
+    socket
+        .send(Message::Text(
+            r#"{"type":"cloud","id":12,"component":"cam1","points":10000}"#.into(),
+        ))
+        .await
+        .expect("request sends");
+    let (id, _, sent, of) = cloud_reply(&mut socket).await;
+
+    assert_eq!((id, of), (12, 1280 * 720));
+    assert!(sent <= 10_000 && sent > 5_000, "{sent} sent");
+}
+
+/// A cloud asked for at a moment past is the one kept from then, not a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_at_a_moment_past_should_give_the_cloud_kept_from_then() {
+    let machine = support::FakeMachine::start(support::COMPONENTS);
+    let mut socket = connected_to(&machine).await;
+    socket
+        .send(Message::Text(
+            r#"{"type":"cloud","id":12,"component":"cam1","points":10000}"#.into(),
+        ))
+        .await
+        .expect("request sends");
+    let (_, taken, _, _) = cloud_reply(&mut socket).await;
+
+    socket
+        .send(Message::Text(
+            format!(
+                r#"{{"type":"cloud","id":13,"component":"cam1","points":10000,"at_ns":"{}"}}"#,
+                taken + 1_000_000
+            )
+            .into(),
+        ))
+        .await
+        .expect("request sends");
+    let (id, t_ns, sent, of) = cloud_reply(&mut socket).await;
+
+    // What was kept is thinned already, so it is all of what is sent.
+    assert_eq!((id, t_ns), (13, taken));
+    assert!(of <= 50_000 && sent <= 10_000, "{sent} of {of}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clouds_should_name_the_cameras_that_give_clouds() {
+    let machine = support::FakeMachine::start(support::COMPONENTS);
+    let mut socket = connected_to(&machine).await;
+
+    let reply = exchange(&mut socket, r#"{"type":"clouds","id":14}"#).await;
+
+    assert_eq!(reply["cameras"], serde_json::json!(["cam1"]), "{reply}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cameras_should_name_the_machines_cameras() {
     let machine = support::FakeMachine::start(support::COMPONENTS);

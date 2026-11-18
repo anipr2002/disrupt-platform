@@ -40,6 +40,9 @@
 //! | `{"type":"image","id":18,"component":"cam1","source":"color"}` | binary picture, layout below. `source` is optional |
 //! | `{"type":"image","id":49,"component":"cam1","at_ns":"…"}` | binary picture: the newest one taken by then that is still kept |
 //! | `{"type":"cameras","id":50}` | text: `{"type":"cameras","id":50,"cameras":["cam1"]}`, the cameras this connection can show pictures of, by name |
+//! | `{"type":"cloud","id":63,"component":"cam1","points":200000}` | binary point cloud, layout below: a new one from the camera, at most `points` of it |
+//! | `{"type":"cloud","id":64,"component":"cam1","points":200000,"at_ns":"…"}` | binary point cloud: the newest one taken by then that is still kept |
+//! | `{"type":"clouds","id":65}` | text: `{"type":"clouds","id":65,"cameras":["cam1"]}`, the cameras this connection can show point clouds of, by name |
 //! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem","episode"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
 //! | `{"type":"recordings","id":20}` | text: `{"type":"recordings","id":20,"files":[{"file","name","kept","machine","t0_ns","t1_ns","bytes","writing","problem","episodes"}]}`, newest first |
 //! | `{"type":"record","id":21,"name":"arm test"}` | text: a `recording` reply, once the file is started |
@@ -177,6 +180,24 @@
 //! while something asks for them, so a camera nobody was watching has none kept.
 //! `cameras` names the machine's cameras, or a recording's.
 //!
+//! `cloud` asks a camera for its point cloud and is answered out of order, like
+//! `image`. A view says how many `points` it can show, no more than its pixels, and
+//! is sent at most that many, and never more than
+//! `disrupt_engine::cloud::MOST_POINTS`: the engine thins the cloud on a voxel grid,
+//! keeping one real point of each voxel (see `disrupt_engine::cloud`). The reply is a
+//! binary message starting `DCL1`: the request's id, when the cloud was taken, how
+//! many points are sent and how many the cloud had, the edge of the voxels in metres
+//! (0 when nothing was left out), then each point's x, y and z in metres as `f32`,
+//! from byte 32 so they can be viewed as a `Float32Array` where they arrive, and its
+//! red, green and blue when the cloud has colour. The layout is in `cloud.rs`, and
+//! `fixtures/cloud.bin` holds one for the decoder's tests.
+//!
+//! A cloud is taken only when asked for. One every half second a camera is kept,
+//! thinned to `disrupt_engine::cloud::KEPT_POINTS`, within
+//! `disrupt_engine::cloud::CLOUD_MEMORY`, and written into the recording; `cloud`
+//! with `"at_ns":"…"` gives the newest of those taken by then. `clouds` names the
+//! cameras that say they give point clouds, or a recording's cameras that have them.
+//!
 //! # Recordings
 //!
 //! While a machine is connected, the engine records it on its own, when it was started
@@ -194,9 +215,9 @@
 //! A recording is played back on a connection of its own, opened with
 //! `&recording=<file>` after the token, URL-encoded. If it cannot be opened, the
 //! connection says so in one `error` and closes. Otherwise it answers `catalog`,
-//! `frame`, `read`, `logs`, `calls` and `image` from the recording; `image` then takes
-//! `"at_ns":"…"` and gives the newest picture taken by then, or at the recording's
-//! end without it. Anything that would change the machine, the agents' rules or the
+//! `frame`, `read`, `logs`, `calls`, `image` and `cloud` from the recording; `image`
+//! and `cloud` then take `"at_ns":"…"` and give the newest picture or cloud taken by
+//! then, or at the recording's end without it. Anything that would change the machine, the agents' rules or the
 //! recordings is refused there, except `stop`, which always reaches the machine
 //! connected now.
 //!
@@ -307,6 +328,7 @@
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
+mod cloud;
 mod picture;
 mod protocol;
 mod shells;

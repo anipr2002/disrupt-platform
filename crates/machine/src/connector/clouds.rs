@@ -9,12 +9,18 @@
 //! and forgotten when another machine is connected to.
 
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use disrupt_engine::cloud::{Cloud, KEPT_POINTS};
 use tokio::task::JoinSet;
 
 use super::{CAMERA, Connector, component_in, now_ns};
 use crate::{MachineError, decode_pcd};
+
+/// How long a camera's cloud may take to arrive. Longer than other calls: the fake
+/// camera's 14.7 MB take 2.4 s over Wi-Fi at 50 Mbit/s before viam-server's own time to
+/// write them.
+const CLOUD_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A camera's cloud, as taken.
 #[derive(Debug, Clone)]
@@ -49,7 +55,7 @@ impl Connector {
         let shared = Arc::clone(&self.shared);
         let generation = shared.lock().generation;
         async move {
-            let client = found?;
+            let client = found?.with_timeout(CLOUD_TIMEOUT);
             let asked = now_ns();
             let bytes = client.point_cloud(&component).await?;
             let answered = now_ns();

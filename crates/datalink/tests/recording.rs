@@ -134,6 +134,16 @@ fn encoded(file: &str) -> String {
 /// Connects to `machine` through a recording data link, looks through its camera,
 /// sends a command and a stop, then disconnects. Returns the port and the recording.
 async fn recorded(machine: &support::FakeMachine, folder: &std::path::Path) -> (u16, String) {
+    recorded_asking(machine, folder, &[]).await
+}
+
+/// As `recorded`, sending each of `asks` too, each answered with a binary message,
+/// once the machine's signals arrive.
+async fn recorded_asking(
+    machine: &support::FakeMachine,
+    folder: &std::path::Path,
+    asks: &[&str],
+) -> (u16, String) {
     let port = start_server(folder).await;
     let mut live = open(port, "").await;
     exchange(
@@ -156,6 +166,10 @@ async fn recorded(machine: &support::FakeMachine, folder: &std::path::Path) -> (
     .await;
     let picture = send(&mut live, r#"{"type":"image","id":3,"component":"cam1"}"#).await;
     assert!(matches!(picture, Message::Binary(_)), "{picture:?}");
+    for ask in asks {
+        let answer = send(&mut live, ask).await;
+        assert!(matches!(answer, Message::Binary(_)), "{answer:?}");
+    }
     // Long enough for the recorder to write the samples read so far.
     tokio::time::sleep(Duration::from_millis(600)).await;
     let recording = exchange(&mut live, r#"{"type":"recording","id":4}"#).await;
@@ -237,6 +251,54 @@ async fn a_recording_should_name_the_cameras_it_has_pictures_of() {
     let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
 
     let reply = exchange(&mut played, r#"{"type":"cameras","id":8}"#).await;
+
+    assert_eq!(reply["cameras"], serde_json::json!(["cam1"]), "{reply}");
+}
+
+/// A motor with an encoder, so it has a position to read, and a small camera, whose
+/// cloud is quick to take with many tests at once.
+const SMALL_CAMERA: &str = r#"[
+    { "name": "encoder1", "api": "rdk:component:encoder", "model": "rdk:builtin:fake" },
+    { "name": "motor1", "api": "rdk:component:motor", "model": "rdk:builtin:fake",
+      "attributes": { "encoder": "encoder1", "ticks_per_rotation": 1 },
+      "depends_on": ["encoder1"] },
+    { "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake",
+      "attributes": { "width": 320, "height": 240 } }
+]"#;
+
+/// Asks for cam1's cloud, as a view 1,000 points across would.
+const ASK_CLOUD: &str = r#"{"type":"cloud","id":30,"component":"cam1","points":1000}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_should_show_the_cloud_the_operator_was_shown() {
+    let machine = support::FakeMachine::start(SMALL_CAMERA);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded_asking(&machine, folder.path(), &[ASK_CLOUD]).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+
+    let reply = send(
+        &mut played,
+        r#"{"type":"cloud","id":8,"component":"cam1","points":1000}"#,
+    )
+    .await;
+
+    let Message::Binary(bytes) = reply else {
+        panic!("expected a cloud, got {reply:?}");
+    };
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
+    // The cloud recorded is the one kept: 50,000 points at most, of the camera's 76,800.
+    assert_eq!(&bytes[0..4], b"DCL1");
+    assert!(u32_at(16) <= 1_000 && u32_at(20) <= 50_000 && u32_at(20) > 25_000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_should_name_the_cameras_it_has_clouds_of() {
+    let machine = support::FakeMachine::start(SMALL_CAMERA);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let (port, file) = recorded_asking(&machine, folder.path(), &[ASK_CLOUD]).await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+
+    let reply = exchange(&mut played, r#"{"type":"clouds","id":8}"#).await;
 
     assert_eq!(reply["cameras"], serde_json::json!(["cam1"]), "{reply}");
 }

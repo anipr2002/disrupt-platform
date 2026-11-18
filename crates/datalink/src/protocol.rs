@@ -16,6 +16,7 @@ use disrupt_recorder::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::cloud;
 use crate::picture::{choose, encode_picture, sources_of};
 use crate::shells::{MOST_SHELLS, Shells};
 
@@ -240,6 +241,22 @@ pub(crate) enum Request {
     Cameras {
         id: u32,
     },
+    /// A camera's point cloud, thinned to at most `points`.
+    Cloud {
+        id: u32,
+        /// The camera's name in the machine's configuration.
+        component: String,
+        /// The most points the view asking can show: no more than its pixels.
+        points: usize,
+        /// The cloud taken at or before this time, as a decimal string, from those
+        /// kept or recorded. Absent means a new one live, or a recording's last.
+        #[serde(default)]
+        at_ns: Option<String>,
+    },
+    /// The cameras whose point clouds this connection can show.
+    Clouds {
+        id: u32,
+    },
     /// Where a signal was above or below a value, in every finished recording.
     Find {
         id: u32,
@@ -421,6 +438,10 @@ impl Request {
             Self::Control { .. }
                 | Self::DoCommand { .. }
                 | Self::Image { .. }
+                // Asks the camera, and thins what it gives.
+                | Self::Cloud { .. }
+                // Asks each camera whether it gives clouds.
+                | Self::Clouds { .. }
                 | Self::Run { .. }
                 | Self::SaveConfig { .. }
                 | Self::Recordings { .. }
@@ -1476,6 +1497,11 @@ enum TextReply {
         /// By name.
         cameras: Vec<String>,
     },
+    Clouds {
+        id: u32,
+        /// By name.
+        cameras: Vec<String>,
+    },
     Found {
         id: u32,
         /// The recordings with at least one stretch, newest first.
@@ -2135,6 +2161,35 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
                     cameras
                 }
                 View::Recording(replay) => replay.cameras(),
+            },
+        }),
+
+        Request::Cloud {
+            id,
+            component,
+            points,
+            at_ns,
+        } => {
+            let sent = match view {
+                View::Live(_) => match at_ns {
+                    None => cloud::taken(link, id, &component, points).await,
+                    Some(raw) => cloud::kept(connector, id, &component, &raw, points).await,
+                },
+                View::Recording(replay) => {
+                    cloud::replayed(Arc::clone(replay), id, component, at_ns, points).await
+                }
+            };
+            match sent {
+                Ok(bytes) => Reply::Binary(bytes),
+                Err(message) => error(Some(id), message),
+            }
+        }
+
+        Request::Clouds { id } => text(&TextReply::Clouds {
+            id,
+            cameras: match view {
+                View::Live(_) => connector.cloud_cameras().await,
+                View::Recording(replay) => replay.clouds(),
             },
         }),
 
@@ -3482,6 +3537,63 @@ mod tests {
             Reply::Text(
                 r#"{"type":"error","id":18,"message":"not connected to a machine"}"#.to_owned()
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn cloud_should_report_that_nothing_is_connected() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"cloud","id":60,"component":"cam1","points":1000}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":60,"message":"not connected to a machine"}"#.to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn cloud_at_a_moment_past_should_say_when_none_is_kept() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"cloud","id":61,"component":"cam1","points":1000,"at_ns":"5"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":61,"message":"no point cloud cam1 took by then is kept: clouds are kept while a camera's cloud is shown"}"#.to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn cloud_should_need_the_points_a_view_can_show() {
+        let request = parse(r#"{"type":"cloud","id":1,"component":"cam1"}"#);
+
+        assert!(request.is_err());
+    }
+
+    #[test]
+    fn cloud_should_run_long() {
+        // A camera can take a while to answer, and thinning a million points is work.
+        let request = parse(r#"{"type":"cloud","id":1,"component":"cam1","points":10}"#);
+
+        assert!(request.is_ok_and(|r| r.runs_long()));
+    }
+
+    #[tokio::test]
+    async fn clouds_should_name_no_cameras_with_no_machine() {
+        let reply = ask(&engine(), r#"{"type":"clouds","id":62}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"clouds","id":62,"cameras":[]}"#.to_owned())
         );
     }
 
