@@ -101,6 +101,32 @@ test("goes back with the browser's back button", async ({ page }) => {
   await expect(title(page, "Machines")).toBeVisible();
 });
 
+test("goes to a place clicked while it is still starting", async ({ page }) => {
+  // The script that draws the app's pages is held back, so the page is still starting,
+  // as on a busy computer, when the place is clicked.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/_next/static/chunks/**/*.js", async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    if (body.includes("disrupt.signal-list.v1")) await held;
+    await route.fulfill({ response, body });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  // React has begun to start the app, so Next has read the address.
+  await page.waitForFunction(() =>
+    Object.keys(document).some((key) => key.startsWith("__reactContainer$")),
+  );
+
+  await place(page, "Agents").click();
+  release();
+
+  await expect(title(page, "Agents")).toBeVisible();
+  await expect(page).toHaveURL(/#\/agents$/);
+});
+
 test("goes home from a place it does not know", async ({ page }) => {
   await page.goto("/#/nowhere");
 

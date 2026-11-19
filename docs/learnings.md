@@ -2475,3 +2475,34 @@ WebKit times to the whole millisecond.
 - **Yellow proves the points are drawn.** The fake camera's cloud runs from yellow to
   blue and nothing else in the scene is yellow, so the test counts yellow pixels on the
   canvas; with the buffers left unfilled it counted none.
+
+## 2026-11-19: a place lost while the app starts
+
+**Trust level.** Found and checked in WebKit through the end-to-end tests on an M1 Pro
+with 8 cores, at load averages of 11 to 100 while other agents built and tested, with
+the dev server. In the production export, served on its own in WebKit, a write with
+Next's state over `/#/agents` kept the fragment; the desktop window was not tried.
+
+- **Next writes over a fragment changed while the app is starting.** Next's router
+  reads the address when its script begins, and once React has drawn the page it
+  replaces the history entry with the address it read. A fragment changed in between,
+  by a click in the sidebar or a link followed while the page was still starting, was
+  dropped with no `hashchange` to say so, and the app opened on Machines. It does the
+  same whenever its own state changes later, which happens in development. Opening a
+  link that already has the fragment in it was never affected: Next reads it there.
+- **It made the command palette's tests fail at random.** Each went to `/` and then to
+  `/#/timeline`, while the dev server was still starting the page. At load 12 to 24, 4
+  of 60 failed, every one in `openPlot`, and the trace of each showed the address back
+  at `/` straight after going to `/#/timeline`. A test now holds back the script that
+  draws the pages, clicks Agents meanwhile, and failed 3 times in 3 before the fix.
+  After it, that test passed 5 times in 5 and the palette's file 200 tests in 200, at
+  load 26 to 51.
+- **The fragment is kept by changing Next's writes.** `src/instrumentation-client.ts`,
+  which Next runs before it reads the address, wraps `history.replaceState` so that a
+  write of Next's own (its state carries `__NA: true`) to the same page keeps the
+  fragment the address has at that moment (`lib/workbench/kept-fragment.ts`).
+- **Following `hashchange` from there did not work.** A first fix kept the last
+  fragment it had heard of and put it back once React had drawn the page. The event
+  comes in a task of its own, and often came after that check, so the fix put back an
+  older fragment over the newer one and failed 11 of 200 palette tests, more than
+  before. The fix that works reads the address at the moment Next writes it.
