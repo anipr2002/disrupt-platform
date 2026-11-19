@@ -273,6 +273,30 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
+      // An engine of its own for the tests of what programs draw with Viam's
+      // visualizer client, which it takes on port 13030, never the visualizer's 3030.
+      // Pages reach it with `?port=4790&token=draw`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4790",
+        DISRUPT_TOKEN: "draw",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_DRAW_PORT: "13030",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // A real viam-server with a table placed by a turned frame, for the drawing
+      // tests to draw in, and a sensor, so its plots have something to show.
+      command: "viam-server -config e2e/fixtures/draw-machine.json",
+      port: 18103,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
       command: `pnpm exec next dev --port ${UI_PORT}`,
       // Its own build folder, so it does not collide with a desktop app left open.
       env: { DISRUPT_NEXT_DIST_DIR: ".next-e2e" },

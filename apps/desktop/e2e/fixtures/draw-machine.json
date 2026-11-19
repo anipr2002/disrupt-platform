@@ -1,0 +1,41 @@
+{
+  "network": {
+    "bind_address": "localhost:18103"
+  },
+  "components": [
+    {
+      "name": "table",
+      "api": "rdk:component:generic",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "world",
+        "translation": {
+          "x": 300,
+          "y": 200,
+          "z": 0
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 0,
+            "z": 1,
+            "th": 90
+          }
+        },
+        "geometry": {
+          "type": "box",
+          "x": 600,
+          "y": 400,
+          "z": 20,
+          "label": "table top"
+        }
+      }
+    },
+    {
+      "name": "sensor1",
+      "api": "rdk:component:sensor",
+      "model": "rdk:builtin:fake"
+    }
+  ]
+}
