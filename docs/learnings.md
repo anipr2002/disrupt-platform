@@ -2777,7 +2777,11 @@ them.
   things, and 100,000 points to a line or set of arrows, which travel to the renderer
   whole. At most four requests are read at once, so a burst of large calls cannot
   hold more than about 128 MB while being read. A call over a bound fails at once
-  with `resource_exhausted` and a sentence the program prints.
+  with `resource_exhausted` and a sentence the program prints. The rest of a refused
+  body is read and dropped first (up to 256 MiB, while it keeps coming): answering
+  and closing while Viam's client was still sending reset the connection under it,
+  and the program failed with "write: broken pipe" instead of the reason, in two of
+  six tries with a 36 MB cloud; reading the rest first, in none of eight.
 - **Only programs on this computer.** Loopback only; a request naming any host but
   `localhost`, 127.0.0.1 or [::1] is refused, so a web page cannot reach it by
   pointing a name of its own at 127.0.0.1, and so is any request with an `Origin`,
