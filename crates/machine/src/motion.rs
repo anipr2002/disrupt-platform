@@ -80,7 +80,7 @@ pub struct Goal {
 
 /// Something the arm already touches where a plan starts, so the planner did not keep
 /// it away from it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Touch {
     /// What it touches: a part of the machine by its frame's name, or one link of a part
     /// with links, as `arm2 upper_arm_link`.
@@ -90,8 +90,9 @@ pub struct Touch {
     pub parts: Vec<String>,
 }
 
-/// A move of one arm, planned and kept, to be shown and then run exactly.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// A move of one arm, planned and kept, to be shown and then run exactly. Read back
+/// from JSON it is only to be looked at: it carries none of what running it checks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     /// Its number, unique for as long as the app runs.
     pub plan: u64,
@@ -120,12 +121,23 @@ pub struct Plan {
     pub unplanned: Vec<String>,
     /// How long the motion service took to plan it, in milliseconds.
     pub planned_ms: f64,
-    /// When it was made, in nanoseconds since 1970.
+    /// When it was made, in nanoseconds since 1970. Sent as text, as JSON numbers
+    /// cannot hold it exactly.
+    #[serde(serialize_with = "as_text", deserialize_with = "from_text")]
     pub t_ns: i64,
     /// Every part's inputs where the plan starts, in the part's own units, for parts
     /// other than the arm: where they must still be for the plan to hold.
     #[serde(skip)]
     others: HashMap<String, Vec<f64>>,
+}
+
+fn as_text<S: serde::Serializer>(n: &i64, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_str(&n.to_string())
+}
+
+fn from_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<i64, D::Error> {
+    let text = String::deserialize(from)?;
+    text.parse().map_err(serde::de::Error::custom)
 }
 
 /// The plans kept, newest last.
@@ -864,6 +876,16 @@ mod tests {
             t_ns,
             others: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn a_plan_should_send_its_time_as_text() {
+        let json = serde_json::to_value(empty_plan(1_763_000_000_123_456_789)).unwrap();
+
+        assert_eq!(json["t_ns"], "1763000000123456789");
+        assert!(json.get("others").is_none());
+        let back: Plan = serde_json::from_value(json).unwrap();
+        assert_eq!(back.t_ns, 1_763_000_000_123_456_789);
     }
 
     #[test]

@@ -33,6 +33,7 @@ type Agent = RunningService<RoleClient, ClientConfig>;
 struct Bench {
     machine: FakeMachine,
     engine: Arc<Engine>,
+    connector: Arc<Connector>,
     desk: Arc<Desk>,
     /// What agents marked as episodes.
     book: Arc<Book>,
@@ -117,6 +118,7 @@ async fn bench_of(machine: FakeMachine) -> Bench {
     Bench {
         machine,
         engine,
+        connector,
         desk,
         book,
         socket,
@@ -198,7 +200,9 @@ async fn an_agent_should_see_every_tool() {
             "image",
             "mark_episode",
             "episodes",
+            "plan",
             "control",
+            "run_plan",
             "do_command",
             "stop"
         ]
@@ -1076,4 +1080,443 @@ async fn episodes_should_list_the_machine_connected_in_unix_seconds() {
     );
     let shown = episodes[0]["start"].as_f64().expect("a time");
     assert!((shown - start).abs() < 1e-3, "{shown} is {start}");
+}
+
+/// A UR5e with viam-server's fake driver and a frame, so the motion service can plan for
+/// it.
+const FRAMED_ARM: &str = r#"[
+    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" }, "frame": { "parent": "world" } }
+]"#;
+
+/// Where the arm starts, in degrees: bent, away from its singularities.
+const BENT: [f64; 6] = [0.0, -68.75, 80.21, -103.13, -89.95, 0.0];
+
+impl Bench {
+    /// The newest value of the signal `name` read from the machine.
+    fn newest(&self, name: &str) -> Option<f64> {
+        let meta = self
+            .engine
+            .catalog()
+            .into_iter()
+            .find(|s| s.source == self.machine.address && s.name == name)?;
+        self.engine
+            .read(&[meta.id], 0, i64::MAX)
+            .ok()?
+            .remove(0)
+            .at_end
+            .map(|s| s.value)
+    }
+
+    fn joints(&self) -> Option<Vec<f64>> {
+        (0..6)
+            .map(|i| self.newest(&format!("arm1/joint{i}")))
+            .collect()
+    }
+
+    /// Puts the arm at `joints`, as the operator could, and waits until it is read there.
+    async fn arm_at(&self, joints: &[f64]) {
+        self.connector
+            .command(
+                "arm1",
+                &disrupt_machine::Command::ArmJoints {
+                    positions: joints.to_vec(),
+                },
+            )
+            .await
+            .expect("moves the arm");
+        assert!(
+            eventually(SOON, || self
+                .joints()
+                .is_some_and(|read| close(&read, joints)))
+            .await,
+            "the arm is read at {:?}",
+            self.joints()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    /// Where the arm's end is now in its own base's frame, 200 mm further along y, as
+    /// an agent's arguments.
+    fn along_y(&self) -> serde_json::Map<String, Value> {
+        self.along_y_by(200.0)
+    }
+
+    /// Where the arm's end is now in its own base's frame, `dy` mm further along y.
+    fn along_y_by(&self, dy: f64) -> serde_json::Map<String, Value> {
+        let read = |name: &str| {
+            self.newest(&format!("arm1/end/{name}"))
+                .expect("the end is read")
+        };
+        let Value::Object(pose) = json!({
+            "x": read("x"), "y": read("y") + dy, "z": read("z"),
+            "o_x": read("o_x"), "o_y": read("o_y"), "o_z": read("o_z"), "theta": read("theta"),
+        }) else {
+            unreachable!()
+        };
+        pose
+    }
+}
+
+fn close(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+}
+
+fn steps_of(plan: &Value) -> Vec<Vec<f64>> {
+    serde_json::from_value(plan["steps"].clone()).expect("steps")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_should_give_a_plan_without_asking_or_moving_anything() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = bench.agent().await;
+    let mut arguments = bench.along_y();
+    arguments.insert("component".to_owned(), json!("arm1"));
+
+    let result = call(&agent, "plan", Value::Object(arguments)).await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    let plan = result.structured_content.expect("a plan");
+    assert!(close(&steps_of(&plan)[0], &BENT), "{plan}");
+    assert!(
+        plan["path_mm"].as_f64().is_some_and(|mm| mm >= 199.0),
+        "{plan}"
+    );
+    assert!(bench.desk.asking().is_empty());
+    let (calls, _) = bench.desk.calls(i64::MIN, i64::MAX, 10);
+    let made = calls
+        .iter()
+        .find(|c| c.tool == "plan")
+        .expect("the call is recorded");
+    assert_eq!(made.plan, plan["plan"].as_u64());
+    assert!(
+        close(&bench.joints().expect("read"), &BENT),
+        "the arm moved"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_arm_pose_should_be_put_to_the_operator_with_its_plan_and_run_only_once_allowed() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    let mut command = bench.along_y();
+    command.insert("do".to_owned(), json!("arm_pose"));
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "control",
+                json!({ "component": "arm1", "command": command }),
+            )
+            .await
+        })
+    };
+
+    let id = bench.asked().await;
+    let asking = bench.desk.asking().remove(0);
+    let plan = bench
+        .connector
+        .planned(asking.plan.expect("the question carries its plan"))
+        .expect("the plan is kept");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        close(&bench.joints().expect("read"), &BENT),
+        "the arm moved before it was allowed"
+    );
+    assert!(bench.desk.decide(id, true));
+    let result = moving.await.expect("the call ran");
+
+    assert!(!failed(&result), "{}", text(&result));
+    let last = plan.steps.last().expect("a last step");
+    assert!(
+        eventually(SOON, || bench
+            .joints()
+            .is_some_and(|read| close(&read, last)))
+        .await,
+        "the arm is at {:?}, not {last:?}",
+        bench.joints()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_plan_should_be_put_to_the_operator_and_run_that_plan() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    let mut arguments = bench.along_y();
+    arguments.insert("component".to_owned(), json!("arm1"));
+    let planned = call(&agent, "plan", Value::Object(arguments))
+        .await
+        .structured_content
+        .expect("a plan");
+    let number = planned["plan"].as_u64().expect("a number");
+    let running = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move { call(&agent, "run_plan", json!({ "plan": number })).await })
+    };
+
+    let id = bench.asked().await;
+    let asking = bench.desk.asking().remove(0);
+    assert_eq!(asking.plan, Some(number));
+    assert!(
+        asking
+            .words
+            .starts_with(&format!("Move arm1 along plan {number}")),
+        "{}",
+        asking.words
+    );
+    bench.desk.decide(id, true);
+    let result = running.await.expect("the call ran");
+
+    assert!(!failed(&result), "{}", text(&result));
+    let last = steps_of(&planned).pop().expect("a last step");
+    assert!(
+        eventually(SOON, || bench
+            .joints()
+            .is_some_and(|read| close(&read, &last)))
+        .await,
+        "the arm is at {:?}",
+        bench.joints()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_planned_move_should_not_move_the_arm() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    let mut command = bench.along_y();
+    command.insert("do".to_owned(), json!("arm_pose"));
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "control",
+                json!({ "component": "arm1", "command": command }),
+            )
+            .await
+        })
+    };
+
+    let id = bench.asked().await;
+    bench.desk.decide(id, false);
+    let result = moving.await.expect("the call ran");
+
+    assert_eq!(text(&result), "Not done: the operator refused.");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        close(&bench.joints().expect("read"), &BENT),
+        "the arm moved"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_plan_should_refuse_a_plan_never_made_without_asking() {
+    let bench = bench_with(FRAMED_ARM).await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "run_plan", json!({ "plan": 999 })).await;
+
+    assert!(failed(&result));
+    assert_eq!(
+        text(&result),
+        "no plan 999 is kept for this machine; plan the move again"
+    );
+    assert!(bench.desk.asking().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn planning_should_go_on_while_agents_are_held() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = bench.agent().await;
+    let mut arguments = bench.along_y();
+    arguments.insert("component".to_owned(), json!("arm1"));
+    bench.desk.hold();
+
+    let result = call(&agent, "plan", Value::Object(arguments)).await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert!(
+        close(&bench.joints().expect("read"), &BENT),
+        "the arm moved"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_plan_should_be_refused_while_agents_are_held() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    bench.arm_at(&BENT).await;
+    let agent = bench.agent().await;
+    let mut arguments = bench.along_y();
+    arguments.insert("component".to_owned(), json!("arm1"));
+    let planned = call(&agent, "plan", Value::Object(arguments))
+        .await
+        .structured_content
+        .expect("a plan");
+    operator_stop(&bench).await;
+
+    let result = call(&agent, "run_plan", json!({ "plan": planned["plan"] })).await;
+
+    assert!(failed(&result));
+    assert!(
+        text(&result).contains("pressed Stop at"),
+        "{}",
+        text(&result)
+    );
+    assert!(
+        bench.desk.asking().is_empty(),
+        "a held move is not asked about"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        close(&bench.joints().expect("read"), &BENT),
+        "the arm moved"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_arm_pose_should_be_neither_planned_nor_run_while_agents_are_held() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    bench.arm_at(&BENT).await;
+    let agent = bench.agent().await;
+    let mut command = bench.along_y();
+    command.insert("do".to_owned(), json!("arm_pose"));
+    operator_stop(&bench).await;
+
+    let result = call(
+        &agent,
+        "control",
+        json!({ "component": "arm1", "command": command }),
+    )
+    .await;
+
+    assert!(
+        text(&result).contains("pressed Stop at"),
+        "{}",
+        text(&result)
+    );
+    let (calls, _) = bench.desk.calls(i64::MIN, i64::MAX, 10);
+    let refused = calls
+        .iter()
+        .find(|c| c.tool == "control")
+        .expect("recorded");
+    assert_eq!(refused.plan, None, "nothing was planned");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        close(&bench.joints().expect("read"), &BENT),
+        "the arm moved"
+    );
+}
+
+/// A plan the operator allows just before pressing Stop has been let through but not
+/// yet placed among the machine's stops; it must be held all the same. On one thread,
+/// nothing runs between the answer and the Stop, so the order is certain.
+#[tokio::test(flavor = "current_thread")]
+async fn a_plan_allowed_just_before_stop_should_be_held() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    let mut command = bench.along_y();
+    command.insert("do".to_owned(), json!("arm_pose"));
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "control",
+                json!({ "component": "arm1", "command": command }),
+            )
+            .await
+        })
+    };
+    let id = bench.asked().await;
+
+    bench.desk.decide(id, true);
+    bench.desk.hold();
+
+    let result = moving.await.expect("the call ran");
+    assert!(failed(&result));
+    assert!(
+        text(&result).contains("pressed Stop at"),
+        "{}",
+        text(&result)
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        close(&bench.joints().expect("read"), &BENT),
+        "the arm moved"
+    );
+}
+
+/// viam-server's simulated UR5e, which turns its joints at 0.3 rad/s and stops when told.
+const SLOW_ARM: &str = r#"[
+    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:simulated",
+      "attributes": { "arm-model": "ur5e", "speed": 0.3, "simulate-time": true },
+      "frame": { "parent": "world" } }
+]"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_running_when_the_operator_presses_stop_should_be_stopped() {
+    let bench = bench_with(SLOW_ARM).await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    // About 48° of the base's turn, nearly three seconds at this speed.
+    let mut command = bench.along_y_by(600.0);
+    command.insert("do".to_owned(), json!("arm_pose"));
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "control",
+                json!({ "component": "arm1", "command": command }),
+            )
+            .await
+        })
+    };
+    assert!(
+        eventually(SOON, || bench
+            .joints()
+            .is_some_and(|read| !close(&read, &BENT)))
+        .await,
+        "the plan never started"
+    );
+
+    // The operator's Stop, as the data link presses it: agents held, then the machine
+    // stopped through the app's own connection.
+    bench.desk.hold();
+    bench.connector.stop_all().await.expect("stops");
+
+    let result = tokio::time::timeout(SOON, moving)
+        .await
+        .expect("the run ends once stopped")
+        .expect("the call ran");
+    assert_eq!(text(&result), "MoveThroughJointPositions was stopped");
+    let (calls, _) = bench.desk.calls(i64::MIN, i64::MAX, 10);
+    let plan = calls
+        .iter()
+        .find(|c| c.tool == "control")
+        .and_then(|c| c.plan)
+        .and_then(|plan| bench.connector.planned(plan))
+        .expect("the plan is kept");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopped_at = bench.joints().expect("read");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        close(&bench.joints().expect("read"), &stopped_at),
+        "still moving"
+    );
+    let last = plan.steps.last().expect("a last step");
+    assert!(
+        (stopped_at[0] - last[0]).abs() > 5.0,
+        "the arm reached the goal: {stopped_at:?}"
+    );
 }

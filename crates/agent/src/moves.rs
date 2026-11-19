@@ -245,6 +245,23 @@ fn counted(value: f64, one: &str, many: &str) -> String {
     format!("{} {unit}", num(value))
 }
 
+/// A pose as a person reads it: `300, -20, 150 mm, pointing 0, 0, 1, turned 45°`.
+pub(crate) fn pose_words(pose: &Pose) -> String {
+    format!(
+        "{} mm, pointing {}, turned {}°",
+        list(&[pose.x, pose.y, pose.z]),
+        list(&[pose.o_x, pose.o_y, pose.o_z]),
+        num(pose.theta)
+    )
+}
+
+/// A number of millimetres as a person reads it, to a tenth.
+pub(crate) fn millimetres(value: f64) -> String {
+    let text = format!("{value:.1}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} mm")
+}
+
 /// What telling `component` to do `order` means, for the operator to allow or refuse.
 pub fn words(component: &str, order: &Move) -> String {
     let percent = |share: f64| format!("{} %", num(share * 100.0));
@@ -294,10 +311,16 @@ pub fn words(component: &str, order: &Move) -> String {
             o_z,
             theta,
         } => format!(
-            "Move {component}'s end to {} mm, pointing {}, turned {}°",
-            list(&[*x, *y, *z]),
-            list(&[*o_x, *o_y, *o_z]),
-            num(*theta)
+            "Move {component}'s end to {}",
+            pose_words(&Pose {
+                x: *x,
+                y: *y,
+                z: *z,
+                o_x: *o_x,
+                o_y: *o_y,
+                o_z: *o_z,
+                theta: *theta
+            })
         ),
         Move::GantryMove { positions, speeds } => format!(
             "Move {component} to {} mm at {} mm/s",

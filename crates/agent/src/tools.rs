@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use disrupt_engine::{Engine, GAP, Query, SeriesData, SignalMeta, Window};
-use disrupt_machine::{Connector, Image, Level, LogEntry, Outcome, State, Stopped};
+use disrupt_machine::{
+    Connector, Goal, Image, Level, LogEntry, MachineError, Outcome, Plan, Pose, State, Stopped,
+};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -24,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::desk::{Desk, Group, now_ns};
 use crate::episodes::{BookedEpisode, EpisodeBook, EpisodeMark};
-use crate::moves::{Move, words};
+use crate::moves::{Move, millimetres, pose_words, words};
 
 /// The most signals one `read` may ask for.
 pub const MAX_SIGNALS_PER_READ: usize = 16;
@@ -50,6 +52,9 @@ Every call you make is shown to the operator on a timeline beside the robot's da
 The operator decides what you may do without asking: by default every move is put to them, \
 and `control` waits until they allow or refuse it, for up to two minutes. \
 When the operator presses Stop, every move is refused until they allow agents again; looking still works. \
+`plan` asks the machine's motion service how it would move an arm's end to a pose, moving nothing; \
+`run_plan` runs exactly such a plan, and `control` with `arm_pose` plans and runs one, \
+so the operator sees the plan before allowing it. \
 `stop` is always allowed and never asked about. Use it whenever something is not going as intended.";
 
 /// The tools, for one connected agent.
@@ -113,6 +118,39 @@ struct ControlArguments {
     component: String,
     /// What to tell it to do.
     command: Move,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlanArguments {
+    /// The arm's name, as `machine` lists it, such as `arm1`. It needs a frame in the
+    /// machine's configuration.
+    component: String,
+    /// Millimetres, in `frame`.
+    x: f64,
+    /// Millimetres, in `frame`.
+    y: f64,
+    /// Millimetres, in `frame`.
+    z: f64,
+    /// The direction the end is to point, which need not be of unit length but cannot be
+    /// all zeros.
+    o_x: f64,
+    /// The direction the end is to point.
+    o_y: f64,
+    /// The direction the end is to point.
+    o_z: f64,
+    /// Degrees of turn about that direction.
+    theta: f64,
+    /// The frame the pose is in: `world`, or another part's name. The arm's own base if
+    /// left out, the frame its `end/...` signals are read in.
+    frame: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RunPlanArguments {
+    /// The plan's number, as `plan` gave it.
+    plan: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -289,6 +327,17 @@ pub fn list() -> Vec<Tool> {
              oldest first: each one's number, name, note, who marked it, and when it began \
              and ended (Unix seconds on this computer's clock).",
         )
+        .annotate(reading.clone()),
+        tool::<PlanArguments>(
+            "plan",
+            "Plan an arm's move",
+            "Ask the machine's motion service how it would move an arm's end to a pose, \
+             moving nothing. It plans around every part of the machine that has a shape. You \
+             get the plan's number, the arm's joints at each step in its own units (the first \
+             is where it stands), how far each joint and the end go, and anything the arm \
+             already touches where it starts, which the planner does not keep it away from. \
+             The operator sees the plan in their 3D scene. Run it with `run_plan`.",
+        )
         .annotate(reading),
         tool::<ControlArguments>(
             "control",
@@ -296,8 +345,24 @@ pub fn list() -> Vec<Tool> {
             "Tell one component to move, and wait until it has. A move over a distance, such \
              as turning a motor a number of revolutions, finishes when the move does. Unless \
              the operator allows moves outright, they are asked first and may refuse; the \
-             call waits for their answer for up to two minutes. A stop sent while a move runs \
-             ends it, and the move then says it was stopped.",
+             call waits for their answer for up to two minutes. `arm_pose` is planned first \
+             by the machine's motion service, as `plan` does, which needs the arm to have a \
+             frame; the operator is shown the plan, and exactly that plan runs. A stop sent \
+             while a move runs ends it, and the move then says it was stopped.",
+        )
+        .annotate(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(false),
+        ),
+        tool::<RunPlanArguments>(
+            "run_plan",
+            "Run a plan",
+            "Move an arm along a plan `plan` made, exactly as planned, and wait until it has. \
+             It is a move: unless the operator allows moves outright, they are asked first, \
+             with the plan in front of them. Refused, moving nothing, if the arm has moved \
+             since the plan was made; plan again then. A stop ends it.",
         )
         .annotate(
             ToolAnnotations::new()
@@ -547,7 +612,107 @@ impl Tools {
                 )
                 .await
             }
+            "plan" => match parse::<PlanArguments>(&arguments) {
+                Ok(a) => {
+                    let goal = Goal {
+                        frame: a.frame.clone(),
+                        pose: Pose {
+                            x: a.x,
+                            y: a.y,
+                            z: a.z,
+                            o_x: a.o_x,
+                            o_y: a.o_y,
+                            o_z: a.o_z,
+                            theta: a.theta,
+                        },
+                    };
+                    let words = format!(
+                        "Plan a move of {}'s end to {}{}",
+                        a.component,
+                        pose_words(&goal.pose),
+                        a.frame
+                            .as_deref()
+                            .map(|f| format!(" in {f}"))
+                            .unwrap_or_default()
+                    );
+                    self.planned(
+                        agent,
+                        name,
+                        words,
+                        shown,
+                        Planning::Make {
+                            component: a.component,
+                            goal,
+                            run: false,
+                        },
+                    )
+                    .await
+                }
+                Err(failure) => {
+                    let work = async { Err::<Done, _>(failure) };
+                    self.record(agent, name, "Plan an arm's move".into(), shown, None, work)
+                        .await
+                }
+            },
+            "run_plan" => match parse::<RunPlanArguments>(&arguments) {
+                Ok(RunPlanArguments { plan }) => {
+                    let words = match self.connector.planned(plan) {
+                        Some(kept) => format!(
+                            "Move {} along plan {plan}: its end to {}",
+                            kept.component,
+                            pose_words(&kept.goal.pose)
+                        ),
+                        None => format!("Run plan {plan}"),
+                    };
+                    self.planned(agent, name, words, shown, Planning::Kept { plan })
+                        .await
+                }
+                Err(failure) => {
+                    let work = async { Err::<Done, _>(failure) };
+                    self.record(agent, name, "Run a plan".into(), shown, None, work)
+                        .await
+                }
+            },
             "control" => match parse::<ControlArguments>(&arguments) {
+                Ok(ControlArguments {
+                    component,
+                    command:
+                        order @ Move::ArmPose {
+                            x,
+                            y,
+                            z,
+                            o_x,
+                            o_y,
+                            o_z,
+                            theta,
+                        },
+                }) => {
+                    let words = words(&component, &order);
+                    let goal = Goal {
+                        frame: None,
+                        pose: Pose {
+                            x,
+                            y,
+                            z,
+                            o_x,
+                            o_y,
+                            o_z,
+                            theta,
+                        },
+                    };
+                    self.planned(
+                        agent,
+                        name,
+                        words,
+                        shown,
+                        Planning::Make {
+                            component,
+                            goal,
+                            run: true,
+                        },
+                    )
+                    .await
+                }
                 Ok(ControlArguments { component, command }) => {
                     let words = words(&component, &command);
                     // Stopping one component is never asked about, like stopping them all.
@@ -661,6 +826,73 @@ impl Tools {
             Err(failure) => {
                 self.desk.finish(id, Err(failure.clone()));
                 CallToolResult::error(vec![ContentBlock::text(failure)])
+            }
+        }
+    }
+
+    /// Records a call that makes, shows or runs a plan, and does it. Looking at a plan
+    /// is asked about first, as any look is. A move is planned first and then put to the
+    /// operator with its plan, so they see exactly what will run; only that plan runs.
+    async fn planned(
+        &self,
+        agent: &str,
+        tool: &str,
+        words: String,
+        arguments: Value,
+        how: Planning,
+    ) -> CallToolResult {
+        let runs = !matches!(how, Planning::Make { run: false, .. });
+        let group = if runs { Group::Move } else { Group::Read };
+        let id = self.desk.begin(agent, tool, words, arguments, Some(group));
+        let failed = |failure: String| CallToolResult::error(vec![ContentBlock::text(failure)]);
+        if !runs && let Err(refusal) = self.desk.permit(id, group).await {
+            return failed(refused(&refusal));
+        }
+        // A move held since the operator's Stop is not even planned.
+        if runs && let Err(failure) = self.unheld(id, Some(group)) {
+            return failed(failure);
+        }
+        let plan = match how {
+            Planning::Make {
+                component, goal, ..
+            } => self.connector.plan(&component, &goal).await,
+            Planning::Kept { plan } => self
+                .connector
+                .planned(plan)
+                .ok_or(MachineError::NoSuchPlan { plan }),
+        };
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                let failure = error.to_string();
+                self.desk.finish(id, Err(failure.clone()));
+                return failed(failure);
+            }
+        };
+        self.desk.attach_plan(id, plan.plan);
+        if !runs {
+            self.desk.finish(id, Ok(plan_summary(&plan)));
+            return CallToolResult::structured(plan_value(&plan));
+        }
+        if let Err(refusal) = self.desk.permit(id, group).await {
+            return failed(refused(&refusal));
+        }
+        // Placed among the machine's stops first, then checked against a hold once more,
+        // so a Stop pressed while the operator decided is never overtaken.
+        let running = self.connector.run_plan(plan.plan);
+        if let Err(failure) = self.unheld(id, Some(group)) {
+            return failed(failure);
+        }
+        match running.await {
+            Ok(()) => {
+                self.desk
+                    .finish(id, Ok(format!("Done along plan {}", plan.plan)));
+                CallToolResult::structured(json!({ "done": true, "plan": plan.plan }))
+            }
+            Err(error) => {
+                let failure = error.to_string();
+                self.desk.finish(id, Err(failure.clone()));
+                failed(failure)
             }
         }
     }
@@ -1084,6 +1316,66 @@ fn stopped_answer(stopped: &Stopped) -> Done {
     (json!({ "stopped": true, "teleop": teleop }), summary)
 }
 
+/// Where a planned call's plan comes from.
+enum Planning {
+    /// Plan a move of `component`'s end to `goal`, and run it if `run`.
+    Make {
+        component: String,
+        goal: Goal,
+        run: bool,
+    },
+    /// Run plan `plan`, made before.
+    Kept { plan: u64 },
+}
+
+/// A plan in a few words, for the operator: `3 steps, end goes 412.5 mm`.
+fn plan_summary(plan: &Plan) -> String {
+    let steps = plan.steps.len();
+    let mut summary = format!(
+        "Plan {}: {steps} {}, end goes {}",
+        plan.plan,
+        if steps == 1 { "step" } else { "steps" },
+        millimetres(plan.path_mm)
+    );
+    if let Some(warning) = touching_words(plan) {
+        summary.push_str(". ");
+        summary.push_str(&warning);
+    }
+    summary
+}
+
+/// What the arm already touches where a plan starts, which the planner did not keep it
+/// away from, in a sentence; nothing if it touches nothing.
+fn touching_words(plan: &Plan) -> Option<String> {
+    if plan.touching.is_empty() {
+        return None;
+    }
+    let each: Vec<String> = plan
+        .touching
+        .iter()
+        .map(|t| format!("{} ({})", t.obstacle, t.parts.join(", ")))
+        .collect();
+    Some(format!(
+        "{} already touches {} where it starts, and the planner does not keep it away from {} for the whole move",
+        plan.component,
+        each.join(" and "),
+        if plan.touching.len() == 1 {
+            "it"
+        } else {
+            "them"
+        }
+    ))
+}
+
+/// A plan as an agent reads it.
+fn plan_value(plan: &Plan) -> Value {
+    let mut value = serde_json::to_value(plan).unwrap_or_else(|_| json!({ "plan": plan.plan }));
+    if let (Some(warning), Value::Object(fields)) = (touching_words(plan), &mut value) {
+        fields.insert("warning".to_owned(), json!(warning));
+    }
+    value
+}
+
 /// `text`, cut to at most `most` characters with an ellipsis where it was cut.
 fn shorten(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
@@ -1192,7 +1484,7 @@ mod tests {
     /// As MCP reads the hints: a tool may harm unless it is read-only or says it is not
     /// destructive, and a hint left out counts as the worse case.
     #[test]
-    fn only_control_and_do_command_should_be_marked_as_able_to_harm() {
+    fn only_the_tools_that_move_should_be_marked_as_able_to_harm() {
         let harmful: Vec<_> = list()
             .into_iter()
             .filter(|t| {
@@ -1202,7 +1494,7 @@ mod tests {
             .map(|t| t.name)
             .collect();
 
-        assert_eq!(harmful, ["control", "do_command"]);
+        assert_eq!(harmful, ["control", "run_plan", "do_command"]);
     }
 
     /// A book no test here should reach.
@@ -1275,6 +1567,46 @@ mod tests {
                 "{tool}"
             );
         }
+    }
+
+    fn a_plan(touching: Vec<disrupt_machine::Touch>) -> Plan {
+        serde_json::from_value(json!({
+            "plan": 4, "component": "arm1",
+            "goal": { "frame": null, "pose": { "x": 0, "y": 0, "z": 0, "o_x": 0, "o_y": 0, "o_z": 1, "theta": 0 } },
+            "steps": [[0.0], [1.0], [2.0]], "units": ["deg"], "travel": [2.0], "path_mm": 412.46,
+            "touching": touching, "unchecked": [], "unplanned": [], "planned_ms": 20.0, "t_ns": "5",
+        }))
+        .expect("a plan")
+    }
+
+    #[test]
+    fn plan_summary_should_say_how_many_steps_and_how_far_the_end_goes() {
+        assert_eq!(
+            plan_summary(&a_plan(Vec::new())),
+            "Plan 4: 3 steps, end goes 412.5 mm"
+        );
+    }
+
+    #[test]
+    fn touching_words_should_say_what_the_planner_does_not_keep_the_arm_from() {
+        let plan = a_plan(vec![disrupt_machine::Touch {
+            obstacle: "crate".to_owned(),
+            parts: vec!["ee_link".to_owned(), "wrist_3_link".to_owned()],
+        }]);
+
+        assert_eq!(
+            touching_words(&plan).as_deref(),
+            Some(
+                "arm1 already touches crate (ee_link, wrist_3_link) where it starts, and the planner does not keep it away from it for the whole move"
+            )
+        );
+        assert!(plan_value(&plan)["warning"].is_string());
+    }
+
+    #[test]
+    fn touching_words_should_say_nothing_when_the_arm_touches_nothing() {
+        assert_eq!(touching_words(&a_plan(Vec::new())), None);
+        assert!(plan_value(&a_plan(Vec::new())).get("warning").is_none());
     }
 
     #[test]

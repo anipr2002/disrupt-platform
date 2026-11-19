@@ -6,9 +6,10 @@ use std::sync::Arc;
 use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
-    ANSWER_WITHIN, ApiKey, Change, Command, ConfigVersion, Connector, Gains, Health, HealthChange,
-    KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine, MadeMachines, ModuleState,
-    Outcome, PartState, Parts, Pose, Snapshot, State, Status, StepRun, Subject, TermSize,
+    ANSWER_WITHIN, ApiKey, Change, Command, ConfigVersion, Connector, Gains, Goal, Health,
+    HealthChange, KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine, MadeMachines,
+    ModuleState, Outcome, PartState, Parts, Pose, Snapshot, State, Status, StepRun, Subject,
+    TermSize,
 };
 use disrupt_recorder::{
     Active, Episode, Found, Listing, OpenEpisode, RecordedSignal, Recordings, Replay, Search, Side,
@@ -259,6 +260,22 @@ pub(crate) enum Request {
     Obstacles {
         id: u32,
     },
+    /// Plan a move of an arm's end, moving nothing (see `motion.rs`).
+    Plan {
+        id: u32,
+        component: String,
+        goal: Goal,
+    },
+    /// A plan kept, by its number.
+    Planned {
+        id: u32,
+        plan: u64,
+    },
+    /// Run a plan kept, exactly as it was planned.
+    RunPlan {
+        id: u32,
+        plan: u64,
+    },
     /// A camera's point cloud, thinned to at most `points`.
     Cloud {
         id: u32,
@@ -491,6 +508,9 @@ impl Request {
                 | Self::Probe { .. }
                 // Asks the machine's world state stores.
                 | Self::Obstacles { .. }
+                // Waits for the motion service to plan, and for the arm to move.
+                | Self::Plan { .. }
+                | Self::RunPlan { .. }
                 // Read and write the files of the machines this app made.
                 | Self::Machines { .. }
                 | Self::ConfigVersions { .. }
@@ -516,6 +536,7 @@ impl Request {
             | Self::Disconnect { id }
             | Self::Control { id, .. }
             | Self::DoCommand { id, .. }
+            | Self::RunPlan { id, .. }
             | Self::Run { id, .. }
             | Self::Config { id }
             | Self::ConfigVersions { id }
@@ -780,6 +801,8 @@ struct WireAgentCall {
     decided_by: disrupt_agent::Decider,
     outcome: String,
     kind: disrupt_agent::CallKind,
+    /// The plan the call showed or ran, to fetch with `planned`.
+    plan: Option<u64>,
 }
 
 /// One motion service told to end its teleop by a stop.
@@ -814,6 +837,7 @@ impl From<Call> for WireAgentCall {
             decided_by: call.decided_by,
             outcome: call.outcome,
             kind: call.kind,
+            plan: call.plan,
         }
     }
 }
@@ -2278,6 +2302,19 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
 
         Request::Frames { id } => crate::scene::frames_reply(id, view, connector),
         Request::Obstacles { id } => crate::scene::obstacles_reply(id, view, connector).await,
+        Request::Plan {
+            id,
+            component,
+            goal,
+        } => crate::motion::plan(id, view, connector, &component, &goal).await,
+        Request::Planned { id, plan } => crate::motion::planned(id, connector, plan),
+        Request::RunPlan { id, plan } => {
+            let running = connector.run_plan(plan);
+            if let Some(kept) = connector.planned(plan) {
+                recordings.ran_plan(&kept);
+            }
+            crate::motion::ran(id, running.await)
+        }
         Request::Cloud {
             id,
             component,
@@ -4050,6 +4087,34 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_plan_should_be_read_with_its_goal_and_run_long() {
+        let parsed = parse(
+            r#"{"type":"plan","id":1,"component":"arm1","goal":{"frame":"world","pose":{"x":300,"y":0,"z":200,"o_x":0,"o_y":0,"o_z":-1,"theta":0}}}"#,
+        )
+        .expect("a request");
+
+        assert!(parsed.runs_long());
+        assert!(
+            matches!(&parsed, Request::Plan { goal, .. } if goal.frame.as_deref() == Some("world") && goal.pose.o_z == -1.0)
+        );
+    }
+
+    #[test]
+    fn running_a_plan_should_be_refused_on_a_recording_and_run_long() {
+        let parsed = parse(r#"{"type":"run_plan","id":1,"plan":3}"#).expect("a request");
+
+        assert_eq!(parsed.changes_something(), Some(1));
+        assert!(parsed.runs_long());
+    }
+
+    #[test]
+    fn a_kept_plan_should_be_looked_up_at_once() {
+        let parsed = parse(r#"{"type":"planned","id":1,"plan":3}"#).expect("a request");
+
+        assert!(!parsed.runs_long() && parsed.changes_something().is_none());
     }
 
     #[test]

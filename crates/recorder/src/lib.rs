@@ -55,7 +55,7 @@ use std::time::SystemTime;
 use disrupt_agent::{BookedEpisode, Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::Engine;
 use disrupt_engine::cloud::Cloud;
-use disrupt_machine::{Command, Connector, FrameSystem, Image, LogEntry, Seen, State};
+use disrupt_machine::{Command, Connector, FrameSystem, Image, LogEntry, Plan, Seen, State};
 
 pub use alerts::{ALERT, Alert, MOST_ALERTS, QUIET_NS, Watching};
 pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpisode};
@@ -535,6 +535,18 @@ impl Recordings {
                 component: component.to_owned(),
                 method: command.method().to_owned(),
                 detail: format!("{command:?}"),
+            },
+        });
+    }
+
+    /// Notes that the operator ran `plan`: the arm handed every step of it.
+    pub fn ran_plan(&self, plan: &Plan) {
+        self.note(Note::Command {
+            t_ns: library::nanos(SystemTime::now()),
+            command: CommandMessage {
+                component: plan.component.clone(),
+                method: "MoveThroughJointPositions".to_owned(),
+                detail: format!("plan {}: {:?}", plan.plan, plan.steps),
             },
         });
     }

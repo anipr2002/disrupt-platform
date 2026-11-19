@@ -160,6 +160,9 @@ pub struct Call {
     pub outcome: String,
     /// Whether it is an agent's call or the operator holding or allowing agents' moves.
     pub kind: CallKind,
+    /// The plan it showed or ran, by its number (see `disrupt_machine::Plan`): a move of
+    /// an arm's end, planned before it was put to the operator, or a plan asked for.
+    pub plan: Option<u64>,
 }
 
 /// Why a call may not go ahead.
@@ -331,6 +334,7 @@ impl Desk {
                 decided_by: Decider::Rule,
                 outcome: String::new(),
                 kind: CallKind::Agent,
+                plan: None,
             },
         )
     }
@@ -369,6 +373,7 @@ impl Desk {
                 decided_by: Decider::Operator,
                 outcome,
                 kind,
+                plan: None,
             },
         );
     }
@@ -432,6 +437,11 @@ impl Desk {
         {
             tracing::warn!("the hold on agents could not be kept: its thread has ended");
         }
+    }
+
+    /// Says that call `id` shows or runs plan `plan`, so the operator can see it.
+    pub fn attach_plan(&self, id: u64, plan: u64) {
+        Self::update(&mut self.lock(), id, |call| call.plan = Some(plan));
     }
 
     fn update(inner: &mut Inner, id: u64, change: impl FnOnce(&mut Call)) {
@@ -1098,6 +1108,17 @@ mod tests {
         let desk = Desk::default().keeping_hold(&folder.path().join("agent-hold.json"));
 
         assert_eq!(desk.held_since(), None);
+    }
+
+    #[test]
+    fn attach_plan_should_say_which_plan_a_call_shows() {
+        let desk = Desk::default();
+        let id = call(&desk, Group::Move);
+        assert_eq!(state(&desk, id).plan, None);
+
+        desk.attach_plan(id, 7);
+
+        assert_eq!(state(&desk, id).plan, Some(7));
     }
 
     #[test]

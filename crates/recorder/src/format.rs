@@ -142,6 +142,9 @@ pub(crate) struct CallMessage {
     /// Absent from recordings made before the operator could hold agents.
     #[serde(default)]
     kind: CallKind,
+    /// The plan it showed or ran, by number. Recordings made before plans have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<u64>,
 }
 
 impl From<&Call> for CallMessage {
@@ -159,6 +162,7 @@ impl From<&Call> for CallMessage {
             decided_by: call.decided_by,
             outcome: call.outcome.clone(),
             kind: call.kind,
+            plan: call.plan,
         }
     }
 }
@@ -178,6 +182,7 @@ impl From<CallMessage> for Call {
             decided_by: message.decided_by,
             outcome: message.outcome,
             kind: message.kind,
+            plan: message.plan,
         }
     }
 }
@@ -401,6 +406,44 @@ impl SeenMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_call(plan: Option<u64>) -> Call {
+        Call {
+            id: 3,
+            agent: "Claude Code".to_owned(),
+            tool: "control".to_owned(),
+            words: "Move arm1's end".to_owned(),
+            arguments: serde_json::json!({}),
+            group: Some(Group::Move),
+            t_start_ns: 1,
+            t_end_ns: Some(2),
+            state: CallState::Done,
+            decided_by: Decider::Operator,
+            outcome: "Done".to_owned(),
+            kind: CallKind::Agent,
+            plan,
+        }
+    }
+
+    #[test]
+    fn call_message_should_keep_the_plan_a_call_ran() {
+        let json = serde_json::to_vec(&CallMessage::from(&a_call(Some(7)))).expect("serialises");
+
+        let back: CallMessage = serde_json::from_slice(&json).expect("parses");
+
+        assert_eq!(Call::from(back).plan, Some(7));
+    }
+
+    #[test]
+    fn call_message_recorded_before_plans_should_read_back_with_none() {
+        let mut json =
+            serde_json::to_value(CallMessage::from(&a_call(Some(7)))).expect("serialises");
+        json.as_object_mut().expect("an object").remove("plan");
+
+        let back: CallMessage = serde_json::from_value(json).expect("parses");
+
+        assert_eq!(Call::from(back).plan, None);
+    }
 
     #[test]
     fn seen_message_should_give_back_what_it_was_made_from() {

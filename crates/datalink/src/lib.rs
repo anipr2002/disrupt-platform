@@ -42,6 +42,9 @@
 //! | `{"type":"cameras","id":50}` | text: `{"type":"cameras","id":50,"cameras":["cam1"]}`, the cameras this connection can show pictures of, by name |
 //! | `{"type":"frames","id":54}` | text: `{"type":"frames","id":54,"revision":3,"system":{"frames":[…]}}`, the machine's frame system, to draw its scene; see `scene.rs` |
 //! | `{"type":"obstacles","id":55}` | text: `{"type":"obstacles","id":55,"obstacles":[…]}`, what the machine's world state stores hold now; see `scene.rs` |
+//! | `{"type":"plan","id":66,"component":"arm1","goal":{"frame":"world","pose":{…}}}` | text: `{"type":"plan","id":66,"plan":{…}}`, how the motion service would move the arm's end there, moving nothing; see `motion.rs` |
+//! | `{"type":"planned","id":67,"plan":3}` | text: a `plan` reply with plan 3 as it was kept |
+//! | `{"type":"run_plan","id":68,"plan":3}` | text: `{"type":"plan_ran","id":68}`, once the arm has gone through exactly the steps of plan 3; refused if an arm has moved since |
 //! | `{"type":"cloud","id":63,"component":"cam1","points":200000}` | binary point cloud, layout below: a new one from the camera, at most `points` of it |
 //! | `{"type":"cloud","id":64,"component":"cam1","points":200000,"at_ns":"…"}` | binary point cloud: the newest one taken by then that is still kept |
 //! | `{"type":"clouds","id":65}` | text: `{"type":"clouds","id":65,"cameras":["cam1"]}`, the cameras this connection can show point clouds of, by name |
@@ -351,6 +354,7 @@
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
 mod cloud;
+mod motion;
 mod picture;
 mod protocol;
 mod scene;
