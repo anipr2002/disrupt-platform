@@ -86,19 +86,27 @@ async function pick(group: Locator, option: string) {
 /**
  * Where `outline` sits over `picture`, as fractions of the picture's width and
  * height, measured on screen.
+ *
+ * The layer draws each picture's results afresh, about 15 times a second, so the
+ * outline found can be gone by the time it is measured. Only that is tried again:
+ * an outline that is measured is returned however it sits, for the caller to judge.
  */
 async function placed(outline: Locator, picture: Locator) {
-  const [o, p] = await Promise.all([
-    outline.boundingBox(),
-    picture.boundingBox(),
-  ]);
-  if (!o || !p) throw new Error("not on screen");
-  return {
-    left: (o.x - p.x) / p.width,
-    top: (o.y - p.y) / p.height,
-    right: (o.x + o.width - p.x) / p.width,
-    bottom: (o.y + o.height - p.y) / p.height,
-  };
+  for (let tries = 0; tries < 20; tries++) {
+    const [o, p] = await Promise.all([
+      outline.boundingBox(),
+      picture.boundingBox(),
+    ]);
+    if (o && p) {
+      return {
+        left: (o.x - p.x) / p.width,
+        top: (o.y - p.y) / p.height,
+        right: (o.x + o.width - p.x) / p.width,
+        bottom: (o.y + o.height - p.y) / p.height,
+      };
+    }
+  }
+  throw new Error("not on screen");
 }
 
 /** Expects `outline` to sit over the red square of `picture`, within a pixel or two. */
