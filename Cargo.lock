@@ -1512,6 +1512,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "disrupt-agent",
+ "disrupt-draw",
  "disrupt-engine",
  "disrupt-machine",
  "disrupt-recorder",
@@ -1532,6 +1533,7 @@ version = "0.1.0"
 dependencies = [
  "disrupt-agent",
  "disrupt-datalink",
+ "disrupt-draw",
  "disrupt-engine",
  "disrupt-machine",
  "disrupt-recorder",
@@ -1543,6 +1545,29 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "disrupt-draw"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "disrupt-engine",
+ "flate2",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper 1.12.0",
+ "hyper-util",
+ "prost",
+ "prost-build",
+ "prost-types",
+ "protox",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2631,6 +2656,7 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",

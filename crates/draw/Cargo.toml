@@ -1,0 +1,38 @@
+[package]
+name = "disrupt-draw"
+description = "Takes the draw calls of Viam's standalone visualizer, for the Scene."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+disrupt-engine.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+# Connect writes its errors as JSON.
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true }
+tracing.workspace = true
+# Connect is plain HTTP; Viam's client speaks HTTP/1.1 to the visualizer.
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# A transform's colours come as base64 in its metadata.
+base64 = "0.22"
+# A request may come gzipped.
+flate2 = "1"
+# The same as crates/machine, so the build compiles one copy of each.
+prost = "0.11"
+prost-types = "0.11"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "process"] }
+
+[build-dependencies]
+prost-build = "0.11"
+protox = "0.3"
+
+[lints]
+workspace = true
