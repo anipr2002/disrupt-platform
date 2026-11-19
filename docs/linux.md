@@ -153,9 +153,27 @@ the end's steps as 6-pixel points (`PointsMaterial` with `sizeAttenuation` off),
 both tried only in WebKit on macOS. Check in WebKitGTK that the arm shows through
 itself without flicker as the view turns, and that the dots keep their size.
 
+## Draw calls from Viam's visualizer client
+
+The app takes Viam's draw calls on `localhost:3030` (`crates/draw/src/listen.rs`),
+tried only on macOS:
+
+- **Both loopback addresses.** It listens on 127.0.0.1 and ::1, and carries on with
+  127.0.0.1 alone when the system has no IPv6 loopback (`AddrNotAvailable`). Check on
+  a distribution with IPv6 turned off that a Go program still finds it at
+  `localhost:3030`, which Go may try as ::1 first.
+- **Beside Viam's own draw server.** On macOS, Viam's server (`net.Listen(":3030")`)
+  could still listen on every address beside the app's loopback listeners, and the
+  app's would take its calls; the app therefore asks whether anything answers on the
+  port before listening, and says the port is taken if so. On Linux a listener on
+  every address and one on 127.0.0.1 cannot share a port, so whichever starts second
+  should fail. Start Viam's visualizer (`make up` in viamrobotics/visualization) before
+  the app and after it, and check the Scene says the port is taken in the first case
+  and Viam's server says so in the second.
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec
 playwright install --with-deps webkit`, `viam-server` and `go` on the `PATH`, and the
-ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4791, 18080 to 18105,
-and 8080 upwards for machines made in the tests.
+ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4791, 13030 for draw
+calls, 18080 to 18105, and 8080 upwards for machines made in the tests.

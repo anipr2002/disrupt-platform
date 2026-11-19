@@ -595,11 +595,24 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   around an obstacle differ from one request to the next, and planning took tens of
   milliseconds, a few hundred around an obstacle, at loads near 100 on 8 cores. Nothing
   has been tried on a real arm.
-- Viam's standalone visualizer takes draw calls from Go programs over Connect
-  (protobuf over HTTP) at `localhost:3030`, with no key, served by a process of its
-  own; its older client posted to `localhost:3000`. Taking them unchanged means the
-  app listening there, where any program on this computer could draw. Nothing of this
-  is built, and the visualizer itself was read, not run.
+- Programs written for Viam's standalone visualizer draw in the Scene unchanged: the
+  app takes their draw calls (Connect, protobuf over HTTP) on `localhost:3030` with no
+  key, on this computer's loopback only, and says in the Scene when something else,
+  such as Viam's own draw server, holds the port. A machine with no frames is offered
+  its Scene once a program draws in it. Boxes, balls, capsules, point clouds, points,
+  lines and arrows are drawn in the caller's colours and opacity, placed in their
+  parent frame when the machine has it, or another drawn thing has that name, and
+  otherwise in the world, which the Scene says; meshes, NURBS curves and 3D models
+  are named and not drawn, and lines are a pixel wide whatever width was asked. A call
+  carries at most 32 MiB, so larger clouds must come in chunks, which Viam's client
+  sends when asked; all drawn points together are at most five million, thinned for
+  the view like a camera's. What is drawn is of now: hidden while the scene shows a
+  moment past, not recorded, and gone when the app closes; the operator clears it all
+  at once, not one thing at a time. A program's camera (`SetCamera`) is taken and not
+  followed. Viam's own page and the calls only it makes are not served, nor the older
+  client's calls to port 3000. Only Go programs can draw, since Viam's visualizer has
+  no client in another language. Tried with Viam's client at its last release and at
+  its main branch of 2026-11-19, on macOS.
 - A camera that a vision service's configuration names is shown through that service,
   on Control and under the plots: the service takes each picture and says what it
   found in it, as boxes with a label and confidence and as labels for the whole

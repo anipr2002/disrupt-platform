@@ -25,6 +25,7 @@ with a Rust core and a Next.js UI.
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
 | `crates/recorder` | Recording a connected machine to MCAP files on its own thread, the folder they are kept in, opening one to play back, searching them for where a signal crossed a value, the episodes marked over stretches of a machine's time, and the alerts that mark one when a live signal crosses a value |
+| `crates/draw` | Takes the draw calls of Viam's standalone visualizer: a Connect server for `draw.v1.DrawService` on this computer's loopback, port 3030, which keeps what programs draw for the Scene and holds nothing that could move a machine |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
@@ -42,7 +43,9 @@ Run from the repository root. `cargo` and `pnpm` must be on your `PATH`, and so 
 viam-server`; Linux: see Viam's install page). Set `VIAM_SERVER` to use another copy.
 So must `go`: the tests that tune a control loop build `modules/robot` themselves,
 into `target/robot-module/` (macOS: `brew install go`; it fetches the newer toolchain
-the module asks for by itself). The end-to-end tests also run the code the Connect page
+the module asks for by itself), and the tests of draw calls build a program on Viam's
+visualizer client, `crates/draw/tests/program`, into `target/draw-program/`, which
+needs the internet the first time. The end-to-end tests also run the code the Connect page
 shows: Go's against the same SDK as the module, and Python's in an environment they
 make under `target/python-sdk` with `uv` (macOS: `brew install uv`), which needs the
 internet the first time.
@@ -57,6 +60,7 @@ internet the first time.
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Rust format check | `cargo fmt --all --check` |
 | Go module tests, lint and format check | `cd modules/robot && go test ./... && go vet ./... && test -z "$(gofmt -l .)"` |
+| Go lint and format check of the drawing tests' program | `cd crates/draw/tests/program && go vet ./... && test -z "$(gofmt -l .)"` |
 | JS lint and format check | `pnpm lint` |
 | Type check | `pnpm typecheck` |
 | UI unit tests | `pnpm test` (with coverage: `pnpm --filter @disrupt/desktop test:coverage`) |
@@ -203,7 +207,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run eleven engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run twelve engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -230,7 +234,11 @@ The references and house style:
   (`?port=4791&token=motion`), which serves agents on a socket in the temporary folder
   (`e2e/motion-socket.ts`) and plans and runs moves of a fake UR5e on 18104
   (`motion-machine.json`), and of one with a crate around its end on 18105
-  (`motion-crate-machine.json`). The tests of a machine with a remote part start their own
+  (`motion-crate-machine.json`); and one for `drawn.spec.ts` alone
+  (`?port=4790&token=draw`), which takes draw calls on 13030, never the visualizer's
+  3030, from a Go program built on Viam's own client (`e2e/draw-program.ts`), and
+  connects to a viam-server of its own on 18103 with one turned frame
+  (`e2e/fixtures/draw-machine.json`). The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of

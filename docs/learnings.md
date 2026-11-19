@@ -2210,9 +2210,13 @@ as `execute` does; that is not tried.
 
 Read, not run: `viamrobotics/visualization` (formerly `viam-labs/motion-tools`) at
 commit 8da99e8 of 2026-11-16, and its last release with the older client, v1.45.1.
+It was run on 2026-11-19; what that showed, and where this section was wrong, is in
+"2026-11-19: Viam's visualizer on the wire, and taking its draw calls".
 
 - **User programs are Go only.** The current package is
-  `github.com/viamrobotics/visualization/client/api`: `DrawGeometry`,
+  `github.com/viamrobotics/visualization/client/api` (on its main branch; its last
+  release, v1.45.1, is still the module `github.com/viam-labs/motion-tools`, so a
+  program on the release imports that path; corrected 2026-11-19, see below): `DrawGeometry`,
   `DrawGeometriesInFrame`, `DrawFrameSystem` (a frame system at given joints),
   `DrawFrames`, `DrawWorldState`, `DrawRobot`, `DrawPointCloud`, `DrawLine`,
   `DrawPoints`, `DrawPosesAsArrows`, `DrawNurbs`, `DrawGLTF`, the `Remove*` calls,
@@ -2221,7 +2225,10 @@ commit 8da99e8 of 2026-11-16, and its last release with the older client, v1.45.
   TLS), `POST /draw.v1.DrawService/<Method>`, to `localhost:3030`. The host is fixed;
   `DRAW_SERVICE_PORT` moves the port. No authentication. Before its first call the
   client checks for a listener for 250 ms and otherwise fails with "visualizer not
-  running". The server is its own Go process (`cmd/draw-server`); the browser page is
+  running". (Corrected 2026-11-19, by running it: the client speaks HTTP/1.1 only,
+  h2c is only what Viam's server also accepts; `DRAW_SERVICE_PORT` exists only after
+  v1.45.1; the check is a bare TCP connect, so anything listening counts; and the
+  error reads "visualizer is not running; start it with `make up`".) The server is its own Go process (`cmd/draw-server`); the browser page is
   just another client of it, streaming `StreamEntityChanges`.
 - **What is drawn**: an entity is either Viam's own `common.v1.Transform` (a box,
   sphere, capsule, mesh as PLY or STL bytes, or point cloud as PCD bytes, at a pose in
@@ -2258,7 +2265,8 @@ commit 8da99e8 of 2026-11-16, and its last release with the older client, v1.45.
 - Whether plans stay the same from one request to the next in general; they did in
   every try here.
 - Running a plan that moves more than one component without the motion service.
-- Viam's visualizer was read, not run, so its calls were not seen on the wire.
+- Viam's visualizer was read, not run, so its calls were not seen on the wire. (Seen
+  on 2026-11-19; see that day's entry.)
 
 ## 2026-11-18: viam-server's vision services
 
@@ -2672,3 +2680,116 @@ Nothing was tried on a real arm. The timings come from `planning_times` in
   anything is planned, and a plan allowed just before the Stop is placed among the
   machine's stops and then checked against the hold once more, so it is refused, never
   run, as `control` is.
+
+## 2026-11-19: Viam's visualizer on the wire, and taking its draw calls
+
+**Trust level.** Viam's Go client at its last release, v1.45.1, and at its main branch
+of today, `ec76f29`, run against a capture server that logged every request and
+handed it to Viam's own draw service, then against this app's listener
+(`crates/draw`), on an M1 Pro with 8 cores at load averages of 14 to 21 while other
+agents built. macOS only. Viam's browser page was not run.
+
+### 1. What the client sends
+
+- **One Connect unary call per draw, over HTTP/1.1**, on a kept-alive connection:
+  `POST /draw.v1.DrawService/<Method>`, `Content-Type: application/proto`,
+  `Connect-Protocol-Version: 1`, `Accept-Encoding: gzip`, the message uncompressed,
+  no timeout header. Errors come back as an HTTP status and `{"code","message"}` in
+  JSON, which the client turns into its error: a second `RemoveEntity` of the same id
+  failed with `not_found: entity 924c8ff5-… not found`.
+- **Finding the visualizer.** At the first call the client dials `localhost:<port>`
+  for 250 ms, and anything that accepts the connection counts. The port is 3030, or,
+  on main only, `DRAW_SERVICE_PORT`. A program can also call
+  `server.Start(DrawServerConfig{Port})`, which attaches to whatever listens on that
+  port and otherwise starts a draw server inside the program itself.
+- **A geometry's pose rides in its centre.** `DrawGeometry` sends a transform whose own
+  pose is the origin of its parent frame and whose `physical_object.center` holds the
+  box's pose. Viam's page places boxes, balls, capsules and meshes by that centre, but
+  not points, lines or arrows.
+- **A cloud comes one of two ways.** Whole, `DrawPointCloud` sends a transform holding
+  binary PCD in metres with colour packed `0x00RRGGBB` (the same bytes viam-server
+  sends for a camera: 16 bytes a point), and a centre at the middle of the cloud's
+  bounding box, which Viam's page ignores. With `ChunkSize`, it sends a drawing of
+  points in millimetres instead: the first chunk by `AddEntity` with
+  `metadata.chunks` saying the total, then each further chunk by an `UpdateEntity`
+  with no field mask, which Viam's service appends. Chunks are 500,000 points unless
+  told.
+- **Ids.** An entity given no id gets a version 5 UUID of `name:parent`, though the
+  client's own comments say "freshly generated": drawing again under the same name
+  in the same parent replaces it, and in another parent draws a second one.
+- **Metadata.** A transform's colours and opacities are base64 strings in an untyped
+  struct; a drawing's are bytes in a typed message. Both carry `show_axes_helper`,
+  which the client sets true unless told otherwise.
+- **Viam's service takes any size.** It sets no limit on a message; a comment in it
+  measures a 3.5-million-point cloud at 56 MB.
+- **Its licence** at `ec76f29` is MIT in `LICENSE` and Apache-2.0 in `package.json`,
+  as at the commit read on 2026-11-18. The four draw definitions are vendored with the
+  MIT notice in `crates/draw/proto/`.
+
+### 2. Two surprises that shaped the listener
+
+- **On macOS, a second listener on the same port succeeds.** Viam's `server.Start`
+  listens on every address with `SO_REUSEADDR`, which macOS lets sit beside a
+  listener on 127.0.0.1 and ::1, and connections to `localhost` then go to the more
+  specific one. So the app could open 3030 while Viam's own draw server holds it and
+  quietly take its calls. The app therefore connects to the port first, as the client
+  would, and treats an answer as the port being taken (`crates/draw/src/listen.rs`).
+  On Linux the second listener should fail instead; see `linux.md`.
+- **Viam's draw service empties the folder it is given.** `draw.NewDrawService(dir)`
+  deletes every file at the top of `dir` when it starts, to clear chunk buffers a
+  crash left. Their own server gives it `.tmp` beside `go.mod`. Given the system's
+  temporary folder by mistake in an experiment here, it deleted 20 files there,
+  including another agent's test socket. Never hand it a shared folder.
+
+### 3. What taking a cloud costs
+
+`cargo run --release -p disrupt-draw --example take_bench`: an `AddEntity` with a
+coloured cloud as Viam sends it, over a real socket, from the first byte sent to the
+reply (decoding the protobuf and the PCD, and ordering the points for thinning), then
+thinning it for a view as each `drawn_points` request does. Five runs each, p50, at a
+load average of 18 to 21:
+
+| Points | Call | Taken | Thinned to 250,000 | Thinned to 1,000,000 |
+|---|---|---|---|---|
+| 100,000 | 1.6 MB | 4 ms | 0.06 ms | 0.03 ms |
+| 500,000 | 8.0 MB | 25 ms | 1.1 ms | 0.2 ms |
+| 1,000,000 | 16.0 MB | 64 ms | 1.3 ms | 0.4 ms |
+| 2,000,000 | 32.0 MB | 147 ms | 2.5 ms | 5.8 ms |
+
+The program's own side costs far more: building a 2.25-million-point cloud and its
+octree in Viam's client took about 10 s before the call was sent, which the listener
+then refused at once for being over 32 MiB.
+
+In the Scene, `spikes/draw-calls/frame-time.spec.ts`: the dev build in headless
+WebKit, two device pixels per CSS pixel, a view of 463 × 676 CSS pixels, each draw
+timed with a wait for the GPU (`measure=scene`), over the last 600 draws, while other
+agents built. With nothing drawn: p50 1 ms, p95 4 ms. With a million coloured points
+drawn whole by Viam's client in the table's frame, thinned for the view to 262,144:
+p50 3 ms, p95 5 ms, the scene drawing about 33 times a second. The points showed
+71 ms after the program's call returned; the program took 1.5 s to build and send
+them.
+
+### 4. Decisions
+
+- **Bounds.** A call carries at most 32 MiB, as viam-server's camera clouds are
+  bounded, about two million coloured points, larger ones coming in chunks; all drawn
+  points together at most five million (about 115 MB kept ready to thin), 10,000
+  things, and 100,000 points to a line or set of arrows, which travel to the renderer
+  whole. At most four requests are read at once, so a burst of large calls cannot
+  hold more than about 128 MB while being read. A call over a bound fails at once
+  with `resource_exhausted` and a sentence the program prints.
+- **Only programs on this computer.** Loopback only; a request naming any host but
+  `localhost`, 127.0.0.1 or [::1] is refused, so a web page cannot reach it by
+  pointing a name of its own at 127.0.0.1, and so is any request with an `Origin`,
+  which browsers send and programs do not. No CORS is answered, so Viam's own page
+  cannot read what is drawn here.
+- **What is drawn reaches the Scene on the data link**, asked for twenty times a
+  second while live, with the revision last seen, so an unchanged answer is a few
+  bytes; a cloud's points are fetched on their own and thinned like a camera's, so
+  rule 1 holds. When anything changes, the whole list is sent again; a program moving
+  one thing among thousands at a high rate would resend them all each time.
+- **Not recorded.** Drawings are a set changed by adds, updates and removals; playing
+  them back at the cursor would need each change, or a snapshot of the whole set,
+  written with its time and the set rebuilt for any moment, with clouds thinned as
+  camera clouds are when kept. That is not simple, so drawings are shown live only,
+  like reported obstacles, and a recording keeps none.
