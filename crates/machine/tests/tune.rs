@@ -7,8 +7,9 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use disrupt_engine::step;
 use disrupt_machine::{Gains, MachineError};
-use simulated::{Machine, TUNED, until_sampled};
+use simulated::{Machine, TUNED, true_speeds, until_sampled};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn gains_should_be_read_from_the_configuration() {
@@ -20,27 +21,54 @@ async fn gains_should_be_read_from_the_configuration() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_step_should_measure_how_a_tuned_loop_reaches_its_speed() {
-    let machine = Machine::new(TUNED);
+    let machine = Machine::sampled(TUNED);
     let connector = machine.run().await;
+    until_sampled(&connector).await;
 
-    let run = connector
-        .step("motor1", 60.0, Duration::from_secs(2))
-        .await
-        .expect("the step runs");
-
-    let m = &run.measures;
-    for s in &run.speeds {
-        eprintln!(
-            "{:>6} ms {:8.2}",
-            (s.t_ns - run.from_ns) / 1_000_000,
-            s.value
+    // Judged against what the motor truly did, not against how well the loop held it.
+    // On a busy computer viam-server's loop and the simulation run less often, and the
+    // motor itself then wanders off the speed: when this test asked the loop to settle
+    // within 3 rpm it passed 9 of 9 runs below load 20 but 60 of 108 above, and the
+    // true speed had not settled in 6 of 7 failures checked (`docs/learnings.md`,
+    // 2026-11-19).
+    //
+    // Measured from readings sampled on the machine, the steady error was 0.01 to 0.90
+    // rpm from the true one over 20 steps at load 17 to 23, with nothing else running.
+    // Beside the other tests here it was 2.0 and 2.6 rpm off in 2 of 30 steps, each one
+    // where the simulation stalled and its position then jumped, which a 50 ms speed
+    // reads low; so the middle of three steps. Settling is left out: such a stall shows
+    // as a dip the motor never had, and 5 of those 20 steps were judged settled
+    // differently from the truth.
+    let mut steps = Vec::new();
+    for _ in 0..3 {
+        let run = connector
+            .step("motor1", 60.0, Duration::from_secs(2))
+            .await
+            .expect("the step runs");
+        let truth = true_speeds(&connector).await;
+        let truly = step::measure(
+            &truth,
+            60.0,
+            run.from_ns,
+            run.until_ns,
+            step::SAMPLED_WINDOW_NS,
         );
+        let off = run
+            .measures
+            .steady_error
+            .zip(truly.steady_error)
+            .map_or(f64::INFINITY, |(measured, true_error)| {
+                (measured - true_error).abs()
+            });
+        steps.push((off, run.measures, truly));
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
+
+    steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (off, measured, truly) = &steps[1];
     assert!(
-        m.rise_ns.is_some()
-            && m.settling_ns.is_some()
-            && m.steady_error.is_some_and(|e| e.abs() < 3.0),
-        "{m:?}"
+        measured.rise_ns.is_some() && *off < 1.5,
+        "steady error {off} rpm from the motor's: measured {measured:?} against {truly:?}"
     );
 }
 

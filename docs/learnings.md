@@ -2506,3 +2506,36 @@ Next's state over `/#/agents` kept the fragment; the desktop window was not trie
   comes in a task of its own, and often came after that check, so the fix put back an
   older fragment over the newer one and failed 11 of 200 palette tests, more than
   before. The fix that works reads the address at the moment Next writes it.
+
+## 2026-11-19: what a test of a step can ask of the simulated motor
+
+**Trust level.** viam-server 1.16.0 and the simulated motor on an M1 Pro with 8 cores,
+at load averages of 11 to 106 while other agents built and tested. Every figure is
+from runs of `crates/machine/tests/tune.rs` or `step_accuracy.rs`, with the load
+average over the minute before each run.
+
+- **On a busy computer the tuned loop truly lets the motor wander.**
+  `a_step_should_measure_how_a_tuned_loop_reaches_its_speed` asked a step read by this
+  app to settle within 3 rpm, with a steady error under 3 rpm. It passed 9 of 9 runs
+  below load 20, 30 of 49 from 20 to 40, and 30 of 59 above. In 6 of the 7 failures
+  checked, the motor's true speed had not settled either: its steady error was −3 to
+  −12 rpm and it swung between 23 and 85 rpm. What differed was how often the loop
+  ran: the simulation, which reads its pins over gRPC at each step, stepped 835 to 897
+  times in a passing 2 s step and 350 to 751 times in a failing one. Its 50 ms cap on
+  one step was not the cause; it lost at most 10 ms of turning in a step.
+- **The file's tests running side by side were not the cause either.** It starts ten
+  viam-servers at once, but with a lock making them take turns the test passed 17 of
+  20 runs against 17 of 21 without, run alternately.
+- **The test now checks the measurement against the motor.** It steps a sampled motor
+  and asks that the rise is found and that the steady error is within 1.5 rpm of the
+  true one. Alone, that was 0.01 to 0.90 rpm over 20 steps at load 17 to 23; beside
+  the other tests it was 2.0 and 2.6 rpm off in 2 of 30, each where the simulation
+  stalled and its position then jumped, which a 50 ms speed reads low. So it takes the
+  middle of three steps, as the accuracy test does. Settling is not compared: such a
+  stall shows as a dip the motor never had, and 5 of those 20 steps were judged
+  settled differently from the truth. A real motor does not stall.
+- **After: 30 of 30 runs of the file at load 5 to 31,** 21 of them above 20. With two
+  copies of the file running at once, at load 19 to 44, it passed 13 of 16 runs where
+  the old test, run beside it in the same runs, passed 9. Of its three failures, one
+  machine did not start within 15 s, and in two the simulation stalled so long that the
+  sampled speed read over 200 rpm and the middle step was 3.4 and 3.6 rpm off.
