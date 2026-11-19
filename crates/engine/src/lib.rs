@@ -36,6 +36,7 @@
 //! ```
 
 pub mod cloud;
+pub mod pcd;
 mod profile;
 mod ring;
 pub mod robot;
