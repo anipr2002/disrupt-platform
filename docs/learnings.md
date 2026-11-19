@@ -2600,3 +2600,75 @@ other than the built-in one.
   and playback by the path agents' calls already take. Recordings made before have no
   `kind` and read as agents' calls. An agent cannot make such an entry: a tool it
   invents is recorded as a failed call of its own.
+
+## 2026-11-19: previewing a planned move, and running exactly it
+
+**Trust level.** Measured on an M1 Pro with 8 cores and 16 GB, against viam-server
+1.16.0 (Homebrew) reached straight over gRPC on the same computer, with its fake UR5e
+(`"arm-model": "ur5e"`) and its simulated one (`rdk:builtin:simulated`). The computer
+was busy with other agents' builds throughout: load averages of 100 to 106 on 8 cores.
+Nothing was tried on a real arm. The timings come from `planning_times` in
+`crates/machine/tests/motion.rs`, run by hand.
+
+- **Planning time at load 100 to 106**, ten plans each, minimum, median and maximum,
+  as the app times `DoCommand {"plan": …}`:
+
+  | Move | Time | Steps |
+  |---|---|---|
+  | End moved (150, 150, -100) mm, nothing in the way | 8, 21, 479 ms (and 11, 14, 212 in a second run) | 2 every time |
+  | Joints turned [68.8, 17.2, -17.2, 11.5, 0, 0]° | 10, 22, 37 ms (13, 20, 44) | 2 every time |
+  | End moved 300 mm along y through a 300 × 40 × 300 mm wall in the frame system | 128, 177, 282 ms | 5 to 8 |
+
+  The wall took a fifth of the second the 2026-11-18 entry measured for a box in the
+  way, which was a different box at load 186.
+- **Plans around an obstacle differ from one request to the next.** The wall gave 6,
+  8, 5, 6, 6, 6, 6, 6, 6 and 6 steps for the same request. The 2026-11-18 entry found
+  10 of 10 the same around its box; that does not hold in general. So what runs must
+  be the plan that was shown, kept and handed over, never the same request planned
+  again. The app keeps each plan (the newest 64, forgotten when another machine is
+  connected) and runs it by its number.
+- **Parts of the machine with a shape are obstacles, and the start rule applies to
+  them too.** The planner sorts the frame system's shapes into moving and static
+  (`motionplan/armplanning/motion_chains.go`) and builds every collision constraint,
+  obstacles, other parts and self, through `NewCollisionConstraintFS`, which ignores
+  every pair in contact where the move starts (`constraint_checker.go`). So a box
+  configured as a part of the machine is avoided, unless the arm already touches it.
+  The app checks this itself before showing a plan: it places the frame system at the
+  plan's first step by the same rules as the Scene, checked against viam-server's own
+  poses for three positions of the UR5e, and tests each shape that moves with the arm
+  against each that does not. A crate around the arm's end at zero is named, with the
+  links touching it (`ee_link` among them). Links before the arm's first joint never
+  move, so what the arm's base rests on is not named.
+- **Other arms count as able to move out of the way.** The same file treats every part
+  with joints that is not being moved as moving, so a plan could move a second arm.
+  None did here, but the app refuses a plan that moves any part but the arm, since it
+  hands the steps to that arm alone.
+- **The obstacles world state stores report are not given to the planner.** The
+  motion service plans around the frame system and the request's `WorldState`, and
+  the app sends no `WorldState`, so the Scene's grey reported obstacles are not
+  avoided. Each plan names them.
+- **An agent's `arm_pose` avoided nothing before this.** It went to the arm's own
+  `MoveToPosition`, which in viam-server's fake arm plans with no obstacles at all
+  (`components/arm/fake/fake.go`). It is now planned by the motion service, shown,
+  and run as planned.
+- **Running a plan.** As the 2026-11-18 entry recommends: the steps go to the arm's own
+  `MoveThroughJointPositions` in the app's session, after reading every arm and gantry
+  in the plan and refusing if any joint is more than 0.1° (or 0.1 mm) from where the
+  plan starts, which moves the end of a metre-long arm under 2 mm. Nothing measured
+  argued for `execute`. A plan nudged 5° was refused, naming the joint and the
+  distance, and the arm stayed where it was; one nudged 0.05° ran.
+- **viam-server has a simulated arm that moves at a speed.** `rdk:builtin:simulated`
+  with `"speed"` in radians a second and `"simulate-time": true` turns its joints in
+  real time and stops on `Stop`. Without `simulate-time` it never moves. When the
+  call driving it is cancelled it returns and keeps moving, the driver kind the
+  2026-11-18 entry calls "returns, keeps moving", so only a `Stop` ends its move. The
+  spike's own slow arm module is no longer needed to test a stop.
+- **Stop ends a running plan.** A plan run on the simulated arm at 0.5 rad/s ended 34 ms
+  after `StopAll` was asked for, with the run's own answer saying it was stopped, and
+  the arm stayed where it stopped. An agent's plan running when the operator presses
+  Stop ends the same way, and the agent is told `MoveThroughJointPositions was stopped`.
+- **Plans and the hold after Stop.** `plan` is looking, so it goes on while agents are
+  held. `run_plan` and an `arm_pose` are moves: held, an `arm_pose` is refused before
+  anything is planned, and a plan allowed just before the Stop is placed among the
+  machine's stops and then checked against the hold once more, so it is refused, never
+  run, as `control` is.

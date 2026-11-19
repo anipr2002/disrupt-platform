@@ -146,9 +146,16 @@ Drawing a camera's point cloud was timed only in WebKit on macOS
 in WebKitGTK on a machine with a real GPU, and check that 2-pixel points
 (`PointsMaterial` with `sizeAttenuation` off) draw at that size there.
 
+## A planned move in the Scene
+
+The plan's translucent arm is drawn with transparent meshes that write no depth, and
+the end's steps as 6-pixel points (`PointsMaterial` with `sizeAttenuation` off),
+both tried only in WebKit on macOS. Check in WebKitGTK that the arm shows through
+itself without flicker as the view turns, and that the dots keep their size.
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec
 playwright install --with-deps webkit`, `viam-server` and `go` on the `PATH`, and the
-ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4787, 18080 to 18100,
+ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4791, 18080 to 18105,
 and 8080 upwards for machines made in the tests.

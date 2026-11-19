@@ -576,15 +576,24 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   from the model and the dataset. A training runtime such as PyTorch is hundreds of
   megabytes and differs by platform; whether it ships with the app or is fetched on
   first use is undecided, and fetching it would need the internet once.
-- Motion planning is not built. viam-server's own motion service plans without moving
-  anything and returns each step's joint positions, for every arm in the frame
-  system, with no poses; drawing a plan needs each arm's kinematic model, which
-  viam-server serves. Its planner ignores an obstacle, for whatever parts of the arm
-  already touch it where the move starts, for the whole move, so a plan can pass
-  through it. Running a stored plan through the motion service checks nothing unless
-  asked to check where it starts, and sends every other arm back to where it stood
-  when the plan was made. Planning was timed only on a heavily loaded computer: tens
-  to hundreds of milliseconds, about a second with an obstacle in the way. Nothing
+- A move of an arm's end to a pose is planned by viam-server's motion service and
+  shown before it runs: an agent's `arm_pose`, or its `plan` then `run_plan`, and the
+  operator's own, typed as numbers in the world's frame in the Scene. A plan is the
+  arm's joints at each step. The Scene draws a translucent arm at any point along it,
+  with keys to step along, the path the end takes, and in red what the arm already
+  touches where it starts, which the planner ignores for the whole move; an agent's
+  request carries the same plan. Exactly the steps shown run, through the arm's own
+  `MoveThroughJointPositions` in the app's session, refused if any arm in the plan has
+  moved more than 0.1° since it was made; Stop ends it, and once the operator's Stop
+  holds agents, `run_plan` and `arm_pose` are refused while `plan` goes on. Plans avoid every part of the
+  machine with a shape, not the obstacles world state stores report, which a plan
+  names. One arm at a time: a plan that would move another part is refused. A plan has
+  no times, so how long a move takes is not shown. Not built: constraints, obstacles
+  the person adds, moving a gripper rather than the arm's end, dragging the arm to a
+  pose (move mode), and plans in recordings, which keep only a call's plan number. The
+  arm pose on Control still goes to the arm's own `MoveToPosition`, unplanned. Plans
+  around an obstacle differ from one request to the next, and planning took tens of
+  milliseconds, a few hundred around an obstacle, at loads near 100 on 8 cores. Nothing
   has been tried on a real arm.
 - Viam's standalone visualizer takes draw calls from Go programs over Connect
   (protobuf over HTTP) at `localhost:3030`, with no key, served by a process of its

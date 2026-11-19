@@ -62,7 +62,7 @@ page's facts.
 | Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log, agent and camera panels, vision results under the plots | `components/trace-panel/`, `lib/workbench/camera.ts`, `lib/workbench/vision.ts`, `crates/machine/src/lib.rs`, `crates/machine/src/pictures.rs` |
 | | `workbench/control` | Controls per kind of component, which part each is on, camera and vision results over it, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx`, `camera-view.tsx`, `vision-layer.ts`, `lib/workbench/vision.ts`, `crates/machine/src/vision.rs`, `lib/workbench/use-machine-parts.ts` |
 | | `workbench/tuning` | Step responses, gains, auto-tune, sampling the motor on the machine | `tuning.tsx`, `tuning-sampling.tsx`, `lib/workbench/tuning.ts`, `lib/workbench/config-parts.ts` (`sampleComponents`), `crates/machine/src/tune.rs`, `crates/engine/src/step.rs`, `docs/learnings.md` (2026-11-18, measuring a step from sampled positions) |
-| | `workbench/scene` | The frame system in 3D, a frame's pose, distance, moving the view, following the timeline, recordings, each camera's point cloud | `components/scene/`, `lib/scene/`, `crates/machine/src/frames.rs`, `obstacles.rs`, `crates/recorder/src/replay.rs`, `crates/engine/src/cloud.rs` |
+| | `workbench/scene` | The frame system in 3D, a frame's pose, distance, moving the view, following the timeline, recordings, each camera's point cloud, planning a move and the plan shown before it runs | `components/scene/` (`plan-panel.tsx`, `layers/planned-motion.ts`), `lib/scene/` (`plan.ts`), `crates/machine/src/frames.rs`, `obstacles.rs`, `motion.rs`, `crates/recorder/src/replay.rs`, `crates/engine/src/cloud.rs` |
 | | `workbench/logs` | Filters, levels, debug logging | `logs-page.tsx`, `lib/workbench/log-search.ts`, `config-parts.ts` |
 | | `workbench/configure` | Components, remote parts, the JSON editor, saving, history | `config-panel.tsx`, `config-components.tsx`, `config-parts.tsx`, `lib/workbench/machine-parts.ts`, `config-history-view.tsx` |
 | | `workbench/shell` | The shell drawer and its limits | `shell-drawer.tsx`, `lib/workbench/shell.ts` |
@@ -71,7 +71,7 @@ page's facts.
 | | `recordings/episodes` | Marking, naming and finding episodes | `crates/recorder/src/episodes.rs`, `measure-panel.tsx` |
 | | `recordings/find-and-alerts` | Finding where a signal crossed a value in the recordings, and alerts that mark episodes live | `crates/recorder/src/find.rs`, `alerts.rs`, `find-recordings.tsx`, `lib/workbench/find.ts`, `FIND_LIMIT` in `crates/datalink/src/protocol.rs` |
 | Agents | `agents/connect-an-agent` | The MCP command, how the bridge works, errors | `crates/agent/src/socket.rs`, `agents-page.tsx` |
-| | `agents/rules-and-approval` | Groups, rules, the request card, the record | `crates/agent/src/desk.rs`, `agent-requests.tsx`, `lib/workbench/agents.ts` |
+| | `agents/rules-and-approval` | Groups, rules, the request card and the plan it carries, the record | `crates/agent/src/desk.rs`, `agent-requests.tsx`, `lib/workbench/agents.ts` |
 | | `agents/tools` | Every tool and its arguments | `crates/agent/src/tools.rs`, `moves.rs` |
 | Reference | `reference/keyboard-shortcuts` | Every key binding and the palette's actions | `lib/workbench/command-palette.ts`, `trace-panel/view.ts` |
 | | `reference/files` | The data folder, window storage, what is memory only | `apps/desktop/src-tauri/src/lib.rs` |

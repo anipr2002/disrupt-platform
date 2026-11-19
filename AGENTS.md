@@ -25,7 +25,7 @@ with a Rust core and a Next.js UI.
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
 | `crates/recorder` | Recording a connected machine to MCAP files on its own thread, the folder they are kept in, opening one to play back, searching them for where a signal crossed a value, the episodes marked over stretches of a machine's time, and the alerts that mark one when a live signal crosses a value |
-| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
+| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
 | `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; and a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against |
@@ -203,7 +203,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run nine engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run eleven engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -213,6 +213,9 @@ The references and house style:
   (`?port=4783&token=agents`), which serves agents on a socket in the temporary folder
   (`e2e/agent-socket.ts`) and runs its own fake machine on 18087, so the rules it
   changes and the moves it leaves waiting reach no other test; and one for
+  `stop-hold.spec.ts` alone (`?port=4789&token=hold`), which serves agents on a socket
+  and keeps the hold on agents' moves in a file of its own (`e2e/hold-engine.ts`), and
+  runs its own fake machine on 18102; and one for
   `recordings.spec.ts` alone (`?port=4784&token=recordings`), which records into a
   folder made fresh for each run (`e2e/recordings-folder.ts`); and one for
   `tuning.spec.ts` alone (`?port=4785&token=tuning`), which runs a machine with the
@@ -223,7 +226,11 @@ The references and house style:
   `vision.spec.ts` alone (`?port=4788&token=vision`), which records into a folder made
   fresh for each run (`e2e/vision-folder.ts`) and connects to a viam-server of its own
   on 18096 whose vision services look at a fixed picture
-  (`e2e/fixtures/vision-machine.json`). The tests of a machine with a remote part start their own
+  (`e2e/fixtures/vision-machine.json`); and one for `motion.spec.ts` alone
+  (`?port=4791&token=motion`), which serves agents on a socket in the temporary folder
+  (`e2e/motion-socket.ts`) and plans and runs moves of a fake UR5e on 18104
+  (`motion-machine.json`), and of one with a crate around its end on 18105
+  (`motion-crate-machine.json`). The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of
