@@ -127,6 +127,19 @@ pub async fn until_sampled(connector: &Connector) {
     tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
+/// The motor's position, in revolutions, as `engine` holds it, from `t0_ns` to `t1_ns`.
+pub fn positions(engine: &Engine, t0_ns: i64, t1_ns: i64) -> Vec<disrupt_engine::Sample> {
+    let id = engine
+        .catalog()
+        .into_iter()
+        .find(|s| s.name == "motor1/position")
+        .expect("read")
+        .id;
+    engine
+        .samples_between(id, t0_ns, t1_ns, 1_000_000)
+        .expect("known")
+}
+
 /// The simulated motor's true speed over the last ten seconds, from its encoder.
 pub async fn true_speeds(connector: &Connector) -> Vec<Speed> {
     let answer = connector

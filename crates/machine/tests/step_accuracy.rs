@@ -17,7 +17,7 @@ use std::time::Duration;
 use disrupt_engine::Engine;
 use disrupt_engine::step::{self, Measures, Speed};
 use disrupt_machine::{Connector, Gains};
-use simulated::{Machine, TUNED, true_speeds, until_sampled};
+use simulated::{Machine, TUNED, positions, true_speeds, until_sampled};
 
 /// How far measured `speeds` are from the `truth`, from `from_ns` to `until_ns`, at
 /// each measured speed: the median and the 90th percentile, in revolutions a minute.
@@ -77,19 +77,6 @@ async fn a_sampled_step_should_follow_the_motors_true_speed_as_it_rises() {
         errors[1].1 < 3.0,
         "off by (median, 90th percentile) {errors:?} rpm"
     );
-}
-
-/// The motor's position, in revolutions, as the engine holds it, from `t0_ns` to `t1_ns`.
-fn positions(engine: &Engine, t0_ns: i64, t1_ns: i64) -> Vec<disrupt_engine::Sample> {
-    let id = engine
-        .catalog()
-        .into_iter()
-        .find(|s| s.name == "motor1/position")
-        .expect("read")
-        .id;
-    engine
-        .samples_between(id, t0_ns, t1_ns, 1_000_000)
-        .expect("known")
 }
 
 /// Rise and settling in milliseconds, overshoot in percent; `None` when there is none.

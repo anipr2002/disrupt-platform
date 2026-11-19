@@ -7,9 +7,10 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use disrupt_engine::step;
+use disrupt_engine::Engine;
+use disrupt_engine::step::{self, Speed};
 use disrupt_machine::{Gains, MachineError};
-use simulated::{Machine, TUNED, true_speeds, until_sampled};
+use simulated::{Machine, TUNED, positions, true_speeds, until_sampled};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn gains_should_be_read_from_the_configuration() {
@@ -206,4 +207,46 @@ async fn a_step_should_say_whether_the_motor_was_sampled() {
         .expect("the step runs");
 
     assert_eq!((polled_run.sampled, sampled_run.sampled), (false, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sampled_step_should_be_measured_over_the_window_for_readings_timed_on_the_machine() {
+    let machine = Machine::sampled(TUNED);
+    let engine = Arc::new(Engine::new(1));
+    let connector = machine.run_on(Arc::clone(&engine)).await;
+    until_sampled(&connector).await;
+
+    let run = connector
+        .step("motor1", 60.0, Duration::from_secs(1))
+        .await
+        .expect("the step runs");
+
+    // Readings timed on the machine need only outvote whole-tick counting, so their
+    // speed is taken over 50 ms. The 200 ms that readings timed by this app need blurs
+    // the rise and settling: against the simulated motor's true speed it put settling
+    // up to 486 ms off where 50 ms kept within 37 ms (`docs/learnings.md`, 2026-11-18).
+    // Positions read later than the step's own speeds were taken are left out.
+    let held = |speeds: Vec<Speed>| -> Vec<Speed> {
+        speeds
+            .into_iter()
+            .filter(|s| s.t_ns <= run.until_ns)
+            .collect()
+    };
+    let positions = positions(
+        &engine,
+        run.from_ns - 200_000_000,
+        run.until_ns + 500_000_000,
+    );
+    let over = |window| held(step::speeds(&positions, window));
+    let measured = held(run.speeds.clone());
+    assert!(
+        measured == over(step::SAMPLED_WINDOW_NS),
+        "a sampled step's {} speeds were not taken over 50 ms{}",
+        measured.len(),
+        if measured == over(step::POLLED_WINDOW_NS) {
+            " but over 200 ms"
+        } else {
+            ""
+        }
+    );
 }

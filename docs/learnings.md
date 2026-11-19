@@ -2539,3 +2539,14 @@ average over the minute before each run.
   the old test, run beside it in the same runs, passed 9. Of its three failures, one
   machine did not start within 15 s, and in two the simulation stalled so long that the
   sampled speed read over 200 rpm and the middle step was 3.4 and 3.6 rpm off.
+- **The 50 ms window was tested only in its arithmetic.** Setting `SAMPLED_WINDOW_NS`
+  to 200 ms failed two unit tests in `step.rs`, but a sampled step measured over the
+  200 ms window passed every test. A test now steps a sampled motor and checks that its
+  speeds are its positions' over 50 ms, and says so when they are over 200 ms.
+- **Against the true speed, the windows cannot be told apart one step at a time on a
+  busy computer.** At load 25 to 60, over the rise, the 90th percentile of the 50 ms
+  speed's error was below the 200 ms one's in only 8 of 18 steps: the starved
+  simulation's stalls and jumps hurt the shorter window more. The case for 50 ms
+  (2026-11-18) rests on 48 steps at load 6 to 19, and on its arithmetic: a model of
+  this motor starting from rest shows the 200 ms window reading 3 rpm 20 ms before the
+  motor turns, and 50 ms within 2 ms of it.
