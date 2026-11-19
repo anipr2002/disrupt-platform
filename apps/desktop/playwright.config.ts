@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 import { AGENT_SOCKET } from "./e2e/agent-socket";
 import { HOLD_FILE, HOLD_SOCKET } from "./e2e/hold-engine";
 import { CONFIG_VERSIONS_FOLDER, MACHINES_FOLDER } from "./e2e/machines-folder";
+import { MOTION_AGENT_SOCKET } from "./e2e/motion-socket";
 import {
   AGENT_RECORDINGS_FOLDER,
   POINTS_RECORDINGS_FOLDER,
@@ -238,6 +239,36 @@ export default defineConfig({
       // frame, and a small one with none, for the point cloud tests.
       command: "viam-server -config e2e/fixtures/points-machine.json",
       port: 18094,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the motion tests, which move the arms of the machines
+      // below and leave agents' moves waiting, serving agents on a socket of its own.
+      // Pages reach it with `?port=4791&token=motion`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4791",
+        DISRUPT_TOKEN: "motion",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_AGENT_SOCKET: MOTION_AGENT_SOCKET,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // A real viam-server with a fake UR5e that has a frame, for planning its moves.
+      command: "viam-server -config e2e/fixtures/motion-machine.json",
+      port: 18104,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // The same arm with a crate around its end where it starts, at zero.
+      command: "viam-server -config e2e/fixtures/motion-crate-machine.json",
+      port: 18105,
       timeout: 60_000,
       reuseExistingServer: !process.env.CI,
     },

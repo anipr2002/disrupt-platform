@@ -9,6 +9,12 @@
 import type { FrameNode } from "../charts/flame";
 import type { FrameSystem } from "../scene/frame-system";
 import type { Obstacle } from "../scene/obstacles";
+import {
+  type Goal,
+  type Plan,
+  planFromWire,
+  type WirePlan,
+} from "../scene/plan";
 import { decodeCloud, isCloud, type PointCloud } from "./cloud";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
@@ -393,6 +399,11 @@ export interface AgentCall {
   /** A short result, or why it failed or was refused. */
   outcome: string;
   kind: AgentCallKind;
+  /**
+   * The plan it showed or ran, to fetch with `planned`: a move of an arm's end,
+   * planned before it was put to the operator. Null for any other call.
+   */
+  plan: number | null;
 }
 
 /** Agent access as the operator sees it. */
@@ -811,6 +822,8 @@ type TextReply =
       system: FrameSystem | null;
     }
   | { type: "obstacles"; id: number; obstacles: Obstacle[] }
+  | { type: "plan"; id: number; plan: WirePlan }
+  | { type: "plan_ran"; id: number }
   | { type: "controlled"; id: number; holding: boolean | null }
   | { type: "command_result"; id: number; result: Record<string, unknown> }
   | {
@@ -955,6 +968,8 @@ export class DataLink {
   private readonly visionLists = new Map<number, Pending<VisionService[]>>();
   private readonly frameSystems = new Map<number, Pending<FramesReply>>();
   private readonly obstacleLists = new Map<number, Pending<Obstacle[]>>();
+  private readonly plans = new Map<number, Pending<Plan>>();
+  private readonly planRuns = new Map<number, Pending<void>>();
   private readonly alertLists = new Map<number, Pending<Alert[]>>();
   private readonly alertReplies = new Map<number, Pending<Alert>>();
   private readonly alertDeletes = new Map<number, Pending<void>>();
@@ -1061,6 +1076,8 @@ export class DataLink {
       this.visionLists.size +
       this.frameSystems.size +
       this.obstacleLists.size +
+      this.plans.size +
+      this.planRuns.size +
       this.alertLists.size +
       this.alertReplies.size +
       this.alertDeletes.size +
@@ -1481,6 +1498,29 @@ export class DataLink {
   }
 
   /**
+   * How the machine's motion service would move the end of the arm `component` to
+   * `goal`, moving nothing. The engine keeps the plan to run with `runPlan`. Fails with
+   * viam-server's reason when there is no way there. See `disrupt_machine::Plan`.
+   */
+  plan(component: string, goal: Goal): Promise<Plan> {
+    return this.request(this.plans, { type: "plan", component, goal });
+  }
+
+  /** Plan `plan`, as the engine kept it. */
+  planned(plan: number): Promise<Plan> {
+    return this.request(this.plans, { type: "planned", plan });
+  }
+
+  /**
+   * Runs plan `plan` exactly as planned, and answers once the arm has gone through
+   * every step. Refused, moving nothing, when the arm has moved since the plan was
+   * made. Stop ends it, and it then fails as stopped.
+   */
+  runPlan(plan: number): Promise<void> {
+    return this.request(this.planRuns, { type: "run_plan", plan });
+  }
+
+  /**
    * The episodes of the machine this link shows with any part from `t0Ns` to `t1Ns`,
    * oldest first, and the one begun and not yet ended.
    */
@@ -1889,6 +1929,10 @@ export class DataLink {
       settle(this.visionLists, reply.id, reply.services);
     } else if (reply.type === "obstacles") {
       settle(this.obstacleLists, reply.id, reply.obstacles);
+    } else if (reply.type === "plan") {
+      settle(this.plans, reply.id, planFromWire(reply.plan));
+    } else if (reply.type === "plan_ran") {
+      settle(this.planRuns, reply.id, undefined);
     } else if (reply.type === "frames") {
       settle(this.frameSystems, reply.id, {
         revision: reply.revision,
@@ -1985,6 +2029,8 @@ export class DataLink {
       this.visionLists,
       this.frameSystems,
       this.obstacleLists,
+      this.plans,
+      this.planRuns,
       this.alertLists,
       this.alertReplies,
       this.alertDeletes,

@@ -1,0 +1,473 @@
+"use client";
+
+import { clsx } from "clsx";
+import { type FormEvent, useState, useSyncExternalStore } from "react";
+import type { DataLink } from "@/lib/datalink/client";
+import type { FrameSystem, PlacedScene } from "@/lib/scene/frame-system";
+import {
+  armsOf,
+  FINE,
+  GOAL_FIELDS,
+  type GoalFields,
+  goalFields,
+  goalFromFields,
+  JOINT_WIDTH,
+  jointsAt,
+  jointText,
+  lastPosition,
+  type Plan,
+  scrubKey,
+  stepWords,
+  touchingLine,
+  travelText,
+  uncheckedLine,
+  unplannedLine,
+} from "@/lib/scene/plan";
+import { planPreview } from "@/lib/scene/plan-preview";
+import { fixed } from "@/lib/scene/pose-text";
+import { errorSentence } from "@/lib/workbench/sentence";
+import { FLOATING, FOCUS, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
+
+const current = () => planPreview.current();
+const position = () => planPreview.at();
+const none = () => null;
+const zero = () => 0;
+
+/**
+ * "Plan a move", at the top left of the Scene, and the goal typed as numbers in the
+ * world's frame once it is summoned. Not offered for a recording, whose machine cannot
+ * be planned for, nor for a machine with no arm.
+ */
+export function PlanStart({
+  link,
+  system,
+  placedRef,
+  playback,
+}: {
+  link: DataLink;
+  system: FrameSystem;
+  /** The scene as it stands now, to start a goal from where the arm's end is. */
+  placedRef: React.RefObject<PlacedScene | null>;
+  playback: boolean;
+}) {
+  const arms = armsOf(system);
+  const [planning, setPlanning] = useState(false);
+  if (playback || arms.length === 0) return null;
+  return (
+    <div className="absolute top-10 left-4 flex w-[20rem] max-w-[calc(100%-2rem)] flex-col items-start">
+      {planning ? (
+        <GoalForm
+          link={link}
+          arms={arms}
+          placedRef={placedRef}
+          onDone={() => setPlanning(false)}
+        />
+      ) : (
+        <button
+          type="button"
+          data-testid="plan-a-move"
+          onClick={() => setPlanning(true)}
+          className={`bg-white/90 px-3 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
+        >
+          Plan a move
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The plan shown in the Scene, as numbers, kept small at the bottom of the view so the
+ * arm stays in sight: where it goes, how far the end moves, what the planner does not
+ * keep the arm from, and each joint at the point shown and over the whole move. Keys
+ * step along it. An agent's plan is allowed or refused in its request; the operator's
+ * own is run from here.
+ */
+export function PlanShown({ link }: { link: DataLink }) {
+  const preview = useSyncExternalStore(planPreview.subscribe, current, none);
+  const at = useSyncExternalStore(planPreview.subscribe, position, zero);
+  if (!preview) return null;
+  return (
+    <PlanCard
+      key={preview.plan.plan}
+      link={link}
+      plan={preview.plan}
+      agent={preview.agent}
+      at={at}
+    />
+  );
+}
+
+/** The goal of a move, typed as numbers in the world's frame. */
+function GoalForm({
+  link,
+  arms,
+  placedRef,
+  onDone,
+}: {
+  link: DataLink;
+  arms: string[];
+  placedRef: React.RefObject<PlacedScene | null>;
+  onDone: () => void;
+}) {
+  const [arm, setArm] = useState(arms[0] ?? "");
+  const startFrom = (name: string): GoalFields => {
+    const end = placedRef.current?.frames.find((f) => f.name === name)?.world;
+    return end
+      ? goalFields(end)
+      : { x: "", y: "", z: "", o_x: "0", o_y: "0", o_z: "1", theta: "0" };
+  };
+  const [fields, setFields] = useState<GoalFields>(() => startFrom(arm));
+  const [problem, setProblem] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const goal = goalFromFields(fields, "world");
+    if (typeof goal === "string") {
+      setProblem(`${goal}.`);
+      return;
+    }
+    setAsking(true);
+    setProblem(null);
+    link
+      .plan(arm, goal)
+      .then((plan) => {
+        planPreview.setOwn({ plan, agent: null, call: null });
+        onDone();
+      })
+      .catch((error: unknown) => setProblem(errorSentence(error)))
+      .finally(() => setAsking(false));
+  };
+
+  return (
+    <form
+      data-testid="plan-form"
+      onSubmit={submit}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onDone();
+      }}
+      className={`flex w-full flex-col gap-2 rounded-2xl bg-white p-3 text-[13px] ${FLOATING}`}
+    >
+      <div className="flex items-baseline gap-2">
+        <h2 className="font-semibold tracking-tighter text-zinc-900">
+          Move the end of
+        </h2>
+        {arms.length > 1 ? (
+          <select
+            aria-label="Arm"
+            value={arm}
+            onChange={(event) => {
+              setArm(event.target.value);
+              setFields(startFrom(event.target.value));
+            }}
+            className={`rounded-md bg-zinc-100 px-1.5 py-0.5 text-zinc-900 ${FOCUS}`}
+          >
+            {arms.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        ) : (
+          <span className="font-semibold tracking-tighter text-zinc-900">
+            {arm}
+          </span>
+        )}
+        <span className="text-zinc-500">to, in world</span>
+      </div>
+      <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1">
+        {GOAL_FIELDS.map(({ name, unit }, i) => (
+          <div key={name} className="contents">
+            <label htmlFor={`goal-${name}`} className="text-zinc-500">
+              {name}
+            </label>
+            <input
+              id={`goal-${name}`}
+              // The first field takes the keyboard as the form opens.
+              // biome-ignore lint/a11y/noAutofocus: the form was summoned to type into
+              autoFocus={i === 0}
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              value={fields[name]}
+              onChange={(event) =>
+                setFields((now) => ({ ...now, [name]: event.target.value }))
+              }
+              className={`h-7 rounded-lg bg-zinc-100 px-2.5 text-right text-zinc-900 tabular-nums ${NUMBER} ${FOCUS}`}
+            />
+            <span className="w-6 text-zinc-400">{unit}</span>
+          </div>
+        ))}
+      </div>
+      <p className="text-xs text-pretty text-zinc-500">
+        Planned around every part with a shape. Nothing moves until you run it.
+      </p>
+      {problem && (
+        <p
+          data-testid="plan-problem"
+          className="text-xs text-pretty text-zinc-700"
+        >
+          {problem}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={onDone}
+          className={`bg-zinc-100 px-3.5 text-zinc-700 hover:bg-zinc-200 ${PILL_BUTTON}`}
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={asking}
+          className={`bg-zinc-900 px-3.5 font-medium text-white hover:bg-zinc-700 disabled:opacity-40 ${PILL_BUTTON}`}
+        >
+          {asking ? "Planning…" : "Plan"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** A number someone reads, in the mono face, keeping its width as it changes. */
+function Num({ children, width }: { children: string; width?: number }) {
+  return (
+    <span
+      className={`text-zinc-900 tabular-nums ${NUMBER}`}
+      style={width ? { minWidth: `${width}ch`, display: "inline-block" } : {}}
+    >
+      {children}
+    </span>
+  );
+}
+
+function PlanCard({
+  link,
+  plan,
+  agent,
+  at,
+}: {
+  link: DataLink;
+  plan: Plan;
+  agent: string | null;
+  at: number;
+}) {
+  const [running, setRunning] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const joints = jointsAt(plan, at);
+  const last = lastPosition(plan);
+  const touching = touchingLine(plan);
+  const notes = [unplannedLine(plan), uncheckedLine(plan)].filter(
+    (line): line is string => line !== null,
+  );
+  const { x, y, z } = plan.goal.pose;
+
+  const run = () => {
+    setRunning(true);
+    setOutcome(null);
+    link
+      .runPlan(plan.plan)
+      .then(() => planPreview.setOwn(null))
+      .catch((error: unknown) => setOutcome(errorSentence(error)))
+      .finally(() => setRunning(false));
+  };
+
+  const along = (event: React.PointerEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const fraction = (event.clientX - box.left) / Math.max(box.width, 1);
+    planPreview.moveTo(Math.round((fraction * last) / FINE) * FINE);
+  };
+  const across = (n: number) =>
+    `calc(0.375rem + (100% - 0.75rem) * ${last === 0 ? 0 : n / last})`;
+
+  return (
+    <section
+      aria-label={`Plan ${plan.plan}`}
+      data-testid="plan-panel"
+      data-plan={plan.plan}
+      className={`flex w-[27rem] max-w-full flex-col gap-1.5 rounded-2xl bg-white/95 px-3 py-2.5 text-[13px] ${FLOATING}`}
+    >
+      <div className="flex items-center gap-2">
+        <h2 className="font-semibold tracking-tighter text-zinc-900">
+          Plan {plan.plan}
+        </h2>
+        <span className="min-w-0 flex-1 truncate text-zinc-500">
+          {plan.component}
+          {agent ? `, asked by ${agent}` : ""}
+        </span>
+        {!agent && (
+          <>
+            <button
+              type="button"
+              onClick={() => planPreview.setOwn(null)}
+              className={`px-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              data-testid="plan-run"
+              disabled={running}
+              onClick={run}
+              className={clsx(
+                "h-7 shrink-0 rounded-full bg-zinc-900 px-3 text-[13px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40",
+                PRESS,
+                FOCUS,
+              )}
+            >
+              {running ? "Running…" : `Run plan ${plan.plan}`}
+            </button>
+          </>
+        )}
+      </div>
+      <p data-testid="plan-line" className="text-zinc-500">
+        End to <Num>{fixed(x, 2)}</Num>, <Num>{fixed(y, 2)}</Num>,{" "}
+        <Num>{fixed(z, 2)}</Num> mm in{" "}
+        {plan.goal.frame ?? `${plan.component}'s base`}.{" "}
+        <Num>{String(plan.steps.length)}</Num>{" "}
+        {plan.steps.length === 1 ? "step" : "steps"}, end moves{" "}
+        <Num>{fixed(plan.pathMm, 1)}</Num> mm, planned in{" "}
+        <Num>{String(Math.round(plan.plannedMs))}</Num> ms.
+      </p>
+      {touching && (
+        <p
+          data-testid="plan-touching"
+          className="flex gap-1.5 text-pretty text-red-700"
+        >
+          <span
+            aria-hidden
+            className="mt-[0.45rem] size-1.5 shrink-0 rounded-full bg-red-500"
+          />
+          {touching}
+        </p>
+      )}
+      {notes.map((line) => (
+        <p key={line} className="text-xs text-pretty text-zinc-500">
+          {line}
+        </p>
+      ))}
+
+      {/* Where along the plan the arm is shown: the keys step along it. */}
+      <div className="flex items-center gap-3">
+        <div
+          role="slider"
+          tabIndex={0}
+          aria-label="Point along the plan"
+          aria-valuemin={0}
+          aria-valuemax={last}
+          aria-valuenow={at}
+          aria-valuetext={stepWords(at, plan)}
+          data-testid="plan-scrub"
+          title="← → step, Shift for a twentieth, Home and End for either end"
+          onKeyDown={(event) => {
+            const next = scrubKey(event, at, plan);
+            if (next === null) return;
+            event.preventDefault();
+            planPreview.moveTo(next);
+          }}
+          onPointerDown={(event) => {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            along(event);
+          }}
+          onPointerMove={(event) => {
+            if (event.currentTarget.hasPointerCapture(event.pointerId))
+              along(event);
+          }}
+          className={clsx(
+            // Takes presses from 40 pixels of height, though it looks 24.
+            "relative h-6 flex-1 cursor-pointer touch-none rounded-full after:absolute after:inset-x-0 after:-inset-y-2",
+            FOCUS,
+          )}
+        >
+          <div className="absolute inset-x-1.5 top-1/2 h-px -translate-y-1/2 bg-zinc-200" />
+          {plan.steps.map((step, i) => (
+            <span
+              key={`${i}-${step.length}`}
+              aria-hidden
+              className="absolute top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-zinc-300"
+              style={{ left: across(i) }}
+            />
+          ))}
+          <span
+            aria-hidden
+            className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-indigo-500 shadow-[0_0_0_2px_white]"
+            style={{ left: across(at) }}
+          />
+        </div>
+        <p
+          data-testid="plan-step"
+          className="w-40 shrink-0 text-right text-xs text-zinc-500"
+        >
+          Shown at {stepWords(at, plan)}
+        </p>
+      </div>
+
+      {/* A narrow scene scrolls the joints sideways rather than run them together. */}
+      <div className="-mx-1 overflow-x-auto px-1">
+        <table
+          data-testid="plan-joints"
+          className="w-full border-separate border-spacing-x-1 text-[11px]"
+        >
+          <thead>
+            <tr className="text-zinc-400">
+              <th className="w-10 pl-0 text-left font-normal">
+                <span className="sr-only">Joint</span>
+              </th>
+              {joints.map((_, joint) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a joint is its place in the arm
+                <th key={joint} className="text-right font-normal">
+                  joint{joint}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-row="here">
+              <th className="text-left font-normal text-zinc-500">here</th>
+              {joints.map((value, joint) => (
+                <td
+                  // biome-ignore lint/suspicious/noArrayIndexKey: a joint is its place in the arm
+                  key={joint}
+                  data-joint={joint}
+                  className="text-right"
+                >
+                  <Num width={JOINT_WIDTH}>
+                    {jointText(value, plan.units[joint] ?? "deg")}
+                  </Num>
+                </td>
+              ))}
+            </tr>
+            <tr data-row="moves">
+              <th className="text-left font-normal text-zinc-500">moves</th>
+              {joints.map((_, joint) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a joint is its place in the arm
+                <td key={joint} className="text-right">
+                  <Num width={JOINT_WIDTH}>
+                    {travelText(
+                      plan.travel[joint] ?? 0,
+                      plan.units[joint] ?? "deg",
+                    )}
+                  </Num>
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      {outcome && (
+        <p
+          data-testid="plan-outcome"
+          className="text-xs text-pretty text-zinc-700"
+        >
+          {outcome}
+        </p>
+      )}
+      {agent && (
+        <p className="text-xs text-zinc-500">
+          Allow or refuse it in {agent}'s request.
+        </p>
+      )}
+    </section>
+  );
+}

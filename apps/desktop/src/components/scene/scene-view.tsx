@@ -30,6 +30,7 @@ import { Rolling } from "../trace-panel/stats";
 import { FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
 import type { LayerView, SceneMoment } from "./layer";
 import { SCENE_LAYERS } from "./layers";
+import { PlanShown, PlanStart } from "./plan-panel";
 import { FOV, SceneRenderer } from "./renderer";
 
 interface Props {
@@ -614,6 +615,15 @@ export function SceneView({
           />
         </div>
 
+        {system && (
+          <PlanStart
+            link={link}
+            system={system}
+            placedRef={placedRef}
+            playback={playback}
+          />
+        )}
+
         {/* What each layer shows, written by the layer itself. */}
         <div
           data-testid="scene-notes"
@@ -655,63 +665,67 @@ export function SceneView({
           </p>
         )}
 
-        {first && (
-          <div
-            data-testid="scene-selected"
-            className="absolute bottom-3 left-4 flex flex-col gap-1 rounded-lg bg-white/90 px-3 py-2 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.04)]"
-          >
-            <p className="flex items-baseline gap-2">
-              <span
-                data-testid="scene-selected-name"
-                className="font-semibold tracking-tighter text-zinc-900"
-              >
-                {first}
-              </span>
-              {parentOf(first) && (
-                <span className="text-zinc-500">on {parentOf(first)}</span>
-              )}
-            </p>
-            <dl
-              ref={poseRef}
-              data-testid="scene-pose"
-              className="grid grid-cols-[auto_auto_auto] gap-x-2"
+        {/* The frame picked and the plan shown, kept low so the machine stays in sight. */}
+        <div className="pointer-events-none absolute bottom-3 left-4 flex max-w-[calc(100%-2rem)] flex-col items-start gap-2 *:pointer-events-auto">
+          {first && (
+            <div
+              data-testid="scene-selected"
+              className="flex flex-col gap-1 rounded-lg bg-white/90 px-3 py-2 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.04)]"
             >
-              {POSE_NAMES.map(({ name, unit }) => (
-                <div key={name} className="contents">
-                  <dt className="text-zinc-500">{name}</dt>
-                  <dd
-                    data-value={name}
-                    className={`text-right text-zinc-900 ${NUMBER}`}
-                    style={{ minWidth: `${POSE_WIDTH}ch` }}
-                  />
-                  <dd className="text-zinc-500">{unit}</dd>
-                </div>
-              ))}
-            </dl>
-            <p
-              ref={unknownRef}
-              hidden
-              className="max-w-56 text-xs text-pretty text-zinc-500"
-            >
-              Where its joints were then is not known, so they are shown at
-              zero.
-            </p>
-            {second && (
-              <p
-                data-testid="scene-distance-row"
-                className="flex items-baseline gap-2 pt-1"
-              >
-                <span className="text-zinc-500">to {second}</span>
+              <p className="flex items-baseline gap-2">
                 <span
-                  ref={distanceRef}
-                  data-testid="scene-distance"
-                  className={`text-zinc-900 ${NUMBER}`}
-                />
-                <span className="text-zinc-500">mm</span>
+                  data-testid="scene-selected-name"
+                  className="font-semibold tracking-tighter text-zinc-900"
+                >
+                  {first}
+                </span>
+                {parentOf(first) && (
+                  <span className="text-zinc-500">on {parentOf(first)}</span>
+                )}
               </p>
-            )}
-          </div>
-        )}
+              <dl
+                ref={poseRef}
+                data-testid="scene-pose"
+                className="grid grid-cols-[auto_auto_auto] gap-x-2"
+              >
+                {POSE_NAMES.map(({ name, unit }) => (
+                  <div key={name} className="contents">
+                    <dt className="text-zinc-500">{name}</dt>
+                    <dd
+                      data-value={name}
+                      className={`text-right text-zinc-900 ${NUMBER}`}
+                      style={{ minWidth: `${POSE_WIDTH}ch` }}
+                    />
+                    <dd className="text-zinc-500">{unit}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p
+                ref={unknownRef}
+                hidden
+                className="max-w-56 text-xs text-pretty text-zinc-500"
+              >
+                Where its joints were then is not known, so they are shown at
+                zero.
+              </p>
+              {second && (
+                <p
+                  data-testid="scene-distance-row"
+                  className="flex items-baseline gap-2 pt-1"
+                >
+                  <span className="text-zinc-500">to {second}</span>
+                  <span
+                    ref={distanceRef}
+                    data-testid="scene-distance"
+                    className={`text-zinc-900 ${NUMBER}`}
+                  />
+                  <span className="text-zinc-500">mm</span>
+                </p>
+              )}
+            </div>
+          )}
+          {!playback && <PlanShown link={link} />}
+        </div>
       </div>
     </section>
   );

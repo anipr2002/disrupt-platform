@@ -5,7 +5,12 @@
  */
 
 import type { SceneLayer } from "../layer";
+import { plannedMotion } from "./planned-motion";
 import { pointClouds } from "./point-clouds";
 import { reportedObstacles } from "./reported-obstacles";
 
-export const SCENE_LAYERS: SceneLayer[] = [reportedObstacles, pointClouds];
+export const SCENE_LAYERS: SceneLayer[] = [
+  reportedObstacles,
+  pointClouds,
+  plannedMotion,
+];

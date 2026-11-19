@@ -1,0 +1,276 @@
+import { expect, type Page, test } from "@playwright/test";
+import { DataLink } from "../src/lib/datalink/client";
+import { fixed } from "../src/lib/scene/pose-text";
+import { McpAgent, said, type ToolResult } from "./mcp-agent";
+import { MOTION_AGENT_SOCKET } from "./motion-socket";
+
+/**
+ * A move of an arm planned and shown before it runs: an agent's, put to the operator
+ * with its plan, and the operator's own, typed as numbers in the Scene. Against real
+ * viam-servers with a fake UR5e, through an engine these tests have to themselves, as
+ * they move its arm and leave moves waiting for the operator. One machine has a shelf
+ * out of the arm's way (`fixtures/motion-machine.json`); the other a crate around the
+ * arm's end where it starts, at zero (`fixtures/motion-crate-machine.json`).
+ */
+
+const ENGINE = { url: "ws://127.0.0.1:4791", token: "motion" };
+const PAGE = "/?port=4791&token=motion";
+const MACHINE = "localhost:18104";
+const CRATE_MACHINE = "localhost:18105";
+
+/** Where the arm starts, in degrees: bent, away from its singularities. */
+const BENT = [0, -68.75, 80.21, -103.13, -89.95, 0];
+
+test.describe.configure({ mode: "serial" });
+
+async function engine<T>(ask: (link: DataLink) => Promise<T>): Promise<T> {
+  const link = await DataLink.connect(ENGINE);
+  try {
+    return await ask(link);
+  } finally {
+    link.close();
+  }
+}
+
+/** The newest value of each of the arm's signals named, read from `machine`. */
+async function readArm(machine: string, names: string[]): Promise<number[]> {
+  return engine(async (link) => {
+    const catalog = await link.catalog();
+    const ids = names.map(
+      (name) =>
+        catalog.signals.find(
+          (s) => s.source === machine && s.name === `arm1/${name}`,
+        )?.id,
+    );
+    const latest = catalog.latestNs;
+    if (ids.some((id) => id === undefined) || latest === null) return [];
+    const readings = await link.read({
+      signals: ids as number[],
+      t0Ns: latest,
+      t1Ns: latest,
+    });
+    return ids.map(
+      (id) =>
+        readings.find((r) => r.signalId === id)?.atEnd?.value ?? Number.NaN,
+    );
+  });
+}
+
+const JOINTS = [0, 1, 2, 3, 4, 5].map((i) => `joint${i}`);
+const END = ["x", "y", "z", "o_x", "o_y", "o_z", "theta"].map(
+  (name) => `end/${name}`,
+);
+
+const close = (a: number[], b: number[], within = 1e-6) =>
+  a.length === b.length &&
+  a.every((v, i) => Math.abs(v - (b[i] ?? 0)) <= within);
+
+/**
+ * Connects the engine to `machine`, unless it is already, and puts its arm at
+ * `joints`, waiting until it is read there. Connecting again would forget the plans
+ * made on the connection before.
+ */
+async function armAt(machine: string, joints: number[]) {
+  await engine(async (link) => {
+    const now = await link.machine();
+    if (now.address !== machine || now.state !== "connected")
+      await link.connectMachine(machine);
+    await expect
+      .poll(async () => (await link.machine()).state, { timeout: 30_000 })
+      .toBe("connected");
+    await link.control("arm1", { do: "arm_joints", positions: joints });
+  });
+  await expect
+    .poll(async () => close(await readArm(machine, JOINTS), joints), {
+      timeout: 15_000,
+    })
+    .toBe(true);
+  // The end's signals are read with the joints, but not in the same instant.
+  await expect
+    .poll(async () => (await readArm(machine, END)).length, { timeout: 5_000 })
+    .toBe(END.length);
+}
+
+/** The arm's end now, 200 mm further along y, as a pose an agent writes. */
+async function along(machine: string, dy: number) {
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const [x, y, z, o_x, o_y, o_z, theta] = await readArm(machine, END);
+  return { x, y: (y ?? 0) + dy, z, o_x, o_y, o_z, theta };
+}
+
+const panel = (page: Page) => page.getByTestId("plan-panel");
+
+async function openScene(page: Page) {
+  await page.goto(`${PAGE}#/scene`);
+  // three.js is fetched the first time the page is shown, which takes a while on a
+  // busy computer.
+  await expect(page.getByTestId("scene")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("scene-frames")).toContainText("arm1", {
+    timeout: 30_000,
+  });
+}
+
+test.beforeEach(async () => {
+  await engine((link) => link.setRule("move", "ask"));
+});
+
+test.afterAll(async () => {
+  await engine((link) => link.disconnectMachine());
+});
+
+test("an agent's arm move shows its plan, and runs only once allowed", async ({
+  page,
+}) => {
+  await armAt(MACHINE, BENT);
+  const goal = await along(MACHINE, 200);
+  await openScene(page);
+  const agent = await McpAgent.connect(MOTION_AGENT_SOCKET);
+  try {
+    const moving: Promise<ToolResult> = agent.call("control", {
+      component: "arm1",
+      command: { do: "arm_pose", ...goal },
+    });
+
+    // The request carries the plan, and the Scene draws it.
+    const request = page.getByTestId("agent-request");
+    await expect(request).toBeVisible({ timeout: 15_000 });
+    await expect(request.getByTestId("agent-request-plan")).toContainText(
+      /Plan \d+: \d+ steps?, end moves [\d.]+ mm/,
+    );
+    await expect(panel(page)).toContainText("asked by Test agent");
+    const number = Number(await panel(page).getAttribute("data-plan"));
+    await expect(page.locator('[data-layer="planned-motion"]')).toHaveAttribute(
+      "data-plan",
+      String(number),
+    );
+
+    // Stepping back to the start shows the arm where it stands.
+    await page.getByTestId("plan-scrub").focus();
+    await page.keyboard.press("Home");
+    await expect(page.getByTestId("plan-step")).toHaveText(
+      /Shown at step 1 of \d+/,
+    );
+    await expect(
+      page
+        .getByTestId("plan-joints")
+        .locator('[data-row="here"] [data-joint="1"]'),
+    ).toHaveText(`${fixed(BENT[1] ?? 0, 2)}°`);
+    await page.keyboard.press("End");
+    await page.screenshot({ path: "test-results/motion-agent-plan.png" });
+
+    // Nothing has moved while the operator looks.
+    expect(close(await readArm(MACHINE, JOINTS), BENT)).toBe(true);
+    const plan = await engine((link) => link.planned(number));
+
+    await request.getByRole("button", { name: "Allow" }).click();
+    const result = await moving;
+
+    expect(result.isError ?? false, said(result)).toBe(false);
+    const last = plan.steps.at(-1) ?? [];
+    await expect
+      .poll(async () => close(await readArm(MACHINE, JOINTS), last, 1e-6), {
+        timeout: 15_000,
+      })
+      .toBe(true);
+    await expect(panel(page)).toBeHidden();
+  } finally {
+    agent.close();
+  }
+});
+
+test("an agent's move refused leaves the arm where it is", async ({ page }) => {
+  await armAt(MACHINE, BENT);
+  const goal = await along(MACHINE, 200);
+  await openScene(page);
+  const agent = await McpAgent.connect(MOTION_AGENT_SOCKET);
+  try {
+    const moving = agent.call("control", {
+      component: "arm1",
+      command: { do: "arm_pose", ...goal },
+    });
+    const request = page.getByTestId("agent-request");
+    await expect(request.getByTestId("agent-request-plan")).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await request.getByRole("button", { name: "Refuse" }).click();
+
+    expect(said(await moving)).toBe("Not done: the operator refused.");
+    await page.waitForTimeout(300);
+    expect(close(await readArm(MACHINE, JOINTS), BENT)).toBe(true);
+  } finally {
+    agent.close();
+  }
+});
+
+/** Opens the goal form, moves the goal along `field` by `by`, and plans it. */
+async function planAlong(page: Page, field: string, by: number) {
+  await page.getByTestId("plan-a-move").click();
+  const input = page.getByLabel(field, { exact: true });
+  const start = Number((await input.inputValue()).replace("−", "-"));
+  await input.fill(String(start + by));
+  await page
+    .getByTestId("plan-form")
+    .getByRole("button", { name: "Plan", exact: true })
+    .click();
+  await expect(panel(page)).toBeVisible({ timeout: 15_000 });
+}
+
+test("the operator plans a move typed as numbers, and runs it", async ({
+  page,
+}) => {
+  await armAt(MACHINE, BENT);
+  await openScene(page);
+
+  await planAlong(page, "y", 200);
+
+  await expect(panel(page)).not.toContainText("asked by");
+  await expect(page.getByTestId("plan-line")).toContainText(/end moves/);
+  const number = Number(await panel(page).getAttribute("data-plan"));
+  const plan = await engine((link) => link.planned(number));
+  expect(close(await readArm(MACHINE, JOINTS), BENT)).toBe(true);
+  await page.screenshot({ path: "test-results/motion-own-plan.png" });
+
+  await page.getByTestId("plan-run").click();
+
+  await expect(panel(page)).toBeHidden({ timeout: 15_000 });
+  const last = plan.steps.at(-1) ?? [];
+  await expect
+    .poll(async () => close(await readArm(MACHINE, JOINTS), last), {
+      timeout: 15_000,
+    })
+    .toBe(true);
+});
+
+test("a plan is not run once the arm has moved, and says how far", async ({
+  page,
+}) => {
+  await armAt(MACHINE, BENT);
+  await openScene(page);
+  await planAlong(page, "y", 200);
+  const moved = [...BENT];
+  moved[0] = (moved[0] ?? 0) + 3;
+  await armAt(MACHINE, moved);
+
+  await page.getByTestId("plan-run").click();
+
+  await expect(page.getByTestId("plan-outcome")).toHaveText(
+    "Arm1 has moved since the plan was made: its joint 0 is 3.00 deg from where the plan starts.",
+  );
+  expect(close(await readArm(MACHINE, JOINTS), moved)).toBe(true);
+});
+
+test("a plan says what the arm already touches where it starts", async ({
+  page,
+}) => {
+  await armAt(CRATE_MACHINE, [0, 0, 0, 0, 0, 0]);
+  await openScene(page);
+
+  await planAlong(page, "z", 300);
+
+  await expect(page.getByTestId("plan-touching")).toContainText(
+    "Already touches crate (",
+  );
+  await expect(page.getByTestId("plan-touching")).toContainText("ee_link");
+  await page.screenshot({ path: "test-results/motion-touching.png" });
+});

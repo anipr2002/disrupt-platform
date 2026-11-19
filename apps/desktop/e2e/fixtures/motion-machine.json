@@ -1,0 +1,22 @@
+{
+  "network": { "bind_address": "localhost:18104" },
+  "components": [
+    {
+      "name": "arm1",
+      "api": "rdk:component:arm",
+      "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" },
+      "frame": { "parent": "world" }
+    },
+    {
+      "name": "shelf",
+      "api": "rdk:component:generic",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 0, "y": 700, "z": 900 },
+        "geometry": { "type": "box", "x": 200, "y": 200, "z": 20 }
+      }
+    }
+  ]
+}

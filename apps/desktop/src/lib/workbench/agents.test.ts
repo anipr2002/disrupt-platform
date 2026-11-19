@@ -35,6 +35,7 @@ function call(over: Partial<AgentCall> = {}): AgentCall {
     decidedBy: "rule",
     outcome: "",
     kind: "agent",
+    plan: null,
     ...over,
   };
 }

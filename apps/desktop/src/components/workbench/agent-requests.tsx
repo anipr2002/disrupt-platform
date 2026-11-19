@@ -2,14 +2,17 @@
 
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
-import type { AgentCall } from "@/lib/datalink/client";
+import type { AgentCall, DataLink } from "@/lib/datalink/client";
+import { type Plan, touchingLine } from "@/lib/scene/plan";
+import { planPreview } from "@/lib/scene/plan-preview";
+import { fixed } from "@/lib/scene/pose-text";
 import {
   clock,
   commandText,
   secondsLeft,
   stoppedAt,
 } from "@/lib/workbench/agents";
-import { FLOATING, FOCUS, NUMBER, PRESS } from "../ui/styles";
+import { FLOATING, FOCUS, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 
 interface Props {
   asking: readonly AgentCall[];
@@ -17,6 +20,10 @@ interface Props {
   /** When the operator's Stop began holding agents' moves, or null to show no hold. */
   heldSinceNs: bigint | null;
   onAllowAgents: () => Promise<void>;
+  /** The live engine, to fetch the plans moves were planned with. */
+  link: DataLink | null;
+  /** Opens the Scene, where a plan is drawn; absent when it is open or there is none. */
+  onShowPlan?: () => void;
 }
 
 const nowNs = () => BigInt(Date.now()) * 1_000_000n;
@@ -33,6 +40,8 @@ export function AgentRequests({
   onDecide,
   heldSinceNs,
   onAllowAgents,
+  link,
+  onShowPlan,
 }: Props) {
   // One clock for every countdown.
   const [now, setNow] = useState(nowNs);
@@ -42,6 +51,43 @@ export function AgentRequests({
     const timer = setInterval(() => setNow(nowNs()), 1_000);
     return () => clearInterval(timer);
   }, [asking.length]);
+
+  // The plans moves waiting here were planned with, by plan number, fetched once each.
+  const [plans, setPlans] = useState<ReadonlyMap<number, Plan>>(new Map());
+  const wanted = asking
+    .map((call) => call.plan)
+    .filter((plan): plan is number => plan !== null);
+  const wantedKey = wanted.join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the plans wanted are named by their key
+  useEffect(() => {
+    if (!link) return;
+    let current = true;
+    for (const number of wanted) {
+      if (plans.has(number)) continue;
+      link
+        .planned(number)
+        .then((plan) => {
+          if (current) setPlans((known) => new Map(known).set(plan.plan, plan));
+        })
+        .catch(() => {
+          // A plan the engine no longer keeps is shown as words only.
+        });
+    }
+    return () => {
+      current = false;
+    };
+  }, [link, wantedKey]);
+
+  // The Scene draws the plans waiting here, the oldest first.
+  useEffect(() => {
+    planPreview.setAsked(
+      asking.flatMap((call) => {
+        const plan = call.plan === null ? undefined : plans.get(call.plan);
+        return plan ? [{ plan, agent: call.agent, call: call.call }] : [];
+      }),
+    );
+  }, [asking, plans]);
+  useEffect(() => () => planPreview.setAsked([]), []);
 
   return (
     <section
@@ -53,7 +99,14 @@ export function AgentRequests({
         <Hold since={heldSinceNs} onAllowAgents={onAllowAgents} />
       )}
       {asking.map((call) => (
-        <Request key={call.call} call={call} now={now} onDecide={onDecide} />
+        <Request
+          key={call.call}
+          call={call}
+          now={now}
+          onDecide={onDecide}
+          plan={call.plan === null ? null : (plans.get(call.plan) ?? null)}
+          onShowPlan={onShowPlan}
+        />
       ))}
     </section>
   );
@@ -123,10 +176,15 @@ function Request({
   call,
   now,
   onDecide,
+  plan,
+  onShowPlan,
 }: {
   call: AgentCall;
   now: bigint;
   onDecide: Props["onDecide"];
+  /** The plan this move was planned with, once fetched. */
+  plan: Plan | null;
+  onShowPlan: Props["onShowPlan"];
 }) {
   const [sending, setSending] = useState(false);
   const exact = commandText(call);
@@ -172,6 +230,7 @@ function Request({
           {exact}
         </p>
       )}
+      {plan && <PlanSummary plan={plan} onShowPlan={onShowPlan} />}
       <div className="mt-3 flex justify-end gap-2">
         <button
           type="button"
@@ -199,5 +258,44 @@ function Request({
         </button>
       </div>
     </article>
+  );
+}
+
+/** What a planned move will do, in numbers, with what the planner ignores. */
+function PlanSummary({
+  plan,
+  onShowPlan,
+}: {
+  plan: Plan;
+  onShowPlan: Props["onShowPlan"];
+}) {
+  const touching = touchingLine(plan);
+  const num = `text-zinc-900 tabular-nums ${NUMBER}`;
+  return (
+    <div data-testid="agent-request-plan" className="mt-2 flex flex-col gap-1">
+      <p className="text-zinc-500">
+        Plan {plan.plan}: <span className={num}>{plan.steps.length}</span>{" "}
+        {plan.steps.length === 1 ? "step" : "steps"}, end moves{" "}
+        <span className={num}>{fixed(plan.pathMm, 1)}</span> mm
+      </p>
+      {touching && (
+        <p className="flex gap-1.5 text-pretty text-red-700">
+          <span
+            aria-hidden
+            className="mt-[0.45rem] size-1.5 shrink-0 rounded-full bg-red-500"
+          />
+          {touching}
+        </p>
+      )}
+      {onShowPlan && (
+        <button
+          type="button"
+          onClick={onShowPlan}
+          className={`self-start px-2.5 text-indigo-600 hover:bg-indigo-50 ${PILL_BUTTON}`}
+        >
+          Show in Scene
+        </button>
+      )}
+    </div>
   );
 }

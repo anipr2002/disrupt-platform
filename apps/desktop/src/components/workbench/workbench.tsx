@@ -845,6 +845,12 @@ export function Workbench() {
             onDecide={agents.decide}
             heldSinceNs={heldShown ? agents.status.heldSinceNs : null}
             onAllowAgents={agents.allowAgents}
+            link={live?.link ?? null}
+            onShowPlan={
+              framed && !played && page !== "scene"
+                ? () => go("scene")
+                : undefined
+            }
           />
         )}
       </main>

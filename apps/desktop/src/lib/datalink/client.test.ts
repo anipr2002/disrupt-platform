@@ -2415,3 +2415,74 @@ describe("DataLink.gains", () => {
     });
   });
 });
+
+describe("DataLink plans", () => {
+  const wirePlan = {
+    plan: 3,
+    component: "arm1",
+    goal: {
+      frame: "world",
+      pose: { x: 1, y: 2, z: 3, o_x: 0, o_y: 0, o_z: -1, theta: 0 },
+    },
+    steps: [[0], [10]],
+    units: ["deg"],
+    travel: [10],
+    path_mm: 120.5,
+    touching: [],
+    unchecked: [],
+    unplanned: [],
+    planned_ms: 14,
+    t_ns: "1763000000123456789",
+  };
+
+  it("asks for a plan with the arm and its goal, and reads the plan back", async () => {
+    const { link, socket } = await connected();
+    const plan = link.plan("arm1", wirePlan.goal);
+
+    socket.reply(JSON.stringify({ type: "plan", id: 1, plan: wirePlan }));
+
+    expect(socket.sent).toEqual([
+      { type: "plan", id: 1, component: "arm1", goal: wirePlan.goal },
+    ]);
+    await expect(plan).resolves.toMatchObject({
+      plan: 3,
+      pathMm: 120.5,
+      tNs: 1763000000123456789n,
+    });
+  });
+
+  it("looks a kept plan up by its number", async () => {
+    const { link, socket } = await connected();
+    const plan = link.planned(3);
+
+    socket.reply(JSON.stringify({ type: "plan", id: 1, plan: wirePlan }));
+
+    expect(socket.sent).toEqual([{ type: "planned", id: 1, plan: 3 }]);
+    await expect(plan).resolves.toMatchObject({ plan: 3 });
+  });
+
+  it("runs a plan and answers once it ran", async () => {
+    const { link, socket } = await connected();
+    const ran = link.runPlan(3);
+
+    socket.reply(JSON.stringify({ type: "plan_ran", id: 1 }));
+
+    expect(socket.sent).toEqual([{ type: "run_plan", id: 1, plan: 3 }]);
+    await expect(ran).resolves.toBeUndefined();
+  });
+
+  it("says why a plan was not run", async () => {
+    const { link, socket } = await connected();
+    const ran = link.runPlan(3);
+
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: 1,
+        message: "arm1 has moved since the plan was made",
+      }),
+    );
+
+    await expect(ran).rejects.toThrow("arm1 has moved since the plan was made");
+  });
+});

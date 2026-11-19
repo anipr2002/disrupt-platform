@@ -1,0 +1,22 @@
+{
+  "network": { "bind_address": "localhost:18105" },
+  "components": [
+    {
+      "name": "arm1",
+      "api": "rdk:component:arm",
+      "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" },
+      "frame": { "parent": "world" }
+    },
+    {
+      "name": "crate",
+      "api": "rdk:component:generic",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": -817, "y": -233, "z": 63 },
+        "geometry": { "type": "box", "x": 150, "y": 150, "z": 150 }
+      }
+    }
+  ]
+}
