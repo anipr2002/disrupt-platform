@@ -84,12 +84,15 @@
 
 mod access;
 mod client;
+mod collide;
 mod command;
 mod connector;
 mod frames;
 mod health;
+mod kinematics;
 mod local;
 mod made;
+mod motion;
 mod obstacles;
 mod pictures;
 mod point_cloud;
@@ -121,6 +124,7 @@ pub use health::{
 };
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
+pub use motion::{Goal, MOST_PLANS, Plan, START_TOLERANCE, Touch};
 pub use obstacles::Obstacle;
 pub use pictures::{KeptPicture, PICTURE_MEMORY};
 pub use point_cloud::{PCD, decode_pcd};
@@ -244,4 +248,25 @@ pub enum MachineError {
     /// The shell typed into has ended.
     #[error("the shell has ended")]
     ShellEnded,
+    /// A part has moved since a plan was made, so the plan no longer starts where it
+    /// stands, and was not run.
+    #[error(
+        "{component} has moved since the plan was made: its joint {joint} is {off} {unit} from where the plan starts"
+    )]
+    MovedSincePlanned {
+        /// The part that moved.
+        component: String,
+        /// Which of its joints is furthest out, counted from 0 at the base.
+        joint: usize,
+        /// How far that joint is from where the plan starts, to two places.
+        off: String,
+        /// Its unit: `deg` or `mm`.
+        unit: String,
+    },
+    /// No plan of that number is kept for the machine connected now.
+    #[error("no plan {plan} is kept for this machine; plan the move again")]
+    NoSuchPlan {
+        /// The plan's number.
+        plan: u64,
+    },
 }

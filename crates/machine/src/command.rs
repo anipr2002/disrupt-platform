@@ -22,7 +22,7 @@ pub fn can_move(api: &str) -> bool {
 /// Where something is and which way it faces, as viam-server writes a pose: a
 /// position in millimetres, and an orientation vector (the direction it points, `o_x`,
 /// `o_y`, `o_z`) with a turn of `theta` degrees about that direction.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pose {
     /// Millimetres.
     pub x: f64,

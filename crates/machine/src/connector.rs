@@ -18,6 +18,7 @@ use crate::command::{self, Command, Outcome};
 use crate::frames::{self, FrameSystem, FramesSeen};
 use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
+use crate::motion::Plans;
 use crate::pictures::{KeptPicture, PictureBook};
 use crate::sample::{self, Clock, Sampling};
 use crate::shell::{SHELL, Shell, TermSize};
@@ -49,7 +50,7 @@ const STOP_PATIENCE: Duration = Duration::from_secs(10);
 const PORT_PATIENCE: Duration = Duration::from_millis(300);
 /// How long a command may run. Moves can take minutes; a machine that goes quiet is
 /// noticed by its heartbeats long before this, and the command is given up then.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// How often a component is stopped again while a command a stop overtook is still
 /// running on it.
 const RESTOP_EVERY: Duration = Duration::from_millis(50);
@@ -231,6 +232,8 @@ struct Shared {
     /// Counts the stops asked for, so a command can tell whether one came after it
     /// was sent.
     stops: tokio::sync::watch::Sender<Stops>,
+    /// The plans made, to show and to run.
+    plans: Plans,
 }
 
 /// How many stops have been asked for: of the whole machine, and of each component.
@@ -327,6 +330,7 @@ impl Connector {
                 pictures: Mutex::new(PictureBook::default()),
                 clouds: Mutex::new(Clouds::default()),
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
+                plans: Plans::default(),
             }),
             task: Mutex::new(None),
             versions: ConfigVersions::off(),
@@ -730,6 +734,17 @@ impl Connector {
         self.shared.lock().status.clone()
     }
 
+    /// Bumped by every connect and disconnect, so what was made for one machine is
+    /// not used on another.
+    pub(crate) fn generation(&self) -> u64 {
+        self.shared.lock().generation
+    }
+
+    /// The plans made on any connection, each kept with the one it was made on.
+    pub(crate) fn plans_handle(&self) -> Plans {
+        self.shared.plans.clone()
+    }
+
     /// The client of the machine connected now, for calls made in other modules.
     pub(crate) fn client(&self) -> Option<Client> {
         self.shared.lock().client.clone()
@@ -957,7 +972,11 @@ impl Connector {
     }
 
     /// The client and kind of `component`, taken now. `method` names the call in errors.
-    fn prepare(&self, component: &str, method: &'static str) -> Result<Prepared, MachineError> {
+    pub(crate) fn prepare(
+        &self,
+        component: &str,
+        method: &'static str,
+    ) -> Result<Prepared, MachineError> {
         let inner = self.shared.lock();
         let (client, api) = component_in(&inner, component)?;
         // Subscribed under the lock, so a loss after this point cannot be missed.
@@ -1040,8 +1059,8 @@ fn component_in(inner: &Inner, component: &str) -> Result<(Client, String), Mach
 }
 
 /// A call checked and placed among stops, ready to send.
-struct Prepared {
-    client: Client,
+pub(crate) struct Prepared {
+    pub(crate) client: Client,
     api: String,
     component: String,
     /// The call's method, such as `GoFor`, for errors.
@@ -1063,7 +1082,7 @@ impl Prepared {
 
     /// Waits for `call`, giving up if the machine is lost, and making sure a stop asked
     /// for after the call was placed wins over it.
-    async fn run<T>(
+    pub(crate) async fn run<T>(
         self,
         call: impl Future<Output = Result<T, MachineError>>,
     ) -> Result<T, MachineError> {

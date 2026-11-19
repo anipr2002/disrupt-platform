@@ -129,7 +129,7 @@ impl Rotation {
     }
 
     /// This turn followed by `next`, which turns about the axes this one left.
-    fn then(self, next: Self) -> Self {
+    pub(crate) fn then(self, next: Self) -> Self {
         let (a, b) = (self, next);
         Self {
             w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
