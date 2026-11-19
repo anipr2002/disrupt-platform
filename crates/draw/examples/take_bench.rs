@@ -75,7 +75,11 @@ async fn send(port: u16, body: &[u8]) -> Duration {
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();
     let took = started.elapsed();
-    assert!(answer.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&answer));
+    assert!(
+        answer.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
     took
 }
 
@@ -91,7 +95,9 @@ async fn main() {
     let port = disrupt_draw::port_of(&listeners).expect("a port");
     tokio::spawn(disrupt_draw::serve(Arc::clone(&drawings), listeners));
 
-    println!("| Points | Call | Taken, p50 | Thinned to 250,000, p50 | Thinned to 1,000,000, p50 |");
+    println!(
+        "| Points | Call | Taken, p50 | Thinned to 250,000, p50 | Thinned to 1,000,000, p50 |"
+    );
     println!("|---|---|---|---|---|");
     for count in [100_000, 500_000, 1_000_000, 2_000_000] {
         let body = add_cloud(count);

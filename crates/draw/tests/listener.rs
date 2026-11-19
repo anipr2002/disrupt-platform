@@ -56,15 +56,27 @@ async fn remove_entity_should_say_not_found_as_connect_does_for_nothing_drawn() 
 }
 
 #[tokio::test]
-async fn a_call_declared_larger_than_the_limit_should_be_refused_before_it_is_read() {
+async fn a_call_declared_larger_than_the_limit_should_be_refused_once_it_is_sent() {
     let (drawings, port) = listening().await;
     let head = unary_head(port, "AddEntity", MOST_REQUEST_BYTES + 1, &[]);
 
-    // Only the head is sent: the answer must not wait for the body.
-    let answer = send(port, &head, &[]).await;
+    // Sent whole, as Viam's client sends it: the refusal must arrive, not a reset.
+    let answer = send(port, &head, &vec![0u8; MOST_REQUEST_BYTES + 1]).await;
 
     assert_eq!(answer.status, 429);
     assert_eq!(answer.error().0, "resource_exhausted");
+    assert_eq!(drawings.count(), 0);
+}
+
+#[tokio::test]
+async fn a_call_declared_larger_than_the_limit_should_be_refused_when_the_rest_never_comes() {
+    let (drawings, port) = listening().await;
+    let head = unary_head(port, "AddEntity", MOST_REQUEST_BYTES + 1, &[]);
+
+    // Only the head is sent: the answer must not wait for ever for the body.
+    let answer = send(port, &head, &[]).await;
+
+    assert_eq!(answer.status, 429);
     assert_eq!(drawings.count(), 0);
 }
 

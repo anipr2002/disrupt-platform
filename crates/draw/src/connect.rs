@@ -17,8 +17,10 @@ use std::convert::Infallible;
 use std::io::Read as _;
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
+use std::time::Duration;
+
+use bytes::{Bytes, BytesMut};
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::{CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN};
 use hyper::{Method, Request, Response, StatusCode};
@@ -143,6 +145,7 @@ async fn answer(service: Service, request: Request<Incoming>) -> Result<Bytes, F
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.parse::<usize>().ok());
     if declared.is_some_and(|bytes| bytes > MOST_REQUEST_BYTES) {
+        drain(request.into_body()).await;
         return Err(too_large().into());
     }
 
@@ -151,17 +154,7 @@ async fn answer(service: Service, request: Request<Incoming>) -> Result<Bytes, F
         .acquire()
         .await
         .map_err(|_| Refusal::new(Code::Unavailable, "the Scene is closing"))?;
-    let body = Limited::new(request.into_body(), MOST_REQUEST_BYTES)
-        .collect()
-        .await
-        .map_err(|e| {
-            if e.is::<http_body_util::LengthLimitError>() {
-                too_large()
-            } else {
-                Refusal::invalid(format!("the request could not be read: {e}"))
-            }
-        })?
-        .to_bytes();
+    let body = read_body(request.into_body()).await?;
     let drawings = Arc::clone(&service.drawings);
     // Decoding and ordering a cloud of a million points takes milliseconds.
     tokio::task::spawn_blocking(move || {
@@ -171,6 +164,44 @@ async fn answer(service: Service, request: Request<Incoming>) -> Result<Bytes, F
     .await
     .map_err(|_| Refusal::new(Code::Internal, "the draw call failed"))?
     .map_err(Failure::Unary)
+}
+
+/// The most of a refused body read and dropped, so its sender hears why.
+const MOST_DRAINED: usize = 256 * 1024 * 1024;
+
+/// How long to wait for more of a refused body before answering anyway.
+const DRAIN_IDLE: Duration = Duration::from_secs(1);
+
+/// A request's body, or `resource_exhausted` once it outgrows what a call may carry.
+async fn read_body(mut body: Incoming) -> Result<Bytes, Refusal> {
+    let mut kept = BytesMut::new();
+    while let Some(frame) = body.frame().await {
+        let frame =
+            frame.map_err(|e| Refusal::invalid(format!("the request could not be read: {e}")))?;
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if kept.len() + data.len() > MOST_REQUEST_BYTES {
+            drain(body).await;
+            return Err(too_large());
+        }
+        kept.extend_from_slice(&data);
+    }
+    Ok(kept.freeze())
+}
+
+/// Reads and drops the rest of a body too large to take. Answering before the sender
+/// has finished, and closing, resets the connection under it: Viam's client then
+/// fails with "broken pipe" rather than the refusal. So the rest is read first, up to
+/// [`MOST_DRAINED`], and for as long as it keeps coming.
+async fn drain(mut body: Incoming) {
+    let mut drained = 0;
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout(DRAIN_IDLE, body.frame()).await {
+        drained += frame.data_ref().map_or(0, Bytes::len);
+        if drained > MOST_DRAINED {
+            return;
+        }
+    }
 }
 
 fn too_large() -> Refusal {
