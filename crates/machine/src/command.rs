@@ -717,6 +717,7 @@ pub(crate) fn service_of(api: &str) -> Option<&'static str> {
         "component:servo" => "viam.component.servo.v1.ServoService",
         "component:switch" => "viam.component.switch.v1.SwitchService",
         "service:generic" => "viam.service.generic.v1.GenericService",
+        "service:motion" => "viam.service.motion.v1.MotionService",
         _ => return None,
     })
 }

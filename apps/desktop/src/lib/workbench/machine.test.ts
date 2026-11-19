@@ -16,6 +16,7 @@ import {
   reachFor,
   runWords,
   signalsFrom,
+  stopProblem,
   viewedSource,
 } from "./machine";
 
@@ -445,5 +446,28 @@ describe("machineFiles", () => {
 
   it("offers nothing once the machine is let go", () => {
     expect(machineFiles({ ...base, state: "idle", access }).config).toBe(false);
+  });
+});
+
+describe("stopProblem", () => {
+  it("says nothing when every motion service ended its teleop", () => {
+    expect(
+      stopProblem({ teleop: [{ service: "builtin", problem: null }] }),
+    ).toBe(null);
+    expect(stopProblem({ teleop: [] })).toBe(null);
+  });
+
+  it("names each service that did not, with what it answered", () => {
+    expect(
+      stopProblem({
+        teleop: [
+          { service: "builtin", problem: null },
+          { service: "planner", problem: "DoCommand failed: unknown command" },
+          { service: "slow", problem: "did not answer within 1000 ms" },
+        ],
+      }),
+    ).toBe(
+      "Teleop not ended on planner: DoCommand failed: unknown command; slow: did not answer within 1000 ms",
+    );
   });
 });

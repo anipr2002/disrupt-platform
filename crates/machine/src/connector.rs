@@ -21,6 +21,7 @@ use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::pictures::{KeptPicture, PictureBook};
 use crate::sample::{self, Clock, Sampling};
 use crate::shell::{SHELL, Shell, TermSize};
+use crate::teleop::{self, Stopped, TeleopEnded};
 use crate::versions::{ConfigVersion, ConfigVersions, Source};
 use crate::watch::{self, Kind};
 
@@ -746,16 +747,35 @@ impl Connector {
     }
 
     /// Stops every component on the connected machine that can move, including what
-    /// commands already on their way would start (see [`Connector::command`]).
-    pub async fn stop_all(&self) -> Result<(), MachineError> {
-        let client = self
-            .shared
-            .lock()
-            .client
-            .clone()
-            .ok_or(MachineError::NotConnected)?;
+    /// commands already on their way would start (see [`Connector::command`]), and
+    /// then ends every motion service's teleop, which viam-server's own stop leaves
+    /// ready to move an arm again (see [`Stopped`]).
+    ///
+    /// Fails when the machine's own stop did; its motion services are told to end
+    /// their teleop all the same. One that does not is no failure: it is in what
+    /// this gives back.
+    pub async fn stop_all(&self) -> Result<Stopped, MachineError> {
+        let (client, motion) = {
+            let inner = self.shared.lock();
+            let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
+            (client, teleop::motion_services(&inner.status.resources))
+        };
         self.shared.stops.send_modify(|stops| stops.all += 1);
-        client.stop_all().await
+        let stopped = client.stop_all().await;
+        // After the machine's own stop, never before it: that comes first because it
+        // is what stops things moving.
+        let teleop = teleop::end(&client, motion).await;
+        match stopped {
+            Ok(()) => Ok(Stopped { teleop }),
+            Err(error) => {
+                for TeleopEnded { service, problem } in &teleop {
+                    if let Some(problem) = problem {
+                        tracing::warn!(service, problem, "a motion service did not end its teleop");
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Tells the component called `component` on the connected machine to do

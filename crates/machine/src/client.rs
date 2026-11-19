@@ -499,6 +499,22 @@ impl Client {
             .collect())
     }
 
+    /// Sends `request`, a JSON object, to the `DoCommand` of the resource `name` of kind
+    /// `api` (`rdk:service:motion`), and gives back its JSON reply. For a kind of
+    /// viam-server's own; a kind a module defines has a service this app cannot know.
+    pub async fn do_command(
+        &self,
+        api: &str,
+        name: &str,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, MachineError> {
+        let service =
+            crate::command::service_of(api).ok_or_else(|| MachineError::InvalidCommand {
+                reason: format!("this app cannot send DoCommand to a {api}"),
+            })?;
+        crate::command::do_command(self, service, name, crate::command::to_struct(request)?).await
+    }
+
     /// The names of an input controller's buttons and axes, such as `ButtonSouth` and
     /// `AbsoluteX`.
     pub async fn input_controls(&self, name: &str) -> Result<Vec<String>, MachineError> {

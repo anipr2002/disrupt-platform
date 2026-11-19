@@ -334,6 +334,11 @@ async fn a_long_move_should_not_hold_up_a_stop() {
 
     assert_eq!(stopped["type"], "stopped", "{stopped}");
     assert_eq!(
+        stopped["teleop"],
+        serde_json::json!([{ "service": "builtin", "problem": null }]),
+        "every machine's built-in motion service is told to end its teleop"
+    );
+    assert_eq!(
         after["id"], 3,
         "the move's own reply comes once it is stopped: {after}"
     );

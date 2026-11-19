@@ -8,11 +8,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { isStopKey } from "@/lib/workbench/machine";
+import type { Stopped } from "@/lib/datalink/client";
+import { isStopKey, stopProblem } from "@/lib/workbench/machine";
 import { PRESS } from "../ui/styles";
 
 interface Props {
-  onStop: () => Promise<void>;
+  onStop: () => Promise<Stopped>;
   /** Whether the shortcut is ⌘. (macOS) or Ctrl+. */
   mac: boolean;
   /** For stopping from elsewhere, such as the command palette, with the same answer. */
@@ -25,7 +26,8 @@ const SAID_FOR_MS = 2_000;
 /**
  * Stops everything on the machine that can move. The one loud thing on screen, and
  * never disabled: pressing it again sends another stop. Works from anywhere with
- * ⌘. or Ctrl+., including while typing.
+ * ⌘. or Ctrl+., including while typing. A motion service that did not end its teleop
+ * is named beside it until the next press, since it could move an arm again.
  */
 export function StopButton({ onStop, mac, ref }: Props) {
   const [said, setSaid] = useState<{ text: string; failed: boolean } | null>(
@@ -36,9 +38,14 @@ export function StopButton({ onStop, mac, ref }: Props) {
   const stop = useCallback(() => {
     clearTimeout(clear.current);
     onStop()
-      .then(() => {
-        setSaid({ text: "Stopped", failed: false });
-        clear.current = setTimeout(() => setSaid(null), SAID_FOR_MS);
+      .then((stopped) => {
+        const problem = stopProblem(stopped);
+        setSaid({
+          text: problem ? `Stopped. ${problem}` : "Stopped",
+          failed: false,
+        });
+        if (!problem)
+          clear.current = setTimeout(() => setSaid(null), SAID_FOR_MS);
       })
       .catch((error: unknown) =>
         setSaid({

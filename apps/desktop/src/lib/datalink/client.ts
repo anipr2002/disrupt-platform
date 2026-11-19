@@ -426,6 +426,19 @@ const agentCall = ({
   decidedBy: decided_by,
 });
 
+/** One motion service a stop told to end its teleop. */
+export interface TeleopEnded {
+  service: string;
+  /** Why it did not say it had ended its teleop, or null when it did. */
+  problem: string | null;
+}
+
+/** What a stop did besides stopping everything that can move. */
+export interface Stopped {
+  /** Every motion service told to end its teleop. */
+  teleop: TeleopEnded[];
+}
+
 /** A kept version of the configuration of the machine this app runs. */
 export interface ConfigVersionInfo {
   /** When it was kept, on this computer's clock; names it. */
@@ -778,7 +791,7 @@ type TextReply =
       MachineStatus,
       "keyId" | "keyProblem" | "access" | "sampling" | "health"
     >)
-  | { type: "stopped"; id: number }
+  | { type: "stopped"; id: number; teleop: TeleopEnded[] }
   | {
       type: "frames";
       id: number;
@@ -901,7 +914,7 @@ export class DataLink {
   private readonly reads = new Map<number, Pending<Reading[]>>();
   private readonly profiles = new Map<number, Pending<FrameNode>>();
   private readonly machines = new Map<number, Pending<MachineStatus>>();
-  private readonly stops = new Map<number, Pending<void>>();
+  private readonly stops = new Map<number, Pending<Stopped>>();
   private readonly controls = new Map<number, Pending<Controlled>>();
   private readonly logPages = new Map<number, Pending<LogPage>>();
   private readonly configs = new Map<number, Pending<MachineConfig>>();
@@ -1155,8 +1168,11 @@ export class DataLink {
     return this.ask({ type: "machine" });
   }
 
-  /** Stops everything on the connected machine that can move. */
-  stop(): Promise<void> {
+  /**
+   * Stops everything on the connected machine that can move, and ends every motion
+   * service's teleop.
+   */
+  stop(): Promise<Stopped> {
     return new Promise((resolve, reject) => {
       const id = this.takeId();
       this.stops.set(id, { resolve, reject });
@@ -1742,7 +1758,7 @@ export class DataLink {
     } else if (reply.type === "stopped") {
       const pending = this.stops.get(reply.id);
       this.stops.delete(reply.id);
-      pending?.resolve();
+      pending?.resolve({ teleop: reply.teleop });
     } else if (reply.type === "logs") {
       settle(this.logPages, reply.id, {
         total: reply.total,

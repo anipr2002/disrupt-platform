@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use disrupt_engine::{Engine, GAP, Query, SeriesData, SignalMeta, Window};
-use disrupt_machine::{Connector, Image, Level, LogEntry, Outcome, State};
+use disrupt_machine::{Connector, Image, Level, LogEntry, Outcome, State, Stopped};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -322,8 +322,8 @@ pub fn list() -> Vec<Tool> {
             "stop",
             "Stop everything",
             "Stop every component on the machine that can move, at once, including moves on \
-             their way, and refuse every move still waiting for the operator. Always allowed, \
-             never asked about.",
+             their way, end the motion service's teleop, and refuse every move still waiting \
+             for the operator. Always allowed, never asked about.",
         )
         .annotate(
             ToolAnnotations::new()
@@ -603,7 +603,7 @@ impl Tools {
                     self.connector
                         .stop_all()
                         .await
-                        .map(|()| (json!({ "stopped": true }), "Stopped".to_owned()))
+                        .map(|stopped| stopped_answer(&stopped))
                         .map_err(|e| e.to_string())
                 };
                 self.record(agent, name, "Stop everything".into(), shown, None, work)
@@ -1020,6 +1020,29 @@ impl Tools {
             Err(e) => Err(e.to_string()),
         }
     }
+}
+
+/// What an agent is told after its stop: that everything was stopped, and each motion
+/// service that did not say it ended its teleop, with why.
+fn stopped_answer(stopped: &Stopped) -> Done {
+    let problems: Vec<String> = stopped
+        .teleop
+        .iter()
+        .filter_map(|t| t.problem.as_ref().map(|p| format!("{}: {p}", t.service)))
+        .collect();
+    let summary = if problems.is_empty() {
+        "Stopped".to_owned()
+    } else {
+        format!("Stopped; teleop not ended on {}", problems.join("; "))
+    };
+    let teleop: Vec<Value> = stopped
+        .teleop
+        .iter()
+        .map(
+            |t| json!({ "service": t.service, "ended": t.problem.is_none(), "problem": t.problem }),
+        )
+        .collect();
+    (json!({ "stopped": true, "teleop": teleop }), summary)
 }
 
 /// `text`, cut to at most `most` characters with an ellipsis where it was cut.

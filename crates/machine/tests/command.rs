@@ -590,7 +590,7 @@ fn long_turn() -> Command {
 
 /// Runs `command` on `motor1` and, `delay` after it is on its way, `stop`. Gives the
 /// command's outcome, which must come soon.
-async fn overtaken<F: Future<Output = Result<(), MachineError>>>(
+async fn overtaken<T, F: Future<Output = Result<T, MachineError>>>(
     connector: &Connector,
     command: &Command,
     delay: Duration,

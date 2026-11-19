@@ -7,6 +7,7 @@ import type {
   MachineResource,
   MachineStatus,
   SignalInfo,
+  Stopped,
 } from "@/lib/datalink/client";
 import type { KeyPress } from "./signal-list-toggle";
 
@@ -130,6 +131,19 @@ export function describeMachine(status: MachineStatus | null): {
     default:
       return { title, detail: null };
   }
+}
+
+/**
+ * What a stop left undone, in words, or null when it did everything: each motion
+ * service that did not say it had ended its teleop, with why, since its teleop may
+ * still move an arm at the next pose it is sent.
+ */
+export function stopProblem(stopped: Stopped): string | null {
+  const problems = stopped.teleop.filter((t) => t.problem !== null);
+  if (problems.length === 0) return null;
+  return `Teleop not ended on ${problems
+    .map((t) => `${t.service}: ${t.problem}`)
+    .join("; ")}`;
 }
 
 /**

@@ -772,10 +772,24 @@ describe("DataLink, machine requests", () => {
     const { link, socket } = await connected();
     const stopping = link.stop();
 
-    socket.reply(JSON.stringify({ type: "stopped", id: 1 }));
+    socket.reply(
+      JSON.stringify({
+        type: "stopped",
+        id: 1,
+        teleop: [
+          { service: "builtin", problem: null },
+          { service: "planner", problem: "DoCommand failed: unknown command" },
+        ],
+      }),
+    );
 
     expect(socket.sent).toEqual([{ type: "stop", id: 1 }]);
-    await expect(stopping).resolves.toBeUndefined();
+    await expect(stopping).resolves.toEqual({
+      teleop: [
+        { service: "builtin", problem: null },
+        { service: "planner", problem: "DoCommand failed: unknown command" },
+      ],
+    });
   });
 
   it("fails a stop the engine could not carry out", async () => {

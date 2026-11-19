@@ -424,6 +424,22 @@ async fn stop_should_refuse_moves_waiting_for_the_operator() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn stop_should_say_that_the_motion_service_ended_its_teleop() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "stop", json!({})).await;
+
+    assert_eq!(
+        result.structured_content,
+        Some(json!({
+            "stopped": true,
+            "teleop": [{ "service": "builtin", "ended": true, "problem": null }],
+        }))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_group_should_be_refused_without_asking() {
     let bench = bench().await;
     bench.desk.set_rule(Group::Read, Rule::Refuse);

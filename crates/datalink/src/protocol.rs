@@ -776,6 +776,23 @@ struct WireAgentCall {
     outcome: String,
 }
 
+/// One motion service told to end its teleop by a stop.
+#[derive(Serialize)]
+pub(crate) struct WireTeleop {
+    service: String,
+    /// Why it did not say it had ended its teleop, or null when it did.
+    problem: Option<String>,
+}
+
+impl From<disrupt_machine::TeleopEnded> for WireTeleop {
+    fn from(ended: disrupt_machine::TeleopEnded) -> Self {
+        Self {
+            service: ended.service,
+            problem: ended.problem,
+        }
+    }
+}
+
 impl From<Call> for WireAgentCall {
     fn from(call: Call) -> Self {
         Self {
@@ -1470,6 +1487,8 @@ enum TextReply {
     },
     Stopped {
         id: u32,
+        /// Every motion service told to end its teleop, and why one did not.
+        teleop: Vec<WireTeleop>,
     },
     Controlled {
         id: u32,
@@ -2168,7 +2187,10 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             // Stop wins over moves still waiting for the operator, too.
             agents.desk.refuse_all();
             match connector.stop_all().await {
-                Ok(()) => text(&TextReply::Stopped { id }),
+                Ok(stopped) => text(&TextReply::Stopped {
+                    id,
+                    teleop: stopped.teleop.into_iter().map(WireTeleop::from).collect(),
+                }),
                 Err(e) => error(Some(id), e.to_string()),
             }
         }

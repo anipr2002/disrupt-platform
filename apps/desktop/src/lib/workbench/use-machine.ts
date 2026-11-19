@@ -4,6 +4,7 @@ import type {
   DataLink,
   MachineStatus,
   SignalInfo,
+  Stopped,
 } from "@/lib/datalink/client";
 import { componentsOf } from "./machine";
 import {
@@ -29,7 +30,8 @@ export interface MachineView {
   /** Starts viam-server from a configuration file on this computer and connects. */
   run: (config: string) => Promise<void>;
   disconnect: () => Promise<void>;
-  stop: () => Promise<void>;
+  /** Stops the machine, and says what became of each motion service's teleop. */
+  stop: () => Promise<Stopped>;
   /** Takes a machine off the list, by its `recentId`. */
   forgetMachine: (id: string) => void;
 }
@@ -183,9 +185,10 @@ export function useMachine(
     asked.current();
   }, [link]);
 
-  const stop = useCallback(async () => {
-    if (link) await link.stop();
-  }, [link]);
+  const stop = useCallback(
+    async (): Promise<Stopped> => (link ? link.stop() : { teleop: [] }),
+    [link],
+  );
 
   return {
     status,

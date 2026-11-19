@@ -545,10 +545,12 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   dropped network) leaves such a move running to its end, since viam-server stops only
   what a session moved directly. One that disconnects does stop it, usually within
   tens of milliseconds, on viam-server 1.16 reached straight over gRPC; over WebRTC
-  this is untried. The app's Stop (`StopAll`) ends such a move, but leaves the motion
-  service's teleop running, ready to move the arm again at the next pose it is sent.
-  The built-in motion service cannot stop a plan by itself (`StopPlan` is not
-  supported).
+  this is untried. The app's Stop (`StopAll`) ends such a move, and then tells every
+  motion service to end its teleop, which `StopAll` leaves ready to move the arm again
+  at the next pose it is sent; a service that does not end it within a second is named
+  beside Stop, and the stop goes on without it. This was tried only against the
+  built-in motion service and viam-server's fake arm. The built-in motion service
+  cannot stop a plan by itself (`StopPlan` is not supported).
 - It is unproven that an unmodified viam-server will take its configuration from a
   cloud that is not Viam's. We have chosen that route for fleet features, so it needs
   a small experiment well before the fleet milestone starts.

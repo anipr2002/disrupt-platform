@@ -2550,3 +2550,39 @@ average over the minute before each run.
   (2026-11-18) rests on 48 steps at load 6 to 19, and on its arithmetic: a model of
   this motor starting from rest shows the 200 ms window reading 3 rpm 20 ms before the
   motor turns, and 50 ms within 2 ms of it.
+
+## 2026-11-19: Stop ends teleop
+
+**Trust level.** Tried against viam-server 1.16.0 on an M1 Pro with 8 cores, with
+viam-server's fake arm (`"arm-model": "ur5e"`, framed in the world), through the
+connector over gRPC on this computer, in debug builds. Load averages are stated beside
+the timings. Nothing was tried on a real arm, over WebRTC, or with a motion service
+other than the built-in one.
+
+- **viam-server lists its built-in motion service.** `builtin` is among the resource
+  names it gives, configured or not, so Stop finds it there; the connector adds it
+  anyway when it is missing, since every viam-server has it. With that addition taken
+  out, the test against a real viam-server still passed and only the unit test caught
+  it.
+- **`{"teleop_stop": true}` with no `component_name` ends the whole teleop pipeline.**
+  After it, `teleop_move` is refused with "teleop pipeline is not running; call
+  teleop_start first". Before this change, a `teleop_move` sent after Stop was taken
+  (`{"teleop_move": true}`), as the spike found (2026-11-18, section 4), and the test
+  that now passes failed for exactly that reason.
+- **What it costs Stop: one more round trip.** Plain `StopAll` and the connector's
+  whole stop (`StopAll`, then `teleop_stop` to each motion service at once), taken in
+  turn on one machine with nothing moving, 200 presses each, twice, at a load of 19 to
+  28 on 8 cores:
+
+  | | Median | 90th percentile | Most |
+  |---|---|---|---|
+  | `StopAll` alone, as Stop was | 0.77, 0.80 ms | 1.26, 1.83 ms | 3.3, 8.3 ms |
+  | `StopAll`, then `teleop_stop` | 1.46, 1.42 ms | 2.26, 2.35 ms | 3.9, 11.4 ms |
+
+  Measured alone before the change, at a load of 14, `StopAll` took a median of
+  0.96 ms over 100 presses. With a teleop pipeline running, the whole stop took 1.3 to
+  7.4 ms in five tries at a load of 19: ending the pipeline waits for its workers. A
+  motion service is given a second to answer, so one that hangs adds at most a second
+  to the answer Stop gives the operator, never to `StopAll`, which has already gone.
+  The spike's 14 ms median for `StopAll` was with an arm moving and loads of 66 to
+  562; these are an idle fake arm on a quieter computer.

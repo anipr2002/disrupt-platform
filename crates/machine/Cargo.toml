@@ -26,6 +26,8 @@ tonic = "0.9"
 
 [dev-dependencies]
 tempfile = "3"
+# Paused time, for timing tests that need no waiting.
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 prost-build = "0.11"
