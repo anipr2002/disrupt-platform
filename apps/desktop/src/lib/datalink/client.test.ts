@@ -1311,6 +1311,7 @@ describe("DataLink, agents", () => {
     state: "asking",
     decided_by: "rule",
     outcome: "",
+    kind: "agent",
   };
   const call = {
     call: 3,
@@ -1324,6 +1325,7 @@ describe("DataLink, agents", () => {
     state: "asking",
     decidedBy: "rule",
     outcome: "",
+    kind: "agent",
   };
 
   it("reads what agents are waiting on, with times as bigints", async () => {
@@ -1337,6 +1339,7 @@ describe("DataLink, agents", () => {
         connected: 1,
         policy: { read: "allow", move: "ask" },
         asking: [wireCall],
+        held_since_ns: null,
         command: "/opt/disrupt mcp",
         problem: null,
       }),
@@ -1347,8 +1350,52 @@ describe("DataLink, agents", () => {
       connected: 1,
       policy: { read: "allow", move: "ask" },
       asking: [call],
+      heldSinceNs: null,
       command: "/opt/disrupt mcp",
       problem: null,
+    });
+  });
+
+  it("allows agents again and reads back that nothing is held", async () => {
+    const { link, socket } = await connected();
+    const allowing = link.allowAgents();
+
+    socket.reply(
+      JSON.stringify({
+        type: "agents",
+        id: 1,
+        connected: 1,
+        policy: { read: "allow", move: "ask" },
+        asking: [],
+        held_since_ns: null,
+        command: null,
+        problem: null,
+      }),
+    );
+
+    expect(socket.sent).toEqual([{ type: "allow_agents", id: 1 }]);
+    await expect(allowing).resolves.toMatchObject({ heldSinceNs: null });
+  });
+
+  it("reads when Stop began holding agents, to the nanosecond", async () => {
+    const { link, socket } = await connected();
+    const reading = link.agents();
+
+    socket.reply(
+      JSON.stringify({
+        type: "agents",
+        id: 1,
+        connected: 1,
+        policy: { read: "allow", move: "ask" },
+        asking: [],
+        held_since_ns: "1795096923123456789",
+        command: null,
+        problem: null,
+      }),
+    );
+
+    await expect(reading).resolves.toMatchObject({
+      heldSinceNs: 1_795_096_923_123_456_789n,
     });
   });
 
@@ -1363,6 +1410,7 @@ describe("DataLink, agents", () => {
         connected: 0,
         policy: { read: "allow", move: "allow" },
         asking: [],
+        held_since_ns: null,
         command: null,
         problem: "not served",
       }),

@@ -96,6 +96,12 @@ Tauri's `app_data_dir` is `~/.local/share/dev.disrupt.desktop` on Linux. Check t
 `machines/`, `config-versions/`, `recordings/` and the agents' socket are made there,
 and that a recording's file name (`crates/recorder/src/library.rs`) is accepted.
 
+The hold Stop puts on agents' moves is kept there too, as `agent-hold.json`
+(`Desk::keeping_hold` in `crates/agent/src/desk.rs`), written beside itself and
+renamed into place. Press Stop with an agent connected, quit the app, start it again,
+and check the agent's next move is still refused with the first press's time; then
+allow agents and check the file is gone.
+
 ## Agent access (`crates/agent`)
 
 - **The socket's path** (`default_socket`) must fit a Unix socket's limit, 108 bytes

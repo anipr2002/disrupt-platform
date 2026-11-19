@@ -21,6 +21,7 @@
 //! | `DISRUPT_RECORDINGS_GB` | `10` | room the recordings made on their own may take, in gigabytes |
 //! | `DISRUPT_CONFIG_VERSIONS` | none | the folder to keep earlier versions of the configuration files it runs in (see `disrupt_machine::ConfigVersions`); left unset, none are kept |
 //! | `DISRUPT_MACHINES` | none | the folder to keep the machines made from the home screen in (see `disrupt_machine::MadeMachines`); left unset, none can be made |
+//! | `DISRUPT_AGENT_HOLD` | none | the file to keep the hold on agents' moves in, which the operator's Stop begins, so it outlasts the engine (see `disrupt_agent::Desk::keeping_hold`); left unset, a hold lasts while the engine runs |
 //!
 //! Interrupted or terminated, it finishes the recordings it is writing before it ends.
 //!
@@ -126,7 +127,15 @@ async fn engine() -> Result<()> {
         )
         .with_versions(versions),
     );
-    let desk = Arc::new(Desk::default());
+    let desk = Arc::new(match std::env::var_os("DISRUPT_AGENT_HOLD") {
+        // Reads the file.
+        Some(file) => {
+            tokio::task::spawn_blocking(move || Desk::default().keeping_hold(Path::new(&file)))
+                .await
+                .context("reading the hold on agents failed")?
+        }
+        None => Desk::default(),
+    });
     // Made before the agents' tools, which mark episodes beside the recordings.
     let recordings = match std::env::var_os("DISRUPT_RECORDINGS") {
         Some(folder) => {

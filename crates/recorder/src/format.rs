@@ -6,7 +6,7 @@
 //! | Topic | Schema | One message is |
 //! |---|---|---|
 //! | `/signals/<name>` | `disrupt.Sample` | one sample, `{"value"}`; `null` is a gap. The channel's metadata holds the signal's `name`, `unit` and `source` |
-//! | `/agent/calls` | `disrupt.AgentCall` | one call an agent made, as it ended |
+//! | `/agent/calls` | `disrupt.AgentCall` | one call an agent made, as it ended, or the operator holding agents' moves with Stop or allowing them again (`kind`) |
 //! | `/machine/log` | `disrupt.LogEntry` | one entry of viam-server's log |
 //! | `/machine/commands` | `disrupt.Command` | one command the operator sent a component |
 //! | `/machine/stops` | `disrupt.Stop` | the operator pressing Stop |
@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
-use disrupt_agent::{Call, CallState, Decider, Group};
+use disrupt_agent::{Call, CallKind, CallState, Decider, Group};
 use disrupt_machine::{Classification, Detection, Image, Level, LogEntry, Seen};
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +53,7 @@ pub(crate) const SAMPLE: Kind = Kind {
 
 pub(crate) const CALL: Kind = Kind {
     name: "disrupt.AgentCall",
-    schema: r#"{"type":"object","properties":{"id":{"type":"integer"},"agent":{"type":"string"},"tool":{"type":"string"},"words":{"type":"string"},"arguments":{},"group":{"type":["string","null"],"enum":["read","move",null]},"t_start_ns":{"type":"integer"},"t_end_ns":{"type":["integer","null"]},"state":{"type":"string"},"decided_by":{"type":"string"},"outcome":{"type":"string"}}}"#,
+    schema: r#"{"type":"object","properties":{"id":{"type":"integer"},"agent":{"type":"string"},"tool":{"type":"string"},"words":{"type":"string"},"arguments":{},"group":{"type":["string","null"],"enum":["read","move",null]},"t_start_ns":{"type":"integer"},"t_end_ns":{"type":["integer","null"]},"state":{"type":"string"},"decided_by":{"type":"string"},"outcome":{"type":"string"},"kind":{"type":"string","enum":["agent","hold","allow"],"description":"agent: a call an agent made; hold: the operator pressed Stop, holding agents' moves; allow: the operator let agents move again"}}}"#,
 };
 
 pub(crate) const LOG_ENTRY: Kind = Kind {
@@ -139,6 +139,9 @@ pub(crate) struct CallMessage {
     state: CallState,
     decided_by: Decider,
     outcome: String,
+    /// Absent from recordings made before the operator could hold agents.
+    #[serde(default)]
+    kind: CallKind,
 }
 
 impl From<&Call> for CallMessage {
@@ -155,6 +158,7 @@ impl From<&Call> for CallMessage {
             state: call.state,
             decided_by: call.decided_by,
             outcome: call.outcome.clone(),
+            kind: call.kind,
         }
     }
 }
@@ -173,6 +177,7 @@ impl From<CallMessage> for Call {
             state: message.state,
             decided_by: message.decided_by,
             outcome: message.outcome,
+            kind: message.kind,
         }
     }
 }
@@ -419,6 +424,15 @@ mod tests {
 
         assert_eq!(back.source(), "color");
         assert_eq!(back.seen(), seen);
+    }
+
+    #[test]
+    fn a_call_recorded_before_calls_had_a_kind_should_read_as_an_agents() {
+        let recorded = r#"{"id":3,"agent":"Codex","tool":"read","words":"Read","arguments":{},"group":"read","t_start_ns":1,"t_end_ns":2,"state":"done","decided_by":"rule","outcome":""}"#;
+
+        let call = Call::from(serde_json::from_str::<CallMessage>(recorded).expect("parses"));
+
+        assert_eq!(call.kind, CallKind::Agent);
     }
 
     #[test]

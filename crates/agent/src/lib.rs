@@ -9,6 +9,8 @@
 //! What an agent may do is decided here, not in anything it is told (rule 9 of
 //! `docs/plan.md`). Tools are grouped by risk ([`Group`]); the operator sets a [`Rule`]
 //! for each, and by default every move is put to them. Stopping is always allowed.
+//! Once the operator presses Stop, every move is refused until they allow agents again
+//! ([`Desk::hold`]); looking goes on.
 //! Every call, allowed or not, is recorded on the [`Desk`] with its arguments, its
 //! outcome and its times, and the operator's window shows it on the timeline beside
 //! the robot's data (rule 10).
@@ -20,8 +22,8 @@ pub mod socket;
 pub mod tools;
 
 pub use desk::{
-    ASK_PATIENCE, Call, CallState, Decider, Desk, Group, JOURNAL_CAPACITY, Policy, Present,
-    Refusal, Rule,
+    ASK_PATIENCE, Call, CallKind, CallState, Decider, Desk, Group, JOURNAL_CAPACITY, OPERATOR,
+    Policy, Present, Refusal, Rule,
 };
 pub use episodes::{BookedEpisode, EpisodeBook, EpisodeMark};
 pub use moves::{Move, words};

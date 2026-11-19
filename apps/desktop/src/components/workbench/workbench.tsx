@@ -6,6 +6,7 @@ import { TracePanel } from "@/components/trace-panel/trace-panel";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import type { PlotCursor } from "@/lib/scene/moment";
 import { useRecordedFrames } from "@/lib/scene/use-recorded-frames";
+import { holdShown } from "@/lib/workbench/agents";
 import { isCamera } from "@/lib/workbench/camera";
 import {
   type PaletteItem,
@@ -222,6 +223,8 @@ export function Workbench() {
     ? shownPage(route, abilities)
     : null;
   const here: Route = page ?? route;
+  // The Agents page says the hold itself, with its own way to end it.
+  const heldShown = holdShown(agents.status) && route !== "agents";
   const recordingsKept = recordings.status?.folder != null;
   // The open machine is a fresh object each time; what it says is what matters.
   const openKind = open?.kind ?? null;
@@ -352,10 +355,15 @@ export function Workbench() {
   };
   // Counts presses of Stop, so the controls stop calling an ended move running.
   const [stops, setStops] = useState(0);
-  const stopAll = useCallback(() => {
+  const stopAll = useCallback(async () => {
     setStops((n) => n + 1);
-    return machine.stop();
-  }, [machine.stop]);
+    try {
+      return await machine.stop();
+    } finally {
+      // Stop held agents' moves, failed or not: show it now, not at the next poll.
+      agents.refresh().catch(fail);
+    }
+  }, [machine.stop, agents.refresh, fail]);
 
   // A machine asked for on the home screen opens once it is connected, unless the
   // person has gone somewhere else in the meantime.
@@ -782,7 +790,11 @@ export function Workbench() {
           />
         )}
         {live && route === "agents" && (
-          <AgentsPage status={agents.status} onRule={agents.setRule} />
+          <AgentsPage
+            status={agents.status}
+            onRule={agents.setRule}
+            onAllowAgents={agents.allowAgents}
+          />
         )}
         {live &&
           route === "recordings" &&
@@ -827,10 +839,12 @@ export function Workbench() {
           />
         )}
 
-        {agents.status && agents.status.asking.length > 0 && (
+        {agents.status && (agents.status.asking.length > 0 || heldShown) && (
           <AgentRequests
             asking={agents.status.asking}
             onDecide={agents.decide}
+            heldSinceNs={heldShown ? agents.status.heldSinceNs : null}
+            onAllowAgents={agents.allowAgents}
           />
         )}
       </main>

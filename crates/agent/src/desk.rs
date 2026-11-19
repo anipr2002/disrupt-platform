@@ -1,12 +1,14 @@
 //! The operator's side of agent access: what agents may do without asking, the
-//! questions waiting for an answer, and the record of every call.
+//! questions waiting for an answer, the hold on agents' moves after the operator
+//! presses Stop, and the record of every call.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 /// How long a question waits for the operator before it counts as refused.
@@ -24,6 +26,18 @@ pub enum Group {
     Read,
     /// Telling a component to move.
     Move,
+}
+
+impl Group {
+    /// Whether the hold that follows the operator's Stop refuses calls of this group:
+    /// every group whose calls move hardware or change the machine. Looking is not
+    /// held. A new group must say which it is.
+    pub fn held_by_stop(self) -> bool {
+        match self {
+            Self::Read => false,
+            Self::Move => true,
+        }
+    }
 }
 
 /// What happens when an agent makes a call of some group.
@@ -94,11 +108,30 @@ pub enum Decider {
     Operator,
     /// Nobody answered in time.
     Timeout,
-    /// The operator pressed Stop while it was waiting.
+    /// The operator pressed Stop: while it was waiting, or before it was made, so that
+    /// agents' moves were held.
     Stop,
     /// The agent gave up waiting.
     Agent,
 }
+
+/// What an entry in the record is. Agents make calls; the operator holds their moves
+/// and lets them move again, which is recorded beside the calls so it shows on the
+/// same timeline. An agent cannot make an entry of the operator's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallKind {
+    /// A call an agent made.
+    #[default]
+    Agent,
+    /// The operator pressed Stop, and agents' moves are held from then on.
+    Hold,
+    /// The operator allowed agents to move again, ending a hold.
+    Allow,
+}
+
+/// Who an entry of the operator's is by, in place of an agent's name.
+pub const OPERATOR: &str = "Operator";
 
 /// One call an agent made, as the operator sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -125,6 +158,8 @@ pub struct Call {
     pub decided_by: Decider,
     /// What came of it: a short result, or why it failed or was refused.
     pub outcome: String,
+    /// Whether it is an agent's call or the operator holding or allowing agents' moves.
+    pub kind: CallKind,
 }
 
 /// Why a call may not go ahead.
@@ -142,6 +177,26 @@ pub enum Refusal {
     /// The operator pressed Stop while it was waiting.
     #[error("the operator pressed Stop")]
     Stopped,
+    /// The operator pressed Stop, and holds agents' moves until they allow them again.
+    #[error(
+        "the operator pressed Stop at {} (Unix seconds), and agents may not move anything \
+         until the operator allows them again. Looking still works",
+        unix_seconds(*.since_ns)
+    )]
+    Held {
+        /// When the hold began, in nanoseconds since 1970.
+        since_ns: i64,
+    },
+}
+
+/// Nanoseconds since 1970 as Unix seconds to the microsecond, written out exactly.
+fn unix_seconds(t_ns: i64) -> String {
+    let micros = t_ns.div_euclid(1_000);
+    format!(
+        "{}.{:06}",
+        micros.div_euclid(1_000_000),
+        micros.rem_euclid(1_000_000)
+    )
 }
 
 struct Inner {
@@ -150,6 +205,11 @@ struct Inner {
     next_id: u64,
     /// Answers awaited from the operator, by call.
     waiting: HashMap<u64, oneshot::Sender<bool>>,
+    /// When the operator's Stop began the hold on agents' moves now in force, in
+    /// nanoseconds since 1970.
+    held_since: Option<i64>,
+    /// Where the hold is kept, so that it outlasts the app.
+    kept: Option<mpsc::Sender<Option<i64>>>,
 }
 
 /// What agents may do, what they are waiting to be allowed, and what they did.
@@ -185,6 +245,8 @@ impl Desk {
                 calls: VecDeque::new(),
                 next_id: 1,
                 waiting: HashMap::new(),
+                held_since: None,
+                kept: None,
             }),
             patience,
             connected: AtomicUsize::new(0),
@@ -220,6 +282,30 @@ impl Desk {
         }
     }
 
+    /// Keeps the hold on agents' moves in the file at `path`, so that one in force
+    /// when the app ends is in force again when it starts, and takes up the hold kept
+    /// there now. A file that cannot be read counts as a hold begun now, since it may
+    /// have held one. The file is written on a thread of its own; this reads it, so it
+    /// blocks briefly.
+    #[must_use]
+    pub fn keeping_hold(self, path: &Path) -> Self {
+        let held_since = read_hold(path);
+        let (tell, told) = mpsc::channel();
+        let path = path.to_owned();
+        let started = std::thread::Builder::new()
+            .name("agent hold".to_owned())
+            .spawn(move || write_holds(&path, &told));
+        {
+            let mut inner = self.lock();
+            inner.held_since = held_since;
+            match started {
+                Ok(_) => inner.kept = Some(tell),
+                Err(error) => tracing::warn!(%error, "the hold on agents will not outlast the app"),
+            }
+        }
+        self
+    }
+
     /// Records that `agent` called `tool`, and returns the call's id.
     pub fn begin(
         &self,
@@ -230,25 +316,122 @@ impl Desk {
         group: Option<Group>,
     ) -> u64 {
         let mut inner = self.lock();
+        Self::add(
+            &mut inner,
+            Call {
+                id: 0,
+                agent: agent.to_owned(),
+                tool: tool.to_owned(),
+                words,
+                arguments,
+                group,
+                t_start_ns: now_ns(),
+                t_end_ns: None,
+                state: CallState::Running,
+                decided_by: Decider::Rule,
+                outcome: String::new(),
+                kind: CallKind::Agent,
+            },
+        )
+    }
+
+    /// Adds `call` to the record under the next id, which it returns.
+    fn add(inner: &mut Inner, mut call: Call) -> u64 {
         let id = inner.next_id;
         inner.next_id += 1;
         if inner.calls.len() == JOURNAL_CAPACITY {
             inner.calls.pop_front();
         }
-        inner.calls.push_back(Call {
-            id,
-            agent: agent.to_owned(),
-            tool: tool.to_owned(),
-            words,
-            arguments,
-            group,
-            t_start_ns: now_ns(),
-            t_end_ns: None,
-            state: CallState::Running,
-            decided_by: Decider::Rule,
-            outcome: String::new(),
-        });
+        call.id = id;
+        inner.calls.push_back(call);
         id
+    }
+
+    /// Records the operator holding or allowing agents' moves at `t_ns`.
+    fn note(inner: &mut Inner, kind: CallKind, t_ns: i64, words: &str, outcome: String) {
+        let tool = match kind {
+            CallKind::Hold => "hold",
+            CallKind::Allow => "allow",
+            CallKind::Agent => "call",
+        };
+        Self::add(
+            inner,
+            Call {
+                id: 0,
+                agent: OPERATOR.to_owned(),
+                tool: tool.to_owned(),
+                words: words.to_owned(),
+                arguments: serde_json::json!({}),
+                group: None,
+                t_start_ns: t_ns,
+                t_end_ns: Some(t_ns),
+                state: CallState::Done,
+                decided_by: Decider::Operator,
+                outcome,
+                kind,
+            },
+        );
+    }
+
+    /// Holds every move agents make, from now until the operator allows them again,
+    /// because the operator pressed Stop, and refuses every question waiting for an
+    /// answer. Calls that only look go on as before. A hold already in force keeps its
+    /// time. Says when the hold began.
+    pub fn hold(&self) -> i64 {
+        let mut inner = self.lock();
+        // Dropping the senders wakes every waiting call with a refusal.
+        inner.waiting.clear();
+        if let Some(since) = inner.held_since {
+            return since;
+        }
+        let since = now_ns();
+        inner.held_since = Some(since);
+        Self::note(
+            &mut inner,
+            CallKind::Hold,
+            since,
+            "Hold agents' moves after Stop",
+            "Agents may look but not move until allowed again".to_owned(),
+        );
+        Self::keep(&inner);
+        since
+    }
+
+    /// When the hold on agents' moves now in force began, in nanoseconds since 1970,
+    /// or `None` when agents may move within the rules.
+    pub fn held_since(&self) -> Option<i64> {
+        self.lock().held_since
+    }
+
+    /// Lets agents move again, within the rules, ending the hold Stop began. Says when
+    /// that hold had begun, or `None` when there was none.
+    pub fn allow_again(&self) -> Option<i64> {
+        let mut inner = self.lock();
+        let since = inner.held_since.take()?;
+        let t = now_ns();
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "milliseconds of a hold, shown to a person"
+        )]
+        let held_ms = t.saturating_sub(since) as f64 / 1e6;
+        Self::note(
+            &mut inner,
+            CallKind::Allow,
+            t,
+            "Allow agents to move again",
+            format!("Held for {:.3} s", held_ms / 1e3),
+        );
+        Self::keep(&inner);
+        Some(since)
+    }
+
+    /// Hands the hold now in force to the thread that keeps it in a file, if any.
+    fn keep(inner: &Inner) {
+        if let Some(kept) = &inner.kept
+            && kept.send(inner.held_since).is_err()
+        {
+            tracing::warn!("the hold on agents could not be kept: its thread has ended");
+        }
     }
 
     fn update(inner: &mut Inner, id: u64, change: impl FnOnce(&mut Call)) {
@@ -284,6 +467,9 @@ impl Desk {
     pub async fn permit(&self, id: u64, group: Group) -> Result<(), Refusal> {
         let answer = {
             let mut inner = self.lock();
+            // A hold wins over every rule: nothing that moves goes ahead, or is asked
+            // about, until the operator allows agents again.
+            Self::unheld(&mut inner, id, group)?;
             match inner.policy.rule(group) {
                 Rule::Allow => return Ok(()),
                 Rule::Refuse => {
@@ -341,21 +527,59 @@ impl Desk {
         Err(refusal.0)
     }
 
+    /// Whether call `id`, of `group`, let go ahead earlier, may still go ahead: a hold
+    /// begun since refuses it, and ends it. Checked again once a move is placed among
+    /// the machine's stops, so that a Stop pressed between [`Desk::permit`] and the
+    /// move being placed holds it, and one pressed after placing it stops it.
+    pub fn recheck(&self, id: u64, group: Group) -> Result<(), Refusal> {
+        Self::unheld(&mut self.lock(), id, group)
+    }
+
+    /// Refuses and ends call `id` when a hold is in force and holds its group.
+    fn unheld(inner: &mut Inner, id: u64, group: Group) -> Result<(), Refusal> {
+        match inner.held_since {
+            Some(since_ns) if group.held_by_stop() => {
+                let refusal = Refusal::Held { since_ns };
+                Self::end(
+                    inner,
+                    id,
+                    CallState::Refused,
+                    Some(Decider::Stop),
+                    refusal.to_string(),
+                );
+                Err(refusal)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Answers the question asked for call `id`. Says whether one was waiting.
     pub fn decide(&self, id: u64, allow: bool) -> bool {
         let tell = self.lock().waiting.remove(&id);
         tell.is_some_and(|tell| tell.send(allow).is_ok())
     }
 
-    /// Refuses every question waiting for an answer, because the operator pressed Stop.
+    /// Refuses every question waiting for an answer, because someone pressed Stop: an
+    /// agent with its `stop` tool. The operator's Stop does this and holds agents'
+    /// moves too ([`Desk::hold`]).
     pub fn refuse_all(&self) {
         // Dropping the senders wakes every waiting call with a refusal.
         self.lock().waiting.clear();
     }
 
-    /// Ends call `id` with `outcome`: a short result, or why it failed.
+    /// Ends call `id` with `outcome`: a short result, or why it failed. A call already
+    /// ended, such as one refused, keeps how it ended.
     pub fn finish(&self, id: u64, outcome: Result<String, String>) {
         let mut inner = self.lock();
+        let ended = inner
+            .calls
+            .iter()
+            .rev()
+            .find(|c| c.id == id)
+            .is_some_and(|c| c.t_end_ns.is_some());
+        if ended {
+            return;
+        }
         let (state, words) = match outcome {
             Ok(words) => (CallState::Done, words),
             Err(words) => (CallState::Failed, words),
@@ -390,6 +614,63 @@ impl Desk {
             .collect();
         (shown, total)
     }
+}
+
+/// The hold kept in a file, as it is written.
+#[derive(Serialize, Deserialize)]
+struct KeptHold {
+    /// When the hold began, in nanoseconds since 1970.
+    held_since_ns: i64,
+}
+
+/// The hold kept in the file at `path`, if any.
+fn read_hold(path: &Path) -> Option<i64> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "could not read the hold on agents, so agents are held");
+            return Some(now_ns());
+        }
+    };
+    match serde_json::from_slice::<KeptHold>(&bytes) {
+        Ok(kept) => Some(kept.held_since_ns),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "the hold on agents is not readable, so agents are held");
+            Some(now_ns())
+        }
+    }
+}
+
+/// Writes each hold `told` to the file at `path`, removing the file when there is
+/// none, until the desk is gone. Only the newest of those waiting is written.
+fn write_holds(path: &Path, told: &mpsc::Receiver<Option<i64>>) {
+    while let Ok(mut held_since) = told.recv() {
+        while let Ok(newer) = told.try_recv() {
+            held_since = newer;
+        }
+        if let Err(error) = write_hold(path, held_since) {
+            tracing::warn!(path = %path.display(), %error, "could not keep the hold on agents");
+        }
+    }
+}
+
+fn write_hold(path: &Path, held_since: Option<i64>) -> std::io::Result<()> {
+    let Some(held_since_ns) = held_since else {
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    };
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // Written beside it and moved into place, so the file is never half written.
+    let mut partial: PathBuf = path.to_owned();
+    partial.as_mut_os_string().push(".partial");
+    let text = serde_json::to_vec(&KeptHold { held_since_ns }).map_err(std::io::Error::other)?;
+    std::fs::write(&partial, text)?;
+    std::fs::rename(&partial, path)
 }
 
 /// An agent counted as connected. See [`Desk::arrive`].
@@ -583,6 +864,240 @@ mod tests {
 
         assert_eq!(desk.connected(), 1);
         drop(also);
+    }
+
+    #[test]
+    fn only_moves_should_be_held_by_stop() {
+        assert!(Group::Move.held_by_stop());
+        assert!(!Group::Read.held_by_stop());
+    }
+
+    #[tokio::test]
+    async fn permit_should_refuse_a_move_while_agents_are_held() {
+        let desk = Desk::default();
+        let since = desk.hold();
+        let id = call(&desk, Group::Move);
+
+        let outcome = desk.permit(id, Group::Move).await;
+
+        assert_eq!(outcome, Err(Refusal::Held { since_ns: since }));
+        let after = state(&desk, id);
+        assert_eq!(
+            (after.state, after.decided_by),
+            (CallState::Refused, Decider::Stop)
+        );
+        assert!(desk.asking().is_empty(), "a held move is not asked about");
+    }
+
+    #[tokio::test]
+    async fn a_hold_should_win_over_a_rule_that_allows_moves() {
+        let desk = Desk::default();
+        desk.set_rule(Group::Move, Rule::Allow);
+        desk.hold();
+        let id = call(&desk, Group::Move);
+
+        let outcome = desk.permit(id, Group::Move).await;
+
+        assert!(matches!(outcome, Err(Refusal::Held { .. })), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn permit_should_let_looking_go_ahead_while_agents_are_held() {
+        let desk = Desk::default();
+        desk.hold();
+        let id = call(&desk, Group::Read);
+
+        assert_eq!(desk.permit(id, Group::Read).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn allow_again_should_let_agents_move_within_the_rules() {
+        let desk = Desk::default();
+        desk.set_rule(Group::Move, Rule::Allow);
+        let since = desk.hold();
+
+        assert_eq!(desk.allow_again(), Some(since));
+        let id = call(&desk, Group::Move);
+        assert_eq!(desk.permit(id, Group::Move).await, Ok(()));
+        assert_eq!(desk.held_since(), None);
+    }
+
+    #[test]
+    fn allow_again_should_say_when_nothing_was_held() {
+        assert_eq!(Desk::default().allow_again(), None);
+    }
+
+    #[tokio::test]
+    async fn hold_should_refuse_every_waiting_call() {
+        let desk = std::sync::Arc::new(Desk::default());
+        let id = call(&desk, Group::Move);
+        let waiting = {
+            let desk = std::sync::Arc::clone(&desk);
+            tokio::spawn(async move { desk.permit(id, Group::Move).await })
+        };
+        while desk.asking().is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        desk.hold();
+
+        assert_eq!(waiting.await.unwrap(), Err(Refusal::Stopped));
+    }
+
+    #[test]
+    fn hold_should_keep_the_time_it_began_when_stop_is_pressed_again() {
+        let desk = Desk::default();
+        let first = desk.hold();
+
+        let second = desk.hold();
+
+        assert_eq!(second, first);
+        assert_eq!(desk.held_since(), Some(first));
+        let (calls, _) = desk.calls(i64::MIN, i64::MAX, usize::MAX);
+        assert_eq!(calls.len(), 1, "one hold is recorded once");
+    }
+
+    #[test]
+    fn a_hold_and_its_end_should_be_recorded_as_the_operators() {
+        let desk = Desk::default();
+        let since = desk.hold();
+        desk.allow_again();
+
+        let (calls, _) = desk.calls(i64::MIN, i64::MAX, usize::MAX);
+
+        let seen: Vec<_> = calls
+            .iter()
+            .map(|c| (c.kind, c.agent.as_str(), c.state, c.decided_by, c.group))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    CallKind::Hold,
+                    OPERATOR,
+                    CallState::Done,
+                    Decider::Operator,
+                    None
+                ),
+                (
+                    CallKind::Allow,
+                    OPERATOR,
+                    CallState::Done,
+                    Decider::Operator,
+                    None
+                ),
+            ]
+        );
+        assert_eq!(calls[0].t_start_ns, since);
+        assert_eq!(calls[0].t_end_ns, Some(since));
+        assert!(calls[1].t_start_ns >= since);
+    }
+
+    #[tokio::test]
+    async fn recheck_should_refuse_a_move_let_through_before_a_hold() {
+        let desk = Desk::default();
+        desk.set_rule(Group::Move, Rule::Allow);
+        let id = call(&desk, Group::Move);
+        desk.permit(id, Group::Move).await.unwrap();
+        let since = desk.hold();
+
+        let outcome = desk.recheck(id, Group::Move);
+
+        assert_eq!(outcome, Err(Refusal::Held { since_ns: since }));
+        assert_eq!(state(&desk, id).state, CallState::Refused);
+    }
+
+    #[test]
+    fn recheck_should_let_a_look_go_on_during_a_hold() {
+        let desk = Desk::default();
+        let id = call(&desk, Group::Read);
+        desk.hold();
+
+        assert_eq!(desk.recheck(id, Group::Read), Ok(()));
+    }
+
+    #[test]
+    fn finish_should_leave_a_refused_call_refused() {
+        let desk = Desk::default();
+        let id = call(&desk, Group::Move);
+        desk.hold();
+        let _ = desk.recheck(id, Group::Move);
+
+        desk.finish(id, Err("Not done".to_owned()));
+
+        assert_eq!(state(&desk, id).state, CallState::Refused);
+    }
+
+    #[test]
+    fn a_held_refusal_should_say_when_stop_was_pressed_in_unix_seconds() {
+        let refusal = Refusal::Held {
+            since_ns: 1_795_612_923_012_345_678,
+        };
+
+        assert_eq!(
+            refusal.to_string(),
+            "the operator pressed Stop at 1795612923.012345 (Unix seconds), and agents may not \
+             move anything until the operator allows them again. Looking still works"
+        );
+    }
+
+    /// Waits up to two seconds for `done`, which the thread keeping the hold makes true.
+    fn soon(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    }
+
+    #[test]
+    fn a_kept_hold_should_be_in_force_when_the_app_starts_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("agent-hold.json");
+        let since = Desk::default().keeping_hold(&path).hold();
+        assert!(soon(|| path.exists()), "the hold is kept");
+
+        let again = Desk::default().keeping_hold(&path);
+
+        assert_eq!(again.held_since(), Some(since));
+    }
+
+    #[test]
+    fn allowing_agents_again_should_end_the_kept_hold() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("agent-hold.json");
+        let desk = Desk::default().keeping_hold(&path);
+        desk.hold();
+        assert!(soon(|| path.exists()), "the hold is kept");
+
+        desk.allow_again();
+
+        assert!(soon(|| !path.exists()), "the kept hold is removed");
+        assert_eq!(Desk::default().keeping_hold(&path).held_since(), None);
+    }
+
+    #[test]
+    fn a_kept_hold_that_cannot_be_read_should_hold_agents() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("agent-hold.json");
+        std::fs::write(&path, "not a hold").unwrap();
+        let before = now_ns();
+
+        let desk = Desk::default().keeping_hold(&path);
+
+        assert!(desk.held_since().is_some_and(|since| since >= before));
+    }
+
+    #[test]
+    fn nothing_kept_should_hold_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+
+        let desk = Desk::default().keeping_hold(&folder.path().join("agent-hold.json"));
+
+        assert_eq!(desk.held_since(), None);
     }
 
     #[test]

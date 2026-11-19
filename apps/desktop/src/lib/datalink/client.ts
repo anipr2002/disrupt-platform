@@ -368,6 +368,12 @@ export type AgentCallState =
 /** Who let a call go ahead, or stopped it. */
 export type AgentDecider = "rule" | "operator" | "timeout" | "stop" | "agent";
 
+/**
+ * What an entry in the record of calls is: an agent's call, or the operator holding
+ * agents' moves with Stop (`hold`) or allowing them again (`allow`).
+ */
+export type AgentCallKind = "agent" | "hold" | "allow";
+
 /** One call an agent made. See `disrupt_agent::Call`. */
 export interface AgentCall {
   call: number;
@@ -386,6 +392,7 @@ export interface AgentCall {
   decidedBy: AgentDecider;
   /** A short result, or why it failed or was refused. */
   outcome: string;
+  kind: AgentCallKind;
 }
 
 /** Agent access as the operator sees it. */
@@ -395,6 +402,11 @@ export interface AgentsStatus {
   policy: AgentPolicy;
   /** Calls waiting for the operator, oldest first. */
   asking: AgentCall[];
+  /**
+   * When the operator's Stop began holding agents' moves, or null while agents may
+   * move within the rules. Agents may look while held.
+   */
+  heldSinceNs: bigint | null;
   /** What an agent runs to reach this app, ready for a shell; null when none can. */
   command: string | null;
   /** Why agents cannot reach this app, when they cannot. */
@@ -830,6 +842,7 @@ type TextReply =
       connected: number;
       policy: AgentPolicy;
       asking: WireAgentCall[];
+      held_since_ns: string | null;
       command: string | null;
       problem: string | null;
     }
@@ -1169,8 +1182,8 @@ export class DataLink {
   }
 
   /**
-   * Stops everything on the connected machine that can move, and ends every motion
-   * service's teleop.
+   * Stops everything on the connected machine that can move, ends every motion
+   * service's teleop, and holds agents' moves until `allowAgents`.
    */
   stop(): Promise<Stopped> {
     return new Promise((resolve, reject) => {
@@ -1546,6 +1559,11 @@ export class DataLink {
     return this.request(this.agentStatuses, { type: "rule", group, rule });
   }
 
+  /** Lets agents move again, within the rules, after the operator's Stop held them. */
+  allowAgents(): Promise<AgentsStatus> {
+    return this.request(this.agentStatuses, { type: "allow_agents" });
+  }
+
   /**
    * Answers the question an agent's call `call` put to the operator. Resolves false
    * when nothing was waiting any more: it was answered, or the agent gave up.
@@ -1797,6 +1815,8 @@ export class DataLink {
         connected: reply.connected,
         policy: reply.policy,
         asking: reply.asking.map(agentCall),
+        heldSinceNs:
+          reply.held_since_ns === null ? null : BigInt(reply.held_since_ns),
         command: reply.command,
         problem: reply.problem,
       });

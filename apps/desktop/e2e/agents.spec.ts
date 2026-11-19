@@ -153,7 +153,11 @@ test.afterAll(async () => {
 let agent: Agent;
 
 test.beforeEach(async ({ page }) => {
-  await engine((link) => link.setRule("move", "ask"));
+  await engine(async (link) => {
+    // A Stop pressed in a test before holds agents' moves until they are allowed.
+    await link.allowAgents();
+    await link.setRule("move", "ask");
+  });
   agent = await Agent.connect();
   await page.goto(`${PAGE}#/timeline`);
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);

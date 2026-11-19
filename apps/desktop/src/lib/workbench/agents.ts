@@ -4,7 +4,13 @@
  * React so they can be tested.
  */
 
-import type { AgentCall, AgentGroup, AgentRule } from "@/lib/datalink/client";
+import { clockTime } from "@/components/trace-panel/axis";
+import type {
+  AgentCall,
+  AgentGroup,
+  AgentRule,
+  AgentsStatus,
+} from "@/lib/datalink/client";
 
 /** How long a question waits for the operator. Matches `disrupt_agent::ASK_PATIENCE`. */
 export const ASK_PATIENCE_S = 120;
@@ -58,8 +64,49 @@ export function commandText(call: AgentCall): string {
   return command === undefined ? "" : JSON.stringify(command);
 }
 
+/**
+ * Whether the hold that follows Stop is shown over every page: while it is in force
+ * and an agent is connected to be held. With no agent connected it changes nothing,
+ * so only the Agents page says it.
+ */
+export function holdShown(status: AgentsStatus | null): boolean {
+  return status !== null && status.heldSinceNs !== null && status.connected > 0;
+}
+
+const MILLISECOND = 1e6;
+
+/**
+ * When Stop was pressed, to the millisecond, as the viewer's clock reads: "14:02:03.123",
+ * with the day before it when that was not today, "18 Nov 14:02:03.123".
+ */
+export function stoppedAt(
+  tNs: bigint,
+  nowNs: bigint,
+  utcOffsetNs: number,
+): string {
+  const time = clockTime(tNs, MILLISECOND, utcOffsetNs);
+  const day = (ns: bigint) =>
+    (ns + BigInt(Math.round(utcOffsetNs))) / 86_400_000_000_000n;
+  if (day(tNs) === day(nowNs)) return time;
+  const date = new Date(
+    Number((tNs + BigInt(Math.round(utcOffsetNs))) / 1_000_000n),
+  );
+  const month = date.toLocaleString("en-GB", {
+    month: "short",
+    timeZone: "UTC",
+  });
+  return `${date.getUTCDate()} ${month} ${time}`;
+}
+
+/** Who made a call: the agent by its name, or the operator, who reads it as "You". */
+export function whoWords(call: AgentCall): string {
+  return call.kind === "agent" ? call.agent : "You";
+}
+
 /** Where a call stands, in words, saying who decided when someone did. */
 export function stateWords(call: AgentCall): string {
+  if (call.kind === "hold") return "Held";
+  if (call.kind === "allow") return "Allowed again";
   switch (call.state) {
     case "asking":
       return "Waiting for you";
@@ -87,9 +134,18 @@ export function stateWords(call: AgentCall): string {
  * How a call is marked: what it is, that it was refused (which is safe, and quiet),
  * or that it failed.
  */
-export type CallTone = "read" | "move" | "stop" | "refused" | "trouble";
+export type CallTone =
+  | "read"
+  | "move"
+  | "stop"
+  | "allow"
+  | "refused"
+  | "trouble";
 
 export function callTone(call: AgentCall): CallTone {
+  // The operator's Stop holding agents is a stop; letting them move again is quiet.
+  if (call.kind === "hold") return "stop";
+  if (call.kind === "allow") return "allow";
   if (call.state === "failed") return "trouble";
   if (call.state === "refused") return "refused";
   if (call.group === null) return "stop";

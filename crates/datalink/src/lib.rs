@@ -68,9 +68,10 @@
 //! | `{"type":"set_gains","id":25,"motor":"motor1","p":0.1,"i":0.5,"d":0}` | text: a `gains` reply, once viam-server has rebuilt the motor with them |
 //! | `{"type":"step","id":26,"motor":"motor1","rpm":60,"seconds":2}` | text: `{"type":"step","id":26,"from_ns","held_ms","target","speeds":[[ms,rpm]…],"rise_ms","overshoot","settling_ms","steady_error","sampled"}` |
 //! | `{"type":"auto_tune","id":27,"motor":"motor1"}` | text: a `gains` reply with the gains viam-server found, once they are in the configuration |
-//! | `{"type":"agents","id":13}` | text: `{"type":"agents","id":13,"connected":n,"policy":{"read","move"},"asking":[call…],"command","problem"}` |
+//! | `{"type":"agents","id":13}` | text: `{"type":"agents","id":13,"connected":n,"policy":{"read","move"},"asking":[call…],"held_since_ns","command","problem"}` |
 //! | `{"type":"rule","id":14,"group":"move","rule":"allow"}` | text: an `agents` reply. Groups `read`, `move`; rules `allow`, `ask`, `refuse` |
 //! | `{"type":"decide","id":15,"call":3,"allow":true}` | text: `{"type":"decided","id":15,"found":true}`; `found` is false when nothing was waiting |
+//! | `{"type":"allow_agents","id":70}` | text: an `agents` reply, once agents may move again within the rules |
 //! | `{"type":"calls","id":16,"t0_ns":"…","t1_ns":"…","limit":500}` | text: `{"type":"calls","id":16,"calls":[call…],"total":n}` |
 //! | `{"type":"shell_open","id":35,"service":"shell","cols":80,"rows":24}` | text: `{"type":"shell_opened","id":35,"shell":1}`, once viam-server has started it |
 //! | `{"type":"shell_write","id":36,"shell":1,"data":"ls\r"}` | text: `{"type":"shell_written","id":36}` |
@@ -81,11 +82,16 @@
 //!
 //! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
 //! A call is `{"call","agent","tool","words","arguments","group","t_start_ns","t_end_ns",
-//! "state","decided_by","outcome"}`: `state` is `asking`, `running`, `done`, `failed` or
+//! "state","decided_by","outcome","kind"}`: `state` is `asking`, `running`, `done`, `failed` or
 //! `refused`, and `decided_by` is `rule`, `operator`, `timeout`, `stop` or `agent`.
+//! `kind` is `agent` for an agent's call, or `hold` or `allow` for the operator holding
+//! agents' moves with Stop and allowing them again, which are listed among the calls so
+//! they show on the same timeline.
 //! `asking` lists the calls waiting for the operator's answer. `command` is what an
 //! agent runs to reach this app, ready for a shell, or null with `problem` saying why
-//! none can. A `stop` also refuses every call still asking.
+//! none can. A `stop` also refuses every call still asking, and holds agents' moves
+//! until an `allow_agents`: `held_since_ns` says since when, and is null while agents
+//! may move within the rules. Agents may look while held.
 //!
 //! An episode is a named stretch of a machine's time, to come back to (see
 //! `disrupt_recorder::Episode`): `{"episode","name","t0_ns","t1_ns","note","by"}`,

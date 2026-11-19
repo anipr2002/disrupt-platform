@@ -397,6 +397,10 @@ pub(crate) enum Request {
         group: Group,
         rule: Rule,
     },
+    /// Lets agents move again after the operator's Stop held them.
+    AllowAgents {
+        id: u32,
+    },
     ShellOpen {
         id: u32,
         /// The machine's shell service to open it through.
@@ -519,6 +523,7 @@ impl Request {
             | Self::SaveConfig { id, .. }
             | Self::Decide { id, .. }
             | Self::Rule { id, .. }
+            | Self::AllowAgents { id }
             | Self::Record { id, .. }
             | Self::EndRecording { id }
             | Self::Keep { id, .. }
@@ -774,6 +779,7 @@ struct WireAgentCall {
     state: disrupt_agent::CallState,
     decided_by: disrupt_agent::Decider,
     outcome: String,
+    kind: disrupt_agent::CallKind,
 }
 
 /// One motion service told to end its teleop by a stop.
@@ -807,6 +813,7 @@ impl From<Call> for WireAgentCall {
             state: call.state,
             decided_by: call.decided_by,
             outcome: call.outcome,
+            kind: call.kind,
         }
     }
 }
@@ -1502,6 +1509,9 @@ enum TextReply {
         policy: disrupt_agent::Policy,
         /// Calls waiting for the operator, oldest first.
         asking: Vec<WireAgentCall>,
+        /// When the operator's Stop began holding agents' moves, as a decimal string,
+        /// or null when agents may move within the rules.
+        held_since_ns: Option<String>,
         command: Option<String>,
         problem: Option<String>,
     },
@@ -1998,6 +2008,7 @@ fn agents_reply(id: u32, agents: &Agents) -> Reply {
             .into_iter()
             .map(WireAgentCall::from)
             .collect(),
+        held_since_ns: agents.desk.held_since().map(|t| t.to_string()),
         command: agents.command.clone(),
         problem: agents.problem.clone(),
     })
@@ -2184,8 +2195,11 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
 
         Request::Stop { id } => {
             recordings.stop();
-            // Stop wins over moves still waiting for the operator, too.
-            agents.desk.refuse_all();
+            // Stop wins over moves still waiting for the operator, and holds agents'
+            // moves until the operator allows them again. Held before the machine is
+            // told, so that an agent's move placed after the stop is refused, and one
+            // placed before it is stopped by it.
+            agents.desk.hold();
             match connector.stop_all().await {
                 Ok(stopped) => text(&TextReply::Stopped {
                     id,
@@ -2717,6 +2731,11 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
 
         Request::Rule { id, group, rule } => {
             agents.desk.set_rule(group, rule);
+            agents_reply(id, agents)
+        }
+
+        Request::AllowAgents { id } => {
+            agents.desk.allow_again();
             agents_reply(id, agents)
         }
 
@@ -4289,10 +4308,75 @@ mod tests {
                 "connected": 0,
                 "policy": { "read": "allow", "move": "ask" },
                 "asking": [],
+                "held_since_ns": null,
                 "command": "/opt/disrupt mcp",
                 "problem": null,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn stop_should_hold_agents_moves_even_with_nothing_connected() {
+        let link = link(&engine());
+
+        let stopped = handle(&link, r#"{"type":"stop","id":7}"#).await;
+        let reply = json(handle(&link, r#"{"type":"agents","id":8}"#).await);
+
+        assert_eq!(json(stopped)["message"], "not connected to a machine");
+        let since = link.agents.desk.held_since().expect("held");
+        assert_eq!(reply["held_since_ns"], since.to_string());
+    }
+
+    #[tokio::test]
+    async fn allow_agents_should_end_the_hold_and_say_so() {
+        let link = link(&engine());
+        handle(&link, r#"{"type":"stop","id":7}"#).await;
+
+        let reply = json(handle(&link, r#"{"type":"allow_agents","id":8}"#).await);
+
+        assert_eq!(
+            (&reply["type"], &reply["id"]),
+            (&serde_json::json!("agents"), &serde_json::json!(8))
+        );
+        assert_eq!(reply["held_since_ns"], serde_json::Value::Null);
+        assert_eq!(link.agents.desk.held_since(), None);
+    }
+
+    #[tokio::test]
+    async fn a_hold_and_its_end_should_be_among_the_calls_as_the_operators() {
+        let link = link(&engine());
+        handle(&link, r#"{"type":"stop","id":7}"#).await;
+        handle(&link, r#"{"type":"allow_agents","id":8}"#).await;
+
+        let reply = json(
+            handle(
+                &link,
+                r#"{"type":"calls","id":9,"t0_ns":"0","t1_ns":"9223372036854775807","limit":10}"#,
+            )
+            .await,
+        );
+
+        let kinds: Vec<_> = reply["calls"]
+            .as_array()
+            .expect("calls")
+            .iter()
+            .map(|c| (c["kind"].clone(), c["agent"].clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (serde_json::json!("hold"), serde_json::json!("Operator")),
+                (serde_json::json!("allow"), serde_json::json!("Operator")),
+            ]
+        );
+    }
+
+    #[test]
+    fn allow_agents_should_be_refused_on_a_recording_and_answer_at_once() {
+        let parsed = parse(r#"{"type":"allow_agents","id":1}"#).expect("a request");
+
+        assert_eq!(parsed.changes_something(), Some(1));
+        assert!(!parsed.runs_long());
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
+import { useState } from "react";
 import type {
   AgentGroup,
   AgentRule,
@@ -11,21 +12,25 @@ import {
   connectLines,
   GROUPS,
   RULES,
+  stoppedAt,
 } from "@/lib/workbench/agents";
+import { FOCUS, NUMBER, PRESS } from "../ui/styles";
 import { CopyLine } from "./copy-line";
 import { Page, PartTitle } from "./page";
 
 interface Props {
   status: AgentsStatus | null;
   onRule: (group: AgentGroup, rule: AgentRule) => Promise<void>;
+  onAllowAgents: () => Promise<void>;
 }
 
 /**
  * Agent access: how to connect an agent on this computer, and what agents may do
  * without asking. What they did shows on each machine's timeline; a move waiting to be
- * let through is put to the person on whatever page they are on.
+ * let through is put to the person on whatever page they are on. After Stop, the hold
+ * on agents' moves is said here whether or not an agent is connected.
  */
-export function AgentsPage({ status, onRule }: Props) {
+export function AgentsPage({ status, onRule, onAllowAgents }: Props) {
   const connected = status?.connected ?? 0;
   return (
     <Page
@@ -57,6 +62,9 @@ export function AgentsPage({ status, onRule }: Props) {
 
       <section className="mt-8">
         <PartTitle>What agents may do without asking</PartTitle>
+        {status?.heldSinceNs != null && (
+          <Held since={status.heldSinceNs} onAllowAgents={onAllowAgents} />
+        )}
         <div className="mt-2 flex flex-col gap-2">
           {GROUPS.map(({ group, label }) => (
             <RulePicker
@@ -68,11 +76,51 @@ export function AgentsPage({ status, onRule }: Props) {
             />
           ))}
         </div>
-        <p className="mt-3 text-zinc-500">
-          Stop is always allowed, and refuses every move still waiting.
+        <p className="mt-3 text-pretty text-zinc-500">
+          Stop is always allowed, and refuses every move still waiting. Your
+          Stop also holds agents’ moves until you allow them again.
         </p>
       </section>
     </Page>
+  );
+}
+
+/** The hold your Stop put on agents' moves, which wins over every rule below it. */
+function Held({
+  since,
+  onAllowAgents,
+}: {
+  since: bigint;
+  onAllowAgents: () => Promise<void>;
+}) {
+  const [sending, setSending] = useState(false);
+  const at = stoppedAt(
+    since,
+    BigInt(Date.now()) * 1_000_000n,
+    -new Date().getTimezoneOffset() * 60e9,
+  );
+  return (
+    <div data-testid="agents-held" className="mt-2 flex items-center gap-3">
+      <p className="flex-1 text-pretty">
+        You pressed Stop at <time className={NUMBER}>{at}</time>. Agents may
+        look but not move.
+      </p>
+      <button
+        type="button"
+        disabled={sending}
+        onClick={() => {
+          setSending(true);
+          onAllowAgents().finally(() => setSending(false));
+        }}
+        className={clsx(
+          "relative h-7 shrink-0 rounded-full bg-zinc-900 px-3 text-xs font-medium text-white after:absolute after:inset-x-0 after:-inset-y-1.5 hover:bg-zinc-700 disabled:opacity-40",
+          PRESS,
+          FOCUS,
+        )}
+      >
+        Allow agents to move
+      </button>
+    </div>
   );
 }
 

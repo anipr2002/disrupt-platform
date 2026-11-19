@@ -9,6 +9,7 @@ import {
   callMarks,
   callMs,
   stateWords,
+  whoWords,
 } from "@/lib/workbench/agents";
 import { seconds } from "@/lib/workbench/controls";
 import { FOCUS, NUMBER } from "../ui/styles";
@@ -34,6 +35,7 @@ const MARK: Record<CallTone, string> = {
   read: "bg-zinc-300",
   move: "bg-zinc-800",
   stop: "bg-red-500",
+  allow: "bg-zinc-500",
   refused: "bg-zinc-400",
   trouble: "bg-red-500",
 };
@@ -49,7 +51,8 @@ interface Shown {
  * Every call agents made over the stretch of time the plots show, under the time axis,
  * so what an agent did is read straight down from the moment the robot did something.
  * A strip marks where each call began: moves dark, refusals grey, stops and failures
- * in red. Pressing a call shows its arguments and how it ended.
+ * in red. Pressing a call shows its arguments and how it ended. Your Stop holding
+ * agents, and your allowing them again, are listed among the calls as yours.
  */
 export function AgentPanel({ link, windowRef, onError }: Props) {
   const [shown, setShown] = useState<Shown | null>(null);
@@ -146,7 +149,12 @@ export function AgentPanel({ link, windowRef, onError }: Props) {
           const expanded = open === call.call;
           const trouble = call.state === "failed";
           return (
-            <li key={call.call} data-state={call.state} data-tool={call.tool}>
+            <li
+              key={call.call}
+              data-state={call.state}
+              data-tool={call.tool}
+              data-kind={call.kind}
+            >
               <button
                 type="button"
                 aria-expanded={expanded}
@@ -166,7 +174,7 @@ export function AgentPanel({ link, windowRef, onError }: Props) {
                   {clockTime(call.tStartNs, MILLISECOND, utcOffsetNs())}
                 </time>
                 <span className="w-24 shrink-0 truncate text-zinc-400">
-                  {call.agent}
+                  {whoWords(call)}
                 </span>
                 <span
                   className={clsx(
@@ -189,11 +197,13 @@ export function AgentPanel({ link, windowRef, onError }: Props) {
               </button>
               {expanded && (
                 <div className="bg-zinc-50 px-6 pb-2 text-[12px]">
-                  <pre
-                    className={`whitespace-pre-wrap break-words text-zinc-900 ${NUMBER}`}
-                  >
-                    {call.tool} {JSON.stringify(call.arguments)}
-                  </pre>
+                  {call.kind === "agent" && (
+                    <pre
+                      className={`whitespace-pre-wrap break-words text-zinc-900 ${NUMBER}`}
+                    >
+                      {call.tool} {JSON.stringify(call.arguments)}
+                    </pre>
+                  )}
                   {call.outcome && (
                     <p
                       className={clsx(
@@ -204,12 +214,14 @@ export function AgentPanel({ link, windowRef, onError }: Props) {
                       {call.outcome}
                     </p>
                   )}
-                  <p className="mt-1 text-zinc-400">
-                    {call.tEndNs === null ? "Running for " : "Took "}
-                    <span className={NUMBER}>
-                      {seconds(callMs(call, nowNs))}
-                    </span>
-                  </p>
+                  {call.kind === "agent" && (
+                    <p className="mt-1 text-zinc-400">
+                      {call.tEndNs === null ? "Running for " : "Took "}
+                      <span className={NUMBER}>
+                        {seconds(callMs(call, nowNs))}
+                      </span>
+                    </p>
+                  )}
                 </div>
               )}
             </li>

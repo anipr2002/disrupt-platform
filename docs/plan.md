@@ -551,6 +551,13 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   beside Stop, and the stop goes on without it. This was tried only against the
   built-in motion service and viam-server's fake arm. The built-in motion service
   cannot stop a plan by itself (`StopPlan` is not supported).
+- After the operator presses Stop, every move an agent asks for is refused until the
+  operator allows agents again; looking goes on, and the operator's own controls are
+  not held. The hold outlasts disconnecting, connecting to another machine and
+  restarting the app, since it is kept in the app's data folder; a kept hold that
+  cannot be read counts as a hold. An agent's own `stop` holds nothing. While no agent
+  is connected the hold is said only on the Agents page. These are this app's choices,
+  for the owner to confirm.
 - It is unproven that an unmodified viam-server will take its configuration from a
   cloud that is not Viam's. We have chosen that route for fleet features, so it needs
   a small experiment well before the fleet milestone starts.

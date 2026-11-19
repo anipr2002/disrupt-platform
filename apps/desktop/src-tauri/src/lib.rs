@@ -101,7 +101,13 @@ pub fn run() -> tauri::Result<()> {
                 Connector::new(Arc::clone(&engine), Duration::from_secs_f64(HISTORY_S))
                     .with_versions(versions),
             );
-            let desk = Arc::new(Desk::default());
+            // A hold on agents' moves, which the operator's Stop begins, outlasts the
+            // app, so restarting it never lets agents move again. Without a data
+            // folder it lasts while the app runs.
+            let desk = Arc::new(match app.path().app_data_dir() {
+                Ok(data) => Desk::default().keeping_hold(&data.join("agent-hold.json")),
+                Err(_) => Desk::default(),
+            });
             // Without a place to keep them, the app still runs; it records nothing.
             let recordings = match app.path().app_data_dir() {
                 Ok(data) => Recordings::start(

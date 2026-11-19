@@ -19,6 +19,7 @@ export function statusKey(status: AgentsStatus): string {
     status.command,
     status.problem,
     status.asking.map((call) => call.call),
+    status.heldSinceNs?.toString() ?? null,
   ]);
 }
 
@@ -28,6 +29,10 @@ export interface Agents {
   /** Answers the question call `call` put to the operator. */
   decide: (call: number, allow: boolean) => Promise<void>;
   setRule: (group: AgentGroup, rule: AgentRule) => Promise<void>;
+  /** Lets agents move again after the operator's Stop held them. */
+  allowAgents: () => Promise<void>;
+  /** Asks again at once, as after a Stop, rather than at the next poll. */
+  refresh: () => Promise<void>;
 }
 
 /** Agent access as the operator sees it, kept up to date while `link` is open. */
@@ -89,5 +94,15 @@ export function useAgents(
     [link, take],
   );
 
-  return { status, decide, setRule };
+  const allowAgents = useCallback(async () => {
+    if (!link) return;
+    take(await link.allowAgents());
+  }, [link, take]);
+
+  const refresh = useCallback(async () => {
+    if (!link) return;
+    take(await link.agents());
+  }, [link, take]);
+
+  return { status, decide, setRule, allowAgents, refresh };
 }

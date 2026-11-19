@@ -49,6 +49,7 @@ so the operator can find it again and play it back; `episodes` lists those marke
 Every call you make is shown to the operator on a timeline beside the robot's data. \
 The operator decides what you may do without asking: by default every move is put to them, \
 and `control` waits until they allow or refuse it, for up to two minutes. \
+When the operator presses Stop, every move is refused until they allow agents again; looking still works. \
 `stop` is always allowed and never asked about. Use it whenever something is not going as intended.";
 
 /// The tools, for one connected agent.
@@ -323,7 +324,8 @@ pub fn list() -> Vec<Tool> {
             "Stop everything",
             "Stop every component on the machine that can move, at once, including moves on \
              their way, end the motion service's teleop, and refuse every move still waiting \
-             for the operator. Always allowed, never asked about.",
+             for the operator. Always allowed, never asked about. Unlike the operator's Stop, \
+             it does not hold your later moves.",
         )
         .annotate(
             ToolAnnotations::new()
@@ -550,8 +552,8 @@ impl Tools {
                     let words = words(&component, &command);
                     // Stopping one component is never asked about, like stopping them all.
                     let group = (command != Move::Stop).then_some(Group::Move);
-                    let work = async { self.control(&component, command).await };
-                    self.record(agent, name, words, shown, group, work).await
+                    let work = |id| self.control(id, group, &component, command);
+                    self.record_as(agent, name, words, shown, group, work).await
                 }
                 Err(failure) => {
                     let work = async { Err::<Done, _>(failure) };
@@ -580,14 +582,14 @@ impl Tools {
                         "Send {component} DoCommand {}",
                         shorten(&command.to_string(), SHOWN_COMMAND)
                     );
-                    let work = async {
-                        self.connector
-                            .do_command(&component, &command)
-                            .await
+                    let work = |id| async move {
+                        let sent = self.connector.do_command(&component, &command);
+                        self.unheld(id, Some(Group::Move))?;
+                        sent.await
                             .map(|answer| (answer, "Answered".to_owned()))
                             .map_err(|e| e.to_string())
                     };
-                    self.record(agent, name, words, shown, Some(Group::Move), work)
+                    self.record_as(agent, name, words, shown, Some(Group::Move), work)
                         .await
                 }
                 Err(failure) => {
@@ -597,6 +599,8 @@ impl Tools {
                 }
             },
             "stop" => {
+                // An agent's own stop holds no agent's later moves; only the operator's
+                // does. See `docs/plan.md`.
                 let work = async {
                     parse::<NoArguments>(&arguments)?;
                     self.desk.refuse_all();
@@ -629,15 +633,27 @@ impl Tools {
         group: Option<Group>,
         work: impl Future<Output = Result<(A, String), Failure>>,
     ) -> CallToolResult {
+        self.record_as(agent, tool, words, arguments, group, |_| work)
+            .await
+    }
+
+    /// [`Tools::record`], for `work` that needs the call's id.
+    async fn record_as<A: Answer, Work: Future<Output = Result<(A, String), Failure>>>(
+        &self,
+        agent: &str,
+        tool: &str,
+        words: String,
+        arguments: Value,
+        group: Option<Group>,
+        work: impl FnOnce(u64) -> Work,
+    ) -> CallToolResult {
         let id = self.desk.begin(agent, tool, words, arguments, group);
         if let Some(group) = group
             && let Err(refusal) = self.desk.permit(id, group).await
         {
-            return CallToolResult::error(vec![ContentBlock::text(format!(
-                "Not done: {refusal}."
-            ))]);
+            return CallToolResult::error(vec![ContentBlock::text(refused(&refusal))]);
         }
-        match work.await {
+        match work(id).await {
             Ok((answer, summary)) => {
                 self.desk.finish(id, Ok(summary));
                 answer.result()
@@ -1005,8 +1021,26 @@ impl Tools {
         Ok((Picture { about, image }, summary))
     }
 
-    async fn control(&self, component: &str, command: Move) -> Result<Done, Failure> {
-        match self.connector.command(component, &command.into()).await {
+    /// Checks call `id` against a hold once more, after its move has been placed among
+    /// the machine's stops (see [`Desk::recheck`]). A refused call is ended by the
+    /// desk, and keeps that ending.
+    fn unheld(&self, id: u64, group: Option<Group>) -> Result<(), Failure> {
+        match group {
+            Some(group) => self.desk.recheck(id, group).map_err(|r| refused(&r)),
+            None => Ok(()),
+        }
+    }
+
+    async fn control(
+        &self,
+        id: u64,
+        group: Option<Group>,
+        component: &str,
+        command: Move,
+    ) -> Result<Done, Failure> {
+        let sent = self.connector.command(component, &command.into());
+        self.unheld(id, group)?;
+        match sent.await {
             Ok(Outcome::Done) => Ok((json!({ "done": true }), "Done".to_owned())),
             Ok(Outcome::Grabbed { holding }) => Ok((
                 json!({ "done": true, "holding": holding }),
@@ -1020,6 +1054,11 @@ impl Tools {
             Err(e) => Err(e.to_string()),
         }
     }
+}
+
+/// What an agent is told when a call may not go ahead.
+fn refused(refusal: &crate::Refusal) -> String {
+    format!("Not done: {refusal}.")
 }
 
 /// What an agent is told after its stop: that everything was stopped, and each motion

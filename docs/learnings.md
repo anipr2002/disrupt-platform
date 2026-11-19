@@ -2551,7 +2551,7 @@ average over the minute before each run.
   this motor starting from rest shows the 200 ms window reading 3 rpm 20 ms before the
   motor turns, and 50 ms within 2 ms of it.
 
-## 2026-11-19: Stop ends teleop
+## 2026-11-19: Stop ends teleop, and holds agents' moves
 
 **Trust level.** Tried against viam-server 1.16.0 on an M1 Pro with 8 cores, with
 viam-server's fake arm (`"arm-model": "ur5e"`, framed in the world), through the
@@ -2586,3 +2586,17 @@ other than the built-in one.
   to the answer Stop gives the operator, never to `StopAll`, which has already gone.
   The spike's 14 ms median for `StopAll` was with an arm moving and loads of 66 to
   562; these are an idle fake arm on a quieter computer.
+- **A move let through just before a Stop could slip past the hold.** An agent's move
+  is checked against the hold when it is asked for, then placed among the machine's
+  stops when it is sent. A Stop pressed between the two would find the move not yet
+  placed, so the stop would not overtake it, and the hold would not see it either. So
+  the operator's Stop holds agents before it tells the machine, and a move checks the
+  hold again once it is placed: a Stop before that check refuses it, and one after it
+  overtakes it. On one thread nothing runs between the operator's Allow and their
+  Stop, which makes the test certain: without the second check the motor ran three
+  times in three.
+- **The hold and its lifting are kept as entries of the operator's in the record of
+  calls**, with a `kind` of `hold` or `allow`, so they reach the timeline, recordings
+  and playback by the path agents' calls already take. Recordings made before have no
+  `kind` and read as agents' calls. An agent cannot make such an entry: a tool it
+  invents is recorded as a failed call of its own.

@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { AGENT_SOCKET } from "./e2e/agent-socket";
+import { HOLD_FILE, HOLD_SOCKET } from "./e2e/hold-engine";
 import { CONFIG_VERSIONS_FOLDER, MACHINES_FOLDER } from "./e2e/machines-folder";
 import {
   AGENT_RECORDINGS_FOLDER,
@@ -113,6 +114,24 @@ export default defineConfig({
         DISRUPT_AGENT_SOCKET: AGENT_SOCKET,
         // Episodes agents mark are kept beside the recordings.
         DISRUPT_RECORDINGS: AGENT_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of their own for the Stop hold tests, serving agents on a socket of
+      // its own and keeping the hold in a file of its own, so a hold they leave reaches
+      // no other test. It runs its own fake machine on 18102.
+      // Pages reach it with `?port=4789&token=hold`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4789",
+        DISRUPT_TOKEN: "hold",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_AGENT_SOCKET: HOLD_SOCKET,
+        DISRUPT_AGENT_HOLD: HOLD_FILE,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

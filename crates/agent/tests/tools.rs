@@ -423,6 +423,200 @@ async fn stop_should_refuse_moves_waiting_for_the_operator() {
     assert_eq!(text(&result), "Not done: the operator pressed Stop.");
 }
 
+/// The operator's Stop, as the data link presses it: agents are held, then the machine
+/// is stopped.
+async fn operator_stop(bench: &Bench) -> i64 {
+    let since = bench.desk.hold();
+    let stopper = Client::dial(&bench.machine.address, SOON)
+        .await
+        .expect("dials");
+    stopper.stop_all().await.expect("stops");
+    since
+}
+
+fn power(power: f64) -> Value {
+    json!({ "component": "motor1", "command": { "do": "motor_power", "power": power } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_should_be_refused_after_the_operator_presses_stop() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = bench.agent().await;
+    let watcher = bench.watcher().await;
+    let since = operator_stop(&bench).await;
+
+    let result = call(&agent, "control", power(0.5)).await;
+
+    assert!(failed(&result));
+    let unix = format!("{}.{:06}", since / 1_000_000_000, since / 1_000 % 1_000_000);
+    assert_eq!(
+        text(&result),
+        format!(
+            "Not done: the operator pressed Stop at {unix} (Unix seconds), and agents may not \
+             move anything until the operator allows them again. Looking still works."
+        )
+    );
+    assert!(!watcher.motor_is_moving("motor1").await.expect("asks"));
+    assert!(
+        bench.desk.asking().is_empty(),
+        "a held move is not asked about"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn do_command_should_be_refused_while_agents_are_held() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = bench.agent().await;
+    operator_stop(&bench).await;
+
+    let result = call(
+        &agent,
+        "do_command",
+        json!({ "component": "generic1", "command": { "ping": 1 } }),
+    )
+    .await;
+
+    assert!(failed(&result));
+    assert!(text(&result).contains("pressed Stop"), "{}", text(&result));
+    let (calls, _) = bench.desk.calls(i64::MIN, i64::MAX, 100);
+    let refused = calls.last().expect("recorded");
+    assert_eq!(
+        (refused.tool.as_str(), refused.state, refused.decided_by),
+        ("do_command", CallState::Refused, Decider::Stop)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_should_go_on_while_agents_are_held() {
+    let bench = bench().await;
+    let agent = bench.agent().await;
+    operator_stop(&bench).await;
+
+    let machine = call(&agent, "machine", json!({})).await;
+    let signals = call(&agent, "signals", json!({})).await;
+    let image = call(&agent, "image", json!({ "camera": "cam1" })).await;
+    let stop_one = call(
+        &agent,
+        "control",
+        json!({ "component": "motor1", "command": { "do": "stop" } }),
+    )
+    .await;
+
+    for result in [&machine, &signals, &image, &stop_one] {
+        assert!(!failed(result), "{}", text(result));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_should_go_ahead_once_the_operator_allows_agents_again() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = bench.agent().await;
+    let watcher = bench.watcher().await;
+    operator_stop(&bench).await;
+    assert!(failed(&call(&agent, "control", power(0.5)).await));
+
+    bench.desk.allow_again();
+    let result = call(&agent, "control", power(0.5)).await;
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert!(watcher.motor_is_moving("motor1").await.expect("asks"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_move_should_still_be_put_to_the_operator_once_allowed_again() {
+    let bench = bench().await;
+    let agent = Arc::new(bench.agent().await);
+    operator_stop(&bench).await;
+    bench.desk.allow_again();
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move { call(&agent, "control", power(0.5)).await })
+    };
+
+    let id = bench.asked().await;
+    bench.desk.decide(id, true);
+
+    let result = moving.await.expect("the call ran");
+    assert!(!failed(&result), "{}", text(&result));
+}
+
+/// A move the operator allows just before pressing Stop has been let through but not
+/// yet placed among the machine's stops; it must be held all the same. On one thread,
+/// nothing runs between the answer and the Stop, so the order is certain.
+#[tokio::test(flavor = "current_thread")]
+async fn a_move_allowed_just_before_stop_should_be_held() {
+    let bench = bench().await;
+    let agent = Arc::new(bench.agent().await);
+    let watcher = bench.watcher().await;
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move { call(&agent, "control", power(0.5)).await })
+    };
+    let id = bench.asked().await;
+
+    bench.desk.decide(id, true);
+    bench.desk.hold();
+
+    let result = moving.await.expect("the call ran");
+    assert!(failed(&result));
+    assert!(
+        text(&result).contains("pressed Stop at"),
+        "{}",
+        text(&result)
+    );
+    assert!(!watcher.motor_is_moving("motor1").await.expect("asks"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_do_command_allowed_just_before_stop_should_be_held() {
+    let bench = bench().await;
+    let agent = Arc::new(bench.agent().await);
+    let sending = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "do_command",
+                json!({ "component": "generic1", "command": { "ping": 1 } }),
+            )
+            .await
+        })
+    };
+    let id = bench.asked().await;
+
+    bench.desk.decide(id, true);
+    bench.desk.hold();
+
+    let result = sending.await.expect("the call ran");
+    assert!(failed(&result));
+    assert!(
+        text(&result).contains("pressed Stop at"),
+        "{}",
+        text(&result)
+    );
+}
+
+/// An agent's own stop holds nothing: stopping must never cost an agent its moves, or
+/// it would learn not to stop. Only the operator's Stop holds agents.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_own_stop_should_not_hold_its_later_moves() {
+    let bench = bench().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = bench.agent().await;
+    let watcher = bench.watcher().await;
+
+    let stopped = call(&agent, "stop", json!({})).await;
+    let result = call(&agent, "control", power(0.5)).await;
+
+    assert!(!failed(&stopped), "{}", text(&stopped));
+    assert_eq!(bench.desk.held_since(), None);
+    assert!(!failed(&result), "{}", text(&result));
+    assert!(watcher.motor_is_moving("motor1").await.expect("asks"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_should_say_that_the_motion_service_ended_its_teleop() {
     let bench = bench().await;

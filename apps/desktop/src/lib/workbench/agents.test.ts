@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentCall } from "@/lib/datalink/client";
+import type { AgentCall, AgentsStatus } from "@/lib/datalink/client";
 import {
   callCountWords,
   callMarks,
@@ -9,8 +9,11 @@ import {
   commandText,
   connectedWords,
   connectLines,
+  holdShown,
   secondsLeft,
   stateWords,
+  stoppedAt,
+  whoWords,
 } from "./agents";
 
 const S = 1_000_000_000n;
@@ -31,6 +34,32 @@ function call(over: Partial<AgentCall> = {}): AgentCall {
     state: "asking",
     decidedBy: "rule",
     outcome: "",
+    kind: "agent",
+    ...over,
+  };
+}
+
+/** The operator's Stop holding agents, as the record lists it. */
+const hold = (over: Partial<AgentCall> = {}) =>
+  call({
+    agent: "Operator",
+    tool: "hold",
+    words: "Hold agents' moves after Stop",
+    group: null,
+    state: "done",
+    decidedBy: "operator",
+    kind: "hold",
+    ...over,
+  });
+
+function status(over: Partial<AgentsStatus> = {}): AgentsStatus {
+  return {
+    connected: 1,
+    policy: { read: "allow", move: "ask" },
+    asking: [],
+    heldSinceNs: 100n * S,
+    command: "/opt/disrupt mcp",
+    problem: null,
     ...over,
   };
 }
@@ -156,5 +185,67 @@ describe("callMs", () => {
   it("measures a finished call to its end and a running one to now", () => {
     expect(callMs(call({ tEndNs: 100n * S + 2_500_000n }), 999n * S)).toBe(2.5);
     expect(callMs(call(), 101n * S)).toBe(1000);
+  });
+});
+
+describe("holdShown", () => {
+  it("shows a hold while an agent is connected to be held", () => {
+    expect(holdShown(status())).toBe(true);
+  });
+
+  it("leaves it to the Agents page while no agent is connected", () => {
+    expect(holdShown(status({ connected: 0 }))).toBe(false);
+  });
+
+  it("shows nothing while agents may move", () => {
+    expect(holdShown(status({ heldSinceNs: null }))).toBe(false);
+    expect(holdShown(null)).toBe(false);
+  });
+});
+
+describe("stoppedAt", () => {
+  // 14:02:03.123456789 UTC on 19 November 2026.
+  const at = 1_795_096_923_123_456_789n;
+
+  it("gives the time of day to the millisecond", () => {
+    expect(stoppedAt(at, at + 60n * S, 0)).toBe("14:02:03.123");
+  });
+
+  it("reads it on the viewer's clock", () => {
+    expect(stoppedAt(at, at, 3_600e9)).toBe("15:02:03.123");
+  });
+
+  it("names the day when Stop was pressed on another", () => {
+    expect(stoppedAt(at, at + 86_400n * S, 0)).toBe("19 Nov 14:02:03.123");
+  });
+});
+
+describe("the operator's entries", () => {
+  it("are by you", () => {
+    expect(whoWords(hold())).toBe("You");
+    expect(whoWords(call())).toBe("Claude Code");
+  });
+
+  it("say that agents were held, and allowed again", () => {
+    expect(stateWords(hold())).toBe("Held");
+    expect(stateWords(hold({ kind: "allow", tool: "allow" }))).toBe(
+      "Allowed again",
+    );
+  });
+
+  it("mark a hold as a stop, and allowing again quietly", () => {
+    expect(callTone(hold())).toBe("stop");
+    expect(callTone(hold({ kind: "allow" }))).toBe("allow");
+  });
+
+  it("are not taken for an agent that calls itself the operator", () => {
+    const pretender = call({
+      agent: "Operator",
+      tool: "hold",
+      state: "failed",
+    });
+
+    expect(whoWords(pretender)).toBe("Operator");
+    expect(stateWords(pretender)).toBe("Failed");
   });
 });

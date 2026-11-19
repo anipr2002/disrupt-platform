@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use disrupt_agent::{Desk, EpisodeBook, EpisodeMark};
+use disrupt_agent::{CallKind, Desk, EpisodeBook, EpisodeMark};
 use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::{
     Detection, Frame, FrameSystem, Image, Level, LogEntry, LogFilter, Placement, Seen, WORLD,
@@ -444,6 +444,28 @@ fn an_agents_call_should_be_played_back() {
             .map(|c| (c.words.as_str(), c.outcome.as_str()))
             .collect::<Vec<_>>(),
         vec![("Set motor1's power to 30 %", "Done")]
+    );
+}
+
+#[test]
+fn the_operator_holding_agents_and_allowing_them_again_should_be_played_back() {
+    let rig = rig();
+    rig.connect();
+    rig.desk.hold();
+    rig.desk.allow_again();
+
+    rig.disconnect();
+
+    let (calls, _) = rig.only_recording().calls(0, i64::MAX, 10);
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| (c.kind, c.agent.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (CallKind::Hold, disrupt_agent::OPERATOR),
+            (CallKind::Allow, disrupt_agent::OPERATOR)
+        ]
     );
 }
 
