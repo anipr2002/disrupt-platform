@@ -7,6 +7,7 @@
  */
 
 import type { FrameNode } from "../charts/flame";
+import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
 import type { Obstacle } from "../scene/obstacles";
 import {
@@ -824,6 +825,8 @@ type TextReply =
   | { type: "obstacles"; id: number; obstacles: Obstacle[] }
   | { type: "plan"; id: number; plan: WirePlan }
   | { type: "plan_ran"; id: number }
+  | ({ type: "drawings"; id: number } & Drawings)
+  | { type: "drawings_cleared"; id: number; removed: number }
   | { type: "controlled"; id: number; holding: boolean | null }
   | { type: "command_result"; id: number; result: Record<string, unknown> }
   | {
@@ -970,6 +973,8 @@ export class DataLink {
   private readonly obstacleLists = new Map<number, Pending<Obstacle[]>>();
   private readonly plans = new Map<number, Pending<Plan>>();
   private readonly planRuns = new Map<number, Pending<void>>();
+  private readonly drawingLists = new Map<number, Pending<Drawings>>();
+  private readonly drawingClears = new Map<number, Pending<number>>();
   private readonly alertLists = new Map<number, Pending<Alert[]>>();
   private readonly alertReplies = new Map<number, Pending<Alert>>();
   private readonly alertDeletes = new Map<number, Pending<void>>();
@@ -1078,6 +1083,8 @@ export class DataLink {
       this.obstacleLists.size +
       this.plans.size +
       this.planRuns.size +
+      this.drawingLists.size +
+      this.drawingClears.size +
       this.alertLists.size +
       this.alertReplies.size +
       this.alertDeletes.size +
@@ -1521,6 +1528,32 @@ export class DataLink {
   }
 
   /**
+   * What programs drew with Viam's visualizer client, and whether they can draw here.
+   * With `since`, the revision last seen, `entities` is null when nothing changed, so
+   * the scene can ask often for little. A recording keeps nothing drawn.
+   */
+  drawings(since?: number): Promise<Drawings> {
+    return this.request(this.drawingLists, { type: "drawings", since });
+  }
+
+  /**
+   * The points of the drawn thing `uuid`, thinned to at most `points`: no more than
+   * the view showing them has pixels. In metres, in the thing's own frame.
+   */
+  drawnPoints(uuid: string, points: number): Promise<PointCloud> {
+    return this.request(this.cloudReplies, {
+      type: "drawn_points",
+      uuid,
+      points,
+    });
+  }
+
+  /** Takes away everything programs drew; resolves with how many things there were. */
+  clearDrawings(): Promise<number> {
+    return this.request(this.drawingClears, { type: "clear_drawings" });
+  }
+
+  /**
    * The episodes of the machine this link shows with any part from `t0Ns` to `t1Ns`,
    * oldest first, and the one begun and not yet ended.
    */
@@ -1933,6 +1966,15 @@ export class DataLink {
       settle(this.plans, reply.id, planFromWire(reply.plan));
     } else if (reply.type === "plan_ran") {
       settle(this.planRuns, reply.id, undefined);
+    } else if (reply.type === "drawings") {
+      settle(this.drawingLists, reply.id, {
+        revision: reply.revision,
+        listening: reply.listening,
+        count: reply.count,
+        entities: reply.entities,
+      });
+    } else if (reply.type === "drawings_cleared") {
+      settle(this.drawingClears, reply.id, reply.removed);
     } else if (reply.type === "frames") {
       settle(this.frameSystems, reply.id, {
         revision: reply.revision,
@@ -2031,6 +2073,8 @@ export class DataLink {
       this.obstacleLists,
       this.plans,
       this.planRuns,
+      this.drawingLists,
+      this.drawingClears,
       this.alertLists,
       this.alertReplies,
       this.alertDeletes,

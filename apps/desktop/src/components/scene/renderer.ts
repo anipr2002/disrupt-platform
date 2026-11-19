@@ -25,7 +25,7 @@ const SELECTED_EDGE = 0x4f46e5; // indigo-600
 const GRID = 0xe4e4e7; // zinc-200
 const GRID_AXES = 0xd4d4d8; // zinc-300
 /** x, y and z, in the colours every robotics tool gives them, a little muted. */
-const AXIS_COLOURS = [0xef4444, 0x16a34a, 0x3b82f6];
+export const AXIS_COLOURS = [0xef4444, 0x16a34a, 0x3b82f6];
 
 /** The field of view, in degrees, top to bottom. */
 export const FOV = 40;

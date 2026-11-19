@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TracePanel } from "@/components/trace-panel/trace-panel";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import type { PlotCursor } from "@/lib/scene/moment";
+import { useDrawnSomething } from "@/lib/scene/use-drawn";
 import { useRecordedFrames } from "@/lib/scene/use-recorded-frames";
 import { holdShown } from "@/lib/workbench/agents";
 import { isCamera } from "@/lib/workbench/camera";
@@ -200,9 +201,14 @@ export function Workbench() {
   // recording kept.
   const frames = played ? null : (status?.frames ?? null);
   const recordedFrames = useRecordedFrames(replay?.link ?? null);
+  // Programs drawing with Viam's visualizer client give a machine a scene of its own.
+  const drawnSomething = useDrawnSomething(
+    played || status?.state !== "connected" ? null : (live?.link ?? null),
+  );
   const framed = played
     ? recordedFrames > 0
-    : status?.state === "connected" && frames !== null && frames.frames > 0;
+    : status?.state === "connected" &&
+      ((frames !== null && frames.frames > 0) || drawnSomething);
   const abilities = useMemo(
     () => ({ drivable, tunable, logged, configurable, reachable, framed }),
     [drivable, tunable, logged, configurable, reachable, framed],

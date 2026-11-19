@@ -45,6 +45,9 @@ interface Props {
   revision: number | null;
 }
 
+/** The frame system of a machine whose configuration gives no part a frame. */
+const NO_FRAMES: FrameSystem = { frames: [] };
+
 /** Degrees the view turns for each pixel the pointer drags. */
 const TURN_PER_PIXEL = 0.4;
 /** How far the pointer must move before a press becomes a drag rather than a pick. */
@@ -196,10 +199,12 @@ export function SceneView({
     };
   }, []);
 
-  // The drawing loop: follows the plots' moment, places the scene there, draws.
+  // The drawing loop: follows the plots' moment, places the scene there, draws. A live
+  // machine with no frames still has a scene: what programs draw in it.
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer || !system) return;
+    const shown = system ?? (asked && !playback ? NO_FRAMES : null);
+    if (!renderer || !shown) return;
     let stopped = false;
     let busy = false;
     let shownKey = "";
@@ -344,7 +349,7 @@ export function SceneView({
         shownKey = key;
         if (signalIds.length === 0 || moment.tNs === null) {
           place(
-            placeScene(system, () => null),
+            placeScene(shown, () => null),
             moment,
           );
         } else {
@@ -354,7 +359,7 @@ export function SceneView({
             .read({ signals: signalIds, t0Ns: tNs, t1Ns: tNs })
             .then((readings) => {
               if (!stopped)
-                place(placeScene(system, inputsAt(readings, ids)), moment);
+                place(placeScene(shown, inputsAt(readings, ids)), moment);
             })
             .catch(() => {
               // Asked again at the next moment; a link that has gone is said elsewhere.
@@ -401,7 +406,7 @@ export function SceneView({
       for (const layer of layers) layer.dispose();
       renderer.layers.clear();
     };
-  }, [system, ids, link, playback, cursorRef]);
+  }, [system, asked, ids, link, playback, cursorRef]);
 
   const moveView = useCallback((change: (orbit: Orbit) => Orbit) => {
     const orbit = orbitRef.current;
@@ -654,7 +659,7 @@ export function SceneView({
           </button>
         </div>
 
-        {(drawProblem || problem || (asked && !system)) && (
+        {(drawProblem || problem || (asked && !system && playback)) && (
           <p
             data-testid="scene-problem"
             className="absolute inset-x-4 top-12 text-zinc-500"
