@@ -9,6 +9,9 @@
 //! (see `disrupt_agent`). Run as `disrupt-desktop mcp`, it opens no window and only
 //! bridges an agent to the running app.
 //!
+//! Programs written for Viam's visualizer draw in the Scene: the app takes their draw
+//! calls on `localhost:3030`, or the port `DISRUPT_DRAW_PORT` names (see `disrupt_draw`).
+//!
 //! Connected machines are recorded into `recordings` in the app's data folder (see
 //! `disrupt_recorder`), and the files being written are finished when the app ends.
 //! Machines made from the home screen are kept in `machines` there (see
@@ -54,6 +57,13 @@ fn random_token() -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The port to take draw calls on: `DISRUPT_DRAW_PORT` when it is a port, else Viam's.
+fn draw_port(asked: Option<&str>) -> u16 {
+    asked
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(disrupt_draw::DEFAULT_PORT)
 }
 
 /// Builds and runs the app. Returns when the last window closes.
@@ -134,6 +144,13 @@ pub fn run() -> tauri::Result<()> {
             });
             // Held in app state so the files can be finished when the app ends.
             app.manage(Arc::clone(&recordings));
+            // Programs written for Viam's visualizer draw in the Scene; the port moves
+            // with the same variable as the headless engine's, for a second copy.
+            let drawings = Arc::new(disrupt_draw::Drawings::default());
+            tauri::async_runtime::spawn(disrupt_draw::run(
+                Arc::clone(&drawings),
+                draw_port(std::env::var("DISRUPT_DRAW_PORT").ok().as_deref()),
+            ));
             let program = std::env::current_exe()?;
             tauri::async_runtime::spawn(async move {
                 let tools = Tools::new(
@@ -165,6 +182,7 @@ pub fn run() -> tauri::Result<()> {
                     },
                     recordings,
                     machines,
+                    drawings,
                 });
                 let result = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => disrupt_datalink::serve(link, listener, token.into()).await,
@@ -210,6 +228,18 @@ mod tests {
             .collect();
 
         assert_eq!(tokens.len(), 100);
+    }
+
+    #[test]
+    fn draw_port_should_be_viams_unless_another_is_asked_for() {
+        assert_eq!(
+            (
+                draw_port(None),
+                draw_port(Some("13030")),
+                draw_port(Some("nope"))
+            ),
+            (3030, 13030, 3030)
+        );
     }
 
     #[test]

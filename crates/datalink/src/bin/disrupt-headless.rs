@@ -22,6 +22,7 @@
 //! | `DISRUPT_CONFIG_VERSIONS` | none | the folder to keep earlier versions of the configuration files it runs in (see `disrupt_machine::ConfigVersions`); left unset, none are kept |
 //! | `DISRUPT_MACHINES` | none | the folder to keep the machines made from the home screen in (see `disrupt_machine::MadeMachines`); left unset, none can be made |
 //! | `DISRUPT_AGENT_HOLD` | none | the file to keep the hold on agents' moves in, which the operator's Stop begins, so it outlasts the engine (see `disrupt_agent::Desk::keeping_hold`); left unset, a hold lasts while the engine runs |
+//! | `DISRUPT_DRAW_PORT` | none | the port to take the draw calls of Viam's visualizer on, for the Scene (see `disrupt_draw`; the desktop app takes 3030); left unset, programs cannot draw here, so that several engines never contend for the visualizer's port |
 //!
 //! Interrupted or terminated, it finishes the recordings it is writing before it ends.
 //!
@@ -185,6 +186,11 @@ async fn engine() -> Result<()> {
         Some(folder) => MadeMachines::at(Path::new(&folder)),
         None => MadeMachines::off(),
     };
+    let drawings = Arc::new(disrupt_draw::Drawings::default());
+    if let Some(port) = std::env::var_os("DISRUPT_DRAW_PORT") {
+        let port: u16 = parse_or("DISRUPT_DRAW_PORT", port.into_string().ok(), 0)?;
+        tokio::spawn(disrupt_draw::run(Arc::clone(&drawings), port));
+    }
     let link = Arc::new(Link {
         engine,
         connector,
@@ -195,6 +201,7 @@ async fn engine() -> Result<()> {
         },
         recordings: Arc::clone(&recordings),
         machines: Arc::new(machines),
+        drawings,
     });
     tokio::select! {
         served = disrupt_datalink::serve(link, listener, token.into()) => served?,

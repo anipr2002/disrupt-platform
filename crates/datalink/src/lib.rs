@@ -48,6 +48,9 @@
 //! | `{"type":"cloud","id":63,"component":"cam1","points":200000}` | binary point cloud, layout below: a new one from the camera, at most `points` of it |
 //! | `{"type":"cloud","id":64,"component":"cam1","points":200000,"at_ns":"…"}` | binary point cloud: the newest one taken by then that is still kept |
 //! | `{"type":"clouds","id":65}` | text: `{"type":"clouds","id":65,"cameras":["cam1"]}`, the cameras this connection can show point clouds of, by name |
+//! | `{"type":"drawings","id":66,"since":41}` | text: `{"type":"drawings","id":66,"revision":42,"listening":{"state":"on","port":3030},"count":3,"entities":[…]}`, what programs drew with Viam's visualizer client; `entities` is null when nothing changed since `since`, which is optional; see `drawn.rs` |
+//! | `{"type":"drawn_points","id":67,"uuid":"…","points":200000}` | binary point cloud: the points of the thing drawn with that id, thinned like a camera's |
+//! | `{"type":"clear_drawings","id":68}` | text: `{"type":"drawings_cleared","id":68,"removed":3}`, once everything drawn is taken away |
 //! | `{"type":"vision","id":54,"camera":"cam1"}` | text: `{"type":"vision","id":54,"services":[{"name","detections","classifications","segments"}]}`, the vision services whose own camera this is, by name; none in a recording |
 //! | `{"type":"image","id":55,"component":"cam1","vision":"finder"}` | binary picture taken by that vision service, with what it found in the header's `vision` |
 //! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem","episode"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
@@ -354,6 +357,7 @@
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
 mod cloud;
+mod drawn;
 mod motion;
 mod picture;
 mod protocol;

@@ -33,6 +33,8 @@ pub struct Link {
     pub recordings: Arc<Recordings>,
     /// The machines this app made, to run on this computer.
     pub machines: Arc<MadeMachines>,
+    /// What programs drew with Viam's visualizer client, for the Scene.
+    pub drawings: Arc<disrupt_draw::Drawings>,
 }
 
 /// What one renderer connection shows: the machine as it is now, or a recording.
@@ -292,6 +294,22 @@ pub(crate) enum Request {
     Clouds {
         id: u32,
     },
+    /// What programs drew, unless nothing changed since revision `since` (see `drawn.rs`).
+    Drawings {
+        id: u32,
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    /// The points of one thing drawn, thinned to at most `points`.
+    DrawnPoints {
+        id: u32,
+        uuid: String,
+        points: usize,
+    },
+    /// Takes away everything programs drew.
+    ClearDrawings {
+        id: u32,
+    },
     /// Where a signal was above or below a value, in every finished recording.
     Find {
         id: u32,
@@ -511,6 +529,8 @@ impl Request {
                 // Waits for the motion service to plan, and for the arm to move.
                 | Self::Plan { .. }
                 | Self::RunPlan { .. }
+                // Thins what a program drew.
+                | Self::DrawnPoints { .. }
                 // Read and write the files of the machines this app made.
                 | Self::Machines { .. }
                 | Self::ConfigVersions { .. }
@@ -560,7 +580,8 @@ impl Request {
             | Self::ShellOpen { id, .. }
             | Self::ShellWrite { id, .. }
             | Self::ShellResize { id, .. }
-            | Self::ShellClose { id, .. } => Some(*id),
+            | Self::ShellClose { id, .. }
+            | Self::ClearDrawings { id } => Some(*id),
             _ => None,
         }
     }
@@ -2084,6 +2105,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         agents,
         recordings,
         machines,
+        drawings: _,
     } = link;
     let engine = match view {
         View::Live(_) => live,
@@ -2315,6 +2337,11 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             }
             crate::motion::ran(id, running.await)
         }
+        Request::Drawings { id, since } => crate::drawn::drawings_reply(id, since, view, link),
+        Request::DrawnPoints { id, uuid, points } => {
+            crate::drawn::points_reply(id, &uuid, points, view, link).await
+        }
+        Request::ClearDrawings { id } => crate::drawn::clear_reply(id, link),
         Request::Cloud {
             id,
             component,
@@ -2845,6 +2872,7 @@ mod tests {
             },
             recordings: Arc::new(Recordings::off()),
             machines: Arc::new(MadeMachines::off()),
+            drawings: Arc::default(),
         }
     }
 
@@ -3421,6 +3449,34 @@ mod tests {
             reply,
             Reply::Text(
                 r#"{"type":"error","id":55,"message":"not connected to a machine"}"#.to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn clear_drawings_should_be_a_change_a_recording_refuses() {
+        let request = parse(r#"{"type":"clear_drawings","id":68}"#).expect("parses");
+
+        assert_eq!(request.changes_something(), Some(68));
+    }
+
+    #[test]
+    fn drawn_points_should_be_answered_out_of_order() {
+        let request =
+            parse(r#"{"type":"drawn_points","id":67,"uuid":"ab","points":10}"#).expect("parses");
+
+        assert!(request.runs_long());
+    }
+
+    #[tokio::test]
+    async fn drawings_should_say_nothing_is_drawn_and_programs_cannot_draw_when_not_listening() {
+        let reply = ask(&engine(), r#"{"type":"drawings","id":66}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"drawings","id":66,"revision":0,"listening":{"state":"off"},"count":0,"entities":[]}"#
+                    .to_owned()
             )
         );
     }
