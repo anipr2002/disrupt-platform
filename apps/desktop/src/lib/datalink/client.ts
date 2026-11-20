@@ -16,6 +16,11 @@ import {
   planFromWire,
   type WirePlan,
 } from "../scene/plan";
+import {
+  type RecordedPlan,
+  recordedPlanFromWire,
+  type WireRecordedPlan,
+} from "../scene/recorded-plans";
 import { decodeCloud, isCloud, type PointCloud } from "./cloud";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
@@ -825,7 +830,11 @@ type TextReply =
   | { type: "obstacles"; id: number; obstacles: Obstacle[] }
   | { type: "plan"; id: number; plan: WirePlan }
   | { type: "plan_ran"; id: number }
-  | ({ type: "drawings"; id: number } & Drawings)
+  | { type: "recorded_plans"; id: number; plans: WireRecordedPlan[] }
+  | ({ type: "drawings"; id: number; cleared_ns: string | null } & Omit<
+      Drawings,
+      "clearedNs"
+    >)
   | { type: "drawings_cleared"; id: number; removed: number }
   | { type: "controlled"; id: number; holding: boolean | null }
   | { type: "command_result"; id: number; result: Record<string, unknown> }
@@ -974,6 +983,10 @@ export class DataLink {
   private readonly plans = new Map<number, Pending<Plan>>();
   private readonly planRuns = new Map<number, Pending<void>>();
   private readonly drawingLists = new Map<number, Pending<Drawings>>();
+  private readonly recordedPlanLists = new Map<
+    number,
+    Pending<RecordedPlan[]>
+  >();
   private readonly drawingClears = new Map<number, Pending<number>>();
   private readonly alertLists = new Map<number, Pending<Alert[]>>();
   private readonly alertReplies = new Map<number, Pending<Alert>>();
@@ -1084,6 +1097,7 @@ export class DataLink {
       this.plans.size +
       this.planRuns.size +
       this.drawingLists.size +
+      this.recordedPlanLists.size +
       this.drawingClears.size +
       this.alertLists.size +
       this.alertReplies.size +
@@ -1513,7 +1527,15 @@ export class DataLink {
     return this.request(this.plans, { type: "plan", component, goal });
   }
 
-  /** Plan `plan`, as the engine kept it. */
+  /**
+   * The plans a recording played back holds, oldest first, each with who asked and
+   * what became of its runs. None live. Only to be looked at: none can be run.
+   */
+  recordedPlans(): Promise<RecordedPlan[]> {
+    return this.request(this.recordedPlanLists, { type: "recorded_plans" });
+  }
+
+  /** Plan `plan`, as the engine kept it, or as a recording played back holds it. */
   planned(plan: number): Promise<Plan> {
     return this.request(this.plans, { type: "planned", plan });
   }
@@ -1530,21 +1552,32 @@ export class DataLink {
   /**
    * What programs drew with Viam's visualizer client, and whether they can draw here.
    * With `since`, the revision last seen, `entities` is null when nothing changed, so
-   * the scene can ask often for little. A recording keeps nothing drawn.
+   * the scene can ask often for little. A recording played back answers as of
+   * `atNs`, or its end: what was drawn then, rebuilt from the changes it holds.
    */
-  drawings(since?: number): Promise<Drawings> {
-    return this.request(this.drawingLists, { type: "drawings", since });
+  drawings(since?: number, atNs?: bigint): Promise<Drawings> {
+    return this.request(this.drawingLists, {
+      type: "drawings",
+      since,
+      at_ns: atNs === undefined ? undefined : String(atNs),
+    });
   }
 
   /**
    * The points of the drawn thing `uuid`, thinned to at most `points`: no more than
-   * the view showing them has pixels. In metres, in the thing's own frame.
+   * the view showing them has pixels. In metres, in the thing's own frame. A
+   * recording played back gives those it had at `atNs`, or at its end.
    */
-  drawnPoints(uuid: string, points: number): Promise<PointCloud> {
+  drawnPoints(
+    uuid: string,
+    points: number,
+    atNs?: bigint,
+  ): Promise<PointCloud> {
     return this.request(this.cloudReplies, {
       type: "drawn_points",
       uuid,
       points,
+      at_ns: atNs === undefined ? undefined : String(atNs),
     });
   }
 
@@ -1972,7 +2005,14 @@ export class DataLink {
         listening: reply.listening,
         count: reply.count,
         entities: reply.entities,
+        clearedNs: reply.cleared_ns ? BigInt(reply.cleared_ns) : null,
       });
+    } else if (reply.type === "recorded_plans") {
+      settle(
+        this.recordedPlanLists,
+        reply.id,
+        reply.plans.map(recordedPlanFromWire),
+      );
     } else if (reply.type === "drawings_cleared") {
       settle(this.drawingClears, reply.id, reply.removed);
     } else if (reply.type === "frames") {
@@ -2074,6 +2114,7 @@ export class DataLink {
       this.plans,
       this.planRuns,
       this.drawingLists,
+      this.recordedPlanLists,
       this.drawingClears,
       this.alertLists,
       this.alertReplies,

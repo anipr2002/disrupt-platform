@@ -44,6 +44,7 @@ function plan(steps: number[][], extra: Partial<Plan> = {}): Plan {
     unplanned: [],
     plannedMs: 21.4,
     tNs: 0n,
+    by: "operator",
     ...extra,
   };
 }

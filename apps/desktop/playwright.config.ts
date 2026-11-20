@@ -9,6 +9,11 @@ import {
   RECORDINGS_FOLDER,
   SCENE_RECORDINGS_FOLDER,
 } from "./e2e/recordings-folder";
+import {
+  REPLAY_DRAW_PORT,
+  REPLAY_RECORDINGS,
+  REPLAY_SOCKET,
+} from "./e2e/replay-engine";
 import { VISION_RECORDINGS_FOLDER } from "./e2e/vision-folder";
 
 /**
@@ -293,6 +298,33 @@ export default defineConfig({
       // tests to draw in, and a sensor, so its plots have something to show.
       command: "viam-server -config e2e/fixtures/draw-machine.json",
       port: 18103,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the tests of plans and drawings played back, which
+      // record, plan and draw, recording into a folder made fresh for each run, serving
+      // agents on a socket of its own and taking draw calls on 13031.
+      // Pages reach it with `?port=4793&token=replay`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4793",
+        DISRUPT_TOKEN: "replay",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: REPLAY_RECORDINGS,
+        DISRUPT_AGENT_SOCKET: REPLAY_SOCKET,
+        DISRUPT_DRAW_PORT: String(REPLAY_DRAW_PORT),
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // A real viam-server with a fake UR5e that has a frame, for the replay tests to
+      // plan its moves.
+      command: "viam-server -config e2e/fixtures/replay-machine.json",
+      port: 18107,
       timeout: 60_000,
       reuseExistingServer: !process.env.CI,
     },

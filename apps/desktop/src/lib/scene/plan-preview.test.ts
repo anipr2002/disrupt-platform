@@ -19,6 +19,7 @@ function plan(number: number, steps = 3): Plan {
     unplanned: [],
     plannedMs: 0,
     tNs: 0n,
+    by: "operator",
   };
 }
 

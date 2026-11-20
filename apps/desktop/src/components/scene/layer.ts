@@ -31,6 +31,7 @@ import * as THREE from "three";
 import type { DataLink } from "@/lib/datalink/client";
 import type { PlacedFrame, PlacedScene } from "@/lib/scene/frame-system";
 import type { Placement } from "@/lib/scene/pose";
+import { clockTime } from "../trace-panel/axis";
 
 /** The moment the scene shows. */
 export interface SceneMoment {
@@ -112,4 +113,12 @@ export function placementMatrix(
     TURN.set(r.x, r.y, r.z, r.w),
     UNIT,
   );
+}
+
+/**
+ * A moment as the scene writes the one it shows: the time of day where the viewer
+ * is, to the millisecond.
+ */
+export function sceneTime(tNs: bigint): string {
+  return clockTime(tNs, 1e6, -new Date().getTimezoneOffset() * 60e9);
 }

@@ -12,6 +12,7 @@ import {
 } from "@/lib/scene/frame-system";
 import { inputIds, inputsAt } from "@/lib/scene/inputs";
 import { momentKey, type PlotCursor, sceneMoment } from "@/lib/scene/moment";
+import { planPreview, recordedPreview } from "@/lib/scene/plan-preview";
 import { distance } from "@/lib/scene/pose";
 import { distanceText, POSE_WIDTH, poseRows } from "@/lib/scene/pose-text";
 import {
@@ -729,7 +730,10 @@ export function SceneView({
               )}
             </div>
           )}
-          {!playback && <PlanShown link={link} />}
+          <PlanShown
+            link={link}
+            store={playback ? recordedPreview : planPreview}
+          />
         </div>
       </div>
     </section>

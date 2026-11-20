@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  clearedLine,
   coloursEach,
   type DrawnEntity,
   drawnKind,
@@ -222,5 +223,15 @@ describe("what the scene says", () => {
     ).toBe("Programs cannot draw here: port 3030 is taken by another program.");
     expect(listeningLine({ state: "on", port: 3030 })).toBeNull();
     expect(listeningLine({ state: "off" })).toBeNull();
+  });
+
+  it("says when the operator cleared everything, while nothing is drawn since", () => {
+    const time = (tNs: bigint) => `${tNs} ns`;
+
+    expect([
+      clearedLine(40n, 0, time),
+      clearedLine(40n, 2, time),
+      clearedLine(null, 0, time),
+    ]).toEqual(["Drawings cleared at 40 ns.", null, null]);
   });
 });

@@ -1,0 +1,12 @@
+{
+  "network": { "bind_address": "localhost:18107" },
+  "components": [
+    {
+      "name": "arm1",
+      "api": "rdk:component:arm",
+      "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" },
+      "frame": { "parent": "world" }
+    }
+  ]
+}

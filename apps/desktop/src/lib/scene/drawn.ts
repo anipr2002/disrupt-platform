@@ -76,6 +76,8 @@ export interface Drawings {
   count: number;
   /** Null when nothing changed since the revision asked about. */
   entities: DrawnEntity[] | null;
+  /** For a recording, when the operator last cleared everything by the moment asked. */
+  clearedNs: bigint | null;
 }
 
 /** A Viam pose as a placement. */
@@ -277,6 +279,20 @@ export function drawnList(
     rows,
     more: Math.max(count - MOST_LISTED, 0),
   };
+}
+
+/**
+ * What a recording played back says when the operator had cleared everything drawn
+ * by `clearedNs` and nothing has been drawn since, with `time` writing the moment.
+ */
+export function clearedLine(
+  clearedNs: bigint | null,
+  count: number,
+  time: (tNs: bigint) => string,
+): string | null {
+  return clearedNs !== null && count === 0
+    ? `Drawings cleared at ${time(clearedNs)}.`
+    : null;
 }
 
 /** What the scene says under its frames about drawing here, or null for nothing. */

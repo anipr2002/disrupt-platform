@@ -62,6 +62,8 @@ export interface WirePlan {
   unplanned: string[];
   planned_ms: number;
   t_ns: string;
+  /** Who asked for it: `operator`, or an agent's name. Absent from older engines. */
+  by?: string;
 }
 
 /** A planned move of one arm, kept by the engine, to look at and then run exactly. */
@@ -89,6 +91,8 @@ export interface Plan {
   plannedMs: number;
   /** When it was made, nanoseconds since 1970. */
   tNs: bigint;
+  /** Who asked for it: `operator`, or the name an agent gave itself; empty if unknown. */
+  by: string;
 }
 
 export function planFromWire(wire: WirePlan): Plan {
@@ -105,6 +109,7 @@ export function planFromWire(wire: WirePlan): Plan {
     unplanned: wire.unplanned,
     plannedMs: wire.planned_ms,
     tNs: BigInt(wire.t_ns),
+    by: wire.by ?? "",
   };
 }
 

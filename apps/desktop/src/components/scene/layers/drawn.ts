@@ -5,7 +5,9 @@
  * revision last seen, so an unchanged answer is a few bytes; each thing is built once
  * and only built again when its program changes it, and only moved otherwise. Like
  * reported obstacles, drawings are of now: they are hidden while the scene shows a
- * moment past, and a recording keeps none.
+ * moment past. A recording played back keeps them: there they are asked for as they
+ * stood at the moment shown, whenever it changes, one request at a time, and the
+ * operator's Clear is said with its time; nothing there can be cleared.
  *
  * Colours and opacity are the caller's, since they are the caller's data; a thing
  * drawn without one is the scene's quiet grey. A cloud's points are fetched on their
@@ -21,6 +23,7 @@ import * as THREE from "three";
 import type { PointCloud } from "@/lib/datalink/cloud";
 import { cloudBudget, linearColours } from "@/lib/scene/clouds";
 import {
+  clearedLine,
   coloursEach,
   type DrawnEntity,
   drawnList,
@@ -38,6 +41,7 @@ import {
   placementMatrix,
   type SceneLayer,
   type SceneMoment,
+  sceneTime,
 } from "../layer";
 import { AXIS_COLOURS, FOV, shapeGeometry } from "../renderer";
 
@@ -370,6 +374,10 @@ export const drawn: SceneLayer = {
     let revision: number | undefined;
     let scene: PlacedScene | null = null;
     let live = false;
+    /** The moment shown, and the one last asked about, for a recording. */
+    let momentNs: bigint | null = null;
+    let askedNs: bigint | null | undefined;
+    let clearedNs: bigint | null = null;
     let asking = false;
     let askedAt = Number.NEGATIVE_INFINITY;
     let closed = false;
@@ -418,9 +426,10 @@ export const drawn: SceneLayer = {
 
     /** Moves each thing to where it is in the scene shown, and fetches points. */
     const place = () => {
-      group.visible = live;
+      const shown = live || playback;
+      group.visible = shown;
       placed = placeDrawn(entities, scene);
-      if (!live) return;
+      if (!shown) return;
       const clouds = entities.filter((e) => built.get(e.uuid)?.points).length;
       const budget = cloudBudget(context.pixels(), clouds);
       for (const entity of entities) {
@@ -456,7 +465,11 @@ export const drawn: SceneLayer = {
       points.asking = true;
       points.asked = { revision: entity.revision, budget };
       link
-        .drawnPoints(entity.uuid, budget)
+        .drawnPoints(
+          entity.uuid,
+          budget,
+          playback ? (momentNs ?? undefined) : undefined,
+        )
         .then((cloud) => {
           if (closed || built.get(entity.uuid)?.points !== points) return;
           points.fill(cloud, entity);
@@ -475,11 +488,14 @@ export const drawn: SceneLayer = {
     /** Writes the list of what is drawn, when what it says changed. */
     const writeList = () => {
       const listed = drawnList(entities, placed);
-      const key = JSON.stringify([listed, live]);
+      const cleared = playback
+        ? clearedLine(clearedNs, entities.length, sceneTime)
+        : null;
+      const key = JSON.stringify([listed, live, cleared]);
       if (key === listedKey) return;
       listedKey = key;
       if (!listed) {
-        list.replaceChildren();
+        list.replaceChildren(...(cleared ? [span(cleared)] : []));
         return;
       }
       const heading = document.createElement("p");
@@ -500,7 +516,8 @@ export const drawn: SceneLayer = {
             // A recording played back keeps nothing to clear.
           });
       });
-      heading.append(span(listed.heading), clear);
+      // Nothing in a recording played back can be cleared.
+      heading.append(span(listed.heading), ...(playback ? [] : [clear]));
       const rows = listed.rows.map((row) => {
         const line = document.createElement("p");
         line.className = "flex items-baseline gap-1.5";
@@ -513,7 +530,7 @@ export const drawn: SceneLayer = {
       const more = listed.more
         ? [span(`and ${listed.more.toLocaleString("en-US")} more`)]
         : [];
-      const past = live ? [] : [span("Shown only while live.")];
+      const past = live || playback ? [] : [span("Shown only while live.")];
       list.replaceChildren(heading, ...rows, ...more, ...past);
       for (const row of listed.rows) writeShown(row.uuid);
     };
@@ -539,17 +556,26 @@ export const drawn: SceneLayer = {
     };
 
     const ask = (now = false) => {
-      if (playback || closed || asking) return;
-      if (!now && performance.now() - askedAt < ASK_EVERY_MS) return;
+      if (closed || asking) return;
+      if (playback) {
+        // A recording is asked again only when the moment shown has changed.
+        if (askedNs === momentNs) return;
+      } else if (!now && performance.now() - askedAt < ASK_EVERY_MS) return;
       asking = true;
       askedAt = performance.now();
+      const at = momentNs;
+      askedNs = at;
       link
-        .drawings(revision)
+        .drawings(revision, playback ? (at ?? undefined) : undefined)
         .then((reply) => {
           if (closed) return;
-          say(listeningLine(reply.listening));
+          if (!playback) say(listeningLine(reply.listening));
           revision = reply.revision;
-          if (reply.entities === null) return;
+          clearedNs = reply.clearedNs;
+          if (reply.entities === null) {
+            writeList();
+            return;
+          }
           entities = reply.entities;
           sync();
           place();
@@ -559,20 +585,25 @@ export const drawn: SceneLayer = {
         })
         .catch(() => {
           // Asked again at the next moment; a link that has gone is said elsewhere.
+          askedNs = undefined;
         })
         .finally(() => {
           asking = false;
+          // The moment moved on while asking: catch up with where it is now.
+          if (playback && !closed && askedNs !== momentNs) ask();
         });
     };
 
-    // Asked once at once, so a scene shown paused still says what is drawn.
-    ask(true);
+    // Asked once at once, so a scene shown paused still says what is drawn; a
+    // recording is asked once the scene says which moment it shows.
+    if (!playback) ask(true);
 
     return {
       show(moment: SceneMoment, placedScene: PlacedScene) {
         scene = placedScene;
         live = moment.live && !playback;
-        if (live) ask();
+        momentNs = moment.tNs;
+        if (live || playback) ask();
         place();
         writeList();
         writeWhere();

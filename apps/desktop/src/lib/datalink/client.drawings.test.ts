@@ -94,7 +94,35 @@ describe("DataLink.drawings", () => {
       listening: LISTENING,
       count: 0,
       entities: [],
+      clearedNs: null,
     });
+  });
+
+  it("asks a recording for what was drawn at a moment, exactly", async () => {
+    const { link, socket } = await connected();
+    void link.drawings(3, 1763000000123456789n);
+
+    expect(socket.sent).toEqual([
+      { type: "drawings", id: 1, since: 3, at_ns: "1763000000123456789" },
+    ]);
+  });
+
+  it("gives back when a recording's drawings were last cleared, exactly", async () => {
+    const { link, socket } = await connected();
+    const asked = link.drawings(undefined, 5n);
+    socket.reply(
+      JSON.stringify({
+        type: "drawings",
+        id: 1,
+        revision: 4,
+        listening: LISTENING,
+        count: 0,
+        entities: [],
+        cleared_ns: "1763000000123456789",
+      }),
+    );
+
+    expect((await asked).clearedNs).toBe(1763000000123456789n);
   });
 
   it("gives back no entities when nothing changed", async () => {
@@ -146,6 +174,81 @@ describe("DataLink.drawnPoints", () => {
     );
 
     await expect(asked).rejects.toThrow("nothing drawn");
+  });
+});
+
+describe("DataLink.drawnPoints in a recording", () => {
+  it("asks for the points a thing had at a moment", async () => {
+    const { link, socket } = await connected();
+    void link.drawnPoints("ab12", 5000, 1763000000123456789n);
+
+    expect(socket.sent).toEqual([
+      {
+        type: "drawn_points",
+        id: 1,
+        uuid: "ab12",
+        points: 5000,
+        at_ns: "1763000000123456789",
+      },
+    ]);
+  });
+});
+
+describe("DataLink.recordedPlans", () => {
+  it("gives back each plan with who asked and what became of its runs", async () => {
+    const { link, socket } = await connected();
+    const asked = link.recordedPlans();
+    expect(socket.sent).toEqual([{ type: "recorded_plans", id: 1 }]);
+    socket.reply(
+      JSON.stringify({
+        type: "recorded_plans",
+        id: 1,
+        plans: [
+          {
+            plan: {
+              plan: 4,
+              component: "arm1",
+              goal: {
+                frame: "world",
+                pose: { x: 1, y: 2, z: 3, o_x: 0, o_y: 0, o_z: 1, theta: 0 },
+              },
+              steps: [[0], [1]],
+              units: ["deg"],
+              travel: [1],
+              path_mm: 5,
+              touching: [],
+              unchecked: [],
+              unplanned: [],
+              planned_ms: 9,
+              t_ns: "1763000000000000001",
+              by: "Codex",
+            },
+            recorded_ns: "1763000000000000001",
+            runs: [
+              {
+                t_ns: "1763000000000000002",
+                plan: 4,
+                by: "Codex",
+                state: "refused",
+                reason: "arm1 has moved",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const [plan] = await asked;
+    expect([plan.plan.by, plan.recordedNs, plan.runs[0]]).toEqual([
+      "Codex",
+      1763000000000000001n,
+      {
+        tNs: 1763000000000000002n,
+        by: "Codex",
+        state: "refused",
+        reason: "arm1 has moved",
+      },
+    ]);
   });
 });
 

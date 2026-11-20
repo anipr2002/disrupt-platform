@@ -7,6 +7,10 @@
  * The plan is of the machine now, so it is drawn only while the scene shows the
  * machine live. Where it is drawn follows the arm's mounting as it stands, so an arm
  * on something that moves is drawn on it.
+ *
+ * A recording played back draws instead the newest plan it holds by the moment shown
+ * (`planAt`), put in `recordedPreview` with what had become of it by then, so the
+ * card under the scene can say so; scrubbing moves it with the plots.
  */
 
 import * as THREE from "three";
@@ -21,9 +25,14 @@ import {
   parentWorld,
   toolPath,
 } from "@/lib/scene/plan";
-import { planPreview } from "@/lib/scene/plan-preview";
+import { planPreview, recordedPreview } from "@/lib/scene/plan-preview";
+import {
+  planAt,
+  type RecordedPlan,
+  storyLine,
+} from "@/lib/scene/recorded-plans";
 import type { SceneLayer } from "../layer";
-import { placementMatrix } from "../layer";
+import { placementMatrix, sceneTime } from "../layer";
 import { shapeGeometry } from "../renderer";
 
 /** The plan is what is selected for the person to judge, so it is indigo, seen through. */
@@ -62,9 +71,16 @@ export const plannedMotion: SceneLayer = {
     });
     const touchedMaterial = new THREE.LineBasicMaterial({ color: TOUCHED });
 
+    // A recording's plans are only ever put in a store of their own.
+    const preview = playback ? recordedPreview : planPreview;
     let system: FrameSystem | null = null;
     let placed: PlacedScene | null = null;
+    /** Whether the plan is drawn: live, or a recording's at any moment. */
     let live = false;
+    let recorded: RecordedPlan[] = [];
+    let momentNs: bigint | null = null;
+    /** The recorded plan put in the store, and what it said, not to put it twice. */
+    let recordedKey = "";
     let closed = false;
     /** What is drawn now: for which plan, and on what mounting. */
     let drawnFor = "";
@@ -164,7 +180,7 @@ export const plannedMotion: SceneLayer = {
     /** Moves the ghost to where the plan has the arm at the point chosen. */
     const pose = (): boolean => {
       if (!ghost || !plan) return false;
-      const at = planPreview.at();
+      const at = preview.at();
       if (at === posedAt) return false;
       posedAt = at;
       const placedGhost = placeScene(
@@ -193,7 +209,7 @@ export const plannedMotion: SceneLayer = {
       let changed = group.visible !== live || wasVisible !== live;
       group.visible = live;
       wasVisible = live;
-      const shown = planPreview.current()?.plan ?? null;
+      const shown = preview.current()?.plan ?? null;
       const drawable =
         shown !== null &&
         system !== null &&
@@ -229,17 +245,46 @@ export const plannedMotion: SceneLayer = {
       .catch(() => {
         // The scene says when there is no frame system; nothing to draw then.
       });
-    const unsubscribe = planPreview.subscribe(update);
+    const unsubscribe = preview.subscribe(update);
+
+    /** Puts the plan a recording holds at the moment shown in the store, if changed. */
+    const chooseRecorded = () => {
+      const at = planAt(recorded, momentNs);
+      const story = at ? storyLine(at, sceneTime) : "";
+      const key = at ? `${at.plan.plan}|${story}` : "";
+      if (key === recordedKey) return;
+      recordedKey = key;
+      recordedPreview.setOwn(
+        at ? { plan: at.plan, agent: null, call: null, recorded: story } : null,
+      );
+    };
+    if (playback) {
+      link
+        .recordedPlans()
+        .then((plans) => {
+          if (closed) return;
+          recorded = plans;
+          chooseRecorded();
+        })
+        .catch(() => {
+          // An engine older than recorded plans: there are none to show.
+        });
+    }
 
     return {
       show(moment, scene) {
         placed = scene;
-        live = moment.live && !playback;
+        live = playback || moment.live;
+        if (playback) {
+          momentNs = moment.tNs;
+          chooseRecorded();
+        }
         update();
       },
       dispose() {
         closed = true;
         unsubscribe();
+        if (playback) recordedPreview.setOwn(null);
         clear();
         for (const material of [
           ghostMaterial,

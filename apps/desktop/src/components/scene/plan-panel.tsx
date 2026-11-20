@@ -23,13 +23,12 @@ import {
   uncheckedLine,
   unplannedLine,
 } from "@/lib/scene/plan";
-import { planPreview } from "@/lib/scene/plan-preview";
+import { type PlanPreview, planPreview } from "@/lib/scene/plan-preview";
 import { fixed } from "@/lib/scene/pose-text";
+import { whoLine } from "@/lib/scene/recorded-plans";
 import { errorSentence } from "@/lib/workbench/sentence";
 import { FLOATING, FOCUS, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 
-const current = () => planPreview.current();
-const position = () => planPreview.at();
 const none = () => null;
 const zero = () => 0;
 
@@ -81,18 +80,31 @@ export function PlanStart({
  * arm stays in sight: where it goes, how far the end moves, what the planner does not
  * keep the arm from, and each joint at the point shown and over the whole move. Keys
  * step along it. An agent's plan is allowed or refused in its request; the operator's
- * own is run from here.
+ * own is run from here. A recording's plan, from `store`, is only looked at: it says
+ * what had become of it by the moment shown, and offers nothing to run.
  */
-export function PlanShown({ link }: { link: DataLink }) {
-  const preview = useSyncExternalStore(planPreview.subscribe, current, none);
-  const at = useSyncExternalStore(planPreview.subscribe, position, zero);
+export function PlanShown({
+  link,
+  store = planPreview,
+}: {
+  link: DataLink;
+  store?: PlanPreview;
+}) {
+  const preview = useSyncExternalStore(
+    store.subscribe,
+    () => store.current(),
+    none,
+  );
+  const at = useSyncExternalStore(store.subscribe, () => store.at(), zero);
   if (!preview) return null;
   return (
     <PlanCard
       key={preview.plan.plan}
       link={link}
+      store={store}
       plan={preview.plan}
       agent={preview.agent}
+      recorded={preview.recorded ?? null}
       at={at}
     />
   );
@@ -229,6 +241,9 @@ function GoalForm({
   );
 }
 
+/** A time of day as the scene writes one, to split out of a sentence. */
+const CLOCK = /(\d{2}:\d{2}:\d{2}\.\d{3})/;
+
 /** A number someone reads, in the mono face, keeping its width as it changes. */
 function Num({ children, width }: { children: string; width?: number }) {
   return (
@@ -243,13 +258,18 @@ function Num({ children, width }: { children: string; width?: number }) {
 
 function PlanCard({
   link,
+  store,
   plan,
   agent,
+  recorded,
   at,
 }: {
   link: DataLink;
+  store: PlanPreview;
   plan: Plan;
   agent: string | null;
+  /** What had become of a recorded plan by the moment shown; null for a live one. */
+  recorded: string | null;
   at: number;
 }) {
   const [running, setRunning] = useState(false);
@@ -275,27 +295,32 @@ function PlanCard({
   const along = (event: React.PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     const fraction = (event.clientX - box.left) / Math.max(box.width, 1);
-    planPreview.moveTo(Math.round((fraction * last) / FINE) * FINE);
+    store.moveTo(Math.round((fraction * last) / FINE) * FINE);
   };
   const across = (n: number) =>
     `calc(0.375rem + (100% - 0.75rem) * ${last === 0 ? 0 : n / last})`;
 
   return (
     <section
-      aria-label={`Plan ${plan.plan}`}
+      aria-label={`${recorded === null ? "Plan" : "Recorded plan"} ${plan.plan}`}
       data-testid="plan-panel"
       data-plan={plan.plan}
+      data-recorded={recorded !== null}
       className={`flex w-[27rem] max-w-full flex-col gap-1.5 rounded-2xl bg-white/95 px-3 py-2.5 text-[13px] ${FLOATING}`}
     >
       <div className="flex items-center gap-2">
         <h2 className="font-semibold tracking-tighter text-zinc-900">
-          Plan {plan.plan}
+          {recorded === null ? "Plan" : "Recorded plan"} {plan.plan}
         </h2>
         <span className="min-w-0 flex-1 truncate text-zinc-500">
           {plan.component}
-          {agent ? `, asked by ${agent}` : ""}
+          {recorded !== null
+            ? whoLine(plan) && `, ${whoLine(plan)}`
+            : agent
+              ? `, asked by ${agent}`
+              : ""}
         </span>
-        {!agent && (
+        {!agent && recorded === null && (
           <>
             <button
               type="button"
@@ -320,6 +345,19 @@ function PlanCard({
           </>
         )}
       </div>
+      {recorded !== null && (
+        <p data-testid="plan-recorded" className="text-pretty text-zinc-700">
+          {/* Times of day are readings: set as numbers, the words between them not. */}
+          {recorded.split(CLOCK).map((part, i) =>
+            i % 2 === 1 ? (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a part is its place in the sentence
+              <Num key={i}>{part}</Num>
+            ) : (
+              part
+            ),
+          )}
+        </p>
+      )}
       <p data-testid="plan-line" className="text-zinc-500">
         End to <Num>{fixed(x, 2)}</Num>, <Num>{fixed(y, 2)}</Num>,{" "}
         <Num>{fixed(z, 2)}</Num> mm in{" "}
@@ -363,7 +401,7 @@ function PlanCard({
             const next = scrubKey(event, at, plan);
             if (next === null) return;
             event.preventDefault();
-            planPreview.moveTo(next);
+            store.moveTo(next);
           }}
           onPointerDown={(event) => {
             event.currentTarget.setPointerCapture(event.pointerId);

@@ -7,6 +7,10 @@
  * A plan an agent is waiting on comes first, the oldest of them, since the operator
  * has to decide on it; the operator's own plan shows when none is waiting. A plan is
  * first shown at its last step, where the arm would end up.
+ *
+ * A recording played back has a store of its own, `recordedPreview`, so a plan it
+ * holds never reaches the live Scene or the agents' requests: its Scene's plan layer
+ * puts there the plan recorded by the moment shown, with what had become of it then.
  */
 
 import { lastPosition, type Plan } from "./plan";
@@ -18,6 +22,11 @@ export interface Preview {
   agent: string | null;
   /** The agent's call waiting on it, or null. */
   call: number | null;
+  /**
+   * For a plan a recording holds, what had become of it by the moment shown, as a
+   * sentence; absent for a plan of the machine now.
+   */
+  recorded?: string;
 }
 
 /** The plan to show: the oldest an agent waits on, else the operator's own. */
@@ -102,3 +111,6 @@ export class PlanPreview {
 
 /** The one the app shares. */
 export const planPreview = new PlanPreview();
+
+/** The plan a recording played back shows: only looked at, never run. */
+export const recordedPreview = new PlanPreview();
