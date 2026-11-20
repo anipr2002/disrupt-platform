@@ -20,7 +20,8 @@
 //! The connector can also start viam-server itself from a configuration file
 //! ([`Connector::run`]). Only then is the machine's log available, because
 //! viam-server's API has no way to read it, and only then can its configuration be
-//! edited ([`Connector::save_config`]). A viam-server started this way stops when the
+//! edited ([`Connector::save_config`]), whole or one component at a time
+//! ([`Connector::change_config`], [`ConfigChange`]). A viam-server started this way stops when the
 //! app does, even if the app dies without warning. Given [`ConfigVersions`], it keeps
 //! each version of the file it runs, as saved here or found changed, to compare and
 //! put back ([`Connector::config_versions`]). [`Connector::logs_matching`] reads
@@ -89,6 +90,7 @@ mod capture;
 mod client;
 mod collide;
 mod command;
+mod config_edit;
 mod connector;
 mod frames;
 mod health;
@@ -117,6 +119,7 @@ pub use access::Access;
 pub use capture::{KEPT_PER_SECOND, LIVE_PATIENCE, SHOWN_PER_SECOND};
 pub use client::{ApiKey, Client, Image, ResourceName};
 pub use command::{Command, Outcome, Pose, can_move};
+pub use config_edit::{ConfigChange, change_config, with_attributes, with_frame};
 pub use connector::{
     Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, SEGMENTS_PER_SECOND, Snapshot,
     State, Status, TakenCloud, TakenSegments,
@@ -214,6 +217,12 @@ pub enum MachineError {
         /// Why not.
         reason: String,
     },
+    /// The configuration is no longer what a change was made against: something else
+    /// changed it since it was read, so the change was not saved over it.
+    #[error(
+        "the configuration was changed elsewhere since it was read, so nothing was saved; read it again"
+    )]
+    ChangedElsewhere,
     /// The request is only for a machine this app started itself.
     #[error("this machine was not started by this app")]
     NotRun,

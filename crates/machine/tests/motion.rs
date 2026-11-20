@@ -477,6 +477,74 @@ async fn a_plan_should_go_around_an_obstacle_a_world_state_store_holds_in_a_part
     }
 }
 
+/// The fake UR5e of [`FAKE_ARM`] and an obstacle as the Scene's build mode adds one:
+/// viam-server's own `obstacle` model, a box of `size` centred at `at` in the world.
+fn arm_and_obstacle(at: [f64; 3], size: [f64; 3]) -> String {
+    format!(
+        r#"[
+    {{ "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake",
+      "attributes": {{ "arm-model": "ur5e" }}, "frame": {{ "parent": "world" }} }},
+    {{ "name": "slab", "api": "rdk:component:generic", "model": "rdk:builtin:obstacle",
+      "attributes": {{ "geometries": [ {{ "type": "box", "x": {}, "y": {}, "z": {} }} ] }},
+      "frame": {{ "parent": "world", "translation": {{ "x": {}, "y": {}, "z": {} }},
+                 "orientation": {{ "type": "ov_degrees", "value": {{ "x": 0, "y": 0, "z": 1, "th": 0 }} }} }} }}
+]"#,
+        size[0], size[1], size[2], at[0], at[1], at[2]
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_should_go_around_an_obstacle_added_to_the_configuration() {
+    let machine = FakeMachine::start(
+        r#"[
+    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" }, "frame": { "parent": "world" } }
+]"#,
+    );
+    let (engine, connector) = connected(&machine).await;
+    let start = end_at(&connector, &engine, &machine, &BENT).await;
+    let goal = moved_by(start, 0.0, 0.0, -300.0);
+    // The arm's base is at the world's origin, so its frame and the world's agree.
+    let slab = [start.x, start.y - 20.0, start.z - 100.0];
+    let half = [150.0, 80.0, 20.0];
+    let straight = connector.plan("arm1", &goal).await.expect("plans");
+    assert_eq!(straight.steps.len(), 2, "{:?}", straight.steps);
+
+    machine.configure(&arm_and_obstacle(slab, [300.0, 160.0, 40.0]));
+    assert!(
+        eventually(Duration::from_secs(30), || connector
+            .frame_system()
+            .is_some_and(|(_, system)| system
+                .frames
+                .iter()
+                .any(|f| f.name == "slab")))
+        .await,
+        "the obstacle never reached the frame system"
+    );
+    put(&connector, &engine, &machine, &BENT).await;
+
+    let plan = connector
+        .plan("arm1", &goal)
+        .await
+        .expect("plans around it");
+
+    assert!(plan.touching.is_empty(), "touches {:?}", plan.touching);
+    assert!(plan.steps.len() > 2, "{} steps", plan.steps.len());
+    for pair in plan.steps.windows(2) {
+        for joints in [
+            pair[0].clone(),
+            pair[0]
+                .iter()
+                .zip(&pair[1])
+                .map(|(a, b)| (a + b) / 2.0)
+                .collect::<Vec<f64>>(),
+        ] {
+            let end = end_at(&connector, &engine, &machine, &joints).await;
+            assert!(!inside(&end, slab, half), "the end passes {end:?}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn plan_should_refuse_and_name_a_world_state_store_that_does_not_answer() {
     let services = format!(

@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use disrupt_engine::Engine;
-use disrupt_machine::{ConfigVersions, Connector, Level, MachineError, Source, State};
+use disrupt_machine::{
+    ConfigChange, ConfigVersions, Connector, Level, MachineError, Shape, Source, State,
+};
 use support::eventually;
 
 const SOON: Duration = Duration::from_secs(15);
@@ -410,4 +412,172 @@ fn now_ns() -> i64 {
             .as_nanos(),
     )
     .expect("fits")
+}
+
+/// A sensor on a frame in the world, 100 mm along x.
+const ON_A_FRAME: &str = r#"[{ "name": "sensor1", "api": "rdk:component:sensor", "model": "rdk:builtin:fake",
+    "frame": { "parent": "world", "translation": { "x": 100, "y": 0, "z": 0 } } }]"#;
+
+/// Where `frame` is in its parent, along x, once the frame system has it.
+fn frame_x(connector: &Connector, frame: &str) -> Option<f64> {
+    let (_, system) = connector.frame_system()?;
+    system
+        .frames
+        .iter()
+        .find(|f| f.name == frame)
+        .map(|f| f.offset.x)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_config_should_move_a_frame_that_viam_server_then_places_there() {
+    let config = Config::new(ON_A_FRAME);
+    let connector = started(&config).await;
+    assert!(eventually(SOON, || frame_x(&connector, "sensor1") == Some(100.0)).await);
+
+    connector
+        .change_config(
+            &[ConfigChange::Frame {
+                component: "sensor1".to_owned(),
+                frame: Some(serde_json::json!({
+                    "parent": "world", "translation": { "x": 250, "y": 0, "z": 0 }
+                })),
+            }],
+            None,
+            true,
+        )
+        .await
+        .expect("changes");
+
+    assert!(
+        eventually(SOON, || frame_x(&connector, "sensor1") == Some(250.0)).await,
+        "frame at {:?}",
+        frame_x(&connector, "sensor1")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_config_should_add_an_obstacle_to_the_frame_system() {
+    let config = Config::new(ON_A_FRAME);
+    let connector = started(&config).await;
+
+    connector
+        .change_config(
+            &[ConfigChange::Add {
+                component: serde_json::json!({
+                    "name": "crate1",
+                    "api": "rdk:component:generic",
+                    "model": "rdk:builtin:obstacle",
+                    "attributes": { "geometries": [{ "type": "box", "x": 100, "y": 200, "z": 300 }] },
+                    "frame": { "parent": "sensor1", "translation": { "x": 0, "y": 400, "z": 0 } }
+                }),
+            }],
+            None,
+            true,
+        )
+        .await
+        .expect("changes");
+
+    assert!(
+        eventually(SOON, || connector.frame_system().is_some_and(
+            |(_, system)| {
+                system.frames.iter().any(|f| {
+                    f.name == "crate1"
+                        && f.parent == "sensor1"
+                        && f.model.as_ref().is_some_and(|m| {
+                            m.links.iter().flat_map(|l| &l.geometries).any(|g| {
+                                g.shape
+                                    == Shape::Box {
+                                        x: 100.0,
+                                        y: 200.0,
+                                        z: 300.0,
+                                    }
+                            })
+                        })
+                })
+            }
+        ))
+        .await,
+        "frames {:?}",
+        connector.frame_system()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_config_should_keep_the_versions_before_and_after() {
+    let config = Config::new(ON_A_FRAME);
+    let versions = tempfile::tempdir().expect("temporary folder");
+    let connector = started_keeping_versions(&config, versions.path()).await;
+    let first = config.text(config.port, ON_A_FRAME);
+
+    let (before, after) = connector
+        .change_config(
+            &[ConfigChange::Remove {
+                component: "sensor1".to_owned(),
+            }],
+            Some(&first),
+            true,
+        )
+        .await
+        .expect("changes");
+
+    assert_eq!(before, first);
+    let (_, listed) = connector.config_versions().await.expect("listed");
+    assert_eq!(
+        listed.iter().map(|v| v.source).collect::<Vec<_>>(),
+        [Source::Here, Source::File]
+    );
+    assert_eq!(
+        connector
+            .config_version(listed[0].t_ns)
+            .await
+            .expect("read"),
+        after
+    );
+    assert_eq!(std::fs::read_to_string(&config.path).expect("reads"), after);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_config_should_only_say_what_it_would_save_unless_asked_to_save() {
+    let config = Config::new(ON_A_FRAME);
+    let connector = started(&config).await;
+    let first = config.text(config.port, ON_A_FRAME);
+
+    let (_, after) = connector
+        .change_config(
+            &[ConfigChange::Remove {
+                component: "sensor1".to_owned(),
+            }],
+            None,
+            false,
+        )
+        .await
+        .expect("changes");
+
+    assert!(!after.contains("sensor1"));
+    assert_eq!(std::fs::read_to_string(&config.path).expect("reads"), first);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_config_should_refuse_a_configuration_changed_since_it_was_read() {
+    let config = Config::new(ON_A_FRAME);
+    let connector = started(&config).await;
+    let read = config.text(config.port, ON_A_FRAME);
+    let elsewhere = config.text(config.port, SENSOR);
+    std::fs::write(&config.path, &elsewhere).expect("writes");
+
+    let refused = connector
+        .change_config(
+            &[ConfigChange::Remove {
+                component: "sensor1".to_owned(),
+            }],
+            Some(&read),
+            true,
+        )
+        .await;
+
+    assert_eq!(refused.err(), Some(MachineError::ChangedElsewhere));
+    assert_eq!(
+        std::fs::read_to_string(&config.path).expect("reads"),
+        elsewhere
+    );
 }

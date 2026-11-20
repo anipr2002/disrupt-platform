@@ -31,6 +31,7 @@
 //! | `{"type":"probe","id":28,"addresses":["192.168.1.42:8080"]}` | text: `{"type":"probed","id":28,"up":[true]}`, whether anything answers at each address, without connecting to it; at most 64 |
 //! | `{"type":"config","id":11}` | text: `{"type":"config","id":11,"path":"…","text":"…"}` |
 //! | `{"type":"save_config","id":12,"text":"{…}"}` | text: `{"type":"config_saved","id":12}` once the file is written |
+//! | `{"type":"change_config","id":73,"changes":[{"kind":"frame","component":"arm1","frame":{…}}],"base":"{…}","save":true}` | text: `{"type":"config_changed","id":73,"before":"{…}","after":"{…}","saved":true}`. Each change is `frame` (`component`, `frame` or null), `attributes` (`component`, `set`: each one given, null taking it away), `add` (`component`: a whole entry) or `remove` (`component`); everything else is kept as written. `base` and `save` are optional |
 //! | `{"type":"config_versions","id":32}` | text: `{"type":"config_versions","id":32,"kept":true,"versions":[{"t_ns":"…","source","bytes"}]}`, newest first |
 //! | `{"type":"config_version","id":33,"t_ns":"…"}` | text: `{"type":"config_version","id":33,"t_ns":"…","text":"{…}"}` |
 //! | `{"type":"machines","id":29}` | text: `{"type":"machines","id":29,"folder","machines":[{"name","config","address","components","problem"}]}`, by name |
@@ -292,6 +293,12 @@
 //! (`file`), so a change made by an editor is kept too. `kept` is false when none are.
 //! `config_version` gives one back by its `t_ns`; putting it back is saving it.
 //!
+//! `change_config` makes its changes to the configuration as it is read now and,
+//! with `save`, saves the result as `save_config` does, so versions are kept the same
+//! way. Without `save` it only says what would be saved, for a diff. Given `base`, the
+//! text the changes were made against, it is refused when the configuration says
+//! anything else now, so a change made elsewhere meanwhile is never written over.
+//!
 //! A machine started anywhere else has a log and a configuration here too when
 //! Disrupt's access service runs on it (`disrupt:robot:access`, in `modules/robot`):
 //! the `machine` reply's `access` is then `{"service","log_file","log_problem",
@@ -306,7 +313,7 @@
 //! many the stretch holds. `level` is `debug`, `info`, `warn` or `error`; `fields` is
 //! viam-server's own JSON for the entry, or null. `save_config` writes the file, which
 //! viam-server notices and applies itself, or starts viam-server again when the address
-//! it serves on changed. `run` and `save_config` may take seconds, and are answered
+//! it serves on changed. `run`, `save_config` and `change_config` may take seconds, and are answered
 //! like `control`, out of order. See `disrupt_machine::Connector::run`.
 //!
 //! # How each part stands

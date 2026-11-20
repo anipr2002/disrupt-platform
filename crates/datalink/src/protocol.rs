@@ -215,6 +215,19 @@ pub(crate) enum Request {
         id: u32,
         text: String,
     },
+    /// Changes parts of the configuration (a component's frame, its attributes, a
+    /// component added or taken out), keeping the rest as written.
+    ChangeConfig {
+        id: u32,
+        changes: Vec<disrupt_machine::ConfigChange>,
+        /// The configuration the changes were made against; one that says anything
+        /// else now is refused, not written over.
+        #[serde(default)]
+        base: Option<String>,
+        /// Saves the change; without it, only says what the configuration would be.
+        #[serde(default)]
+        save: bool,
+    },
     DoCommand {
         id: u32,
         /// The component's name in the machine's configuration.
@@ -551,6 +564,7 @@ impl Request {
                 | Self::Vision { .. }
                 | Self::Run { .. }
                 | Self::SaveConfig { .. }
+                | Self::ChangeConfig { .. }
                 | Self::Recordings { .. }
                 // Read through every recording that holds the signal.
                 | Self::Find { .. }
@@ -608,6 +622,7 @@ impl Request {
             | Self::ConfigVersions { id }
             | Self::ConfigVersion { id, .. }
             | Self::SaveConfig { id, .. }
+            | Self::ChangeConfig { id, .. }
             | Self::Decide { id, .. }
             | Self::Rule { id, .. }
             | Self::AllowAgents { id }
@@ -1554,6 +1569,15 @@ enum TextReply {
     },
     ConfigSaved {
         id: u32,
+    },
+    ConfigChanged {
+        id: u32,
+        /// The configuration as it was read.
+        before: String,
+        /// And with the changes made.
+        after: String,
+        /// Whether it was saved.
+        saved: bool,
     },
     ConfigVersions {
         id: u32,
@@ -2925,6 +2949,24 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
 
         Request::SaveConfig { id, text: config } => match connector.save_config(&config).await {
             Ok(()) => text(&TextReply::ConfigSaved { id }),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+
+        Request::ChangeConfig {
+            id,
+            changes,
+            base,
+            save,
+        } => match connector
+            .change_config(&changes, base.as_deref(), save)
+            .await
+        {
+            Ok((before, after)) => text(&TextReply::ConfigChanged {
+                id,
+                before,
+                after,
+                saved: save,
+            }),
             Err(e) => error(Some(id), e.to_string()),
         },
     }

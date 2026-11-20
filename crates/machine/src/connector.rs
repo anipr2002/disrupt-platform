@@ -721,6 +721,31 @@ impl Connector {
         Ok(())
     }
 
+    /// Makes `changes` to the configuration of the machine connected to, as
+    /// [`crate::change_config`] does, and saves it with [`Connector::save_config`]
+    /// when `save` is set, so the versions before and after are kept. Gives the
+    /// configuration before and after.
+    ///
+    /// With `base`, the text the changes were made against, a configuration that no
+    /// longer says exactly that is refused ([`MachineError::ChangedElsewhere`]), so a
+    /// change made meanwhile by someone else is never written over.
+    pub async fn change_config(
+        &self,
+        changes: &[crate::ConfigChange],
+        base: Option<&str>,
+        save: bool,
+    ) -> Result<(String, String), MachineError> {
+        let (_, before) = self.config().await?;
+        if base.is_some_and(|base| base != before) {
+            return Err(MachineError::ChangedElsewhere);
+        }
+        let after = crate::change_config(&before, changes)?;
+        if save && after != before {
+            self.save_config(&after).await?;
+        }
+        Ok((before, after))
+    }
+
     /// Writes `text` to the configuration file on the machine, through its access
     /// service, keeping what it held before and after.
     async fn save_remote(&self, target: &ConfigTarget, text: &str) -> Result<(), MachineError> {
