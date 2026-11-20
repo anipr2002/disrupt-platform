@@ -471,6 +471,55 @@ test("takes out an obstacle only once Delete is confirmed", async ({
   expect(component("obstacle-1")).toBeUndefined();
 });
 
+test("move mode and build mode are never on together", async ({ page }) => {
+  const scene = page.getByTestId("scene");
+  const building = page.getByTestId("scene-build");
+  const moveArm = page.getByTestId("scene-move-arm");
+  await treeRow(page, "arm1").click();
+  await page.getByTestId("scene-frames").focus();
+
+  // Moving the arm, then building, leaves move mode.
+  await page.keyboard.press("e");
+  await expect(scene).toHaveAttribute("data-move", "arm1");
+  await page.keyboard.press("b");
+  await expect(building).toHaveAttribute("aria-pressed", "true");
+  await expect(scene).not.toHaveAttribute("data-move", /./);
+  await expect(moveArm).toHaveAttribute("aria-pressed", "false");
+  // Enter plans nothing in build mode.
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("move-goal")).toHaveCount(0);
+  await expect(page.getByTestId("plan-panel")).toHaveCount(0);
+
+  // Moving the arm leaves build mode, which has nothing unsaved.
+  await page.keyboard.press("e");
+  await expect(scene).toHaveAttribute("data-move", "arm1");
+  await expect(building).toHaveAttribute("aria-pressed", "false");
+  await page.screenshot({ path: "test-results/build-and-move-modes.png" });
+
+  // With a change not saved, the arm waits: the scene shows frames the machine has not.
+  await page.keyboard.press("b");
+  await page.keyboard.press("o");
+  await expect(unsaved(page)).toHaveText("1 change not saved");
+  await treeRow(page, "arm1").click();
+  await page.getByTestId("scene-frames").focus();
+  // Leaving build mode keeps the change.
+  await page.keyboard.press("b");
+  await expect(building).toHaveAttribute("aria-pressed", "false");
+  await expect(unsaved(page)).toHaveText("1 change not saved");
+  await expect(moveArm).toHaveAttribute("aria-disabled", "true");
+  await expect(moveArm).toHaveAttribute(
+    "title",
+    /Save or discard build mode's changes first/,
+  );
+  await page.keyboard.press("e");
+  await moveArm.click();
+  await expect(scene).not.toHaveAttribute("data-move", /./);
+  await expect(page.getByTestId("move-goal")).toHaveCount(0);
+  await page.screenshot({
+    path: "test-results/build-and-move-modes-unsaved.png",
+  });
+});
+
 test("offers no build mode while a recording plays back", async ({ page }) => {
   const recordings = page.getByTestId("recordings");
   await recordings.click();
