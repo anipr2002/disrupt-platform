@@ -18,7 +18,7 @@
 
 use base64::Engine as _;
 use disrupt_engine::cloud::Points;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::proto::draw::v1 as draw;
 use crate::proto::viam::common::v1 as common;
@@ -28,7 +28,7 @@ use crate::{MOST_LINE_POINTS, Refusal};
 pub const WORLD: &str = "world";
 
 /// Viam's pose: millimetres, and an orientation vector with a turn about it in degrees.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Pose {
     /// Millimetres.
     pub x: f64,
@@ -72,7 +72,7 @@ impl Pose {
 }
 
 /// What an entity is, and its size.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Shape {
     /// A box, by its full size along each axis, in millimetres.
@@ -141,8 +141,8 @@ impl Shape {
     }
 }
 
-/// One thing a program drew.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// One thing a program drew. Read back from JSON it is as a recording kept it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entity {
     /// Viam's id for it, 32 hexadecimal digits.
     pub uuid: String,

@@ -1284,6 +1284,41 @@ async fn run_plan_should_be_put_to_the_operator_and_run_that_plan() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agents_plan_and_its_run_should_be_written_down_as_the_agents() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    let mut command = bench.along_y();
+    command.insert("do".to_owned(), json!("arm_pose"));
+    let moving = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "control",
+                json!({ "component": "arm1", "command": command }),
+            )
+            .await
+        })
+    };
+    let id = bench.asked().await;
+    bench.desk.decide(id, true);
+    moving.await.expect("the call ran");
+
+    let who: Vec<String> = bench
+        .connector
+        .plan_events(0)
+        .into_iter()
+        .map(|event| match event.what {
+            disrupt_machine::PlanHappened::Made(plan) => plan.by.clone(),
+            disrupt_machine::PlanHappened::Run(run) => run.by,
+        })
+        .collect();
+
+    assert_eq!(who, ["Test agent", "Test agent", "Test agent"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_planned_move_should_not_move_the_arm() {
     let bench = bench_with(FRAMED_ARM).await;
     bench.arm_at(&BENT).await;

@@ -42,6 +42,7 @@ use crate::command::{self, Pose};
 use crate::connector::Connector;
 use crate::frames::{FrameSystem, Model};
 use crate::kinematics::{hangs_below, joint_order, place, unit_of};
+use crate::plan_log::{OPERATOR, PlanEvent, PlanHappened, PlanLog, PlanRun, RunState};
 use crate::proto::viam::component::arm;
 
 /// The kind of resource a motion service is.
@@ -125,6 +126,10 @@ pub struct Plan {
     /// cannot hold it exactly.
     #[serde(serialize_with = "as_text", deserialize_with = "from_text")]
     pub t_ns: i64,
+    /// Who asked for it: [`OPERATOR`], or the name an agent gave itself. Absent from
+    /// plans recorded before it was kept.
+    #[serde(default)]
+    pub by: String,
     /// Every part's inputs where the plan starts, in the part's own units, for parts
     /// other than the arm: where they must still be for the plan to hold.
     #[serde(skip)]
@@ -146,6 +151,8 @@ pub(crate) struct PlanBook {
     next: u64,
     /// Each with the connection it was made on.
     kept: VecDeque<(u64, Arc<Plan>)>,
+    /// What became of the plans, for the recorder.
+    log: PlanLog,
 }
 
 impl PlanBook {
@@ -158,6 +165,8 @@ impl PlanBook {
             self.kept.pop_front();
         }
         self.kept.push_back((generation, Arc::clone(&plan)));
+        self.log
+            .add(generation, plan.t_ns, PlanHappened::Made(Arc::clone(&plan)));
         plan
     }
 
@@ -466,6 +475,7 @@ fn make_plan(
         unplanned: Vec::new(),
         planned_ms,
         t_ns: now_ns(),
+        by: String::new(),
         others: inputs,
     })
 }
@@ -537,14 +547,26 @@ impl Client {
 }
 
 impl Connector {
+    /// [`Connector::plan_by`], asked for by the operator.
+    pub fn plan(
+        &self,
+        component: &str,
+        goal: &Goal,
+    ) -> impl Future<Output = Result<Arc<Plan>, MachineError>> + Send + 'static {
+        self.plan_by(OPERATOR, component, goal)
+    }
+
     /// Asks the connected machine's motion service how to move the end of the arm
     /// `component` to `goal`, without moving anything, and keeps the answer to show and
-    /// to run (see [`Connector::run_plan`]).
+    /// to run (see [`Connector::run_plan_by`]), saying `by` asked for it: [`OPERATOR`],
+    /// or an agent's name. The plan made is written down for the recorder
+    /// ([`Connector::plan_events`]).
     ///
     /// Fails with viam-server's reason when there is no way there, and when the plan
     /// would move any other part, which this app does not run.
-    pub fn plan(
+    pub fn plan_by(
         &self,
+        by: &str,
         component: &str,
         goal: &Goal,
     ) -> impl Future<Output = Result<Arc<Plan>, MachineError>> + Send + 'static {
@@ -580,6 +602,7 @@ impl Connector {
         let reported = self.reported_obstacles();
         let component = component.to_owned();
         let goal = goal.clone();
+        let by = by.to_owned();
         async move {
             let (current, service) = checked?;
             let system = match kept {
@@ -608,6 +631,7 @@ impl Connector {
                 .plan_move(&service, &component, &goal)
                 .await?;
             let mut plan = make_plan(&system, &component, &goal, &reply, planned_ms)?;
+            plan.by = by;
             plan.unplanned = reported
                 .await
                 .unwrap_or_default()
@@ -628,17 +652,35 @@ impl Connector {
             .map(|(_, plan)| plan)
     }
 
-    /// Runs plan `plan` exactly as it was planned: hands its steps to the arm's own
-    /// `MoveThroughJointPositions`, in the connector's session, and finishes when the
-    /// arm has gone through them.
+    /// [`Connector::run_plan_by`], run by the operator.
+    pub fn run_plan(
+        &self,
+        plan: u64,
+    ) -> impl Future<Output = Result<(), MachineError>> + Send + 'static {
+        self.run_plan_by(OPERATOR, plan)
+    }
+
+    /// What became of the plans made on the machine connected now, numbered after
+    /// `after`, oldest first: each plan made, and each run started and ended. The
+    /// newest [`MOST_PLAN_EVENTS`](crate::MOST_PLAN_EVENTS) are kept.
+    pub fn plan_events(&self, after: u64) -> Vec<PlanEvent> {
+        self.plans_handle().events(self.generation(), after)
+    }
+
+    /// Runs plan `plan` exactly as it was planned, saying `by` ran it: hands its steps
+    /// to the arm's own `MoveThroughJointPositions`, in the connector's session, and
+    /// finishes when the arm has gone through them. Its start and how it ended are
+    /// written down for the recorder ([`Connector::plan_events`]), unless the future is
+    /// dropped before it is polled, when nothing was run.
     ///
     /// Refuses, moving nothing, when an arm or gantry in the plan has moved more than
     /// [`START_TOLERANCE`] since the plan was made ([`MachineError::MovedSincePlanned`]):
     /// the arm would be sent from where it stands to the plan's first step along a path
     /// nobody saw, or the plan would keep clear of where another part no longer is. A
     /// stop wins over it as over [`Connector::command`].
-    pub fn run_plan(
+    pub fn run_plan_by(
         &self,
+        by: &str,
         plan: u64,
     ) -> impl Future<Output = Result<(), MachineError>> + Send + 'static {
         const METHOD: &str = "MoveThroughJointPositions";
@@ -655,49 +697,80 @@ impl Connector {
                     .collect();
                 Ok((plan, prepared, kinds))
             });
+        let book = self.plans_handle();
+        let generation = self.generation();
+        let by = by.to_owned();
         async move {
             let (plan, prepared, kinds) = found?;
-            let client = prepared.client.clone();
-            let mut parts: Vec<(&String, &Vec<f64>)> = plan.others.iter().collect();
-            parts.push((&plan.component, &plan.steps[0]));
-            for (name, then) in parts {
-                let api = kinds.get(name).map_or("", String::as_str);
-                let Some(now) = client.inputs_now(api, name).await? else {
-                    continue;
-                };
-                if let Some((joint, off)) = furthest(&now, then)
-                    && off > START_TOLERANCE
-                {
-                    let unit = if api == GANTRY {
-                        "mm".to_owned()
-                    } else if name == &plan.component {
-                        plan.units.get(joint).cloned().unwrap_or_default()
-                    } else {
-                        "deg".to_owned()
-                    };
-                    return Err(MachineError::MovedSincePlanned {
-                        component: name.clone(),
-                        joint,
-                        off: format!("{off:.2}"),
-                        unit,
-                    });
-                }
-            }
-            let long = client.with_timeout(crate::connector::COMMAND_TIMEOUT);
-            let request = through_request(&plan);
-            prepared
-                .run(async move {
-                    let _: arm::v1::MoveThroughJointPositionsResponse = long
-                        .call(
-                            "/viam.component.arm.v1.ArmService/MoveThroughJointPositions",
-                            request,
-                        )
-                        .await?;
-                    Ok(())
-                })
-                .await
+            let outcome = checked_and_run(plan.as_ref(), prepared, &kinds, || {
+                book.log(
+                    generation,
+                    PlanHappened::Run(PlanRun {
+                        plan: plan.plan,
+                        by: by.clone(),
+                        state: RunState::Started,
+                        reason: None,
+                    }),
+                );
+            })
+            .await;
+            book.log(
+                generation,
+                PlanHappened::Run(PlanRun::ended(plan.plan, &by, &outcome)),
+            );
+            outcome
         }
     }
+}
+
+/// Checks that every arm and gantry in `plan` stands where it starts, then tells
+/// `started` and hands the arm the plan's steps.
+async fn checked_and_run(
+    plan: &Plan,
+    prepared: crate::connector::Prepared,
+    kinds: &HashMap<String, String>,
+    started: impl FnOnce(),
+) -> Result<(), MachineError> {
+    let client = prepared.client.clone();
+    let mut parts: Vec<(&String, &Vec<f64>)> = plan.others.iter().collect();
+    parts.push((&plan.component, &plan.steps[0]));
+    for (name, then) in parts {
+        let api = kinds.get(name).map_or("", String::as_str);
+        let Some(now) = client.inputs_now(api, name).await? else {
+            continue;
+        };
+        if let Some((joint, off)) = furthest(&now, then)
+            && off > START_TOLERANCE
+        {
+            let unit = if api == GANTRY {
+                "mm".to_owned()
+            } else if name == &plan.component {
+                plan.units.get(joint).cloned().unwrap_or_default()
+            } else {
+                "deg".to_owned()
+            };
+            return Err(MachineError::MovedSincePlanned {
+                component: name.clone(),
+                joint,
+                off: format!("{off:.2}"),
+                unit,
+            });
+        }
+    }
+    let long = client.with_timeout(crate::connector::COMMAND_TIMEOUT);
+    started();
+    let request = through_request(plan);
+    prepared
+        .run(async move {
+            let _: arm::v1::MoveThroughJointPositionsResponse = long
+                .call(
+                    "/viam.component.arm.v1.ArmService/MoveThroughJointPositions",
+                    request,
+                )
+                .await?;
+            Ok(())
+        })
+        .await
 }
 
 /// The plans kept by one connector, shared with the futures it hands out.
@@ -723,6 +796,16 @@ impl Plans {
 
     fn get(&self, id: u64) -> Option<(u64, Arc<Plan>)> {
         self.book().get(id)
+    }
+
+    /// Writes down that `what` happened now, on connection `generation`.
+    fn log(&self, generation: u64, what: PlanHappened) {
+        self.book().log.add(generation, now_ns(), what);
+    }
+
+    /// The events on connection `generation` numbered after `after`.
+    fn events(&self, generation: u64, after: u64) -> Vec<PlanEvent> {
+        self.book().log.after(generation, after)
     }
 }
 
@@ -874,6 +957,7 @@ mod tests {
             unplanned: Vec::new(),
             planned_ms: 0.0,
             t_ns,
+            by: OPERATOR.to_owned(),
             others: HashMap::new(),
         }
     }
@@ -902,6 +986,29 @@ mod tests {
         assert_eq!(request.name, "arm1");
         let handed: Vec<Vec<f64>> = request.positions.into_iter().map(|p| p.values).collect();
         assert_eq!(handed, plan.steps);
+    }
+
+    #[test]
+    fn plan_book_should_write_down_each_plan_it_keeps() {
+        let mut book = PlanBook::default();
+
+        let kept = book.keep(3, empty_plan(42));
+
+        let events = book.log.after(3, 0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].t_ns, 42);
+        assert_eq!(events[0].what, PlanHappened::Made(kept));
+    }
+
+    #[test]
+    fn a_plan_should_say_who_asked_for_it_and_read_back_without_it_as_nobody() {
+        let mut json = serde_json::to_value(empty_plan(1)).unwrap();
+        assert_eq!(json["by"], OPERATOR);
+        json.as_object_mut().unwrap().remove("by");
+
+        let back: Plan = serde_json::from_value(json).unwrap();
+
+        assert_eq!(back.by, "");
     }
 
     #[test]

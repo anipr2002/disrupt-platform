@@ -26,6 +26,53 @@ use crate::{Listening, MOST_ENTITIES, MOST_POINTS_KEPT, Refusal};
 pub struct Drawings {
     inner: Mutex<Inner>,
     listening: Mutex<Listening>,
+    watcher: Mutex<Option<Watcher>>,
+}
+
+/// One change to what is drawn, told to whoever watches ([`Drawings::watch`]) as it
+/// is made, such as the recorder.
+#[derive(Debug, Clone)]
+pub struct Change {
+    /// The store's revision after it, which goes up by one with every change.
+    pub revision: u64,
+    /// When it was made, nanoseconds since 1970.
+    pub t_ns: i64,
+    /// What changed.
+    pub what: Changed,
+}
+
+/// What a [`Change`] did.
+#[derive(Debug, Clone)]
+pub enum Changed {
+    /// An entity drawn, or changed: as it is now, with its points when it has any.
+    /// The points are the very ones kept, so a pose changed alone carries the same
+    /// cloud as before.
+    Drawn {
+        /// The entity, as [`Drawings::since`] gives it. Boxed, as it is many times the
+        /// size of the other changes.
+        entity: Box<Entity>,
+        /// Its points, ready to thin.
+        cloud: Option<Arc<Cloud>>,
+    },
+    /// Entities a program took away, by id.
+    Removed {
+        /// Their ids, 32 hexadecimal digits each.
+        uuids: Vec<String>,
+    },
+    /// The operator took everything away at once.
+    Cleared,
+}
+
+/// A thing drawn, with its points when it has any.
+pub type WithPoints = (Entity, Option<Arc<Cloud>>);
+
+/// Told each change, under the store's lock, so changes arrive in the order made.
+struct Watcher(Arc<dyn Fn(Change) + Send + Sync>);
+
+impl std::fmt::Debug for Watcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Watcher")
+    }
 }
 
 #[derive(Debug, Default)]
@@ -151,6 +198,47 @@ impl Drawings {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Tells `watcher` every change made from now on, in the order made, while the
+    /// store is locked: it must be quick, such as sending on a channel. Replaces any
+    /// watcher set before.
+    pub fn watch(&self, watcher: impl Fn(Change) + Send + Sync + 'static) {
+        *self.watcher.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Watcher(Arc::new(watcher)));
+    }
+
+    /// Tells the watcher, if any, of a change just made at `revision`. Called with the
+    /// store locked, so no later change can be told first.
+    fn tell(&self, revision: u64, what: Changed) {
+        let watcher = self
+            .watcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|w| Arc::clone(&w.0));
+        if let Some(watcher) = watcher {
+            watcher(Change {
+                revision,
+                t_ns: now_ns(),
+                what,
+            });
+        }
+    }
+
+    /// Everything drawn, in the order first drawn, each with its points, and the
+    /// revision it is of: what a recording starts from.
+    pub fn drawn(&self) -> (u64, Vec<WithPoints>) {
+        let inner = self.lock();
+        let mut stored: Vec<&Stored> = inner.entities.values().collect();
+        stored.sort_by_key(|s| s.added);
+        (
+            inner.revision,
+            stored
+                .into_iter()
+                .map(|s| (s.entity.clone(), s.cloud.clone()))
+                .collect(),
+        )
+    }
+
     /// Whether programs can draw here, and where.
     pub fn listening(&self) -> Listening {
         self.listening
@@ -201,7 +289,7 @@ impl Drawings {
 
     /// Takes away everything drawn, as the operator asks; says how many there were.
     pub fn clear(&self) -> usize {
-        self.remove_where(|_| true)
+        self.take_away(|_| true, true)
     }
 
     /// Stores what `ready` made, replacing an entity with the same id.
@@ -247,6 +335,7 @@ impl Drawings {
                     chunking: read.chunking,
                 },
             );
+            self.tell_drawn(&inner, &uuid);
             ids.push(uuid);
         }
         Ok(ids)
@@ -299,7 +388,21 @@ impl Drawings {
             )));
         }
         inner.store(uuid, after);
+        self.tell_drawn(&inner, &uuid);
         Ok(())
+    }
+
+    /// Tells the watcher that the entity `uuid` was just stored.
+    fn tell_drawn(&self, inner: &Inner, uuid: &[u8; 16]) {
+        if let Some(stored) = inner.entities.get(uuid) {
+            self.tell(
+                inner.revision,
+                Changed::Drawn {
+                    entity: Box::new(stored.entity.clone()),
+                    cloud: stored.cloud.clone(),
+                },
+            );
+        }
     }
 
     /// Takes the entity `uuid` away.
@@ -315,18 +418,45 @@ impl Drawings {
             .ok_or_else(|| not_found(&uuid))?;
         inner.points = inner.points.saturating_sub(gone.points());
         inner.revision += 1;
+        self.tell(
+            inner.revision,
+            Changed::Removed {
+                uuids: vec![hex(&uuid)],
+            },
+        );
         Ok(())
     }
 
-    /// Takes away the entities `which` picks; says how many.
+    /// Takes away the entities `which` picks, as a program asks; says how many.
     pub(crate) fn remove_where(&self, which: impl Fn(&Source) -> bool) -> usize {
+        self.take_away(which, false)
+    }
+
+    /// Takes away the entities `which` picks; says how many. `cleared` says the
+    /// operator took everything away, rather than a program some of it.
+    fn take_away(&self, which: impl Fn(&Source) -> bool, cleared: bool) -> usize {
         let mut inner = self.lock();
-        let before = inner.entities.len();
-        inner.entities.retain(|_, s| !which(&s.source));
-        let removed = before - inner.entities.len();
+        let mut uuids = Vec::new();
+        inner.entities.retain(|uuid, s| {
+            let goes = which(&s.source);
+            if goes {
+                uuids.push(hex(uuid));
+            }
+            !goes
+        });
         inner.points = inner.entities.values().map(Stored::points).sum();
+        let removed = uuids.len();
         if removed > 0 {
             inner.revision += 1;
+            uuids.sort();
+            self.tell(
+                inner.revision,
+                if cleared {
+                    Changed::Cleared
+                } else {
+                    Changed::Removed { uuids }
+                },
+            );
         }
         removed
     }
@@ -910,6 +1040,146 @@ mod tests {
         add(&drawings, sphere("ball", Some(ID)));
 
         assert!(drawings.cloud(&hex(&ID)).is_none());
+    }
+
+    /// What a watcher heard, as `(revision, kind)`.
+    fn heard(drawings: &Drawings) -> Arc<Mutex<Vec<Change>>> {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&heard);
+        drawings.watch(move |change| into.lock().expect("not poisoned").push(change));
+        heard
+    }
+
+    fn kinds(heard: &Mutex<Vec<Change>>) -> Vec<(u64, String)> {
+        heard
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .map(|c| {
+                let kind = match &c.what {
+                    Changed::Drawn { entity, .. } => format!("drawn {}", entity.name),
+                    Changed::Removed { uuids } => format!("removed {}", uuids.len()),
+                    Changed::Cleared => "cleared".to_owned(),
+                };
+                (c.revision, kind)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn watch_should_hear_each_change_in_the_order_made() {
+        let drawings = Drawings::default();
+        let heard = heard(&drawings);
+        add(&drawings, sphere("a", Some([1; 16])));
+        add(&drawings, sphere("b", Some([2; 16])));
+        drawings.remove(&[1; 16]).expect("removed");
+
+        drawings.clear();
+
+        assert_eq!(
+            kinds(&heard),
+            [
+                (1, "drawn a".to_owned()),
+                (2, "drawn b".to_owned()),
+                (3, "removed 1".to_owned()),
+                (4, "cleared".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn watch_should_hear_a_program_take_some_away_as_removed() {
+        let drawings = Drawings::default();
+        add(&drawings, sphere("ball", Some([1; 16])));
+        add(
+            &drawings,
+            draw::add_entity_request::Entity::Drawing(points("dots", [3; 16], 2, None)),
+        );
+        let heard = heard(&drawings);
+
+        drawings.remove_where(Source::is_drawing);
+
+        let changes = heard.lock().expect("not poisoned");
+        assert!(
+            matches!(&changes[..], [Change { what: Changed::Removed { uuids }, .. }] if uuids == &[hex(&[3; 16])])
+        );
+    }
+
+    #[test]
+    fn watch_should_hear_nothing_when_nothing_was_there_to_clear() {
+        let drawings = Drawings::default();
+        let heard = heard(&drawings);
+
+        drawings.clear();
+
+        assert!(kinds(&heard).is_empty());
+    }
+
+    #[test]
+    fn watch_should_hear_the_points_kept_with_a_drawing() {
+        let drawings = Drawings::default();
+        let heard = heard(&drawings);
+
+        add(
+            &drawings,
+            draw::add_entity_request::Entity::Drawing(points("dots", ID, 4, None)),
+        );
+
+        let changes = heard.lock().expect("not poisoned");
+        let Changed::Drawn { cloud, .. } = &changes[0].what else {
+            panic!("a drawing was expected");
+        };
+        assert_eq!(cloud.as_ref().map(|c| c.len()), Some(4));
+    }
+
+    #[test]
+    fn watch_should_hear_an_update_with_the_entity_as_it_now_is() {
+        let drawings = Drawings::default();
+        add(
+            &drawings,
+            draw::add_entity_request::Entity::Drawing(points("cloud", ID, 2, Some(5))),
+        );
+        let heard = heard(&drawings);
+
+        drawings
+            .update(draw::UpdateEntityRequest {
+                uuid: bytes::Bytes::copy_from_slice(&ID),
+                entity: Some(draw::update_entity_request::Entity::Drawing(points(
+                    "cloud", ID, 3, None,
+                ))),
+                updated_fields: None,
+            })
+            .expect("grown");
+
+        let changes = heard.lock().expect("not poisoned");
+        let Changed::Drawn { entity, cloud } = &changes[0].what else {
+            panic!("a drawing was expected");
+        };
+        assert_eq!(
+            (entity.revision, cloud.as_ref().map(|c| c.len())),
+            (changes[0].revision, Some(5))
+        );
+    }
+
+    #[test]
+    fn drawn_should_give_everything_with_its_points_and_the_revision() {
+        let drawings = Drawings::default();
+        add(&drawings, sphere("ball", Some([1; 16])));
+        add(
+            &drawings,
+            draw::add_entity_request::Entity::Drawing(points("dots", [3; 16], 2, None)),
+        );
+
+        let (revision, all) = drawings.drawn();
+
+        let summary: Vec<(&str, Option<usize>)> = all
+            .iter()
+            .map(|(e, c)| (e.name.as_str(), c.as_ref().map(|c| c.len())))
+            .collect();
+        assert_eq!(
+            (revision, summary),
+            (2, vec![("ball", None), ("dots", Some(2))])
+        );
     }
 
     #[test]

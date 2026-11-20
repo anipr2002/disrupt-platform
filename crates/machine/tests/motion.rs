@@ -12,7 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use disrupt_engine::Engine;
-use disrupt_machine::{Command, Connector, Goal, MachineError, Pose, START_TOLERANCE, State};
+use disrupt_machine::{
+    Command, Connector, Goal, MachineError, OPERATOR, PlanHappened, Pose, RunState,
+    START_TOLERANCE, State,
+};
 use support::{FakeMachine, eventually};
 
 const SOON: Duration = Duration::from_secs(10);
@@ -389,6 +392,137 @@ async fn stop_should_end_a_running_plan() {
         "the run ended {} ms after Stop was asked for",
         took.as_millis()
     );
+}
+
+/// What became of the plans, in short: `made <plan> by <who>`, or
+/// `<state> <plan> by <who>`.
+fn events_of(connector: &Connector) -> Vec<String> {
+    connector
+        .plan_events(0)
+        .into_iter()
+        .map(|event| match event.what {
+            PlanHappened::Made(plan) => format!("made {} by {}", plan.plan, plan.by),
+            PlanHappened::Run(run) => format!("{:?} {} by {}", run.state, run.plan, run.by),
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_events_should_say_who_made_a_plan_and_who_ran_it_to_its_end() {
+    let machine = FakeMachine::start(FAKE_ARM);
+    let (engine, connector) = connected(&machine).await;
+    let goal = moved_by(
+        end_at(&connector, &engine, &machine, &BENT).await,
+        0.0,
+        200.0,
+        0.0,
+    );
+    let plan = connector
+        .plan_by("Claude Code", "arm1", &goal)
+        .await
+        .expect("plans");
+
+    connector.run_plan(plan.plan).await.expect("runs");
+
+    let n = plan.plan;
+    assert_eq!(
+        events_of(&connector),
+        [
+            format!("made {n} by Claude Code"),
+            format!("Started {n} by {OPERATOR}"),
+            format!("Ran {n} by {OPERATOR}"),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_events_should_say_a_run_the_start_check_refused_never_started() {
+    let machine = FakeMachine::start(FAKE_ARM);
+    let (engine, connector) = connected(&machine).await;
+    let goal = moved_by(
+        end_at(&connector, &engine, &machine, &BENT).await,
+        0.0,
+        200.0,
+        0.0,
+    );
+    let plan = connector.plan("arm1", &goal).await.expect("plans");
+    let mut nudged = BENT;
+    nudged[2] += 5.0;
+    put(&connector, &engine, &machine, &nudged).await;
+
+    let _ = connector.run_plan_by("Codex", plan.plan).await;
+
+    let last = connector.plan_events(0).pop().expect("an event");
+    let PlanHappened::Run(run) = last.what else {
+        panic!("a run was expected");
+    };
+    assert_eq!(
+        (run.state, run.by.as_str(), run.reason.as_deref()),
+        (
+            RunState::Refused,
+            "Codex",
+            Some(
+                "arm1 has moved since the plan was made: its joint 2 is 5.00 deg from where the plan starts"
+            )
+        )
+    );
+    assert_eq!(
+        events_of(&connector).len(),
+        2,
+        "{:?}",
+        events_of(&connector)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_events_should_say_a_run_ended_by_a_stop_was_stopped() {
+    let machine = FakeMachine::start(SLOW_ARM);
+    let (engine, connector) = connected(&machine).await;
+    let mut far = BENT;
+    far[0] += 120.0;
+    let goal_pose = end_at(&connector, &engine, &machine, &far).await;
+    put(&connector, &engine, &machine, &BENT).await;
+    let plan = connector
+        .plan(
+            "arm1",
+            &Goal {
+                frame: None,
+                pose: goal_pose,
+            },
+        )
+        .await
+        .expect("plans");
+    let running = tokio::spawn(connector.run_plan(plan.plan));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    connector.stop_all().await.expect("stops");
+    let _ = tokio::time::timeout(Duration::from_secs(8), running).await;
+
+    let n = plan.plan;
+    assert_eq!(
+        events_of(&connector)[1..],
+        [
+            format!("Started {n} by {OPERATOR}"),
+            format!("Stopped {n} by {OPERATOR}"),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_events_should_forget_the_plans_of_the_machine_connected_before() {
+    let machine = FakeMachine::start(FAKE_ARM);
+    let (engine, connector) = connected(&machine).await;
+    let goal = moved_by(
+        end_at(&connector, &engine, &machine, &BENT).await,
+        0.0,
+        200.0,
+        0.0,
+    );
+    connector.plan("arm1", &goal).await.expect("plans");
+
+    connector.connect(&machine.address, None);
+
+    assert!(connector.plan_events(0).is_empty());
 }
 
 /// Planning times on this computer. Run by hand:

@@ -41,7 +41,7 @@ mod store;
 
 pub use entity::{Entity, Pose, Shape};
 pub use listen::{listen, port_of, run, serve};
-pub use store::{Drawings, Snapshot};
+pub use store::{Change, Changed, Drawings, Snapshot, WithPoints};
 
 use serde::Serialize;
 

@@ -855,7 +855,7 @@ impl Tools {
         let plan = match how {
             Planning::Make {
                 component, goal, ..
-            } => self.connector.plan(&component, &goal).await,
+            } => self.connector.plan_by(agent, &component, &goal).await,
             Planning::Kept { plan } => self
                 .connector
                 .planned(plan)
@@ -879,7 +879,7 @@ impl Tools {
         }
         // Placed among the machine's stops first, then checked against a hold once more,
         // so a Stop pressed while the operator decided is never overtaken.
-        let running = self.connector.run_plan(plan.plan);
+        let running = self.connector.run_plan_by(agent, plan.plan);
         if let Err(failure) = self.unheld(id, Some(group)) {
             return failed(failure);
         }
