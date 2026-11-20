@@ -262,9 +262,17 @@ pub(crate) enum Request {
     Frames {
         id: u32,
     },
-    /// What the machine's world state stores hold now (see `scene.rs`).
+    /// What the machine's world state stores hold (see `scene.rs`).
     Obstacles {
         id: u32,
+        /// The revision the renderer has: the same revision is answered with no
+        /// obstacles.
+        #[serde(default)]
+        since: Option<u64>,
+        /// For a recording, the moment to show what the stores held at, as a decimal
+        /// string; absent means its end. Live, what they hold now.
+        #[serde(default)]
+        at_ns: Option<String>,
     },
     /// Plan a move of an arm's end, moving nothing (see `motion.rs`).
     Plan {
@@ -540,8 +548,6 @@ impl Request {
                 | Self::AutoTune { .. }
                 // Waits for each address to answer or give up.
                 | Self::Probe { .. }
-                // Asks the machine's world state stores.
-                | Self::Obstacles { .. }
                 // Waits for the motion service to plan, and for the arm to move.
                 | Self::Plan { .. }
                 | Self::RunPlan { .. }
@@ -2330,7 +2336,9 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         }),
 
         Request::Frames { id } => crate::scene::frames_reply(id, view, connector),
-        Request::Obstacles { id } => crate::scene::obstacles_reply(id, view, connector).await,
+        Request::Obstacles { id, since, at_ns } => {
+            crate::scene::obstacles_reply(id, since, at_ns.as_deref(), view, connector)
+        }
         Request::Plan {
             id,
             component,
@@ -3455,13 +3463,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn obstacles_should_say_when_no_machine_is_connected() {
+    async fn obstacles_should_be_none_when_no_machine_is_connected() {
         let reply = ask(&engine(), r#"{"type":"obstacles","id":55}"#).await;
 
         assert_eq!(
             reply,
             Reply::Text(
-                r#"{"type":"error","id":55,"message":"not connected to a machine"}"#.to_owned()
+                r#"{"type":"obstacles","id":55,"revision":0,"obstacles":[],"stores":[]}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn obstacles_should_send_none_when_nothing_changed_since_the_revision_given() {
+        let reply = ask(&engine(), r#"{"type":"obstacles","id":56,"since":0}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"obstacles","id":56,"revision":0,"obstacles":null,"stores":[]}"#
+                    .to_owned()
             )
         );
     }
