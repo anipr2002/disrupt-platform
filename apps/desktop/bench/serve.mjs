@@ -1,12 +1,15 @@
 // Serves the production build in `out/` on 127.0.0.1, the way the desktop window loads
 // it from disk, so the frame benchmark measures what people run and not the slower
-// development build. Usage: `node bench/serve.mjs <port>`.
+// development build. Usage: `node bench/serve.mjs <port>`. `BENCH_OUT` names another
+// build to serve, such as a copy kept to measure the app as it was before a change.
 
 import { createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
 
-const ROOT = new URL("../out/", import.meta.url).pathname;
+const ROOT = process.env.BENCH_OUT
+  ? `${process.env.BENCH_OUT.replace(/\/$/, "")}/`
+  : new URL("../out/", import.meta.url).pathname;
 const PORT = Number(process.argv[2] ?? 3190);
 const TYPES = {
   ".html": "text/html; charset=utf-8",

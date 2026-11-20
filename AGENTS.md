@@ -70,6 +70,7 @@ internet the first time.
 | Ingest benchmark | `cargo run --release -p disrupt-engine --example ingest_bench` |
 | Point cloud benchmark | `cargo run --release -p disrupt-engine --example cloud_bench` |
 | Frame benchmark (production build, own engine; workload settings in `apps/desktop/playwright.bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:frames` |
+| Video benchmark: pictures a second, capture-to-screen latency, frame cost and recording size of a camera under the plots (production build, own engine, viam-server on 18107 with the clock camera; settings in `apps/desktop/playwright.video-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:video` |
 | Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
 | Pictures for the user documentation, into `apps/desktop/test-results/docs-shots/` (own engine and ports; see `docs/user-docs.md`) | `pnpm --filter @disrupt/desktop docs:shots` |
 | End-to-end tests | `pnpm test:e2e` (first time: `pnpm --filter @disrupt/desktop exec playwright install webkit`; if another project's dev server holds port 3100, set `DISRUPT_E2E_PORT` to a free one) |

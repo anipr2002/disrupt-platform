@@ -16,6 +16,7 @@
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
     "bench:frames": "next build && playwright test -c playwright.bench.config.ts",
+    "bench:video": "next build && playwright test -c playwright.video-bench.config.ts",
     "docs:shots": "playwright test -c playwright.docs.config.ts"
   },
   "dependencies": {

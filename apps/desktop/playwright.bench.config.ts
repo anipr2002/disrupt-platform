@@ -23,7 +23,7 @@ const PAGE_PORT = 3190;
 
 export default defineConfig({
   testDir: "./bench",
-  testMatch: "*.bench.ts",
+  testMatch: "frames.bench.ts",
   // Each scenario runs for tens of seconds by design.
   timeout: 300_000,
   workers: 1,
