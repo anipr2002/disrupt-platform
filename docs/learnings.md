@@ -2654,7 +2654,8 @@ Nothing was tried on a real arm. The timings come from `planning_times` in
 - **The obstacles world state stores report are not given to the planner.** The
   motion service plans around the frame system and the request's `WorldState`, and
   the app sends no `WorldState`, so the Scene's grey reported obstacles are not
-  avoided. Each plan names them.
+  avoided. Each plan names them. (No longer so from 2026-11-20: they are
+  handed to the planner; see that day's entry.)
 - **An agent's `arm_pose` avoided nothing before this.** It went to the arm's own
   `MoveToPosition`, which in viam-server's fake arm plans with no obstacles at all
   (`components/arm/fake/fake.go`). It is now planned by the motion service, shown,
@@ -2861,3 +2862,74 @@ program streaming at that rate; the end-to-end tests draw a few points.
   recording belongs to a machine. A plan the operator discarded, and an agent's
   request allowed or refused, are not plan events; the agent's request is on the
   timeline among its calls.
+
+## 2026-11-20: planning around the obstacles in world state stores
+
+**Trust level.** viam-server 1.16.0 on an M1 Pro with 8 cores, its fake UR5e, and a
+world state store of Disrupt's own module (`disrupt:sim:obstacles`), which holds still
+the obstacles its configuration gives it, or never answers when told to be silent;
+viam-server's own fake store moves and resizes its shapes, so nothing can be placed in
+an arm's way with it. Load averages of 20 to 45 while other agents built. The tests
+are in `crates/machine/tests/motion.rs` and `apps/desktop/e2e/motion.spec.ts`.
+
+- **Before: a plan went straight through a store's obstacle.** A 300 × 40 × 300 mm
+  wall held by a store across the end's straight way, 300 mm along y, gave a 2-step
+  plan through it, as the 2026-11-19 entry says the app sent no `WorldState`.
+- **Each obstacle goes in its store's frame.** The app hands every obstacle every
+  store holds to the motion service as the request's `WorldState`, one entry per
+  parent frame, the shape's centre being the store's place for the obstacle and then
+  the shape's own centre offset, exactly as the Scene draws it. The test places the
+  wall in a frame turned a quarter about z and set off from the world's origin, with
+  its shape 400 mm off its place: dropping the shape's offset, putting every obstacle
+  in the world frame, and flipping the sign of the twist in the orientation vector
+  each put the wall out of the arm's way, and the test caught each.
+- **Writing an orientation vector viam-server reads back as the same turn** needs its
+  own handling at the pole: within its pole radius RDK 1.16 measures the twist as if
+  the longitude were zero and turns by it again (`OrientationVector.Quaternion`), so
+  the app carries the longitude in theta there. Labels must be unique (2026-11-18,
+  section 3): each is the store's name and the obstacle's, numbered when that repeats.
+- **A store that cannot say what it holds stops the plan.** One that does not answer
+  is named once the call's 2 s limit passes; one viam-server says has failed (a store
+  given a shape it cannot build) is named with viam-server's reason. Planning without
+  its obstacles would show a plan that looks as safe as one made with them. A store's
+  obstacles are read once, as the plan is asked for.
+- **The start rule holds for them too.** A store's obstacle the arm already touches
+  where it starts is ignored by the planner for the whole move, like any other
+  (2026-11-19), so the app checks them for touching beside the machine's own parts,
+  placed in their frame at the plan's first step.
+- **With a module to start, viam-server lists its parts late.** It accepts
+  connections before it has built every part, so the arm and its frame appear a moment
+  after connecting; the tests wait for the arm's frame before planning.
+
+## 2026-11-20: the step accuracy test on a busy computer
+
+**Trust level.** viam-server 1.16.0, the simulated motor and Disrupt's sampler at
+1,000 readings a second, on an M1 Pro with 8 cores, at load averages of 21 to 38 while
+other agents built and tested. `crates/machine/tests/step_accuracy.rs`.
+
+- **It failed because its truth was not what the encoder showed.** It compared the
+  sampled step's speed with the simulation's own speed. At these loads the
+  simulation's 2 ms loop ran 135 to 350 times over the 700 ms rise instead of 350,
+  with gaps of up to 68 ms; its position stood still and then jumped, while its speed
+  changed smoothly. In one step the measured speed read 132 rpm where the simulation
+  said 47, and the 90th percentile of the error reached 14 rpm against a limit of 3.
+  Away from the stalls it stayed at 0.6 to 2.2 rpm. Nothing in the measurement was
+  wrong: no measurement of those positions could have that speed.
+- **Against the speed of the true positions, at the readings' own times, it holds.**
+  The simulated encoder now keeps how far the motor had turned at each step too. The
+  test takes the true position at the time of each reading and puts it through the
+  same 50 ms window, so the truth shares the simulation's stalls and the sampler's
+  gaps. Two copies at once, at load 24 to 33: 16 of 16 passed, the middle step's 90th
+  percentile 0.6 to 1.2 rpm.
+- **It still catches readings timed wrongly, better than before.** With every
+  sampled time put 30 ms late the middle step read 7.6 to 9.2 rpm, and 10 ms late 2.8
+  to 3.3 rpm, so the limit is now 2 rpm and both fail 3 runs in 3; at 3 rpm the 10 ms
+  shift was caught about half the time. It no longer checks the window's length
+  against the motor's true speed, which it never managed on a busy computer
+  (2026-11-19); a test of its own does that.
+- **Timing the history when the step takes effect rather than when its tick fell due
+  made no difference worth having.** The sampler times each reading halfway through
+  its call, and either way 75 to 97 % of readings gave the very tick the true position
+  had at their time, the rest falling about a step's change from it, and the error
+  stayed far under the limit. The tick's time is kept.
+

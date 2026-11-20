@@ -234,7 +234,8 @@ The references and house style:
   (`?port=4791&token=motion`), which serves agents on a socket in the temporary folder
   (`e2e/motion-socket.ts`) and plans and runs moves of a fake UR5e on 18104
   (`motion-machine.json`), and of one with a crate around its end on 18105
-  (`motion-crate-machine.json`); and one for `drawn.spec.ts` alone
+  (`motion-crate-machine.json`), and starts a viam-server of its own with Disrupt's
+  module on 18106, whose world state store holds obstacles in the arm's way; and one for `drawn.spec.ts` alone
   (`?port=4790&token=draw`), which takes draw calls on 13030, never the visualizer's
   3030, from a Go program built on Viam's own client (`e2e/draw-program.ts`), and
   connects to a viam-server of its own on 18103 with one turned frame

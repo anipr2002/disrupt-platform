@@ -1,3 +1,8 @@
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
 import { fixed } from "../src/lib/scene/pose-text";
@@ -10,7 +15,9 @@ import { MOTION_AGENT_SOCKET } from "./motion-socket";
  * viam-servers with a fake UR5e, through an engine these tests have to themselves, as
  * they move its arm and leave moves waiting for the operator. One machine has a shelf
  * out of the arm's way (`fixtures/motion-machine.json`); the other a crate around the
- * arm's end where it starts, at zero (`fixtures/motion-crate-machine.json`).
+ * arm's end where it starts, at zero (`fixtures/motion-crate-machine.json`). The tests
+ * of obstacles a world state store holds start a viam-server of their own on 18106,
+ * with Disrupt's module, whose configuration they change.
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4791", token: "motion" };
@@ -274,3 +281,189 @@ test("a plan says what the arm already touches where it starts", async ({
   await expect(page.getByTestId("plan-touching")).toContainText("ee_link");
   await page.screenshot({ path: "test-results/motion-touching.png" });
 });
+
+test.describe("obstacles a world state store holds", () => {
+  // A viam-server of these tests' own, with Disrupt's module, whose world state store
+  // (`disrupt:sim:obstacles`) holds still whatever its configuration gives it.
+  const PORT = 18106;
+  const ADDRESS = `localhost:${PORT}`;
+  const ROOT = path.resolve(__dirname, "../../..");
+  const MODULE = path.join(ROOT, "target/robot-module/disrupt-robot-motion");
+  /** Where the table frame is in the world; it is turned a quarter about z. */
+  const TABLE = [-400, -500, 30];
+  let viamServer: ChildProcess | null = null;
+  let configFile = "";
+
+  /** Saves the machine's configuration with `services`, which viam-server applies. */
+  function configure(services: object[]) {
+    writeFileSync(
+      configFile,
+      JSON.stringify(
+        {
+          network: { bind_address: ADDRESS },
+          modules: [
+            { type: "local", name: "disrupt", executable_path: MODULE },
+          ],
+          components: [
+            {
+              name: "arm1",
+              api: "rdk:component:arm",
+              model: "rdk:builtin:fake",
+              attributes: { "arm-model": "ur5e" },
+              frame: { parent: "world" },
+            },
+            {
+              name: "table",
+              api: "rdk:component:generic",
+              model: "rdk:builtin:fake",
+              frame: {
+                parent: "world",
+                translation: { x: TABLE[0], y: TABLE[1], z: TABLE[2] },
+                orientation: {
+                  type: "ov_degrees",
+                  value: { x: 0, y: 0, z: 1, th: 90 },
+                },
+              },
+            },
+          ],
+          services,
+        },
+        null,
+        2,
+      ),
+    );
+  }
+
+  const store = (name: string, obstacles: object[], silent = false) => ({
+    name,
+    api: "rdk:service:world_state_store",
+    model: "disrupt:sim:obstacles",
+    attributes: { obstacles, silent },
+  });
+
+  /**
+   * A wall 300 mm wide, 40 thick and 300 high, centred 150 mm along y from the arm's
+   * end, across its straight way 300 mm along y. It is held in the turned table's
+   * frame, where the world's (x, y) is (y, -x) from the table, and its shape is set
+   * 400 mm off its place, so it lands there only if the planner is given both.
+   */
+  function wallAcross(end: { x: number; y: number; z: number }) {
+    const [dx, dy, dz] = [
+      end.x - (TABLE[0] ?? 0),
+      end.y + 150 - (TABLE[1] ?? 0),
+      end.z - (TABLE[2] ?? 0),
+    ];
+    return {
+      name: "wall",
+      parent: "table",
+      translation: { x: dy, y: -dx + 400, z: dz },
+      geometry: {
+        type: "box",
+        x: 40,
+        y: 300,
+        z: 300,
+        translation: { x: 0, y: -400, z: 0 },
+      },
+    };
+  }
+
+  test.beforeAll(async () => {
+    execFileSync("go", ["build", "-o", MODULE, "."], {
+      cwd: path.join(ROOT, "modules/robot"),
+      stdio: "inherit",
+    });
+    configFile = path.join(
+      mkdtempSync(path.join(tmpdir(), "disrupt-e2e-obstacles-")),
+      "viam.json",
+    );
+    configure([]);
+    viamServer = spawn("viam-server", ["-config", configFile], {
+      stdio: "ignore",
+    });
+    await expect.poll(() => listening(PORT), { timeout: 30_000 }).toBe(true);
+  });
+
+  test.afterAll(() => {
+    viamServer?.kill("SIGTERM");
+  });
+
+  test("a plan goes around a wall a world state store holds", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await armAt(ADDRESS, BENT);
+    await openScene(page);
+    const start = await along(ADDRESS, 0);
+    const goal = { ...start, y: start.y + 300 };
+    // With nothing in the way, the end goes straight there.
+    const straight = await engine((link) =>
+      link.plan("arm1", { frame: "world", pose: goal }),
+    );
+    expect(straight.steps).toHaveLength(2);
+
+    configure([store("seen", [wallAcross(start)])]);
+    await expect(page.getByTestId("scene-layer-line")).toHaveText(
+      "1 obstacle reported by seen",
+      { timeout: 30_000 },
+    );
+    await planAlong(page, "y", 300);
+
+    const number = Number(await panel(page).getAttribute("data-plan"));
+    const plan = await engine((link) => link.planned(number));
+    expect(plan.steps.length).toBeGreaterThan(2);
+    expect(plan.pathMm).toBeGreaterThan(straight.pathMm);
+    await expect(page.getByTestId("plan-line")).toContainText(
+      `${plan.steps.length} steps`,
+    );
+    await page.screenshot({ path: "test-results/motion-around-a-wall.png" });
+    expect(close(await readArm(ADDRESS, JOINTS), BENT)).toBe(true);
+  });
+
+  test("a world state store that does not answer stops a plan, named", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await armAt(ADDRESS, BENT);
+    const goal = await along(ADDRESS, 300);
+    configure([store("seen", []), store("hung", [], true)]);
+    // Until viam-server has made the silent store, plans are still made.
+    await expect
+      .poll(
+        () =>
+          engine((link) => link.plan("arm1", { frame: "world", pose: goal }))
+            .then(() => "planned")
+            .catch((error: unknown) => String(error)),
+        { timeout: 60_000 },
+      )
+      .toContain("hung");
+    await openScene(page);
+
+    await page.getByTestId("plan-a-move").click();
+    await page
+      .getByTestId("plan-form")
+      .getByRole("button", { name: "Plan", exact: true })
+      .click();
+
+    await expect(page.getByTestId("plan-problem")).toContainText(
+      "world state store hung did not answer",
+      { timeout: 30_000 },
+    );
+    await expect(page.getByTestId("plan-problem")).toContainText(
+      "nothing was planned",
+    );
+    await expect(panel(page)).toBeHidden();
+    await page.screenshot({ path: "test-results/motion-silent-store.png" });
+  });
+});
+
+/** Whether anything answers on `port` on this computer. */
+function listening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}

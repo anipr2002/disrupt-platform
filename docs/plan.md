@@ -587,8 +587,12 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   `MoveThroughJointPositions` in the app's session, refused if any arm in the plan has
   moved more than 0.1° since it was made; Stop ends it, and once the operator's Stop
   holds agents, `run_plan` and `arm_pose` are refused while `plan` goes on. Plans avoid every part of the
-  machine with a shape, not the obstacles world state stores report, which a plan
-  names. One arm at a time: a plan that would move another part is refused. A plan has
+  machine with a shape and every obstacle its world state stores hold, each in the
+  frame its store gives, read once as the plan is asked for: an obstacle that moves
+  afterwards is not followed. A store that does not answer, or that viam-server says
+  has failed, is named and nothing is planned, since a plan shown without its
+  obstacles would look as safe as one with them. One arm at a time: a plan that would
+  move another part is refused. A plan has
   no times, so how long a move takes is not shown. A recording keeps every plan made
   while it was written, with who asked for it, the operator or an agent by its name,
   and each run started, run to its end, refused by the check before running, stopped
