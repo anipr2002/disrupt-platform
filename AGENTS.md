@@ -21,7 +21,7 @@ with a Rust core and a Next.js UI.
 
 | Path | What it is |
 |---|---|
-| `crates/engine` | Sample storage and viewport queries, and point clouds kept by time and thinned to what a view can show. No I/O, no async, no UI |
+| `crates/engine` | Sample storage and viewport queries, and point clouds, and the objects vision services find in 3D, kept by time and thinned to what a view can show. No I/O, no async, no UI |
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
 | `crates/recorder` | Recording a connected machine to MCAP files on its own thread (with what its world state stores held, change by change), the folder they are kept in, opening one to play back, searching them for where a signal crossed a value, the episodes marked over stretches of a machine's time, and the alerts that mark one when a live signal crosses a value |
@@ -29,7 +29,7 @@ with a Rust core and a Next.js UI.
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
-| `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; and a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against |
+| `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; a simulated 3D segmenter (`disrupt:sim:segments`), a vision service that finds the boxes its configuration gives it, since viam-server has none built in; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; and a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against |
 | `inspo/` | The owner's design references. Look at them before designing anything |
 | `spikes/` | Throwaway experiments, outside both workspaces. Do not build on them |
 
@@ -253,7 +253,11 @@ The references and house style:
   (`e2e/visuals-folder.ts`) and connects to a viam-server it starts itself on 18113
   with Disrupt's module, whose world state stores hold a crate that steps between two
   places every two seconds by the clock, a post in a store that cannot stream, and a
-  store that never answers. The tests of a machine with a remote part start their own
+  store that never answers; and one for `segments.spec.ts` alone
+  (`?port=4797&token=segments`), which records into a folder made fresh for each run
+  (`e2e/segments-folder.ts`) and connects to a viam-server it starts itself on 18112
+  with Disrupt's simulated segmenter, whose objects it changes by rewriting that
+  viam-server's configuration. The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of

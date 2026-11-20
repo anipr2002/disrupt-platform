@@ -3122,3 +3122,83 @@ tried. The tests are `crates/machine/tests/visuals.rs`,
   how many things are shown. The planner does not use what the app follows: it still
   asks each store as a plan is asked for, and refuses to plan when one does not answer
   (2026-11-20).
+
+## 2026-11-20: what vision services find in 3D, in the Scene
+
+Tried with viam-server 1.16.0 on an M1 Pro, everything on this computer, with
+Disrupt's simulated segmenter (`disrupt:sim:segments`, in `modules/robot`). The
+computer was shared with other agents' builds; the load average is given with each
+measurement.
+
+**Trust level.** One simulated segmenter, on loopback. No real segmenter, depth camera
+or network between was tried, so the cost of a real segmenter on a robot's CPU is not
+known; the pace below is set so it does not matter much.
+
+- **No 3D segmenter is built into viam-server 1.16.** Started with each of
+  `obstacles_pointcloud`, `obstacles_depth`, `obstacles_distance` and
+  `detections_to_segments` beside its fake camera, viam-server refused all four: "API
+  rdk:service:vision with model rdk:builtin:obstacles_pointcloud not registered; There
+  may be no module in config". They live in modules on Viam's registry now, which need
+  the internet and Viam's cloud to fetch. `mlmodel` cannot be one either: RDK 1.16's
+  `attemptToBuild3DSegmenter` always answers "vision 3D segmenters from ML models are
+  currently not supported". So Disrupt's module has a segmenter of its own that holds
+  fixed boxes from its configuration, their points over each box's faces, and changes
+  them when told (DoCommand) or when the configuration changes.
+- **What `GetObjectPointClouds` sends.** One `PointCloudObject` an object: its points
+  as binary PCD, written by RDK's `pointcloud.ToPCD`, so in metres like every cloud
+  (2026-11-18), and its shapes as `GeometriesInFrame`, in millimetres like every pose.
+  An object's label is on its shape, not the object. viam-server names the frame after
+  the camera asked about, whatever the service says (`segmentsToProto` in RDK's vision
+  server), falling back to the service's default camera, and to nothing when there is
+  none; the app then takes the camera's frame.
+- **What it costs.** `cargo test --release -p disrupt-machine --test segments
+  cost_of_segments -- --ignored --nocapture`, 50 calls each one after another, at load
+  average 4 to 12:
+
+  | Objects | Points in all | Call, p50 / p90 | A second | Reading the points |
+  |---|---|---|---|---|
+  | 3 | 3,906 | 2.3 / 2.9 ms | 435 | 0.42 ms |
+  | 3 | 97,506 | 28.6 / 30.3 ms | 35 | 2.3 ms |
+  | 10 | 325,020 | 93.4 / 97.7 ms | 11 | 7.4 ms |
+
+  As with clouds, the time is viam-server writing PCD point by point. A real segmenter
+  adds its own work, reading and clustering the camera's whole cloud, which was not
+  measured.
+- **Decision: taken while the Scene shows them, and at most ten times a second.** A
+  segmenter reads the camera's whole cloud on every call, which loads the robot's
+  computer, so objects are asked for only while the Scene shows them live, as clouds
+  are, one request at a time from each view, and the machine connection spaces calls
+  for one camera at least 100 ms apart however many views ask
+  (`SEGMENTS_PER_SECOND`). Through the connector the simulated segmenter gave 9.9 to
+  10.5 answers a second at every size above, so the pace, not the service, set the rate
+  until the service took over 100 ms. Ten a second is enough to watch a box follow an
+  object; the camera's own cloud stays unpaced, as before.
+- **Kept as clouds are, and recorded in Foxglove's form.** Twice a second a camera's
+  answer is kept thinned to 50,000 points in all, the budget shared between objects in
+  proportion to their size so a small object beside a large one keeps its shape, and
+  that copy is recorded: a `foxglove.SceneUpdate` (a cube and a text for each object,
+  in metres, with the exact shapes and label in its metadata to read back) and one
+  `foxglove.PointCloud` of every object's points, each numbered by its object in a
+  field `object`. Thinning the points to the view is one pass for each object, as for a
+  cloud. Twice a second, not every answer, keeps a recording of a camera's segments
+  within what a recorded cloud costs; the boxes are then at most half a second older
+  when played back than they were live.
+- **Decision: one colour an object, from the signal palette.** An object's points are
+  part of the camera's own cloud, so drawn in the camera's colours they vanish into it.
+  Each object is drawn in its label's colour, the same function that colours its boxes
+  over a picture (`labelColour`), so a crate is the same colour in both; an object with
+  no label takes its place in the list. Two objects with the same label share a
+  colour; their boxes keep them apart. Labels are dark text on white, never in the
+  object's colour.
+- **A label sprite that keeps its size.** three.js sizes a sprite that does not shrink
+  with distance in the view's units at a depth of one, not in pixels, so each label is
+  scaled in `onBeforeRender` from the drawing buffer's height and the camera's field of
+  view, which three.js calls before it works out the sprite's place for that draw.
+- **A segmenter is not a detector.** The camera views on Control and under the plots
+  offered every vision service whose camera it was, so a segmenter would have been
+  chosen first for a camera and asked for pictures it has none of. They now offer only
+  services that detect or classify (`pictureServices`).
+- **Not done.** `GetDetections3D`, the newer call that gives each object as a tree of
+  frames, is not asked for. Drawing objects was not timed in the window; the scenes
+  tried hold a few objects of at most a few thousand points, far less than a camera's
+  cloud. Agents cannot ask for segments.

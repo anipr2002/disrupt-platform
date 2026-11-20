@@ -660,9 +660,26 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   Agents' `image` takes a `vision` service and gets what it found, under the rule for
   looking. A stock viam-server runs only its fake service, a colour detector, and
   `mlmodel`, which needs an ML model service from a module: nothing with a real model
-  has been tried. 3D segments are not shown, since no stock service gives them and
-  they belong in the Scene; tracking and depth are not built. Foxglove shows a
-  recording's pictures without the boxes.
+  has been tried. Tracking and depth are not built. Foxglove shows a recording's
+  pictures without the boxes.
+- What a vision service finds in 3D (`GetObjectPointClouds`) is drawn in the Scene,
+  where the camera's frame is at the moment shown: each object's points, the box or
+  other shapes around them, and its label above, each object in its label's colour
+  from the signal palette, the same as its boxes over a picture. A camera is
+  segmented by the first service that names it as its own, or one the operator
+  chooses or turns off on the camera's line under the Scene. Like a cloud, objects are
+  found only while the Scene is shown live, asked for again as each answer arrives and
+  at most ten times a second a camera, and a view is sent no more of their points than
+  it has pixels; twice a second an answer is kept thinned to 50,000 points in all, and
+  that copy is recorded as Foxglove's scene update and point cloud, so a recording
+  plays the objects back at the moment under the cursor, at most half a second older,
+  and Foxglove shows them too. Their points are drawn in the object's colour, not
+  their own. viam-server 1.16 has no 3D segmenter built in, so this was tried only with
+  Disrupt's simulated one (`disrupt:sim:segments`), which holds fixed boxes; no real
+  segmenter, camera or network has been tried, and 3D detections
+  (`GetDetections3D`), the newer form, are not asked for. Nothing lists the objects
+  yet but the line under the Scene; the engine keeps each one's label, frame and
+  shapes for a list to come.
 - What we know about Viam's harness comes from reading their site and documentation,
   not from using it. Their home page describes memory and skills in more detail than
   their documentation supports.
