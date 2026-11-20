@@ -94,6 +94,12 @@ export interface LayerEntry {
   /** A word for what it is, shown after its name: "obstacle", "cloud", "box". */
   kind: string;
   /**
+   * A heading to list it under within the layer's section, such as the store that
+   * holds it or the camera that saw it; hiding the heading hides all under it. Left
+   * out, it is listed straight under the layer's title.
+   */
+  group?: string | null;
+  /**
    * What draws it, in the layer's group: hidden from the draw when the person hides
    * it, picked when it is clicked (its meshes; points and lines are picked in the
    * tree only), and boxed in indigo while selected.

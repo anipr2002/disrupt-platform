@@ -220,6 +220,7 @@ export function locate(
       };
     }
     case "layer":
+    case "group":
       return null;
   }
 }

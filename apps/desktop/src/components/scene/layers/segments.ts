@@ -25,6 +25,7 @@ import type { Segmenter } from "@/lib/datalink/client";
 import type { SegmentObject, Segments } from "@/lib/datalink/segments";
 import { CloudAsking, cloudBudget } from "@/lib/scene/clouds";
 import type { PlacedScene } from "@/lib/scene/frame-system";
+import { compose, type Placement } from "@/lib/scene/pose";
 import {
   chosenSegmenter,
   labelAbove,
@@ -38,6 +39,7 @@ import { FOCUS, NUMBER } from "../../ui/styles";
 import {
   frameAt,
   type LayerContext,
+  type LayerEntry,
   placementMatrix,
   type SceneLayer,
   type SceneMoment,
@@ -192,6 +194,28 @@ function build(
   };
 }
 
+/**
+ * Each object's place among a camera's answers: its label and how many before it in
+ * the same answer had that label, so the same object keeps its place, and its group in
+ * the scene and its row in the World tree, from one answer to the next.
+ */
+function slotsOf(objects: readonly SegmentObject[]): string[] {
+  const seen = new Map<string, number>();
+  return objects.map((object) => {
+    const name = object.label || "object";
+    const n = (seen.get(name) ?? 0) + 1;
+    seen.set(name, n);
+    return `${name}#${n}`;
+  });
+}
+
+/** What the World tree calls the object in `slot`: its label, numbered after the first. */
+function slotName(slot: string): string {
+  const hash = slot.lastIndexOf("#");
+  const n = slot.slice(hash + 1);
+  return n === "1" ? slot.slice(0, hash) : `${slot.slice(0, hash)} ${n}`;
+}
+
 /** One camera's objects in the scene, and the line under the scene that says so. */
 class CameraSegments {
   readonly asking = new CloudAsking();
@@ -199,7 +223,13 @@ class CameraSegments {
   readonly group = new THREE.Group();
   services: string[];
   private drawn: Drawn[] = [];
+  /** Each object's points, edges and label together, by its slot, kept between answers. */
+  private readonly holders = new Map<string, THREE.Group>();
+  /** Where each object is in the world at the moment shown, by its slot. */
+  private readonly worlds = new Map<string, Placement>();
+  private slots: string[] = [];
   private retry: ReturnType<typeof setTimeout> | null = null;
+  private pacing: ReturnType<typeof setTimeout> | null = null;
   private readonly words = document.createElement("span");
   private readonly picker: HTMLSelectElement | null;
 
@@ -265,15 +295,61 @@ class CameraSegments {
 
   /** Builds what `found` holds, letting go of what was shown before. */
   fill(found: Segments, moment: SceneMoment): void {
-    this.clear();
+    for (const d of this.drawn) d.dispose();
     this.drawn = found.objects.map((object, i) =>
       build(object, i, this.labels),
     );
-    for (const d of this.drawn) {
-      this.group.add(d.points, ...d.shapes.map((s) => s.lines));
-      if (d.label) this.group.add(d.label);
+    this.slots = slotsOf(found.objects);
+    const kept = new Set(this.slots);
+    for (const [slot, holder] of this.holders) {
+      if (kept.has(slot)) continue;
+      this.group.remove(holder);
+      this.holders.delete(slot);
+      this.worlds.delete(slot);
     }
+    this.drawn.forEach((d, i) => {
+      const slot = this.slots[i];
+      let holder = this.holders.get(slot);
+      if (!holder) {
+        holder = new THREE.Group();
+        this.holders.set(slot, holder);
+        this.group.add(holder);
+      }
+      holder.clear();
+      holder.add(d.points, ...d.shapes.map((s) => s.lines));
+      if (d.label) holder.add(d.label);
+    });
     this.say(found, moment);
+  }
+
+  /** The objects shown now, for the World tree, under this camera. */
+  entries(): LayerEntry[] {
+    return this.drawn.flatMap((d, i) => {
+      const slot = this.slots[i];
+      const holder = this.holders.get(slot);
+      if (!holder) return [];
+      return [
+        {
+          id: `${this.camera}/${slot}`,
+          name: slotName(slot),
+          kind: "object",
+          group: this.camera,
+          object: holder,
+          parent: d.object.frame || this.camera,
+          shape: d.object.geometries[0]?.shape ?? null,
+          world: () => this.worlds.get(slot) ?? null,
+        },
+      ];
+    });
+  }
+
+  /** Asks again after `ms`, once; a wait already set stands. */
+  soon(ms: number, again: () => void): void {
+    if (this.pacing !== null) return;
+    this.pacing = setTimeout(() => {
+      this.pacing = null;
+      again();
+    }, ms);
   }
 
   /**
@@ -283,12 +359,17 @@ class CameraSegments {
   place(scene: PlacedScene): boolean {
     const own = frameAt(scene, this.camera);
     let placed = true;
-    for (const d of this.drawn) {
+    this.drawn.forEach((d, i) => {
       const frame = frameAt(scene, d.object.frame) ?? own;
       if (!frame) {
         placed = false;
-        continue;
+        return;
       }
+      const first = d.object.geometries[0];
+      this.worlds.set(
+        this.slots[i],
+        first ? compose(frame.world, first.center) : frame.world,
+      );
       const world = placementMatrix(frame.world, WORLD_MATRIX);
       d.points.matrix.copy(world).scale(SCALE_TO_MM);
       d.points.matrixWorldNeedsUpdate = true;
@@ -309,7 +390,7 @@ class CameraSegments {
         d.label.visible = at !== null;
         if (at) d.label.position.set(at[0], at[1], at[2]);
       }
-    }
+    });
     this.group.visible = own !== null || this.drawn.length > 0;
     return placed && (own !== null || this.drawn.length > 0);
   }
@@ -375,6 +456,9 @@ class CameraSegments {
   clear(): void {
     for (const d of this.drawn) d.dispose();
     this.drawn = [];
+    this.slots = [];
+    this.holders.clear();
+    this.worlds.clear();
     this.group.clear();
   }
 
@@ -389,6 +473,7 @@ class CameraSegments {
 
   dispose(): void {
     if (this.retry !== null) clearTimeout(this.retry);
+    if (this.pacing !== null) clearTimeout(this.pacing);
     this.clear();
     this.line.remove();
   }
@@ -424,15 +509,34 @@ export const segments: SceneLayer = {
 
     const budget = () => cloudBudget(context.pixels(), cameras.length);
 
+    /** Puts every camera's objects in the World tree, when which objects changed. */
+    let listedKey = "";
+    const relist = () => {
+      const entries = cameras.flatMap((camera) => camera.entries());
+      const key = entries.map((e) => `${e.id}\u0000${e.name}`).join("\n");
+      if (key === listedKey) return;
+      listedKey = key;
+      context.list(entries);
+    };
+
     const ask = (camera: CameraSegments, moment: SceneMoment) => {
       const service = camera.service;
       if (!context.playback && service === null) {
         camera.off();
+        relist();
         context.redraw();
         return;
       }
-      const asked = camera.asking.next(moment);
-      if (!asked) return;
+      const asked = camera.asking.next(moment, performance.now());
+      if (!asked) {
+        // Too soon for another live answer: asked again once it is time.
+        const wait = moment.live ? camera.asking.waitMs(performance.now()) : 0;
+        if (wait > 0)
+          camera.soon(wait, () => {
+            if (shown && !disposed) ask(camera, shown.moment);
+          });
+        return;
+      }
       const points = budget();
       context.link
         .segments(
@@ -451,6 +555,7 @@ export const segments: SceneLayer = {
                 `${camera.camera} has no frame, so its objects cannot be placed`,
               );
             }
+            relist();
             context.redraw();
           }
           // While live this asks for the next answer at once; the engine paces it.
@@ -463,6 +568,7 @@ export const segments: SceneLayer = {
           camera.problem(
             `${camera.camera}: ${error instanceof Error ? error.message : String(error)}`,
           );
+          relist();
           context.redraw();
           if (shown?.moment.live) {
             camera.later(() => {
@@ -506,6 +612,7 @@ export const segments: SceneLayer = {
             context.group.remove(gone.group);
             gone.dispose();
           }
+          relist();
           const added = next.length !== cameras.length;
           cameras = next;
           if (added) showAll();
@@ -533,6 +640,7 @@ export const segments: SceneLayer = {
           camera.dispose();
         }
         cameras = [];
+        context.list([]);
         for (const picture of pictures.values()) picture.texture.dispose();
         pictures.clear();
       },

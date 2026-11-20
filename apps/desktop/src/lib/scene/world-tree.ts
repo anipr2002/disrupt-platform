@@ -18,6 +18,8 @@ export const frameId = (name: string) => `f:${name}`;
 export const layerId = (layer: string) => `l:${layer}`;
 /** The id of one thing a layer shows. */
 export const entryId = (layer: string, entry: string) => `e:${layer}/${entry}`;
+/** The id of a heading within a layer's section, such as a store or a camera. */
+export const groupId = (layer: string, group: string) => `g:${layer}/${group}`;
 /**
  * The id of one shape of a frame: its frame, the link of the frame's model it belongs
  * to (empty for the frame's own shape), and which of that link's shapes it is.
@@ -30,6 +32,7 @@ export type Named =
   | { kind: "frame"; frame: string }
   | { kind: "shape"; frame: string; link: string | null; index: number }
   | { kind: "layer"; layer: string }
+  | { kind: "group"; layer: string; group: string }
   | { kind: "entry"; layer: string; entry: string };
 
 /** What `id` names, or null for something that is not an id of the tree. */
@@ -40,14 +43,15 @@ export function parseId(id: string): Named | null {
       return { kind: "frame", frame: body };
     case "l:":
       return { kind: "layer", layer: body };
-    case "e:": {
+    case "e:":
+    case "g:": {
       const slash = body.indexOf("/");
       if (slash < 0) return null;
-      return {
-        kind: "entry",
-        layer: body.slice(0, slash),
-        entry: body.slice(slash + 1),
-      };
+      const layer = body.slice(0, slash);
+      const rest = body.slice(slash + 1);
+      return id.startsWith("e:")
+        ? { kind: "entry", layer, entry: rest }
+        : { kind: "group", layer, group: rest };
     }
     case "s:": {
       // A frame's name may hold anything but the two bars split off from its end.
@@ -90,6 +94,8 @@ export interface ListedEntry {
   name: string;
   /** A word for what it is, such as "obstacle" or "cloud". */
   kind: string;
+  /** A heading to list it under within its layer, such as its store; none lists it straight under the layer. */
+  group?: string | null;
 }
 
 /** A layer's section of the tree. */
@@ -191,15 +197,35 @@ export function worldTree(
       depth: 0,
       children: true,
     });
+    // Grouped things under their heading, the headings in the order first met, and
+    // things with no group after the layer's title, before any heading.
+    const groups: string[] = [];
     for (const entry of layer.entries) {
+      if (entry.group && !groups.includes(entry.group))
+        groups.push(entry.group);
+    }
+    const thing = (entry: ListedEntry, parent: string, depth: number) =>
       nodes.push({
         id: entryId(layer.id, entry.id),
         name: entry.name,
         kind: entry.kind,
-        parent: id,
-        depth: 1,
+        parent,
+        depth,
         children: false,
       });
+    for (const entry of layer.entries) if (!entry.group) thing(entry, id, 1);
+    for (const group of groups) {
+      const heading = groupId(layer.id, group);
+      nodes.push({
+        id: heading,
+        name: group,
+        kind: "",
+        parent: id,
+        depth: 1,
+        children: true,
+      });
+      for (const entry of layer.entries)
+        if (entry.group === group) thing(entry, heading, 2);
     }
   }
   return nodes;

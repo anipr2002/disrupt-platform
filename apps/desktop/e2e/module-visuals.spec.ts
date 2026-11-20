@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { traceView } from "./helpers";
+import { sceneAt } from "./helpers";
 
 /**
  * What modules publish through world state stores, in the Scene: followed live as it
@@ -89,21 +89,8 @@ const scenePage = (page: Page) =>
     .getByRole("navigation", { name: "Places" })
     .getByRole("link", { name: "Scene", exact: true });
 
-/** Puts the plots' pointer on the moment `tNs`, which the Scene then shows. */
-async function pointAt(page: Page, tNs: bigint) {
-  const moment = page.getByTestId("scene-moment");
-  const view = await traceView(page).boundingBox();
-  if (!view) throw new Error("no plots");
-  const timeAt = async (x: number) => {
-    await page.mouse.move(view.x + x, view.y + view.height / 2);
-    await expect(moment).not.toHaveAttribute("data-t-ns", "");
-    return BigInt((await moment.getAttribute("data-t-ns")) ?? "0");
-  };
-  const left = await timeAt(2);
-  const right = await timeAt(view.width - 2);
-  const x = 2 + (Number(tNs - left) / Number(right - left)) * (view.width - 4);
-  await page.mouse.move(view.x + x, view.y + view.height / 2);
-}
+/** Scrubs the Scene's strip of time to the moment `tNs`. */
+const pointAt = sceneAt;
 
 test.beforeAll(async () => {
   execFileSync("go", ["build", "-o", MODULE, "."], {
@@ -248,6 +235,32 @@ test("follows a store's obstacle as it moves, and names a store in trouble", asy
   });
   await expect(trouble).toHaveClass(/text-red-600/);
   await page.screenshot({ path: "test-results/module-visuals-live.png" });
+
+  // In the World tree, each store's things under the store, to hide and inspect.
+  const tree = page.getByTestId("scene-frames");
+  const row = (id: string) =>
+    tree.locator(`[role="treeitem"][data-id="${id}"]`);
+  await expect(row("g:reported-obstacles/shelf")).toBeVisible();
+  await expect(row("g:reported-obstacles/old")).toBeVisible();
+  const crateRow = tree.getByRole("treeitem", { name: "crate", exact: true });
+  await expect(crateRow).toHaveAttribute("aria-level", "3");
+  await crateRow.click();
+  await expect(page.getByTestId("scene-selected-name")).toHaveText("crate");
+  await expect(page.getByTestId("scene-selected-parent")).toHaveText(
+    "on table",
+  );
+  await expect(page.getByTestId("scene-selected-shape")).toHaveText(
+    "box, 200 × 150 × 120 mm",
+  );
+  await row("g:reported-obstacles/old").hover();
+  await page.getByRole("button", { name: "Hide old", exact: true }).click();
+  await expect(
+    tree.getByRole("treeitem", { name: "post", exact: true }),
+  ).toHaveAttribute("data-hidden", "true");
+  await expect(crateRow).toHaveAttribute("data-hidden", "false");
+  await page.screenshot({ path: "test-results/module-visuals-tree.png" });
+  await page.getByRole("button", { name: "Show old", exact: true }).click();
+  await page.keyboard.press("Escape");
 
   // How long a change takes to reach the screen: each thing steps at whole multiples
   // of its step by the clock, which the page shares with the module, so a change seen

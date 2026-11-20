@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { frameCount, traceView } from "./helpers";
+import { frameCount, sceneTrack, treeRow } from "./helpers";
 
 /**
  * What a vision service finds in 3D, in the Scene, against a viam-server of its own
@@ -227,6 +227,24 @@ test("draws each object's points and box where the camera is, and says what was 
     .poll(() => binPixels(page), { timeout: 10_000 })
     .toBeGreaterThan(200);
   await page.screenshot({ path: "test-results/scene-segments.png" });
+
+  // Each object is in the World tree under its camera, to select and inspect.
+  const objects = page
+    .getByTestId("scene-frames")
+    .locator('[role="treeitem"][data-id^="e:segments/cam/"]');
+  await expect(objects).toHaveCount(2);
+  await expect(
+    page
+      .getByTestId("scene-frames")
+      .locator('[role="treeitem"][data-id="g:segments/cam"]'),
+  ).toBeVisible();
+  await treeRow(page, "bin").click();
+  await expect(page.getByTestId("scene-selected-name")).toHaveText("bin");
+  await expect(page.getByTestId("scene-selected-parent")).toContainText("on ");
+  await expect(
+    page.getByTestId("scene-pose").locator('[data-value="x"]'),
+  ).toHaveText(/\d\.\d\d$/);
+  await page.screenshot({ path: "test-results/scene-segments-tree.png" });
 });
 
 test("asks the service again as each answer arrives, no more than ten times a second", async ({
@@ -286,7 +304,7 @@ test("finds nothing once turned off, and finds again once a service is chosen", 
     .toBeGreaterThan(200);
 });
 
-test("shows what was found by the moment under the pointer, as it was kept", async ({
+test("shows what was found by a moment past, as it was kept", async ({
   page,
 }) => {
   await openScene(page);
@@ -295,16 +313,11 @@ test("shows what was found by the moment under the pointer, as it was kept", asy
   });
   // Kept twice a second; three seconds keeps several.
   await page.waitForTimeout(3000);
-  await traceView(page).focus();
-  await page.keyboard.press("ArrowLeft");
-  const plots = await traceView(page).boundingBox();
-  if (!plots) throw new Error("no plots");
   const moment = page.getByTestId("scene-moment");
 
-  await page.mouse.move(
-    plots.x + plots.width * 0.9,
-    plots.y + plots.height / 2,
-  );
+  // A second back along the strip of time.
+  await sceneTrack(page).focus();
+  await page.keyboard.press("Shift+ArrowLeft");
   await expect(moment).toHaveAttribute("data-live", "false");
 
   await expect(line(page)).toHaveAttribute("data-objects", "2");
@@ -315,7 +328,7 @@ test("shows what was found by the moment under the pointer, as it was kept", asy
     .toBeGreaterThan(200);
 });
 
-test("plays recorded objects back as they were at the moment under the pointer", async ({
+test("plays recorded objects back as they were at the moment scrubbed to", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -357,10 +370,14 @@ test("plays recorded objects back as they were at the moment under the pointer",
   await expect(scenePage(page)).toBeVisible();
   await scenePage(page).click();
   await stepBack(page);
-  const plots = await traceView(page).boundingBox();
-  if (!plots) throw new Error("no plots");
+  // A share of the way along the strip of time, which runs over the whole recording.
+  const track = await sceneTrack(page).boundingBox();
+  if (!track) throw new Error("no strip of time");
   const pointAt = (across: number) =>
-    page.mouse.move(plots.x + plots.width * across, plots.y + plots.height / 2);
+    page.mouse.click(
+      track.x + track.width * across,
+      track.y + track.height / 2,
+    );
 
   // Played back, there is no service to choose.
   await expect(line(page)).toHaveAttribute("data-objects", /\d/, {

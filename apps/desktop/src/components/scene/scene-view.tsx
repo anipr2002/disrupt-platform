@@ -853,9 +853,17 @@ export function SceneView({
   };
 
   const selectedNode = picking.selected ? nodeMap.get(picking.selected) : null;
-  const selectedParent = selectedNode?.parent
-    ? (nodeMap.get(selectedNode.parent)?.name ?? null)
-    : null;
+  // What it hangs from: a layer's thing names its frame, which the tree may list it
+  // apart from, under its store or camera.
+  const selectedNamed = parseId(picking.selected ?? "");
+  const selectedParent =
+    selectedNamed?.kind === "entry"
+      ? (layerEntries[selectedNamed.layer]?.find(
+          (e) => e.id === selectedNamed.entry,
+        )?.parent ?? WORLD)
+      : selectedNode?.parent
+        ? (nodeMap.get(selectedNode.parent)?.name ?? null)
+        : null;
   const selectedShape = picking.selected
     ? shapeOf(picking.selected, structure, layerEntries)
     : null;
@@ -1038,7 +1046,7 @@ export function SceneView({
                     {selectedShape}
                   </p>
                 )}
-                {!selectedNode.id.startsWith("l:") && (
+                {!/^[lg]:/.test(selectedNode.id) && (
                   <>
                     <p className="pt-1 text-xs text-zinc-500">
                       {readout === "world" || !selectedParent
@@ -1239,6 +1247,7 @@ function sameEntries(
         entry.id === b[i].id &&
         entry.name === b[i].name &&
         entry.kind === b[i].kind &&
+        (entry.group ?? null) === (b[i].group ?? null) &&
         entry.object === b[i].object,
     )
   );

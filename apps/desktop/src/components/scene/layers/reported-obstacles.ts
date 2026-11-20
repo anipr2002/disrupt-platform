@@ -48,6 +48,8 @@ const OBSTACLE_EDGE = 0xa1a1aa; // zinc-400
 /** One thing in the scene, built for one shape and look. */
 interface Built {
   key: string;
+  /** Its mesh and edges together, so the World tree can hide the pair. */
+  holder: THREE.Group;
   mesh: THREE.Mesh;
   edges: THREE.LineSegments;
   /** Its own materials, when the store gave it a colour; the shared ones otherwise. */
@@ -70,7 +72,7 @@ function line(className = ""): HTMLParagraphElement {
 export const reportedObstacles: SceneLayer = {
   id: "reported-obstacles",
   title: "Reported obstacles",
-  attach({ group, link, playback, redraw, say, note }) {
+  attach({ group, link, playback, redraw, say, note, list: listEntries }) {
     const quiet = new THREE.MeshStandardMaterial({
       color: OBSTACLE,
       transparent: true,
@@ -100,11 +102,12 @@ export const reportedObstacles: SceneLayer = {
     list.className = "flex flex-col items-end gap-0.5";
     note.append(list);
     let listedKey = "";
+    let listedThings = "";
 
     const forget = (key: string) => {
       const made = built.get(key);
       if (!made) return;
-      group.remove(made.mesh, made.edges);
+      group.remove(made.holder);
       made.mesh.geometry.dispose();
       made.edges.geometry.dispose();
       for (const material of made.own) material.dispose();
@@ -153,8 +156,10 @@ export const reportedObstacles: SceneLayer = {
         edge,
       );
       edges.matrixAutoUpdate = false;
-      group.add(mesh, edges);
-      return { key: builtKey(obstacle), mesh, edges, own };
+      const holder = new THREE.Group();
+      holder.add(mesh, edges);
+      group.add(holder);
+      return { key: builtKey(obstacle), holder, mesh, edges, own };
     };
 
     /** Builds each thing new or changed in shape or look, and lets go of those gone. */
@@ -169,6 +174,37 @@ export const reportedObstacles: SceneLayer = {
         if (made) built.set(key, made);
       }
       for (const key of [...built.keys()]) if (!held.has(key)) forget(key);
+      listBuilt();
+    };
+
+    /**
+     * Puts each thing drawn in the World tree under the store that holds it, when what
+     * is drawn changed: one built again for a new shape or look is a new object.
+     */
+    const listBuilt = () => {
+      const entries = obstacles.flatMap((obstacle) => {
+        const key = keyOf(obstacle);
+        const made = built.get(key);
+        if (!made) return [];
+        return [
+          {
+            id: key,
+            name: obstacle.name,
+            kind: obstacle.geometry?.shape.kind ?? "frame",
+            group: obstacle.service,
+            object: made.holder,
+            parent: obstacle.parent,
+            shape: obstacle.geometry?.shape ?? null,
+            world: () => (live || playback ? (placed.get(key) ?? null) : null),
+          },
+        ];
+      });
+      const key = entries
+        .map((e) => `${e.id}=${e.name}=${e.kind}=${built.get(e.id)?.key}`)
+        .join("\n");
+      if (key === listedThings) return;
+      listedThings = key;
+      listEntries(entries);
     };
 
     /** Moves each thing to where it is in the scene shown. */
@@ -316,6 +352,7 @@ export const reportedObstacles: SceneLayer = {
         quietEdge.dispose();
         list.remove();
         say(null);
+        listEntries([]);
       },
     };
   },

@@ -5,6 +5,7 @@ import {
   entryId,
   frameId,
   geometryIds,
+  groupId,
   isHidden,
   layerId,
   parseId,
@@ -54,6 +55,14 @@ describe("ids", () => {
     expect(parseId(shapeId("a|b", null, 1))).toMatchObject({
       frame: "a|b",
       index: 1,
+    });
+  });
+
+  it("should read back a heading within a layer", () => {
+    expect(parseId(groupId("segments", "cam1"))).toEqual({
+      kind: "group",
+      layer: "segments",
+      group: "cam1",
     });
   });
 
@@ -118,6 +127,45 @@ describe("worldTree", () => {
       [entryId("obstacles", "a"), 1, layerId("obstacles")],
       [entryId("obstacles", "b"), 1, layerId("obstacles")],
     ]);
+  });
+
+  it("should list a layer's grouped things under a heading each, ungrouped ones first", () => {
+    const tail = worldTree(placed, [
+      {
+        id: "obstacles",
+        title: "Reported obstacles",
+        entries: [
+          { id: "a", name: "crate", kind: "box", group: "world" },
+          { id: "b", name: "loose", kind: "box" },
+          { id: "c", name: "wall", kind: "box", group: "builder" },
+          { id: "d", name: "slab", kind: "box", group: "world" },
+        ],
+      },
+    ]).slice(-7);
+    expect(tail.map((n) => [n.name, n.depth, n.parent])).toEqual([
+      ["Reported obstacles", 0, null],
+      ["loose", 1, layerId("obstacles")],
+      ["world", 1, layerId("obstacles")],
+      ["crate", 2, groupId("obstacles", "world")],
+      ["slab", 2, groupId("obstacles", "world")],
+      ["builder", 1, layerId("obstacles")],
+      ["wall", 2, groupId("obstacles", "builder")],
+    ]);
+    const nodes = new Map(tail.map((n) => [n.id, n]));
+    expect(
+      isHidden(
+        entryId("obstacles", "a"),
+        nodes,
+        new Set([groupId("obstacles", "world")]),
+      ),
+    ).toBe(true);
+    expect(
+      isHidden(
+        entryId("obstacles", "c"),
+        nodes,
+        new Set([groupId("obstacles", "world")]),
+      ),
+    ).toBe(false);
   });
 
   it("should still list the world with no frame system", () => {
