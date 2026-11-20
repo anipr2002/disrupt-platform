@@ -18,6 +18,7 @@ use crate::episodes::Episodes;
 use crate::format::CommandMessage;
 use crate::library::{self, AUTO, KEPT};
 use crate::moves::MovesSoFar;
+use crate::world_state::WorldStateSoFar;
 use crate::writer::{About, FileWriter};
 use crate::{Active, Alert, Machine, RecordError, Wanted};
 
@@ -123,6 +124,8 @@ struct Session {
     moves: MovesSoFar,
     /// The drawings this file has.
     drawn: DrawnSoFar,
+    /// What the world state stores held, as this file has it.
+    world_state: WorldStateSoFar,
 }
 
 fn now_ns() -> i64 {
@@ -170,8 +173,12 @@ impl Session {
             frames: None,
             moves: MovesSoFar::from_now(ctx.machine.as_ref()),
             drawn: DrawnSoFar::default(),
+            world_state: WorldStateSoFar::default(),
         };
         session.start_drawn(ctx, started_ns)?;
+        session
+            .world_state
+            .start(&mut session.writer, started_ns, ctx.machine.as_ref())?;
         Ok(session)
     }
 
@@ -215,8 +222,12 @@ impl Session {
             frames: None,
             moves: self.moves.carried_on(),
             drawn: DrawnSoFar::default(),
+            // Each file starts with all the stores hold, like the frame system.
+            world_state: WorldStateSoFar::default(),
         };
         next.start_drawn(ctx, started_ns)?;
+        next.world_state
+            .start(&mut next.writer, started_ns, ctx.machine.as_ref())?;
         let old = self.close(ctx)?;
         Ok((old, next))
     }
@@ -271,6 +282,8 @@ impl Session {
         self.moves
             .catch_up(&mut self.writer, ctx.machine.as_ref())?;
         self.drawn.flush(&mut self.writer, now_ns())?;
+        self.world_state
+            .catch_up(&mut self.writer, ctx.machine.as_ref(), now_ns())?;
 
         if let Some((revision, system)) = ctx.machine.frame_system()
             && self.frames != Some(revision)

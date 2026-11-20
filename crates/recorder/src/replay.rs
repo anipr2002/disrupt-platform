@@ -25,6 +25,7 @@ use crate::format::{
     SampleMessage, SeenMessage, VISION, from_log_time, log_time,
 };
 use crate::moves::{Moves, RecordedPlan};
+use crate::world_state::WorldStateTimeline;
 
 /// What the index at the end of a recording says about it.
 pub(crate) struct Index {
@@ -146,6 +147,8 @@ pub struct Replay {
     plans: Vec<RecordedPlan>,
     /// What programs drew, change by change.
     drawn: DrawnTimeline,
+    /// What the world state stores held, change by change.
+    world_state: WorldStateTimeline,
 }
 
 /// A picture read back from a recording.
@@ -230,6 +233,7 @@ impl Replay {
         let mut frames = None;
         let mut moves = Moves::default();
         let mut drawn = DrawnTimeline::default();
+        let mut world_state = WorldStateTimeline::default();
         let mut broken = 0_usize;
         read_messages(path, &mut file, reader, |header, data| {
             let t_ns = from_log_time(header.log_time);
@@ -266,7 +270,8 @@ impl Replay {
                 _ => {
                     let read = moves
                         .take(topic, t_ns, data)
-                        .or_else(|| drawn.take(topic, t_ns, data));
+                        .or_else(|| drawn.take(topic, t_ns, data))
+                        .or_else(|| world_state.take(topic, t_ns, data));
                     if read == Some(false) {
                         broken += 1;
                     }
@@ -290,6 +295,7 @@ impl Replay {
             frames,
             plans: moves.finish(),
             drawn: drawn.finish(),
+            world_state: world_state.finish(),
         })
     }
 
@@ -302,6 +308,11 @@ impl Replay {
     /// What programs drew while it was recorded, to see at any moment.
     pub fn drawn(&self) -> &DrawnTimeline {
         &self.drawn
+    }
+
+    /// What the machine's world state stores held, change by change.
+    pub fn world_state(&self) -> &WorldStateTimeline {
+        &self.world_state
     }
 
     /// The points of the thing drawn with id `uuid`, as they were at `at_ns`: the

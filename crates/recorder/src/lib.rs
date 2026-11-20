@@ -8,10 +8,9 @@
 //! at most twice a second (see `disrupt_engine::cloud`), the machine's frame
 //! system, so its scene can be shown as it was, each planned move of an arm with who
 //! asked for it and what became of each run (the `moves` module), and what programs
-//! drew with Viam's visualizer client, each change as it arrived (the `drawn`
-//! module). Those recordings take at most a set
-//! amount of
-//! room; the oldest are deleted to make more. A recording can be kept, which moves it
+//! drew with Viam's visualizer client and what the machine's world state stores held,
+//! each change as it arrived (the `drawn` and `world_state` modules). Those recordings
+//! take at most a set amount of room; the oldest are deleted to make more. A recording can be kept, which moves it
 //! out of reach of that, and the operator can start and end a recording of their own,
 //! which is always kept. See [`Recordings`].
 //!
@@ -49,6 +48,7 @@ mod moves;
 mod recorder;
 mod repair;
 mod replay;
+mod world_state;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -62,7 +62,8 @@ use disrupt_draw::Drawings;
 use disrupt_engine::Engine;
 use disrupt_engine::cloud::Cloud;
 use disrupt_machine::{
-    Command, Connector, FrameSystem, Image, LogEntry, Plan, PlanEvent, Seen, State,
+    Command, Connector, FrameSystem, Image, LogEntry, Plan, PlanEvent, Seen, State, VisualEvent,
+    VisualsNow,
 };
 
 pub use alerts::{ALERT, Alert, MOST_ALERTS, QUIET_NS, Watching};
@@ -72,6 +73,7 @@ pub use find::{Found, RecordedSignal, Search, Side, Stretch, Wanted};
 pub use library::Listing;
 pub use moves::{RecordedPlan, RecordedRun};
 pub use replay::{RecordedCloud, RecordedPicture, Replay};
+pub use world_state::{WorldStateAt, WorldStateTimeline};
 
 use alerts::Alerts;
 use episodes::Episodes;
@@ -101,6 +103,15 @@ pub trait Machine: Send + Sync + 'static {
     fn planned(&self, _plan: u64) -> Option<Arc<Plan>> {
         None
     }
+    /// Everything the machine's world state stores hold now, and the number of the
+    /// last change to it (see `Connector::visuals`).
+    fn visuals(&self) -> Option<VisualsNow> {
+        None
+    }
+    /// The changes to what the stores hold numbered after `after`, oldest first.
+    fn visual_events(&self, _after: u64) -> Vec<VisualEvent> {
+        Vec::new()
+    }
 }
 
 impl Machine for Connector {
@@ -127,6 +138,14 @@ impl Machine for Connector {
 
     fn planned(&self, plan: u64) -> Option<Arc<Plan>> {
         Connector::planned(self, plan)
+    }
+
+    fn visuals(&self) -> Option<VisualsNow> {
+        Some(Connector::visuals(self).now())
+    }
+
+    fn visual_events(&self, after: u64) -> Vec<VisualEvent> {
+        Connector::visuals(self).events_after(after)
     }
 }
 
