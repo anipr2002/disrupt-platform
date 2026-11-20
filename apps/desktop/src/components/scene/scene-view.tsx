@@ -482,9 +482,14 @@ export function SceneView({
       );
       return;
     }
+    let proposingNow = false;
     const gizmo = new TransformGizmo((proposal) => {
       writeProposal(proposedRef.current, proposal, readoutRef.current);
-      setProposing(proposal !== null);
+      // Told on every move of a drag; React hears only of a change.
+      if (proposingNow !== (proposal !== null)) {
+        proposingNow = proposal !== null;
+        setProposing(proposingNow);
+      }
       // A goal let go of takes its plan with it.
       if (!proposal) dropGoalRef.current();
       dirtyRef.current = true;
@@ -684,8 +689,11 @@ export function SceneView({
       const said = goalLabelRef.current;
       if (said) {
         const at = gizmo.proposal?.world;
+        // Placed only when it has something to say: reading its size costs a layout.
         const point =
-          at && targetRef.current ? renderer.project([at.x, at.y, at.z]) : null;
+          at && targetRef.current && said.firstElementChild
+            ? renderer.project([at.x, at.y, at.z])
+            : null;
         said.hidden = point === null;
         // Kept inside the view, at the edge nearest a goal beyond it.
         const view = canvasHolder.current;
@@ -884,6 +892,8 @@ export function SceneView({
     () =>
       planner.subscribe(() => {
         const now = planner.current();
+        // What is said beside the goal changes, and is placed at the next frame.
+        dirtyRef.current = true;
         if (now.kind === "planned") {
           movePlanRef.current = now.plan.plan;
           shownRef.current = { plan: now.plan.plan, since: now.since };

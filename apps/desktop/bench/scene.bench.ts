@@ -311,12 +311,12 @@ async function turnTheView(page: Page, ms: number) {
   await page.mouse.up();
 }
 
-/** Puts the arm in move mode, looking at it from the front. */
+/**
+ * Puts the arm in move mode, looking at it from the front. E selects the machine's
+ * only arm when what is selected is not one; the tree's row for it may be scrolled
+ * out of the list among 125 frames.
+ */
 async function moveMode(page: Page) {
-  await page
-    .getByTestId("scene-frames")
-    .getByRole("treeitem", { name: "arm1", exact: true })
-    .click();
   const view = page.getByTestId("scene-view");
   await view.focus();
   await page.keyboard.press("1");
