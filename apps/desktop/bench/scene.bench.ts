@@ -16,7 +16,11 @@
  * - **GPU**: opened with `measure=scene`, each draw waits for the GPU, so the scene's
  *   time per frame is the whole cost of drawing it;
  * - **pick**: from releasing the pointer over a part to the animation frame in which
- *   it is shown as selected, clicking one part after another.
+ *   it is shown as selected, clicking one part after another;
+ * - **goal dragged**: the gaps between frames while move mode's goal for the arm's end
+ *   is dragged up and down without a pause, its numbers and gripper following;
+ * - **plan shown**: from letting go of a drag of the goal to the frame that draws the
+ *   plan made for it, a few times, at the load at the time.
  *
  * Settings are in `playwright.scene-bench.config.ts`. Results are printed as a table
  * and saved under `bench-results/`.
@@ -307,6 +311,82 @@ async function turnTheView(page: Page, ms: number) {
   await page.mouse.up();
 }
 
+/** Puts the arm in move mode, looking at it from the front. */
+async function moveMode(page: Page) {
+  await page
+    .getByTestId("scene-frames")
+    .getByRole("treeitem", { name: "arm1", exact: true })
+    .click();
+  const view = page.getByTestId("scene-view");
+  await view.focus();
+  await page.keyboard.press("1");
+  await page.keyboard.press("e");
+  await expect(page.getByTestId("scene")).toHaveAttribute("data-move", "arm1");
+  await expect(view).toHaveAttribute("data-gizmo", /handles/);
+}
+
+/** Grabs the goal's z arrow partway along its shaft; gives where, and its way up. */
+async function grabZ(page: Page) {
+  const view = page.getByTestId("scene-view");
+  const box = await view.boundingBox();
+  const { at, handles } = JSON.parse(
+    (await view.getAttribute("data-gizmo")) ?? "{}",
+  ) as { at: [number, number]; handles: Array<[number, number] | null> };
+  const tip = handles[2];
+  if (!box || !tip) throw new Error("the z arrow is off screen");
+  const length = Math.hypot(tip[0] - at[0], tip[1] - at[1]);
+  const x = box.x + at[0] + (tip[0] - at[0]) * 0.6;
+  const y = box.y + at[1] + (tip[1] - at[1]) * 0.6;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  return {
+    x,
+    y,
+    dx: (tip[0] - at[0]) / length,
+    dy: (tip[1] - at[1]) / length,
+  };
+}
+
+/** Drags the goal up and down along z, in small steps, until `ms` have passed. */
+async function dragTheGoal(page: Page, ms: number) {
+  const { x, y, dx, dy } = await grabZ(page);
+  const started = Date.now();
+  let along = 0;
+  let step = 4;
+  while (Date.now() - started < ms) {
+    along += step;
+    if (Math.abs(along) > 60) step = -step;
+    await page.mouse.move(x + dx * along, y + dy * along);
+    await page.waitForTimeout(8);
+  }
+  await page.mouse.up();
+}
+
+/** From letting go of a drag of the goal to the plan drawn, `runs` times. */
+async function planShownTimes(page: Page, runs: number): Promise<number[]> {
+  const view = page.getByTestId("scene-view");
+  const times: number[] = [];
+  for (let run = 0; run < runs; run++) {
+    await view.evaluate((v: HTMLElement) => {
+      delete v.dataset.planShownMs;
+    });
+    const { x, y, dx, dy } = await grabZ(page);
+    const along = run % 2 === 0 ? 30 : -30;
+    for (let step = 1; step <= 6; step++)
+      await page.mouse.move(
+        x + (dx * along * step) / 6,
+        y + (dy * along * step) / 6,
+      );
+    await page.mouse.up();
+    await expect(view).toHaveAttribute("data-plan-shown-ms", /\d/, {
+      timeout: 60_000,
+    });
+    times.push(Number(await view.getAttribute("data-plan-shown-ms")));
+    await page.keyboard.press("Escape");
+  }
+  return times;
+}
+
 /** Where the part at the root of `chain` is in the world, from the machine's configuration. */
 function partAt(chain: number, link: number): [number, number, number] {
   const turn = (chain / CHAINS) * 2 * Math.PI;
@@ -484,6 +564,17 @@ test("the Scene with 125 frames, a moving arm, three clouds and drawings", async
   const turned = await sceneSays(page);
   const picks = await pickTimes(page);
   load.push(loadavg()[0]);
+  await moveMode(page);
+  const dragging = await frameGaps(page, PHASE_MS / 2, () =>
+    dragTheGoal(page, PHASE_MS / 2),
+  );
+  const dragged = await sceneSays(page);
+  // Planned with the arm held still: a plan starts where the arm stands.
+  moving = false;
+  await mover;
+  const planShown = await planShownTimes(page, 6);
+  load.push(loadavg()[0]);
+  const moverAgain = keepArmMoving();
 
   await page.goto(`${PAGE}&measure=scene#/scene`);
   await expect(page.getByTestId("scene-view")).toHaveAttribute(
@@ -496,7 +587,7 @@ test("the Scene with 125 frames, a moving arm, three clouds and drawings", async
   const gpu = await sceneSays(page);
   load.push(loadavg()[0]);
   moving = false;
-  await mover;
+  await moverAgain;
 
   const pickRolling = new Rolling(Math.max(1, picks.times.length));
   for (const time of picks.times) pickRolling.add(time);
@@ -520,6 +611,15 @@ test("the Scene with 125 frames, a moving arm, three clouds and drawings", async
       cpuDrawP50: turned.drawP50,
       cpuDrawP95: turned.drawP95,
     },
+    goalDragged: {
+      gapP50: round(dragging.p50),
+      gapP95: round(dragging.p95),
+      gapP99: round(dragging.p99),
+      latePercent: round(dragging.late),
+      cpuDrawP50: dragged.drawP50,
+      cpuDrawP95: dragged.drawP95,
+    },
+    planShownMs: planShown.map(round),
     gpu: {
       drawP50: gpu.drawP50,
       drawP95: gpu.drawP95,

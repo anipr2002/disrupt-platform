@@ -15,8 +15,14 @@
  * if (gizmo.press(ray)) { ...the gizmo has the pointer; do not turn the view }
  * gizmo.move(ray); gizmo.release();
  * gizmo.proposal;                              // { id, world, inParent } or null
+ * gizmo.proposeAt(world);                      // a pose typed as numbers
  * gizmo.clear();                               // forget the proposal
  * ```
+ *
+ * Move mode (`scene-view.tsx`, `lib/scene/move-goal.ts`) puts it on an arm's end, or a
+ * part mounted on the arm, with the arm's base as `parentWorld`, under an id of its own
+ * (`goal:<frame>`), so `inParent` is the goal in the arm's base and switching between
+ * moving a frame and moving the arm forgets the other's proposal.
  *
  * While nothing is proposed the gizmo follows its target; once dragged it stays at
  * the pose proposed, with a ghost of the frame's axes there, until cleared or put on
@@ -202,6 +208,17 @@ export class TransformGizmo {
     if (!this.proposed) return;
     this.proposed = null;
     this.onPropose(null);
+  }
+
+  /**
+   * Proposes `world` for the frame the gizmo is on, as a drag ending there would: for a
+   * pose typed as numbers. Does nothing while it is on nothing.
+   */
+  proposeAt(world: Placement): void {
+    if (!this.target) return;
+    this.drag = null;
+    this.proposed = propose(this.target.id, world, this.target.parentWorld);
+    this.onPropose(this.proposed);
   }
 
   /** Whether a drag is going on, so the view is not turned meanwhile. */

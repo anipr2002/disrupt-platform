@@ -203,4 +203,20 @@ test("plays back the plans and drawings as they stood at each moment", async ({
   await expect(drawnRow(page, "dots")).toHaveCount(0);
   await expect(page.getByTestId("plan-run")).toHaveCount(0);
   await page.screenshot({ path: "test-results/replay-second-moment.png" });
+
+  // A recording's arm cannot be moved: no move mode is offered, and E does nothing.
+  await page
+    .getByTestId("scene-frames")
+    .getByRole("treeitem", { name: "arm1", exact: true })
+    .click();
+  await page.getByTestId("scene-view").focus();
+  await page.keyboard.press("t");
+  await expect(page.getByTestId("scene")).toHaveAttribute(
+    "data-tool",
+    "translate",
+  );
+  await expect(page.getByTestId("scene-move-arm")).toHaveCount(0);
+  await page.keyboard.press("e");
+  await expect(page.getByTestId("scene")).not.toHaveAttribute("data-move", /./);
+  await expect(page.getByTestId("move-goal")).toHaveCount(0);
 });

@@ -1,7 +1,14 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import * as THREE from "three";
 import type { DataLink, SignalInfo } from "@/lib/datalink/client";
 import {
@@ -22,6 +29,7 @@ import {
   WORLD,
 } from "@/lib/scene/frame-system";
 import { DEFAULT_SNAP, type Proposal } from "@/lib/scene/gizmo";
+import { GoalPlanner } from "@/lib/scene/goal-planner";
 import { inputIds, inputsAt } from "@/lib/scene/inputs";
 import {
   type EntryInfo,
@@ -35,7 +43,18 @@ import {
   shapeSize,
 } from "@/lib/scene/inspect";
 import { momentKey, type PlotCursor, sceneMoment } from "@/lib/scene/moment";
+import {
+  baseWorld,
+  goalFor,
+  goalShapes,
+  type MoveTarget,
+  movedFrame,
+  moveTargetOf,
+  typedGoalWorld,
+} from "@/lib/scene/move-goal";
+import { armsOf, type GoalFields } from "@/lib/scene/plan";
 import { planPreview, recordedPreview } from "@/lib/scene/plan-preview";
+import { planRuns } from "@/lib/scene/plan-run";
 import { compose, NO_TURN, ORIGIN, type Placement } from "@/lib/scene/pose";
 import { POSE_WIDTH, poseRows } from "@/lib/scene/pose-text";
 import {
@@ -69,7 +88,7 @@ import {
   worldTree,
 } from "@/lib/scene/world-tree";
 import { isSaveKey } from "@/lib/workbench/config";
-import { sentence } from "@/lib/workbench/sentence";
+import { errorSentence, sentence } from "@/lib/workbench/sentence";
 import { Rolling } from "../trace-panel/stats";
 import type { View } from "../trace-panel/view";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
@@ -81,6 +100,8 @@ import {
   BuildSaidView,
 } from "./build-panel";
 import { TransformGizmo } from "./gizmo";
+import { GoalCard } from "./goal-card";
+import { GoalGhost } from "./goal-ghost";
 import type { LayerEntry, LayerView, SceneMoment } from "./layer";
 import { SCENE_LAYERS } from "./layers";
 import { PlanShown, PlanStart } from "./plan-panel";
@@ -154,6 +175,16 @@ export function SceneView({
   const measureRef = useRef<HTMLDListElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
   const triadRef = useRef<HTMLDivElement>(null);
+  /** Move mode's goal: its numbers in the inspector, and what the planner says at it. */
+  const goalFieldsRef = useRef<HTMLDivElement>(null);
+  const goalLabelRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<GoalGhost | null>(null);
+  /** Where move mode's arm end and the arm's base are at the moment shown. */
+  const goalAtRef = useRef<{ world: Placement; base: Placement } | null>(null);
+  /** The plan move mode put in the preview, to take it away again. */
+  const movePlanRef = useRef<number | null>(null);
+  /** A plan asked for at a release, until the scene has drawn it, for the benchmark. */
+  const shownRef = useRef<{ plan: number; since: number } | null>(null);
   /** Each layer's place at the bottom right, by the layer's id. */
   const notesRef = useRef(new Map<string, HTMLElement>());
 
@@ -181,6 +212,17 @@ export function SceneView({
   const [treeShown, setTreeShown] = useState(true);
   const [treeMotion, setTreeMotion] = useState<PanelMotion>("instant");
   const [mac, setMac] = useState(true);
+  /** Move mode: Move and Turn set a goal for the selected arm's end, to plan and run. */
+  const [armMode, setArmMode] = useState(false);
+  const planner = useMemo(
+    () => new GoalPlanner((arm, goal) => link.plan(arm, goal), errorSentence),
+    [link],
+  );
+  const goal = useSyncExternalStore(
+    planner.subscribe,
+    planner.current,
+    planner.current,
+  );
 
   // Build mode: frames and obstacles changed here and saved to the configuration.
   const build = useBuildMode(link, playback, system);
@@ -197,6 +239,8 @@ export function SceneView({
   });
   const buildOnRef = useRef(false);
   buildOnRef.current = build.on;
+  const buildCountRef = useRef(0);
+  buildCountRef.current = build.count;
   const rawSystemRef = useRef(system);
   rawSystemRef.current = system;
   useEffect(() => {
@@ -224,6 +268,26 @@ export function SceneView({
   const entriesRef = useRef(layerEntries);
   entriesRef.current = layerEntries;
   const buildRef = build.buildRef;
+  /**
+   * Whether move mode can be on: never for a recording, nor in build mode, nor while
+   * build mode has changes not saved, since the scene then shows frames the machine
+   * does not have, and a plan is made for the machine as it is.
+   */
+  const moveAllowed = !playback && !build.on && build.count === 0;
+  // What move mode moves: only while moving or turning.
+  const moveTarget: MoveTarget | null =
+    armMode && moveAllowed && (tool === "translate" || tool === "rotate")
+      ? moveTargetOf(system, picking.selected)
+      : null;
+  const moveKey = moveTarget
+    ? `${moveTarget.arm}|${moveTarget.part ?? ""}`
+    : "";
+  const targetRef = useRef(moveTarget);
+  targetRef.current = moveTarget;
+  /** Whether the selection is something move mode could move, for the toolbar. */
+  const movable = !playback && moveTargetOf(system, picking.selected) !== null;
+  const moveAllowedRef = useRef(moveAllowed);
+  moveAllowedRef.current = moveAllowed;
 
   // The frame system, asked for again whenever the machine's changes.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new revision is what asks again
@@ -372,16 +436,23 @@ export function SceneView({
     const frame = parseId(picking.selected ?? "");
     const on =
       (tool === "translate" || tool === "rotate") &&
-      frame?.kind === "frame" &&
-      frame.frame !== WORLD &&
-      (!build.on ||
-        (build.build !== null && partOf(build.build, frame.frame) !== null));
+      (moveKey !== "" ||
+        (frame?.kind === "frame" &&
+          frame.frame !== WORLD &&
+          (!build.on ||
+            (build.build !== null &&
+              partOf(build.build, frame.frame) !== null))));
     gizmo.setMode(on ? tool : null);
     gizmo.setSpace(readout === "world" ? "world" : "local");
     gizmo.setSnap(snap ? DEFAULT_SNAP : null);
     if (!on) gizmo.setTarget(null);
     dirtyRef.current = true;
-  }, [tool, readout, snap, picking.selected, build.on, build.build]);
+  }, [tool, readout, snap, picking.selected, moveKey, build.on, build.build]);
+  // Move mode is for moving and turning, and never for a recording or in build mode.
+  useEffect(() => {
+    if ((tool !== "translate" && tool !== "rotate") || playback || build.on)
+      setArmMode(false);
+  }, [tool, playback, build.on]);
   // Numbers written in the inspector change with the readout too.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new readout is what asks again
   useEffect(() => {
@@ -414,6 +485,8 @@ export function SceneView({
     const gizmo = new TransformGizmo((proposal) => {
       writeProposal(proposedRef.current, proposal, readoutRef.current);
       setProposing(proposal !== null);
+      // A goal let go of takes its plan with it.
+      if (!proposal) dropGoalRef.current();
       dirtyRef.current = true;
       // In build mode the frame itself follows the drag, ahead of React.
       const base = buildRef.current;
@@ -429,13 +502,17 @@ export function SceneView({
         version: liveRef.current.version + 1,
       };
     });
-    renderer.overlay.add(gizmo.object);
+    const ghost = new GoalGhost();
+    renderer.overlay.add(gizmo.object, ghost.object);
     rendererRef.current = renderer;
     gizmoRef.current = gizmo;
+    ghostRef.current = ghost;
     dirtyRef.current = true;
     return () => {
       rendererRef.current = null;
       gizmoRef.current = null;
+      ghostRef.current = null;
+      ghost.dispose();
       gizmo.dispose();
       renderer.dispose();
       canvas.remove();
@@ -526,7 +603,31 @@ export function SceneView({
     };
 
     /** The gizmo follows the frame it is on, wherever it is at the moment shown. */
-    const aimGizmo = () => {
+    const aimGizmo = (live: boolean) => {
+      const target = targetRef.current;
+      const frames = systemRef.current;
+      const scene = placedRef.current;
+      if (target) {
+        // Move mode: on the arm's end, or the part, as the arm's base sees it. A plan
+        // is of the machine now, so only while the scene follows it live.
+        const at = scene?.frames.find(
+          (f) => f.name === movedFrame(target),
+        )?.world;
+        if (!live || !frames || !scene || !at) {
+          goalAtRef.current = null;
+          gizmo.setTarget(null);
+          return;
+        }
+        const base = baseWorld(frames, scene, target.arm);
+        goalAtRef.current = { world: at, base };
+        gizmo.setTarget({
+          id: `goal:${movedFrame(target)}`,
+          world: at,
+          parentWorld: base,
+        });
+        return;
+      }
+      goalAtRef.current = null;
       const id = pickingRef.current.selected;
       const frame = parseId(id ?? "");
       if (!id || frame?.kind !== "frame" || frame.frame === WORLD) {
@@ -562,6 +663,12 @@ export function SceneView({
       }
       if (unknownRef.current) unknownRef.current.hidden = !selected?.unknown;
       writeProposal(proposedRef.current, gizmo.proposal, readoutNow);
+      writeGoal(
+        goalFieldsRef.current,
+        gizmo.proposal,
+        goalAtRef.current,
+        readoutNow,
+      );
       const [a, b] = pickingRef.current.measured.map(located);
       const box = measureRef.current;
       if (box && a && b)
@@ -574,6 +681,26 @@ export function SceneView({
 
     /** Names beside what is selected and measured, in the view. */
     const writeLabels = () => {
+      const said = goalLabelRef.current;
+      if (said) {
+        const at = gizmo.proposal?.world;
+        const point =
+          at && targetRef.current ? renderer.project([at.x, at.y, at.z]) : null;
+        said.hidden = point === null;
+        // Kept inside the view, at the edge nearest a goal beyond it.
+        const view = canvasHolder.current;
+        if (point && view) {
+          const x = Math.min(
+            Math.max(point.x, 0),
+            Math.max(0, view.clientWidth - said.offsetWidth),
+          );
+          const y = Math.min(
+            Math.max(point.y, 0),
+            Math.max(0, view.clientHeight - said.offsetHeight),
+          );
+          said.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+        }
+      }
       const box = labelsRef.current;
       if (!box) return;
       for (const label of box.querySelectorAll<HTMLElement>("[data-label]")) {
@@ -659,8 +786,20 @@ export function SceneView({
       if (dirtyRef.current && orbit && placedRef.current) {
         dirtyRef.current = false;
         renderer.setOrbit(orbit);
-        aimGizmo();
+        aimGizmo(moment.live);
         gizmo.place(renderer.eye, renderer.height);
+        const target = targetRef.current;
+        const proposal = gizmo.proposal;
+        ghostRef.current?.show(
+          target && proposal && systemRef.current
+            ? goalShapes(
+                systemRef.current,
+                placedRef.current,
+                target,
+                proposal.world,
+              )
+            : null,
+        );
         writeNumbers();
         drawMs.add(measuring ? renderer.renderTimed() : renderer.render());
         writeLabels();
@@ -668,6 +807,19 @@ export function SceneView({
         // Counted where tests and benchmarks can read it.
         drawn += 1;
         const view = canvasHolder.current;
+        // From letting go of a drag to the plan drawn, for tests and the benchmark.
+        const asked = shownRef.current;
+        if (
+          view &&
+          asked &&
+          notesRef.current.get("planned-motion")?.dataset.plan ===
+            String(asked.plan)
+        ) {
+          view.dataset.planShownMs = (performance.now() - asked.since).toFixed(
+            0,
+          );
+          shownRef.current = null;
+        }
         if (view) {
           view.dataset.drawn = String(drawn);
           // Where the eye is, for tests: turn, tilt and distance, then what it looks at.
@@ -705,6 +857,122 @@ export function SceneView({
       renderer.layers.clear();
     };
   }, [system, asked, ids, link, playback, cursorRef, located]);
+
+  /** Lets go of move mode's goal: no plan for it is shown or made any more. */
+  const dropGoal = useCallback(() => {
+    planner.drop();
+    shownRef.current = null;
+    const mine = movePlanRef.current;
+    movePlanRef.current = null;
+    if (mine !== null && planPreview.ownPlan()?.plan.plan === mine)
+      planPreview.setOwn(null);
+  }, [planner]);
+  const dropGoalRef = useRef(dropGoal);
+  dropGoalRef.current = dropGoal;
+
+  /** Plans move mode's goal as the gizmo proposes it, superseding any plan before. */
+  const planGoal = useCallback(() => {
+    const target = targetRef.current;
+    const proposal = gizmoRef.current?.proposal;
+    const at = goalAtRef.current;
+    if (!target || !proposal || !at) return;
+    planner.plan(target.arm, goalFor(target, proposal.world, at.base));
+  }, [planner]);
+
+  // A plan made for the goal is shown, and run, as any plan of the operator's own.
+  useEffect(
+    () =>
+      planner.subscribe(() => {
+        const now = planner.current();
+        if (now.kind === "planned") {
+          movePlanRef.current = now.plan.plan;
+          shownRef.current = { plan: now.plan.plan, since: now.since };
+          planPreview.setOwn({ plan: now.plan, agent: null, call: null });
+          return;
+        }
+        const mine = movePlanRef.current;
+        movePlanRef.current = null;
+        if (mine !== null && planPreview.ownPlan()?.plan.plan === mine)
+          planPreview.setOwn(null);
+      }),
+    [planner],
+  );
+  // A plan run, discarded or replaced on its card takes the goal with it: once run, the
+  // arm stands at the goal and the gizmo follows it again.
+  useEffect(
+    () =>
+      planPreview.subscribe(() => {
+        const mine = movePlanRef.current;
+        if (mine !== null && planPreview.ownPlan()?.plan.plan !== mine)
+          gizmoRef.current?.clear();
+      }),
+    [],
+  );
+  // Another machine, or this page closing, forgets the goal.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new link is what forgets it
+  useEffect(() => () => dropGoalRef.current(), [link]);
+
+  /** Enter: runs the plan shown for the goal, or plans the goal. */
+  const enter = useCallback((): boolean => {
+    if (!targetRef.current) return false;
+    const now = planner.current();
+    const shown = planPreview.current();
+    if (
+      now.kind === "planned" &&
+      shown?.agent === null &&
+      shown.plan.plan === now.plan.plan
+    ) {
+      const plan = now.plan.plan;
+      void planRuns.run(plan, () => link.runPlan(plan));
+      return true;
+    }
+    if (now.kind === "planning" || !gizmoRef.current?.proposal) return false;
+    planGoal();
+    return true;
+  }, [planner, link, planGoal]);
+
+  /** A goal typed as numbers in the inspector: proposed there, then planned. */
+  const typeGoal = useCallback(
+    (fields: GoalFields) => {
+      const at = goalAtRef.current;
+      if (!at) return;
+      const world = typedGoalWorld(
+        fields,
+        readoutRef.current !== "world",
+        at.base,
+      );
+      if (typeof world === "string") {
+        planner.drop();
+        return;
+      }
+      gizmoRef.current?.proposeAt(world);
+      dirtyRef.current = true;
+      planGoal();
+    },
+    [planner, planGoal],
+  );
+
+  /** E: moves the selected arm, or the only arm when nothing is selected; again leaves. */
+  const toggleMove = useCallback(() => {
+    if (playback || !systemRef.current) return false;
+    if (targetRef.current) {
+      setArmMode(false);
+      return true;
+    }
+    // Changes not saved are frames the machine does not have; plans are made for it.
+    if (buildCountRef.current > 0) return false;
+    // One mode at a time: moving an arm leaves build mode, which has nothing unsaved.
+    if (buildOnRef.current) build.leave();
+    if (!moveTargetOf(systemRef.current, pickingRef.current.selected)) {
+      const arms = armsOf(systemRef.current);
+      if (arms.length !== 1 || !arms[0]) return false;
+      setPicking({ selected: frameId(arms[0]), measured: [] });
+    }
+    if (toolRef.current !== "translate" && toolRef.current !== "rotate")
+      setTool("translate");
+    setArmMode(true);
+    return true;
+  }, [playback, build.leave]);
 
   const moveView = useCallback((change: (orbit: Orbit) => Orbit) => {
     const orbit = orbitRef.current;
@@ -791,6 +1059,14 @@ export function SceneView({
       gizmo.clear();
       return true;
     }
+    if (targetRef.current) {
+      if (planner.current().kind !== "none") {
+        dropGoal();
+        return true;
+      }
+      setArmMode(false);
+      return true;
+    }
     const now = pickingRef.current;
     if (now.measured.length > 0) {
       setPicking({ ...now, measured: [] });
@@ -805,7 +1081,7 @@ export function SceneView({
       return true;
     }
     return false;
-  }, []);
+  }, [planner, dropGoal]);
   const confirmingRef = useRef(confirming);
   confirmingRef.current = confirming;
   const leaveBuildRef = useRef(build.leave);
@@ -818,6 +1094,8 @@ export function SceneView({
       setConfirming(null);
       return;
     }
+    // One mode at a time: building leaves move mode, and drops its goal.
+    setArmMode(false);
     void build.enter();
     setTool((now) =>
       now === "select" || now === "measure" ? "translate" : now,
@@ -898,6 +1176,12 @@ export function SceneView({
       return;
     const action = sceneKey(event, mac);
     if (!action) return;
+    // Enter on a button or slider is that control's own.
+    if (
+      action.kind === "enter" &&
+      target.closest("button, a, [role=slider], [role=treeitem]")
+    )
+      return;
     switch (action.kind) {
       case "tool":
         setTool(action.tool);
@@ -940,6 +1224,12 @@ export function SceneView({
       case "save":
         // Nothing to save leaves the key to the rest of the app.
         return;
+      case "move":
+        if (!toggleMove()) return;
+        break;
+      case "enter":
+        if (!enter()) return;
+        break;
     }
     event.preventDefault();
   };
@@ -971,6 +1261,8 @@ export function SceneView({
     event.currentTarget.setPointerCapture(event.pointerId);
     const ray = event.button === 0 ? rayFrom(event) : undefined;
     const grabbed = ray ? (gizmoRef.current?.press(ray) ?? false) : false;
+    // A new drag of the goal supersedes any plan for the goal before it.
+    if (grabbed && targetRef.current) dropGoal();
     press.current = {
       x: event.clientX,
       y: event.clientY,
@@ -1021,6 +1313,8 @@ export function SceneView({
         gizmo?.clear();
       }
       dirtyRef.current = true;
+      // Move mode plans when the drag ends, not on every move of the pointer.
+      if (start.moved && targetRef.current) planGoal();
       return;
     }
     if (!start || start.moved) return;
@@ -1091,6 +1385,7 @@ export function SceneView({
       : null;
   const [from, to] = picking.measured;
   const moving =
+    !moveTarget &&
     (tool === "translate" || tool === "rotate") &&
     selectedNode?.id.startsWith("f:") &&
     selectedNode.name !== WORLD;
@@ -1100,6 +1395,7 @@ export function SceneView({
       aria-label="Scene"
       data-testid="scene"
       data-tool={tool}
+      data-move={moveTarget ? movedFrame(moveTarget) : undefined}
       ref={sectionRef}
       className="flex min-h-0 flex-1 flex-col text-[13px]"
     >
@@ -1206,6 +1502,24 @@ export function SceneView({
             })}
           </div>
 
+          {/* What the planner says of the goal, beside it in the scene. */}
+          <div
+            ref={goalLabelRef}
+            data-testid="move-goal-label"
+            hidden
+            className="pointer-events-none absolute top-0 left-0"
+          >
+            {moveTarget &&
+              (goal.kind === "planning" || goal.kind === "failed") && (
+                <p
+                  data-state={goal.kind}
+                  className={`mt-3 ml-3 w-max max-w-64 rounded-xl bg-white/95 px-2.5 py-1.5 text-xs text-pretty ${FLOATING} ${goal.kind === "failed" ? "text-zinc-700" : "text-zinc-500"}`}
+                >
+                  {goal.kind === "planning" ? "Planning…" : goal.problem}
+                </p>
+              )}
+          </div>
+
           <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
             <SceneToolbar
               tool={tool}
@@ -1222,6 +1536,9 @@ export function SceneView({
               onSnap={() => setSnap((on) => !on)}
               building={build.on}
               onBuild={playback ? null : toggleBuild}
+              moveArm={movable ? moveTarget !== null : null}
+              moveArmBlocked={build.count > 0}
+              onMoveArm={toggleMove}
               treeShown={treeShown}
               onTree={(keyboard) => toggleTree(keyboard ? "instant" : "slide")}
               onFit={fit}
@@ -1373,6 +1690,18 @@ export function SceneView({
                       change it.
                     </p>
                   )}
+                {moveTarget && (
+                  <GoalCard
+                    target={moveTarget}
+                    inBase={readout !== "world"}
+                    state={goal}
+                    proposing={proposing}
+                    fieldsRef={goalFieldsRef}
+                    onTyped={typeGoal}
+                    onPlan={planGoal}
+                    onDrop={() => gizmoRef.current?.clear()}
+                  />
+                )}
                 {moving && !build.on && (
                   <div
                     data-testid="scene-proposed"
@@ -1612,6 +1941,29 @@ function writeProposal(
   const pose: Placement =
     readout === "world" ? proposal.world : proposal.inParent;
   writeRows(list, poseRows(pose));
+}
+
+/**
+ * Writes move mode's goal into its numbers, in the frame the readout asks for: the goal
+ * proposed, or, before one is, where the arm's end is now, to type a goal from. Numbers
+ * being typed over are left alone.
+ */
+function writeGoal(
+  box: HTMLElement | null,
+  proposal: Proposal | null,
+  at: { world: Placement; base: Placement } | null,
+  readout: Readout,
+) {
+  if (!box || !at || box.dataset.editing) return;
+  const world = proposal?.world ?? at.world;
+  const pose = readout === "world" ? world : relativeTo(at.base, world);
+  for (const row of poseRows(pose)) {
+    const input = box.querySelector<HTMLInputElement>(
+      `input[data-value="${row.name}"]`,
+    );
+    if (input && input.value !== row.value && document.activeElement !== input)
+      input.value = row.value;
+  }
 }
 
 /** How far a shape reaches from its centre, to fit the view round it. */

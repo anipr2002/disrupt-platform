@@ -315,6 +315,21 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
+      // An engine of its own for the move mode tests, which drag, plan and run the arms
+      // of a viam-server they start themselves on 18115, with Disrupt's module.
+      // Pages reach it with `?port=4800&token=move`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4800",
+        DISRUPT_TOKEN: "move",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
       // A real viam-server with a fake UR5e that has a frame, for planning its moves.
       command: "viam-server -config e2e/fixtures/motion-machine.json",
       port: 18104,

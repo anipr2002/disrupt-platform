@@ -23,6 +23,7 @@ import {
   uncheckedLine,
 } from "@/lib/scene/plan";
 import { type PlanPreview, planPreview } from "@/lib/scene/plan-preview";
+import { planRuns } from "@/lib/scene/plan-run";
 import { fixed } from "@/lib/scene/pose-text";
 import { whoLine } from "@/lib/scene/recorded-plans";
 import { errorSentence } from "@/lib/workbench/sentence";
@@ -52,7 +53,7 @@ export function PlanStart({
   const [planning, setPlanning] = useState(false);
   if (playback || arms.length === 0) return null;
   return (
-    <div className="absolute top-3 left-3 flex w-[20rem] max-w-[calc(100%-2rem)] flex-col items-start">
+    <div className="absolute top-16 left-3 flex w-[20rem] max-w-[calc(100%-2rem)] flex-col items-start">
       {planning ? (
         <GoalForm
           link={link}
@@ -272,22 +273,18 @@ function PlanCard({
   recorded: string | null;
   at: number;
 }) {
-  const [running, setRunning] = useState(false);
-  const [outcome, setOutcome] = useState<string | null>(null);
+  // Shared with the Scene's Enter key, so both are the same run.
+  const run = useSyncExternalStore(planRuns.subscribe, planRuns.current, none);
+  const running = run?.plan === plan.plan && run.running;
+  const outcome = run?.plan === plan.plan ? run.outcome : null;
   const joints = jointsAt(plan, at);
   const last = lastPosition(plan);
   const touching = touchingLine(plan);
   const unchecked = uncheckedLine(plan);
   const { x, y, z } = plan.goal.pose;
 
-  const run = () => {
-    setRunning(true);
-    setOutcome(null);
-    link
-      .runPlan(plan.plan)
-      .then(() => planPreview.setOwn(null))
-      .catch((error: unknown) => setOutcome(errorSentence(error)))
-      .finally(() => setRunning(false));
+  const runIt = () => {
+    void planRuns.run(plan.plan, () => link.runPlan(plan.plan));
   };
 
   const along = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -331,7 +328,7 @@ function PlanCard({
               type="button"
               data-testid="plan-run"
               disabled={running}
-              onClick={run}
+              onClick={runIt}
               className={clsx(
                 "h-7 shrink-0 rounded-full bg-zinc-900 px-3 text-[13px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40",
                 PRESS,
@@ -357,12 +354,13 @@ function PlanCard({
         </p>
       )}
       <p data-testid="plan-line" className="text-zinc-500">
-        End to <Num>{fixed(x, 2)}</Num>, <Num>{fixed(y, 2)}</Num>,{" "}
+        {plan.goal.part ? `${plan.goal.part} to` : "End to"}{" "}
+        <Num>{fixed(x, 2)}</Num>, <Num>{fixed(y, 2)}</Num>,{" "}
         <Num>{fixed(z, 2)}</Num> mm in{" "}
         {plan.goal.frame ?? `${plan.component}'s base`}.{" "}
         <Num>{String(plan.steps.length)}</Num>{" "}
-        {plan.steps.length === 1 ? "step" : "steps"}, end moves{" "}
-        <Num>{fixed(plan.pathMm, 1)}</Num> mm, planned in{" "}
+        {plan.steps.length === 1 ? "step" : "steps"}, {plan.goal.part ?? "end"}{" "}
+        moves <Num>{fixed(plan.pathMm, 1)}</Num> mm, planned in{" "}
         <Num>{String(Math.round(plan.plannedMs))}</Num> ms.
       </p>
       {touching && (

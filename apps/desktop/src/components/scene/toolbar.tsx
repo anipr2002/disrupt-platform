@@ -3,7 +3,7 @@
 import { clsx } from "clsx";
 import type { Readout } from "@/lib/scene/inspect";
 import type { SceneTool } from "@/lib/scene/tools";
-import { BUILD_KEY, TOOL_KEYS } from "@/lib/scene/tools";
+import { BUILD_KEY, MOVE_KEY, TOOL_KEYS } from "@/lib/scene/tools";
 import { CodeScanerIcon, SquareListIcon } from "../icons/bulk.generated";
 import { FLOATING, FOCUS, PRESS } from "../ui/styles";
 import { WORLD_TREE_ID } from "./world-tree";
@@ -23,6 +23,14 @@ interface Props {
   building?: boolean;
   /** Turns build mode on or off; null where nothing can be changed, as in a recording. */
   onBuild?: (() => void) | null;
+  /**
+   * Whether move mode is on for the selected arm; null hides its switch, as when
+   * nothing selected is an arm or on one, or for a recording.
+   */
+  moveArm?: boolean | null;
+  /** Set while build mode has changes not saved, which move mode waits for. */
+  moveArmBlocked?: boolean;
+  onMoveArm?: () => void;
   treeShown: boolean;
   /** `fromKeyboard` when pressed with Enter or Space, so the tree appears at once. */
   onTree: (fromKeyboard: boolean) => void;
@@ -75,6 +83,9 @@ export function SceneToolbar({
   onSnap,
   building = false,
   onBuild = null,
+  moveArm = null,
+  moveArmBlocked = false,
+  onMoveArm,
   treeShown,
   onTree,
   onFit,
@@ -136,21 +147,42 @@ export function SceneToolbar({
           Snap
         </button>
       )}
+      {/* The two modes, of which one at most is on: move an arm, or build. */}
+      {(moveArm !== null || onBuild) && <Divider />}
+      {moveArm !== null && (
+        <button
+          type="button"
+          data-testid="scene-move-arm"
+          aria-pressed={moveArm}
+          aria-keyshortcuts={MOVE_KEY}
+          aria-disabled={moveArmBlocked || undefined}
+          title={
+            moveArmBlocked
+              ? "Save or discard build mode's changes first: a move is planned for the machine as it is saved"
+              : `Move the arm's end to a pose, then plan and run the move (${MOVE_KEY})`
+          }
+          onClick={moveArmBlocked ? undefined : onMoveArm}
+          className={clsx(
+            pill(moveArm),
+            // Still hovered for its tooltip, which says why it waits.
+            "aria-disabled:cursor-default aria-disabled:text-zinc-300 aria-disabled:hover:bg-transparent aria-disabled:hover:text-zinc-300 aria-disabled:active:scale-100",
+          )}
+        >
+          Move arm
+        </button>
+      )}
       {onBuild && (
-        <>
-          <Divider />
-          <button
-            type="button"
-            data-testid="scene-build"
-            aria-pressed={building}
-            aria-keyshortcuts={BUILD_KEY}
-            title={`${building ? "Leave build mode" : "Build: place and shape frames and obstacles, then save them to the configuration"} (${BUILD_KEY})`}
-            onClick={onBuild}
-            className={pill(building)}
-          >
-            Build
-          </button>
-        </>
+        <button
+          type="button"
+          data-testid="scene-build"
+          aria-pressed={building}
+          aria-keyshortcuts={BUILD_KEY}
+          title={`${building ? "Leave build mode" : "Build: place and shape frames and obstacles, then save them to the configuration"} (${BUILD_KEY})`}
+          onClick={onBuild}
+          className={pill(building)}
+        >
+          Build
+        </button>
       )}
       <Divider />
       <button
