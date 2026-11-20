@@ -25,8 +25,8 @@ import { installClockReader } from "../e2e/clock-camera";
 import { Rolling } from "../src/components/trace-panel/stats";
 import { DataLink } from "../src/lib/datalink/client";
 
-const ENGINE = { url: "ws://127.0.0.1:4793", token: "video-bench" };
-const PORT = 18107;
+const ENGINE = { url: "ws://127.0.0.1:4795", token: "video-bench" };
+const PORT = 18109;
 const ADDRESS = `localhost:${PORT}`;
 const ROOT = path.resolve(__dirname, "../../..");
 const MODULE = path.join(ROOT, "target/robot-module/disrupt-robot-video-bench");
@@ -259,7 +259,7 @@ test("a camera under the plots", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("disrupt.signal-list.v1", "hidden");
   });
-  await page.goto("/?port=4793&token=video-bench#/timeline");
+  await page.goto("/?port=4795&token=video-bench#/timeline");
   await expect(page.getByTestId("machine")).toHaveAttribute(
     "data-state",
     "connected",

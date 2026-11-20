@@ -8,7 +8,7 @@ import { defineConfig, devices } from "@playwright/test";
  *
  * Like the frame benchmark it runs the production build and an optimised engine of
  * its own, which records into a folder made fresh for each run. The benchmark starts
- * a viam-server of its own on 18107 with Disrupt's clock camera, whose pictures say
+ * a viam-server of its own on 18109 with Disrupt's clock camera, whose pictures say
  * when they were taken (`modules/robot/clockcamera`), set by these variables:
  *
  * | Variable | Default | Meaning |
@@ -23,7 +23,7 @@ import { defineConfig, devices } from "@playwright/test";
  * The last two measure the app as it was before a change: copy `target/release/
  * disrupt-headless` and `out/` aside first, then point these at the copies.
  */
-const ENGINE_PORT = 4793;
+const ENGINE_PORT = 4795;
 const PAGE_PORT = 3191;
 
 process.env.DISRUPT_BENCH_VIDEO_RECORDINGS ??= mkdtempSync(
