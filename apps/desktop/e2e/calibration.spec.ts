@@ -264,6 +264,8 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
   await expect(found(page)).toHaveAttribute("data-found", "54", {
     timeout: 30_000,
   });
+  // Until the person says where the board is, nothing is predicted.
+  await expect(page.getByTestId("calibration-off")).toBeHidden();
 
   // A picture of each pose the board is waved through, as a person takes them: the
   // press keeps the newest look, which may already be the next pose.

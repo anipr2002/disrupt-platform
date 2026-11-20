@@ -130,6 +130,11 @@ export function CalibrationPanel({
   const [solveProblem, setSolveProblem] = useState<string | null>(null);
   const [boardFrame, setBoardFrame] = useState("world");
   const [placeFields, setPlaceFields] = useState<PlaceFields>(AT_ORIGIN);
+  /**
+   * Whether the person has said where the board is. Until then nothing is predicted,
+   * since the default place is a guess, not where the board lies.
+   */
+  const [placeSaid, setPlaceSaid] = useState(false);
   const [placings, setPlacings] = useState<PlacedTaken[]>([]);
   const [placed, setPlaced] = useState<CameraPlacement | null>(null);
   const [placeProblem, setPlaceProblem] = useState<string | null>(null);
@@ -200,7 +205,7 @@ export function CalibrationPanel({
           : (scene?.world ?? null),
       found: placed !== null,
       boardWorld:
-        typeof boardPlace === "string"
+        !placeSaid || typeof boardPlace === "string"
           ? null
           : (() => {
               const world = frameWorld(boardFrame);
@@ -433,6 +438,11 @@ export function CalibrationPanel({
     setSaving({ kind: "idle" });
   };
 
+  const sayPlace = (fields: PlaceFields) => {
+    setPlaceFields(fields);
+    setPlaceSaid(true);
+  };
+
   const takeForPlace = () => {
     const seen = latest.current;
     const scene = cameraFrame();
@@ -653,7 +663,10 @@ export function CalibrationPanel({
           <select
             aria-label="Frame the board lies in"
             value={boardFrame}
-            onChange={(event) => setBoardFrame(event.target.value)}
+            onChange={(event) => {
+              setBoardFrame(event.target.value);
+              setPlaceSaid(true);
+            }}
             className={`rounded-md bg-zinc-100 px-1.5 py-0.5 text-zinc-900 ${FOCUS}`}
           >
             {frames.map((name) => (
@@ -669,7 +682,7 @@ export function CalibrationPanel({
               name={name}
               unit="mm"
               fields={placeFields}
-              onChange={setPlaceFields}
+              onChange={sayPlace}
             />
           ))}
           <span />
@@ -679,7 +692,7 @@ export function CalibrationPanel({
               name={name}
               unit={name === "theta" ? "°" : ""}
               fields={placeFields}
-              onChange={setPlaceFields}
+              onChange={sayPlace}
             />
           ))}
         </div>
