@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use disrupt_agent::Call;
 use disrupt_engine::Sample;
 use disrupt_engine::cloud::Cloud;
-use disrupt_machine::{Image, LogEntry, Seen};
+use disrupt_machine::{Image, LogEntry, Seen, Segments};
 use mcap::records::{MessageHeader, Metadata};
 use mcap::{Compression, WriteOptions, Writer};
 use serde::Serialize;
@@ -21,6 +21,9 @@ use crate::format::{
     FRAMES, Kind, LOG, LOG_ENTRY, LogMessage, PICTURE, PROFILE, PictureMessage, SAMPLE, SEEN,
     SIGNALS, STOP, STOPS, SampleMessage, SeenMessage, StopMessage, VISION, log_time,
     signal_metadata,
+};
+use crate::segments::{
+    SCENE_UPDATE, SEGMENT_POINTS, SEGMENTS, SceneMessage, no_metadata, points_message,
 };
 
 /// What a recording is of, written into the file.
@@ -219,6 +222,30 @@ impl FileWriter {
             BTreeMap::new,
             t_ns,
             &CloudMessage::new(t_ns, camera, cloud.points()),
+        )
+    }
+
+    /// What a vision service found in 3D in `camera`'s view at `t_ns`: the objects,
+    /// then their points at the same time, so they are found together.
+    pub(crate) fn segments(
+        &mut self,
+        camera: &str,
+        t_ns: i64,
+        segments: &Segments,
+    ) -> Result<(), RecordError> {
+        self.write(
+            &format!("{SEGMENTS}{camera}"),
+            SCENE_UPDATE,
+            no_metadata,
+            t_ns,
+            &SceneMessage::new(t_ns, segments),
+        )?;
+        self.write(
+            &format!("{SEGMENT_POINTS}{camera}"),
+            POINT_CLOUD,
+            no_metadata,
+            t_ns,
+            &points_message(t_ns, camera, segments),
         )
     }
 

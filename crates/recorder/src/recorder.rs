@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use disrupt_agent::{CallState, Desk, JOURNAL_CAPACITY};
 use disrupt_engine::cloud::Cloud;
 use disrupt_engine::{Engine, SignalId};
-use disrupt_machine::{Image, LOG_CAPACITY, Seen};
+use disrupt_machine::{Image, LOG_CAPACITY, Seen, Segments};
 
 use crate::alerts::Alerts;
 use crate::drawn::DrawnSoFar;
@@ -55,6 +55,12 @@ pub(crate) enum Note {
         t_ns: i64,
         camera: String,
         cloud: Arc<Cloud>,
+    },
+    /// What a vision service found in 3D, as kept.
+    Segments {
+        t_ns: i64,
+        camera: String,
+        segments: Arc<Segments>,
     },
     /// A change to what programs have drawn.
     Drawn(disrupt_draw::Change),
@@ -342,6 +348,11 @@ impl Session {
                 camera,
                 cloud,
             } => self.writer.cloud(camera, *t_ns, cloud),
+            Note::Segments {
+                t_ns,
+                camera,
+                segments,
+            } => self.writer.segments(camera, *t_ns, segments),
             Note::Drawn(change) => self.drawn.change(&mut self.writer, change),
             _ => Ok(()),
         }

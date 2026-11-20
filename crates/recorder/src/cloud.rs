@@ -18,11 +18,12 @@ pub(crate) const CLOUDS: &str = "/clouds/";
 /// Foxglove's point cloud message.
 pub(crate) const POINT_CLOUD: Kind = Kind {
     name: "foxglove.PointCloud",
-    schema: r#"{"type":"object","properties":{"timestamp":{"type":"object","properties":{"sec":{"type":"integer","minimum":0},"nsec":{"type":"integer","minimum":0,"maximum":999999999}}},"frame_id":{"type":"string"},"pose":{"type":"object","properties":{"position":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"orientation":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"w":{"type":"number"}}}}},"point_stride":{"type":"integer","minimum":0},"fields":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"offset":{"type":"integer","minimum":0},"type":{"type":"integer","description":"foxglove.NumericType: 1 UINT8, 7 FLOAT32"}}}},"data":{"type":"string","contentEncoding":"base64"}}}"#,
+    schema: r#"{"type":"object","properties":{"timestamp":{"type":"object","properties":{"sec":{"type":"integer","minimum":0},"nsec":{"type":"integer","minimum":0,"maximum":999999999}}},"frame_id":{"type":"string"},"pose":{"type":"object","properties":{"position":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"orientation":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"w":{"type":"number"}}}}},"point_stride":{"type":"integer","minimum":0},"fields":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"offset":{"type":"integer","minimum":0},"type":{"type":"integer","description":"foxglove.NumericType: 1 UINT8, 5 UINT32, 7 FLOAT32"}}}},"data":{"type":"string","contentEncoding":"base64"}}}"#,
 };
 
 /// Foxglove's numbers for the kinds of number a field holds.
 const UINT8: u8 = 1;
+const UINT32: u8 = 5;
 const FLOAT32: u8 = 7;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -74,6 +75,18 @@ pub(crate) struct CloudMessage {
 impl CloudMessage {
     /// `points`, taken by `camera` at `t_ns`.
     pub(crate) fn new(t_ns: i64, camera: &str, points: &Points) -> Self {
+        Self::with_index(t_ns, camera, points, None)
+    }
+
+    /// `points`, in the frame `frame` at `t_ns`, each with a whole number in a field
+    /// of its own when `index` gives the field's name and one number a point: which
+    /// object a point belongs to, say, which Foxglove can colour points by.
+    pub(crate) fn with_index(
+        t_ns: i64,
+        frame: &str,
+        points: &Points,
+        index: Option<(&str, &[u32])>,
+    ) -> Self {
         let t = log_time(t_ns);
         let field = |name: &str, offset: u32, kind: u8| Field {
             name: name.to_owned(),
@@ -85,7 +98,7 @@ impl CloudMessage {
             field("y", 4, FLOAT32),
             field("z", 8, FLOAT32),
         ];
-        let stride = if points.colours.is_some() {
+        let mut stride = if points.colours.is_some() {
             fields.extend([
                 field("red", 12, UINT8),
                 field("green", 13, UINT8),
@@ -96,7 +109,11 @@ impl CloudMessage {
         } else {
             12
         };
-        let mut data = Vec::with_capacity(points.positions.len() * stride);
+        if let Some((name, _)) = index {
+            fields.push(field(name, stride, UINT32));
+            stride += 4;
+        }
+        let mut data = Vec::with_capacity(points.positions.len() * stride as usize);
         for (i, position) in points.positions.iter().enumerate() {
             for v in position {
                 data.extend_from_slice(&v.to_le_bytes());
@@ -105,6 +122,10 @@ impl CloudMessage {
                 let [r, g, b] = colours.get(i).copied().unwrap_or_default();
                 data.extend_from_slice(&[r, g, b, 255]);
             }
+            if let Some((_, numbers)) = index {
+                let n = numbers.get(i).copied().unwrap_or_default();
+                data.extend_from_slice(&n.to_le_bytes());
+            }
         }
         Self {
             timestamp: Time {
@@ -112,7 +133,7 @@ impl CloudMessage {
                 // Below a billion, so it fits.
                 nsec: u32::try_from(t % 1_000_000_000).unwrap_or(0),
             },
-            frame_id: camera.to_owned(),
+            frame_id: frame.to_owned(),
             pose: Pose {
                 position: Vector::default(),
                 orientation: Quaternion {
@@ -122,7 +143,7 @@ impl CloudMessage {
                     w: 1.0,
                 },
             },
-            point_stride: u32::try_from(stride).unwrap_or(16),
+            point_stride: stride,
             fields,
             data: base64::engine::general_purpose::STANDARD.encode(data),
         }
@@ -164,6 +185,30 @@ impl CloudMessage {
             }
         }
         Some(Points { positions, colours })
+    }
+
+    /// The whole number each point has in the field called `name`, as
+    /// [`CloudMessage::with_index`] writes it, or `None` when it has no such field.
+    pub(crate) fn index(&self, name: &str) -> Option<Vec<u32>> {
+        let offset = self
+            .fields
+            .iter()
+            .find(|f| f.name == name && f.kind == UINT32)
+            .map(|f| f.offset as usize)?;
+        let stride = self.point_stride as usize;
+        if stride < offset + 4 {
+            return None;
+        }
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(self.data.as_bytes())
+            .ok()?;
+        Some(
+            data.chunks_exact(stride)
+                .map(|p| {
+                    u32::from_le_bytes([p[offset], p[offset + 1], p[offset + 2], p[offset + 3]])
+                })
+                .collect(),
+        )
     }
 }
 

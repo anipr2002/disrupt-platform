@@ -12,6 +12,7 @@
 //! | `/machine/stops` | `disrupt.Stop` | the operator pressing Stop |
 //! | `/cameras/<camera>` | `foxglove.CompressedImage` | one picture; `frame_id` is the camera's sensor |
 //! | `/clouds/<camera>` | `foxglove.PointCloud` | one point cloud, as kept to look back at; written by the `cloud` module |
+//! | `/segments/<camera>`, `/segment_points/<camera>` | `foxglove.SceneUpdate`, `foxglove.PointCloud` | what a vision service found in 3D in the camera's view, as kept to look back at, and the objects' points, each numbered by its object, at the same log time; written by the `segments` module |
 //! | `/vision/<camera>` | `disrupt.VisionResults` | what a vision service found in the picture of `/cameras/<camera>` with the same log time and sensor |
 //! | `/machine/frames` | `disrupt.FrameSystem` | the machine's frame system, as `disrupt_machine::FrameSystem` writes it, when a file starts and whenever it changes |
 //! | `/motion/plans`, `/motion/runs` | `disrupt.Plan`, `disrupt.PlanRun` | a plan of an arm's move, and what became of a run of it; written by the `moves` module |

@@ -1411,3 +1411,111 @@ fn a_recording_of_a_machine_with_no_frames_should_keep_no_frame_system() {
 
     assert_eq!(rig.only_recording().frame_system(), None);
 }
+
+/// What a segmenter found: a crate of `points` points along a line and a ball with
+/// none, in `cam1`'s frame, the crate's box `height` millimetres high.
+fn segments_of(points: usize, height: f64) -> Arc<disrupt_machine::Segments> {
+    use disrupt_engine::segments::Segment;
+    use disrupt_machine::{Geometry, Rotation, Shape};
+    let shape = |label: &str, shape| Geometry {
+        label: label.to_owned(),
+        center: Placement {
+            x: 0.0,
+            y: 0.0,
+            z: 600.0,
+            rotation: Rotation::NONE,
+        },
+        shape,
+    };
+    let empty = disrupt_engine::cloud::Points {
+        positions: Vec::new(),
+        colours: None,
+    };
+    Arc::new(disrupt_machine::Segments {
+        service: "segmenter".to_owned(),
+        objects: vec![
+            Segment {
+                label: "crate".to_owned(),
+                frame: "cam1".to_owned(),
+                geometries: vec![shape(
+                    "crate",
+                    Shape::Box {
+                        x: 200.0,
+                        y: 100.0,
+                        z: height,
+                    },
+                )],
+                cloud: line_of(points),
+            },
+            Segment {
+                label: "ball".to_owned(),
+                frame: "cam1".to_owned(),
+                geometries: vec![shape("ball", Shape::Sphere { radius: 40.0 })],
+                cloud: Arc::new(disrupt_engine::cloud::Cloud::new(empty).expect("no colours")),
+            },
+        ],
+    })
+}
+
+#[test]
+fn segments_should_be_played_back_as_they_were_at_the_moment_asked() {
+    let rig = rig();
+    rig.connect();
+    let first = segments_of(10, 40.0);
+    rig.recordings.segments("cam1", 1_000, &first);
+    rig.recordings
+        .segments("cam1", 2_000, &segments_of(20, 80.0));
+
+    rig.disconnect();
+
+    let replay = rig.only_recording();
+    let shown = replay
+        .segments("cam1", 1_500)
+        .expect("readable")
+        .expect("segments that old");
+    assert_eq!((shown.t_ns, &shown.segments), (1_000, &*first));
+    let later = replay
+        .segments("cam1", 2_000)
+        .expect("readable")
+        .expect("segments that old");
+    assert_eq!(
+        (later.t_ns, later.segments.objects[0].cloud.len()),
+        (2_000, 20)
+    );
+}
+
+#[test]
+fn no_segments_should_be_played_back_before_the_first() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings
+        .segments("cam1", 1_000, &segments_of(10, 40.0));
+
+    rig.disconnect();
+
+    let replay = rig.only_recording();
+    assert_eq!(
+        (
+            replay.segments("cam1", 999).expect("readable"),
+            replay.segments("cam2", 1_000).expect("readable")
+        ),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_recording_should_name_the_cameras_it_holds_segments_of() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.cloud("depth1", 1_000, &line_of(3));
+    rig.recordings
+        .segments("cam1", 1_000, &segments_of(3, 40.0));
+
+    rig.disconnect();
+
+    let replay = rig.only_recording();
+    assert_eq!(
+        (replay.segmented(), replay.clouds()),
+        (vec!["cam1".to_owned()], vec!["depth1".to_owned()])
+    );
+}

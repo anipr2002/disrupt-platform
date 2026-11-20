@@ -5,7 +5,8 @@
 //! commands and stops the operator sent, the pictures of every camera, at the rate the
 //! machine connection kept them, each with what a vision service found in it
 //! when one took it, its point clouds as the machine connection keeps them: thinned,
-//! at most twice a second (see `disrupt_engine::cloud`), the machine's frame
+//! at most twice a second (see `disrupt_engine::cloud`), what vision services found
+//! in 3D in them, kept the same way (the `segments` module), the machine's frame
 //! system, so its scene can be shown as it was, each planned move of an arm with who
 //! asked for it and what became of each run (the `moves` module), and what programs
 //! drew with Viam's visualizer client and what the machine's world state stores held,
@@ -48,6 +49,7 @@ mod moves;
 mod recorder;
 mod repair;
 mod replay;
+mod segments;
 mod world_state;
 mod writer;
 
@@ -62,8 +64,8 @@ use disrupt_draw::Drawings;
 use disrupt_engine::Engine;
 use disrupt_engine::cloud::Cloud;
 use disrupt_machine::{
-    Command, Connector, FrameSystem, Image, LogEntry, Plan, PlanEvent, Seen, State, VisualEvent,
-    VisualsNow,
+    Command, Connector, FrameSystem, Image, LogEntry, Plan, PlanEvent, Seen, Segments, State,
+    VisualEvent, VisualsNow,
 };
 
 pub use alerts::{ALERT, Alert, MOST_ALERTS, QUIET_NS, Watching};
@@ -72,7 +74,7 @@ pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpi
 pub use find::{Found, RecordedSignal, Search, Side, Stretch, Wanted};
 pub use library::Listing;
 pub use moves::{RecordedPlan, RecordedRun};
-pub use replay::{RecordedCloud, RecordedPicture, Replay};
+pub use replay::{RecordedCloud, RecordedPicture, RecordedSegments, Replay};
 pub use world_state::{WorldStateAt, WorldStateTimeline};
 
 use alerts::Alerts;
@@ -664,6 +666,16 @@ impl Recordings {
             t_ns,
             camera: camera.to_owned(),
             cloud: Arc::clone(cloud),
+        });
+    }
+
+    /// Notes what a vision service found in 3D in `camera`'s view at `t_ns`, as kept
+    /// to look back at.
+    pub fn segments(&self, camera: &str, t_ns: i64, segments: &Arc<Segments>) {
+        self.note(Note::Segments {
+            t_ns,
+            camera: camera.to_owned(),
+            segments: Arc::clone(segments),
         });
     }
 

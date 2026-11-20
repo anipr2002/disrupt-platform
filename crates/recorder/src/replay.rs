@@ -25,6 +25,7 @@ use crate::format::{
     SampleMessage, SeenMessage, VISION, from_log_time, log_time,
 };
 use crate::moves::{Moves, RecordedPlan};
+use crate::segments::{SEGMENT_POINTS, SEGMENTS, SceneMessage, read_back};
 use crate::world_state::WorldStateTimeline;
 
 /// What the index at the end of a recording says about it.
@@ -164,6 +165,15 @@ pub struct RecordedPicture {
     pub seen: Option<Seen>,
 }
 
+/// What a vision service found in 3D, read back from a recording.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordedSegments {
+    /// When it was taken.
+    pub t_ns: i64,
+    /// The objects, as they were kept.
+    pub segments: disrupt_machine::Segments,
+}
+
 /// A point cloud read back from a recording.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedCloud {
@@ -200,6 +210,8 @@ impl Replay {
                 || topic.starts_with(VISION)
                 || topic.starts_with(CLOUDS)
                 || topic.starts_with(DRAWN_POINTS)
+                || topic.starts_with(SEGMENTS)
+                || topic.starts_with(SEGMENT_POINTS)
             {
                 continue;
             }
@@ -413,6 +425,74 @@ impl Replay {
     /// cloud ready to thin, so it blocks.
     pub fn cloud(&self, camera: &str, at_ns: i64) -> Result<Option<RecordedCloud>, RecordError> {
         self.newest_cloud(format!("{CLOUDS}{camera}"), at_ns)
+    }
+
+    /// The cameras with what vision services found in 3D in the recording, by name.
+    pub fn segmented(&self) -> Vec<String> {
+        let mut cameras: Vec<String> = self
+            .summary
+            .channels
+            .values()
+            .filter_map(|channel| channel.topic.strip_prefix(SEGMENTS).map(str::to_owned))
+            .collect();
+        cameras.sort();
+        cameras
+    }
+
+    /// The newest objects a vision service found in `camera`'s view at or before
+    /// `at_ns`, with their points. `None` when the camera has none that old.
+    ///
+    /// Reads from the file, only the part of it that holds that moment, and makes each
+    /// object's points ready to thin, so it blocks.
+    pub fn segments(
+        &self,
+        camera: &str,
+        at_ns: i64,
+    ) -> Result<Option<RecordedSegments>, RecordError> {
+        let Some((t_ns, scene)) = self.newest(&format!("{SEGMENTS}{camera}"), at_ns, |data| {
+            serde_json::from_slice::<SceneMessage>(data).ok()
+        })?
+        else {
+            return Ok(None);
+        };
+        // Written at the very same time as the objects.
+        let points = self
+            .newest(&format!("{SEGMENT_POINTS}{camera}"), t_ns, |data| {
+                serde_json::from_slice::<CloudMessage>(data).ok()
+            })?
+            .filter(|(at, _)| *at == t_ns)
+            .map(|(_, points)| points);
+        Ok(read_back(&scene, points.as_ref()).map(|segments| RecordedSegments { t_ns, segments }))
+    }
+
+    /// The newest message under `topic` at or before `at_ns` that `read` can read, and
+    /// its time.
+    fn newest<T>(
+        &self,
+        topic: &str,
+        at_ns: i64,
+        mut read: impl FnMut(&[u8]) -> Option<T>,
+    ) -> Result<Option<(i64, T)>, RecordError> {
+        if !self.summary.channels.values().any(|c| c.topic == topic) {
+            return Ok(None);
+        }
+        let path = &self.path;
+        let mut file = File::open(path).map_err(|e| RecordError::io(path, e))?;
+        let reader = IndexedReader::new_with_options(
+            &self.summary,
+            IndexedReaderOptions::new()
+                .with_order(ReadOrder::ReverseLogTime)
+                .include_topics([topic.to_owned()])
+                .ending_at(log_time(at_ns)),
+        )
+        .map_err(|e| RecordError::mcap(path, e))?;
+        let mut found = None;
+        read_messages(path, &mut file, reader, |header, data| {
+            found = read(data).map(|read| (from_log_time(header.log_time), read));
+            // The newest readable one is the one wanted.
+            found.is_none()
+        })?;
+        Ok(found)
     }
 
     /// The newest cloud under `topic` at or before `at_ns`.
