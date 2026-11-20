@@ -1637,7 +1637,7 @@ export function SceneView({
                       type="button"
                       data-testid="scene-calibrate"
                       onClick={() => setCalibrating(selectedNode.name)}
-                      className={`self-start px-3 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
+                      className={`-ml-3 self-start px-3 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
                     >
                       Calibrate
                     </button>

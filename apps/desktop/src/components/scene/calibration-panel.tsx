@@ -138,6 +138,8 @@ export function CalibrationPanel({
   const canvas = useRef<HTMLCanvasElement>(null);
   const found = useRef<HTMLParagraphElement>(null);
   const off = useRef<HTMLParagraphElement>(null);
+  /** The two Take buttons, open only while the newest look has the whole board. */
+  const takes = useRef<(HTMLButtonElement | null)[]>([]);
   /** The newest look at the board, as drawn: what "Take" keeps. */
   const latest = useRef<BoardSeen | null>(null);
   /** What the overlay needs, read by the loop each time it draws. */
@@ -235,6 +237,9 @@ export function CalibrationPanel({
         } catch (error) {
           if (!live) return;
           latest.current = null;
+          for (const button of takes.current) {
+            if (button) button.dataset.board = "false";
+          }
           if (found.current) {
             found.current.textContent = errorSentence(error);
             found.current.dataset.found = "0";
@@ -314,6 +319,9 @@ export function CalibrationPanel({
           context.arc(u, v, (k === 0 ? 4 : 2.5) * scale, 0, 2 * Math.PI);
           context.fill();
         });
+      }
+      for (const button of takes.current) {
+        if (button) button.dataset.board = seen.corners ? "true" : "false";
       }
       const words = found.current;
       if (words) {
@@ -516,7 +524,7 @@ export function CalibrationPanel({
       onKeyDown={(event) => {
         if (event.key === "Escape") onClose();
       }}
-      className="flex h-full flex-col gap-4 overflow-y-auto px-4 pt-3 pb-6 text-[13px]"
+      className="flex h-full flex-col gap-4 overflow-y-auto px-4 pt-16 pb-6 text-[13px]"
     >
       <header className="flex items-baseline gap-2">
         <h2 className="truncate font-semibold tracking-tighter text-zinc-900">
@@ -587,13 +595,22 @@ export function CalibrationPanel({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            ref={(button) => {
+              takes.current[0] = button;
+            }}
             data-testid="calibration-take"
+            data-board="false"
             onClick={takeForLens}
-            className={PRIMARY}
+            className={`${PRIMARY} data-[board=false]:pointer-events-none data-[board=false]:opacity-40`}
           >
             Take picture
           </button>
-          <span data-testid="calibration-count" className="text-zinc-500">
+          <span
+            data-testid="calibration-count"
+            data-count={pictures.length}
+            data-last-t-ns={pictures.at(-1)?.tNs.toString() ?? ""}
+            className="text-zinc-500"
+          >
             <span className={`${NUMBER} text-zinc-900`}>{pictures.length}</span>{" "}
             {pictures.length === 1 ? "picture" : "pictures"}
             {pictures.length < FEWEST_PICTURES &&
@@ -679,10 +696,14 @@ export function CalibrationPanel({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              ref={(button) => {
+                takes.current[1] = button;
+              }}
               data-testid="calibration-take-place"
+              data-board="false"
               disabled={typeof boardPlace === "string"}
               onClick={takeForPlace}
-              className={PRIMARY}
+              className={`${PRIMARY} data-[board=false]:pointer-events-none data-[board=false]:opacity-40`}
             >
               Take picture
             </button>

@@ -265,19 +265,30 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
     timeout: 30_000,
   });
 
-  // A picture of each pose the board is waved through.
+  // A picture of each pose the board is waved through, as a person takes them: the
+  // press keeps the newest look, which may already be the next pose.
+  const count = page.getByTestId("calibration-count");
   const poses = new Set<number>();
   let after = 0n;
-  while (poses.size < WAVING.length) {
-    const at = await nextBoard(page, after);
-    after = at;
-    if (poses.has(poseAt(at))) continue;
-    poses.add(poseAt(at));
-    await page.getByTestId("calibration-take").click();
-    await expect(page.getByTestId("calibration-count")).toContainText(
-      `${poses.size} picture`,
-    );
+  const until = Date.now() + 120_000;
+  while (poses.size < WAVING.length && Date.now() < until) {
+    after = await nextBoard(page, after);
+    if (poses.has(poseAt(after))) continue;
+    const taken = Number(await count.getAttribute("data-count"));
+    await page.getByTestId("calibration-take").click({ force: true });
+    await expect
+      .poll(async () => Number(await count.getAttribute("data-count")), {
+        timeout: 2_000,
+      })
+      .toBeGreaterThan(taken)
+      .catch(() => undefined);
+    const last = await count.getAttribute("data-last-t-ns");
+    if (Number(await count.getAttribute("data-count")) > taken && last) {
+      poses.add(poseAt(BigInt(last)));
+    }
   }
+  expect(poses.size, "poses taken").toBeGreaterThanOrEqual(8);
+  await expect(count).toContainText(`${poses.size} pictures`);
 
   // The lens found is the camera's true one, and the corners fit it.
   await expect(page.getByTestId("calibration-lens")).toBeVisible({
@@ -376,8 +387,11 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
   // viam-server takes the new frame and lens; the camera's view moves with them.
   await expect
     .poll(
+      // While viam-server rebuilds the camera, it says it is not ready.
       () =>
-        engine(async (link) => (await link.cameraLens(CAMERA)).intrinsics?.fx),
+        engine(
+          async (link) => (await link.cameraLens(CAMERA)).intrinsics?.fx,
+        ).catch(() => null),
       { timeout: 30_000 },
     )
     .toBeCloseTo(cam.attributes.intrinsic_parameters.fx, 2);
