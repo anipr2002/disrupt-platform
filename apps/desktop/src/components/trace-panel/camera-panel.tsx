@@ -279,9 +279,18 @@ function CameraTile({
     <figure
       data-testid="camera-tile"
       data-camera={camera}
-      className="flex h-full shrink-0 gap-4"
+      // Several side by side: each is as wide as its picture, its line under it.
+      className={clsx(
+        "flex h-full shrink-0",
+        named ? "w-min flex-col gap-1.5" : "gap-4",
+      )}
     >
-      <div className="relative flex h-full shrink-0">
+      <div
+        className={clsx(
+          "relative flex shrink-0",
+          named ? "min-h-0 flex-1" : "h-full",
+        )}
+      >
         <canvas
           ref={canvas}
           data-testid="camera-panel-picture"
@@ -306,9 +315,17 @@ function CameraTile({
           )}
         />
       </div>
-      <figcaption className="flex w-56 min-w-0 flex-col gap-2 text-[13px]">
-        {named && <span className="truncate text-zinc-500">{camera}</span>}
-        <p data-testid="camera-when" className="flex items-baseline gap-2">
+      <figcaption
+        className={clsx(
+          "flex min-w-0 flex-col text-[13px]",
+          named ? "gap-1.5" : "w-56 gap-2",
+        )}
+      >
+        <p
+          data-testid="camera-when"
+          className="flex items-baseline gap-2 whitespace-nowrap"
+        >
+          {named && <span className="text-zinc-500">{camera}</span>}
           <span
             ref={liveMark}
             hidden

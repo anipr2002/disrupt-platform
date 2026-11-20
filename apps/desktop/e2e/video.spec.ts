@@ -6,7 +6,7 @@ import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
 import { clockOn, installClockReader } from "./clock-camera";
-import { frameCount } from "./helpers";
+import { frameCount, traceView } from "./helpers";
 
 /**
  * Video on the same timeline as the traces, against a viam-server of its own on 18106
@@ -133,31 +133,32 @@ async function pointAt(page: Page, across: number) {
  * says the picture was taken, and when the picture itself says it was, in ms.
  */
 async function shown(page: Page, camera: string) {
-  const canvas = picture(tile(page, camera));
-  const [moment, taken] = await Promise.all([
-    canvas.getAttribute("data-moment"),
-    canvas.getAttribute("data-t-ns"),
-  ]);
-  const code = await page.evaluate((name) => {
+  // Read at once, in one task, so the label and the picture are of the same draw.
+  const read = await page.evaluate((name) => {
     const found = document.querySelector(
       `[data-testid="camera-tile"][data-camera="${name}"] canvas`,
     );
     if (!(found instanceof HTMLCanvasElement)) return null;
-    return (
-      window as unknown as {
-        __readClock: (c: HTMLCanvasElement) => number | null;
-      }
-    ).__readClock(found);
+    return {
+      moment: found.dataset.moment ?? null,
+      taken: found.dataset.tNs ?? null,
+      missing: found.hasAttribute("data-missing"),
+      code: (
+        window as unknown as {
+          __readClock: (c: HTMLCanvasElement) => number | null;
+        }
+      ).__readClock(found),
+    };
   }, camera);
-  const missing = await canvas.getAttribute("data-missing");
+  const moment = read?.moment ?? null;
   return {
     moment,
-    missing: missing !== null,
+    missing: read?.missing ?? false,
     atMs: moment?.startsWith("at|")
       ? Number(BigInt(moment.slice(3)) / 1_000_000n)
       : null,
-    takenNs: taken ? BigInt(taken) : null,
-    codeMs: code,
+    takenNs: read?.taken ? BigInt(read.taken) : null,
+    codeMs: read?.code ?? null,
   };
 }
 
@@ -167,6 +168,29 @@ async function settled(page: Page, camera: string, before: string | null) {
     .poll(() => picture(tile(page, camera)).getAttribute("data-moment"))
     .not.toBe(before);
   return shown(page, camera);
+}
+
+/**
+ * Moves the pointer left across the plot until `clockcam` shows a moment between a
+ * second after `fromMs` and half a second before `toMs`, and says what it shows.
+ */
+async function momentBefore(page: Page, fromMs: number, toMs: number) {
+  let before = await picture(tile(page, "clockcam")).getAttribute(
+    "data-moment",
+  );
+  for (let across = 0.97; across > 0.2; across -= 0.03) {
+    await pointAt(page, across);
+    const seen = await settled(page, "clockcam", before);
+    before = seen.moment;
+    if (seen.atMs === null || seen.atMs > toMs - 500) continue;
+    if (seen.atMs < fromMs + 1000) break;
+    expect(seen.missing, "a picture of a moment before it was shown").toBe(
+      false,
+    );
+    expect(seen.codeMs).not.toBeNull();
+    return { ...seen, atMs: seen.atMs, codeMs: seen.codeMs ?? 0 };
+  }
+  throw new Error("no moment of the plot fell before the camera was shown");
 }
 
 test("shows a camera live, timed when the camera took the picture", async ({
@@ -211,29 +235,11 @@ test("shows what a camera saw while nobody was showing it", async ({
     /^\d+$/,
   );
 
-  // A moment from before the camera was shown, found by moving left across the plot.
-  let before = await picture(tile(page, "clockcam")).getAttribute(
-    "data-moment",
-  );
-  let found = false;
-  for (let across = 0.97; across > 0.3 && !found; across -= 0.03) {
-    await pointAt(page, across);
-    const seen = await settled(page, "clockcam", before);
-    before = seen.moment;
-    if (seen.missing || seen.atMs === null || seen.atMs > opened - 500) {
-      continue;
-    }
-    if (seen.atMs < hiddenFrom + 1000) break;
-    found = true;
-    expect(seen.codeMs).not.toBeNull();
-    const code = seen.codeMs ?? 0;
-    // The newest picture taken by then, which is at most a tenth of a second or so
-    // before it.
-    expect(code).toBeLessThanOrEqual(seen.atMs);
-    expect(seen.atMs - code).toBeLessThan(KEPT_GAP_MS);
-    expect(Number((seen.takenNs ?? 0n) / 1_000_000n)).toBe(code);
-  }
-  expect(found).toBe(true);
+  const seen = await momentBefore(page, hiddenFrom, opened);
+  // The newest picture taken by then, at most a tenth of a second or so before it.
+  expect(seen.codeMs).toBeLessThanOrEqual(seen.atMs);
+  expect(seen.atMs - seen.codeMs).toBeLessThan(KEPT_GAP_MS);
+  expect(Number((seen.takenNs ?? 0n) / 1_000_000n)).toBe(seen.codeMs);
   await expect(page.getByTestId("camera-missing")).toHaveCount(0);
 });
 
@@ -241,7 +247,9 @@ test("shows two cameras side by side, each at the moment under the pointer", asy
   page,
 }) => {
   await connectAndOpen(page);
-  await page.waitForTimeout(1500);
+  const hiddenFrom = Date.now();
+  await page.waitForTimeout(3000);
+  const opened = Date.now();
   await cameraButton(page).click();
 
   await strip(page)
@@ -250,23 +258,25 @@ test("shows two cameras side by side, each at the moment under the pointer", asy
     .click();
 
   await expect(page.getByTestId("camera-tile")).toHaveCount(2);
-  await pointAt(page, 0.9);
+  // Paused, so the moment under a still pointer stays put while both are looked at.
+  await traceView(page).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("button", { name: "Live" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  // A moment before either was shown: each shows the picture it took by then.
+  const { atMs, moment } = await momentBefore(page, hiddenFrom, opened);
   for (const camera of ["clockcam", "clockcam2"]) {
     await expect(picture(tile(page, camera))).toHaveAttribute(
       "data-moment",
-      /^at\|\d+$/,
+      moment ?? "",
     );
-    await expect
-      .poll(async () => {
-        const seen = await shown(page, camera);
-        return (
-          seen.atMs !== null &&
-          seen.codeMs !== null &&
-          seen.codeMs <= seen.atMs &&
-          seen.atMs - seen.codeMs < KEPT_GAP_MS
-        );
-      })
-      .toBe(true);
+    const seen = await shown(page, camera);
+    expect(seen.atMs).toBe(atMs);
+    expect(seen.codeMs).not.toBeNull();
+    expect(seen.codeMs ?? 0).toBeLessThanOrEqual(atMs);
+    expect(atMs - (seen.codeMs ?? 0)).toBeLessThan(KEPT_GAP_MS);
   }
   await page.screenshot({ path: "test-results/video-two-cameras.png" });
 
