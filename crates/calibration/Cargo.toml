@@ -1,0 +1,17 @@
+[package]
+name = "disrupt-calibration"
+description = "Camera calibration from pictures of a checkerboard: its corners, a camera's intrinsics and distortion, and where it is. No I/O, no async, no UI."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Finds a checkerboard's corners and labels them by row and column, in pure Rust.
+calib-targets-chessboard = "0.16.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# The version the corner finder uses, so there is one copy.
+nalgebra = "0.35"
+thiserror.workspace = true
+
+[lints]
+workspace = true

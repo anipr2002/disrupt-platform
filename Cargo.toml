@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 disrupt-agent = { path = "crates/agent" }
+disrupt-calibration = { path = "crates/calibration" }
 disrupt-engine = { path = "crates/engine" }
 disrupt-datalink = { path = "crates/datalink" }
 disrupt-draw = { path = "crates/draw" }
@@ -54,6 +55,11 @@ opt-level = 2
 opt-level = 3
 
 [profile.dev.package.disrupt-datalink]
+opt-level = 3
+
+# Finding a board's corners and solving for a camera are numeric loops that take
+# seconds unoptimised and milliseconds optimised; the end-to-end tests run dev builds.
+[profile.dev.package.disrupt-calibration]
 opt-level = 3
 
 [profile.release]
