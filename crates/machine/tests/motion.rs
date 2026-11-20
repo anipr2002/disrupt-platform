@@ -394,42 +394,46 @@ async fn a_plan_should_name_what_the_arm_touches_where_it_starts() {
     );
 }
 
-/// A wall across the straight way from where the end starts at [`BENT`] to 300 mm along
-/// y, held by a world state store in the turned table frame of [`ARM_AND_TABLE`], with
-/// its shape set off from its place. Placed wrongly by any of the three (the table's
-/// place, its turn, the shape's offset) it misses the arm's way altogether.
+/// A slab across the straight way from where the end starts at [`BENT`] to 300 mm
+/// below, held by a world state store in the turned table frame of [`ARM_AND_TABLE`],
+/// with its shape set off from its place. Placed wrongly by any of the three (the
+/// table's place, its turn, the shape's offset) it misses the arm's way altogether. It
+/// keeps clear of the arm where it starts, the wrist being above it and the forearm
+/// running near y = 0 beside it: an obstacle the arm touches where it starts is ignored
+/// for the parts touching it, so the plan would prove less.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plan_should_go_around_an_obstacle_a_world_state_store_holds_in_a_parts_frame() {
     let mut machine = FakeMachine::start_with_module_and_services("[]", ARM_AND_TABLE);
     let (engine, connector) = connected(&machine).await;
     let start = end_at(&connector, &engine, &machine, &BENT).await;
-    let goal = moved_by(start, 0.0, 300.0, 0.0);
-    // The wall in the world: 300 mm along x, 40 along y, 300 along z, half way there.
-    let wall = [start.x, start.y + 150.0, start.z];
-    let half = [150.0, 20.0, 150.0];
+    let goal = moved_by(start, 0.0, 0.0, -300.0);
+    // The slab in the world: 300 mm along x, 160 along y, 40 along z, a third of the
+    // way down, where neither the wrist at the start nor at the goal reaches it.
+    let wall = [start.x, start.y - 20.0, start.z - 100.0];
+    let half = [150.0, 80.0, 20.0];
     // Straight there, the end goes through where the wall will be.
     let straight = connector.plan("arm1", &goal).await.expect("plans");
     assert_eq!(straight.steps.len(), 2, "{:?}", straight.steps);
-    let halfway: Vec<f64> = straight.steps[0]
+    let a_third: Vec<f64> = straight.steps[0]
         .iter()
         .zip(&straight.steps[1])
-        .map(|(a, b)| (a + b) / 2.0)
+        .map(|(a, b)| a + (b - a) / 3.0)
         .collect();
-    let through = end_at(&connector, &engine, &machine, &halfway).await;
+    let through = end_at(&connector, &engine, &machine, &a_third).await;
     assert!(
         inside(&through, wall, half),
         "the straight way passes {through:?}"
     );
 
     // In the table's frame, turned a quarter about z: the world's (x, y) is the
-    // table's (y, -x) from the table's place. The shape sits 400 mm along the
+    // table's (y, -x) from the table's place, and its sizes swap the same way. The shape sits 400 mm along the
     // obstacle's -y from its place, which is the world's +x.
     let (dx, dy, dz) = (wall[0] - TABLE[0], wall[1] - TABLE[1], wall[2] - TABLE[2]);
     let placed = (dy, -dx + 400.0, dz);
     let obstacles = format!(
         r#"[ {{ "name": "wall", "parent": "table",
                 "translation": {{ "x": {}, "y": {}, "z": {} }},
-                "geometry": {{ "type": "box", "x": 40, "y": 300, "z": 300,
+                "geometry": {{ "type": "box", "x": 160, "y": 300, "z": 40,
                               "translation": {{ "x": 0, "y": -400, "z": 0 }} }} }} ]"#,
         placed.0, placed.1, placed.2
     );
@@ -448,6 +452,7 @@ async fn a_plan_should_go_around_an_obstacle_a_world_state_store_holds_in_a_part
         .await
         .expect("plans around it");
 
+    assert!(plan.touching.is_empty(), "touches {:?}", plan.touching);
     assert!(plan.steps.len() > 2, "{} steps", plan.steps.len());
     assert!(
         plan.path_mm > straight.path_mm,

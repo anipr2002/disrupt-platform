@@ -17,7 +17,8 @@ import { MOTION_AGENT_SOCKET } from "./motion-socket";
  * out of the arm's way (`fixtures/motion-machine.json`); the other a crate around the
  * arm's end where it starts, at zero (`fixtures/motion-crate-machine.json`). The tests
  * of obstacles a world state store holds start a viam-server of their own on 18106,
- * with Disrupt's module, whose configuration they change.
+ * with Disrupt's module, whose configuration they change to put a slab in the arm's
+ * way or a store that never answers.
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4791", token: "motion" };
@@ -85,6 +86,14 @@ async function armAt(machine: string, joints: number[]) {
     await expect
       .poll(async () => (await link.machine()).state, { timeout: 30_000 })
       .toBe("connected");
+    // With a module to start, viam-server answers before it has made every part.
+    await expect
+      .poll(
+        async () =>
+          (await link.machine()).resources.some((r) => r.name === "arm1"),
+        { timeout: 30_000 },
+      )
+      .toBe(true);
     await link.control("arm1", { do: "arm_joints", positions: joints });
   });
   await expect
@@ -342,26 +351,28 @@ test.describe("obstacles a world state store holds", () => {
   });
 
   /**
-   * A wall 300 mm wide, 40 thick and 300 high, centred 150 mm along y from the arm's
-   * end, across its straight way 300 mm along y. It is held in the turned table's
-   * frame, where the world's (x, y) is (y, -x) from the table, and its shape is set
-   * 400 mm off its place, so it lands there only if the planner is given both.
+   * A slab 300 mm along x, 160 along y and 40 thick, 100 mm below the arm's end,
+   * across its straight way 300 mm down, and clear of the arm where it starts and at
+   * the goal: an obstacle the arm already touches is ignored for the parts touching
+   * it. It is held in the turned table's frame, where the world's (x, y) is (y, -x)
+   * from the table, and its shape is set 400 mm off its place, so it lands there only
+   * if the planner is given both.
    */
-  function wallAcross(end: { x: number; y: number; z: number }) {
+  function slabUnder(end: { x: number; y: number; z: number }) {
     const [dx, dy, dz] = [
       end.x - (TABLE[0] ?? 0),
-      end.y + 150 - (TABLE[1] ?? 0),
-      end.z - (TABLE[2] ?? 0),
+      end.y - 20 - (TABLE[1] ?? 0),
+      end.z - 100 - (TABLE[2] ?? 0),
     ];
     return {
-      name: "wall",
+      name: "slab",
       parent: "table",
       translation: { x: dy, y: -dx + 400, z: dz },
       geometry: {
         type: "box",
-        x: 40,
+        x: 160,
         y: 300,
-        z: 300,
+        z: 40,
         translation: { x: 0, y: -400, z: 0 },
       },
     };
@@ -383,39 +394,46 @@ test.describe("obstacles a world state store holds", () => {
     await expect.poll(() => listening(PORT), { timeout: 30_000 }).toBe(true);
   });
 
-  test.afterAll(() => {
-    viamServer?.kill("SIGTERM");
+  test.afterAll(async () => {
+    const running = viamServer;
+    if (!running || running.exitCode !== null) return;
+    // Gone before the next run starts another on the same port.
+    const exited = new Promise((resolve) => running.once("exit", resolve));
+    running.kill("SIGTERM");
+    await exited;
   });
 
-  test("a plan goes around a wall a world state store holds", async ({
+  test("a plan goes around a slab a world state store holds", async ({
     page,
   }) => {
     test.setTimeout(120_000);
     await armAt(ADDRESS, BENT);
     await openScene(page);
     const start = await along(ADDRESS, 0);
-    const goal = { ...start, y: start.y + 300 };
+    const goal = { ...start, z: start.z - 300 };
     // With nothing in the way, the end goes straight there.
     const straight = await engine((link) =>
       link.plan("arm1", { frame: "world", pose: goal }),
     );
     expect(straight.steps).toHaveLength(2);
 
-    configure([store("seen", [wallAcross(start)])]);
+    configure([store("seen", [slabUnder(start)])]);
     await expect(page.getByTestId("scene-layer-line")).toHaveText(
       "1 obstacle reported by seen",
       { timeout: 30_000 },
     );
-    await planAlong(page, "y", 300);
+    await planAlong(page, "z", -300);
 
     const number = Number(await panel(page).getAttribute("data-plan"));
     const plan = await engine((link) => link.planned(number));
     expect(plan.steps.length).toBeGreaterThan(2);
     expect(plan.pathMm).toBeGreaterThan(straight.pathMm);
+    expect(plan.touching).toEqual([]);
+    await expect(page.getByTestId("plan-touching")).toBeHidden();
     await expect(page.getByTestId("plan-line")).toContainText(
       `${plan.steps.length} steps`,
     );
-    await page.screenshot({ path: "test-results/motion-around-a-wall.png" });
+    await page.screenshot({ path: "test-results/motion-around-a-slab.png" });
     expect(close(await readArm(ADDRESS, JOINTS), BENT)).toBe(true);
   });
 

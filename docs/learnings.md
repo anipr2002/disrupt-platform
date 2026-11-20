@@ -2872,17 +2872,26 @@ viam-server's own fake store moves and resizes its shapes, so nothing can be pla
 an arm's way with it. Load averages of 20 to 45 while other agents built. The tests
 are in `crates/machine/tests/motion.rs` and `apps/desktop/e2e/motion.spec.ts`.
 
-- **Before: a plan went straight through a store's obstacle.** A 300 × 40 × 300 mm
-  wall held by a store across the end's straight way, 300 mm along y, gave a 2-step
-  plan through it, as the 2026-11-19 entry says the app sent no `WorldState`.
+- **Before: a plan went straight through a store's obstacle.** A wall held by a store
+  across the end's straight way gave a 2-step plan through it, since the app sent no
+  `WorldState` (2026-11-19).
 - **Each obstacle goes in its store's frame.** The app hands every obstacle every
   store holds to the motion service as the request's `WorldState`, one entry per
   parent frame, the shape's centre being the store's place for the obstacle and then
-  the shape's own centre offset, exactly as the Scene draws it. The test places the
-  wall in a frame turned a quarter about z and set off from the world's origin, with
-  its shape 400 mm off its place: dropping the shape's offset, putting every obstacle
-  in the world frame, and flipping the sign of the twist in the orientation vector
-  each put the wall out of the arm's way, and the test caught each.
+  the shape's own centre offset, exactly as the Scene draws it. The tests place a
+  300 × 160 × 40 mm slab across the end's straight way 300 mm down, in a frame turned
+  a quarter about z and set off from the world's origin, with its shape 400 mm off its
+  place: dropping the shape's offset, putting every obstacle in the world frame, and
+  sending no `WorldState` each gave a 2-step plan through it, and the test caught
+  each; flipping the sign of the twist in the orientation vector fails its unit test.
+- **An obstacle for such a test must stay clear of the arm where it starts.** The
+  first test wall, 150 mm past the end of the fake UR5e at [0, -68.75, 80.21,
+  -103.13, -89.95, 0]° across a move along +y, crossed the forearm, which runs near
+  y = 0, so the plan came back saying the arm already touched it (forearm and wrist 1)
+  and the planner kept only the other links away. Moved to −y, the goal itself was
+  refused, the forearm lying in the wall there. A slab 100 mm below the end, clear of
+  the wrist at the start and at the goal, is avoided by every link, and the tests now
+  ask that nothing is touched at the start.
 - **Writing an orientation vector viam-server reads back as the same turn** needs its
   own handling at the pole: within its pole radius RDK 1.16 measures the twist as if
   the longitude were zero and turns by it again (`OrientationVector.Quaternion`), so
