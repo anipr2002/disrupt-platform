@@ -62,7 +62,7 @@ page's facts.
 | Work on a machine | `workbench/timeline` | Signals, plots, time, values, measuring, log, agent and camera panels, vision results under the plots | `components/trace-panel/`, `lib/workbench/camera.ts`, `lib/workbench/vision.ts`, `crates/machine/src/lib.rs`, `crates/machine/src/pictures.rs` |
 | | `workbench/control` | Controls per kind of component, which part each is on, camera and vision results over it, DoCommand | `lib/workbench/controls.ts`, `control-panel.tsx`, `camera-view.tsx`, `vision-layer.ts`, `lib/workbench/vision.ts`, `crates/machine/src/vision.rs`, `lib/workbench/use-machine-parts.ts` |
 | | `workbench/tuning` | Step responses, gains, auto-tune, sampling the motor on the machine | `tuning.tsx`, `tuning-sampling.tsx`, `lib/workbench/tuning.ts`, `lib/workbench/config-parts.ts` (`sampleComponents`), `crates/machine/src/tune.rs`, `crates/engine/src/step.rs`, `docs/learnings.md` (2026-11-18, measuring a step from sampled positions) |
-| | `workbench/scene` | The frame system in 3D, a frame's pose, distance, moving the view, following the timeline, recordings, each camera's point cloud, what vision services find in 3D, planning a move and the plan shown before it runs, what programs draw with Viam's visualizer client | `components/scene/` (`plan-panel.tsx`, `layers/planned-motion.ts`, `layers/drawn.ts`, `layers/reported-obstacles.ts`, `layers/segments.ts`), `lib/scene/` (`plan.ts`, `drawn.ts`, `recorded-plans.ts`, `obstacles.ts`, `segments.ts`), `crates/machine/src/connector/segments.rs`, `crates/machine/src/frames.rs`, `obstacles.rs`, `visuals.rs`, `motion.rs`, `crates/recorder/src/world_state.rs`, `crates/recorder/src/replay.rs`, `crates/engine/src/cloud.rs`, `crates/draw/` (its limits are the constants in `lib.rs`) |
+| | `workbench/scene` | The Scene page: the frame system in 3D, the World tree, the tools and their keys, what is selected and its pose, measuring, the gizmo's proposed pose, moving the view, the strip of time shared with the timeline, recordings, each camera's point cloud, what vision services find in 3D, what world state stores hold, planning a move and the plan shown before it runs, what programs draw with Viam's visualizer client | `components/scene/` (`scene-view.tsx`, `world-tree.tsx`, `toolbar.tsx`, `time-strip.tsx`, `gizmo.ts`, `plan-panel.tsx`, `layers/planned-motion.ts`, `layers/drawn.ts`, `layers/reported-obstacles.ts`, `layers/segments.ts`), `lib/scene/tools.ts` (the keys), `lib/scene/time-strip.ts` (its steps), `lib/scene/gizmo.ts` (snapping), `lib/scene/` (`plan.ts`, `drawn.ts`, `recorded-plans.ts`, `obstacles.ts`, `segments.ts`), `crates/machine/src/connector/segments.rs`, `crates/machine/src/frames.rs`, `obstacles.rs`, `visuals.rs`, `motion.rs`, `crates/recorder/src/world_state.rs`, `crates/recorder/src/replay.rs`, `crates/engine/src/cloud.rs`, `crates/draw/` (its limits are the constants in `lib.rs`) |
 | | `workbench/logs` | Filters, levels, debug logging | `logs-page.tsx`, `lib/workbench/log-search.ts`, `config-parts.ts` |
 | | `workbench/configure` | Components, remote parts, the JSON editor, saving, history | `config-panel.tsx`, `config-components.tsx`, `config-parts.tsx`, `lib/workbench/machine-parts.ts`, `config-history-view.tsx` |
 | | `workbench/shell` | The shell drawer and its limits | `shell-drawer.tsx`, `lib/workbench/shell.ts` |
@@ -166,9 +166,18 @@ Also owed to pages that exist:
   against `components/scene/layers/segments.ts`, `lib/scene/segments.ts`,
   `crates/machine/src/connector/segments.rs` (`SEGMENTS_PER_SECOND`),
   `crates/recorder/src/segments.rs` and `modules/robot/simsegments/segments.go`.
+- **The Scene as a page of its own** (2026-11-20). `workbench/scene` still describes
+  the panel beside the plots, the list of frames and following the plots' pointer.
+  The Scene is now a page of its own with a World tree, tools, an inspector, a
+  measure tool, a transform gizmo that proposes a pose and a strip of time shared with
+  the timeline. The Mintlify server was not authorised in the session that built it;
+  the text to put in was written to `/tmp/scene-page-userdocs.md` and is in that
+  work's report.
 
 - **A picture of the Scene page.** `workbench/scene` has none yet; the docs-shots
   machine has no frames, so the script needs a configuration that gives parts some.
+  The end-to-end tests save pictures of the new page (`test-results/scene-page*.png`)
+  to go by meanwhile.
 
 - **More pictures.** Seventeen are in; see "Pictures" below. The script also takes
   ones no page uses yet: the profile panel, the arm's controls, the form for a new

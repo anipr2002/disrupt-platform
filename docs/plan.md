@@ -202,7 +202,7 @@ A machine's pages:
 | Configure | The configuration with its components, services and modules; what hardware is attached; earlier versions, to compare and restore; parts | 2 |
 | Logs | The whole log, filtered by level and source, and debug logging | 2 |
 | Tuning | Control loops: step responses, gains, auto-tune, runs compared | 5 |
-| Scene | The 3D scene, motion planning and vision results, sharing the timeline's cursor | 6 |
+| Scene | The 3D scene, motion planning and vision results, on a page of its own, sharing the timeline's cursor through a strip of time along its bottom | 6 |
 | Code | Control code written and run against this machine | 7 |
 | Connect | How to reach this machine from elsewhere: its address, API keys, code for Viam's SDKs, and how to point an agent at it | 2, 3 |
 
@@ -246,6 +246,7 @@ The app's areas:
 | After the operator presses Stop, agents may not move anything until the operator allows them again | Owner's decision, 2026-11-19. An agent's next call would otherwise set the arm going again within milliseconds of a Stop. Agents can still look; the operator's own controls are not held |
 | The Scene takes the draw calls of Viam's standalone visualizer, on `localhost:3030` with no key, as Viam's own draw server does | Owner's decision, 2026-11-19. Programs written for Viam's visualizer draw in the Scene unchanged. Any program on this computer can draw there, but a drawing moves nothing and changes no configuration |
 | A planned move avoids every obstacle the Scene shows, including those kept in viam-server's world state stores | Owner's decision, 2026-11-20. A preview that draws an obstacle and then plans straight through it would teach the operator to distrust both |
+| The Scene is a page of its own, not a panel beside the plots, and moves the same place in time as the timeline through a thin strip along its bottom | Owner's decision, 2026-11-20, for a 3D workspace that is quick to use. The strip moves the plots' own view (its end is the moment shown, as with the pointer off the plots), so either page opens on the moment the other left. It shows live or not, the moment to the millisecond and how far behind the newest sample, and a track over everything the engine holds, to scrub, step and play from; nothing else, so the view keeps the page |
 | The built-in assistant in the free app drives the user's installed agent program; our app has no provider sign-in | Owner's decision. People use the subscription they already pay for, and we never hold their credentials |
 | In the paid cloud we host the model and charge for it | Owner's decision |
 | The app profiles the robot's software and shows where its time goes as a flame graph, over the same stretch of time as the plots | Owner's decision. Slow control loops are a common reason a robot misbehaves, and seeing the planner run exactly while a joint moves answers "why" next to "what" |
@@ -338,13 +339,21 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - The sidebar so far lists Machines; a machine's Timeline, Control, Tuning, Scene,
   Logs, Configure and Connect; and Agents and Recordings. The pages of later
   milestones (Code, Modules, Data, Models, Fleet, Settings) appear as they are built.
-- The Scene shows a machine's frame system beside its plots, at the moment they show:
-  each part the configuration gives a frame, its shape, and an arm's or gantry's
-  links placed from the joint positions this app reads, which agree with viam-server's
-  own poses to a micrometre for the UR5e tried. It is offered only for a machine whose
-  configuration gives parts frames. A recording keeps the frame system, so a recording
-  played back has its scene too, but only the frame system the machine had when the
-  recording ended: a frame moved during it is shown where it ended up throughout.
+- The Scene shows a machine's frame system on a page of its own, at the moment the
+  timeline's cursor is on, which a strip along its bottom scrubs: each part the
+  configuration gives a frame, its shape, and an arm's or gantry's links placed from
+  the joint positions this app reads, which agree with viam-server's own poses to a
+  micrometre for the UR5e tried. A World tree lists every frame under its parent, each
+  part's shapes, and what the layers show (what each store holds, under the store;
+  each camera's objects found in 3D, under the camera; drawings, clouds, the plan);
+  each can be hidden, and a hidden frame takes what hangs from it along. What is
+  selected, in the tree or the view, shows its pose in the world or in its parent, its
+  parent and its shape; two things are measured between, origin to origin. Points and
+  lines are picked in the tree only, not in the view. It is offered only for a machine
+  whose configuration gives parts frames. A recording keeps the frame system, so a
+  recording played back has its scene too, but only the frame system the machine had
+  when the recording ended: a frame moved during it is shown where it ended up
+  throughout.
   What modules publish through a machine's world state stores is drawn as it
   changes: each store's stream of changes is followed, and a store that cannot stream
   is asked twice a second, so a change shows within milliseconds from one and within
@@ -356,11 +365,15 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   what the stores held at the moment under the cursor; a store that is polled is
   recorded as often as it is asked. A moment is rebuilt from every change before it, so
   scrubbing a long recording of a store that changes hundreds of times a second is
-  slow (about 140 ms a moment after an hour at 540 changes a second). Meshes are not drawn, visual or collision, so an arm described only by meshes
-  shows no links; nor are frames of a remote part, or a gripper's fingers. Move
-  mode (dragging an arm to a pose) and build mode (placing frames and obstacles) are
-  not built. Frames' axes are red, green and blue for x, y and z, the one place those
-  colours appear on something that is not data.
+  slow (about 140 ms a moment after an hour at 540 changes a second). Meshes are not
+  drawn, visual or collision, so an arm described only by meshes shows no links; nor
+  are frames of a remote part, or a gripper's fingers. A gizmo moves and turns a
+  selected frame and proposes the pose, in the world and in its parent, but nothing
+  saves it or moves anything to it yet: move mode (dragging an arm to a pose, then
+  planning) and build mode (placing frames and obstacles in the configuration) are not
+  built. Going to the timeline and back keeps the moment but not what the plots had
+  open, such as a measurement. Frames' axes are red, green and blue for x, y and z, the
+  one place those colours appear on something that is not data.
 - Connect shows code for Viam's Python and Go SDKs that reaches the machine straight,
   with TLS when it offers it and plain gRPC when not. It was tried, and the tests run
   it, against machines run from a local file, with and without a key, which offer no
@@ -484,14 +497,15 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   one after another, not through viam-server's video stream, which needs WebRTC; how
   that does over a real network to a robot's computer is not measured.
 - A camera's point cloud is taken only when something asks for one, at the rate the
-  camera answers, and a view is sent at most as many points as it can show, never more
-  than a million: one real point, with its own colour, from each voxel of the finest
+  camera answers, ten times a second at most for the Scene live, and a view is sent at
+  most as many points as it can show, a point for every 2 × 2 of its pixels as a point
+  is drawn two pixels wide, never more than a million: one real point, with its own colour, from each voxel of the finest
   grid that fits. Twice a second a camera's cloud is kept thinned to 50,000 points, in
   the last 64 MB, to look back at, and that copy is what a recording holds, as
   Foxglove's point cloud. So a cloud looked back at or played back is coarser than one
   seen live, and between two kept clouds there is nothing. The Scene draws the cloud
   of every camera that has a frame, where its frame is at the moment shown, in its
-  own colours or else by height, the cameras sharing the view's pixels; a camera with
+  own colours or else by height, the cameras sharing the view's points; a camera with
   no frame is named and not drawn, and clouds are taken only while the Scene is
   shown. The Scene's home view fits the machine's frames, not its clouds, so a cloud
   can reach past the edge until the view is moved. A cloud over 32 MiB, about two

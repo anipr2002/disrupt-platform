@@ -32,10 +32,19 @@ added here when it is written.
 - **Fonts.** Inter and Geist Mono are bundled; check they are used, not a system
   fallback, and that numbers keep their width (`placeReading`).
 
+- **The Scene page's frame rate** (`bench:scene`). Multisampling is off only where a
+  CSS pixel is two device pixels or more (`renderer.ts`), so a screen at one device
+  pixel per CSS pixel draws with it on: check the page still holds its frames there,
+  and that edges look right either way. What a large cloud costs as it arrives was
+  measured in WebKit on macOS (2026-11-20 in `learnings.md`); WebKitGTK's WebSocket
+  may cost more or less per byte, which decides whether ten clouds a second at a
+  point for every 2 × 2 pixels still holds the frame rate.
+
 ## Keyboard
 
 The end-to-end tests say they are a Mac, so they press ⌘. The Ctrl versions are unit
-tested (`isPaletteKey`, `isSaveKey`, `isStopKey`, `isToggleListKey`) but never
+tested (`isPaletteKey`, `isSaveKey`, `isStopKey`, `isToggleListKey`, and the Scene's
+`sceneKey`, whose Ctrl+B shows and hides the World tree) but never
 pressed in a real window. In the desktop window on Linux press each and check nothing
 in WebKitGTK or the desktop takes it first: Ctrl+K (palette), Ctrl+S (save on
 Configure), Ctrl+. (Stop), Ctrl+B (signal list), Ctrl+Enter (send a DoCommand), and

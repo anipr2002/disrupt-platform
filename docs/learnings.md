@@ -3202,3 +3202,73 @@ known; the pace below is set so it does not matter much.
   frames, is not asked for. Drawing objects was not timed in the window; the scenes
   tried hold a few objects of at most a few thousand points, far less than a camera's
   cloud. Agents cannot ask for segments.
+## 2026-11-20: the Scene as a page of its own, and what a cloud costs the page
+
+**Trust level.** `pnpm --filter @disrupt/desktop bench:scene` (`bench/scene.bench.ts`):
+the production build in headless WebKit driven by Playwright, two device pixels per
+CSS pixel, a 1600 × 1000 window, against a viam-server with a fake UR5e and gripper,
+three fake cameras whose clouds are 921,600 points each, and 120 more parts with a
+frame and a box in twelve chains, so 125 frames, while the arm is told to move 20
+times a second and a program has drawn 40 boxes and a cloud of 200,000 points. The
+old build and the new were run one after the other under one lock, at load averages
+of 16 to 40 on 8 cores while other agents built and tested; a gap over 25 ms counts
+as a frame missed. WebKit times to the whole millisecond. Not the desktop window.
+
+- **A cloud costs the page as it arrives, whether drawn or not.** The first full-page
+  Scene missed 35 to 53 % of its frames against about 20 % for the panel it replaced,
+  yet drew faster (GPU p50 6 ms against 7) and its own work per frame was under
+  5 ms. With no cameras it missed none (0 %, p95 18 ms). In-page timing of every
+  WebSocket message handler and animation frame callback over ten seconds came to
+  under 60 ms and 700 ms, with none over 6 ms. Each step of handling a 330,000-point
+  cloud, timed in WebKit, was under a millisecond: copying positions 0.2 ms, making
+  colours linear 0.75 ms, uploading positions 0.6 ms and colours 0.3 ms. With the
+  clouds hidden in the World tree, so nothing was uploaded or drawn, it still missed
+  53 % at 130 MB a second received; with every cloud cut to 1,000 points, so
+  viam-server and the engine worked as hard but nothing large reached the page, it
+  missed under 1.2 %. So what costs is WebKit taking in large binary messages,
+  outside the page's script, and it grows with the bytes a second:
+
+  | Cloud asked for, each camera | MB a second to the page | Frames missed, live |
+  |---|---|---|
+  | As fast as it answers, a point a pixel (the page as first built) | 115 to 130 | 42 to 53 % |
+  | Five a second, a point a pixel | 72 | 25 % |
+  | Ten a second, at most 187,000 points (the panel's share) | 66 | 20 % |
+  | Three a second, a point a pixel | 41 | 13 % |
+  | Ten a second, a point for every 2 × 2 pixels | 31 | 2.5 % |
+  | Five a second, a point for every 2 × 2 pixels | 17 | 0.7 to 1.7 % |
+  | Ten a second, 1,000 points | 0 | 0.3 % |
+
+- **Decision: a point for every 2 × 2 pixels, and live clouds ten times a second.**
+  A point is drawn two pixels wide, so a point a pixel sent four times what the view
+  can show. Each camera's live cloud is asked for at most every 100 ms, which leaves
+  a moving arm readable in its cloud; five a second missed fewer frames but showed
+  motion in steps. Drawn clouds share the budget. The kept copies looked back at are
+  thinned to 50,000 points as before, which is under a camera's share in any view the
+  tests use.
+- **The page against the panel, one after the other at load 10 to 15** (a run at load
+  25 to 32 gave the same within a point or two):
+
+  | | Panel beside the plots | Scene page |
+  |---|---|---|
+  | Frame gap p50 / p95 / p99, live | 16 / 37 / 45 ms | 17 / 24 / 29 ms |
+  | Frames missed, live | 16.2 % | 3.0 % |
+  | Frames missed, the view dragged round | 14.4 % | 3.3 % |
+  | Scene drawn a second | 39 | 51 |
+  | Draw with the GPU waited for, p50 / p95 | 7 / 11 ms | 4 / 6 ms |
+  | Draw calls | 464 | 340 |
+  | Click on Scene to its first frame: three.js not yet fetched, then twice more | 440, 97, 86 ms | 412, 108, 77 ms |
+  | Release over a part to the page showing it selected, p50 / most | 1 / 8 ms | 3 / 6 ms |
+  | Release over a part to the frame showing it, p50 / p95 / most | 8 / 32 / 33 ms | 18 / 25 / 36 ms |
+
+  The page also no longer draws the plots beside it, which the panel did. Every
+  frame's axes are now one buffer drawn at once (124 fewer draw calls here), and
+  multisampling is off where the screen has two pixels to a point, which a page of
+  scene with a million points paid for on every frame; edges looked the same in the
+  tests' pictures. Picking is a raycast of at most 2 ms, and the page shows the
+  selection within 9 ms of the release, but at the median it reaches the screen a
+  frame later than the panel did; why was not found. Scrolling the World tree to the
+  row picked only when it is out of sight did not change it. three.js and the page's own code are
+  fetched as one chunk the first time Scene is opened: 636 kB, 163 kB gzipped,
+  against 599 kB and 151 kB for the panel; the main screen still carries none of it.
+- **Playing on from a moment past never catches up with a live machine**: the newest
+  sample moves on as fast as the moment does. A recording stops at its end.
