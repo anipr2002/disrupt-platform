@@ -5,6 +5,7 @@
  */
 
 import type { SceneLayer } from "../layer";
+import { cameraViews } from "./camera-views";
 import { drawn } from "./drawn";
 import { plannedMotion } from "./planned-motion";
 import { pointClouds } from "./point-clouds";
@@ -14,6 +15,7 @@ import { segments } from "./segments";
 export const SCENE_LAYERS: SceneLayer[] = [
   reportedObstacles,
   pointClouds,
+  cameraViews,
   segments,
   plannedMotion,
   drawn,

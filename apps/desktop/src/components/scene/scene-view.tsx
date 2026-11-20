@@ -99,6 +99,7 @@ import {
   BuildReviewView,
   BuildSaidView,
 } from "./build-panel";
+import { CalibrationPanel, useCameraNames } from "./calibration-panel";
 import { TransformGizmo } from "./gizmo";
 import { GoalCard } from "./goal-card";
 import { GoalGhost } from "./goal-ghost";
@@ -250,6 +251,9 @@ export function SceneView({
     };
     dirtyRef.current = true;
   }, [build.displayed]);
+  /** The camera being calibrated in the panel at the right, if any. */
+  const [calibrating, setCalibrating] = useState<string | null>(null);
+  const cameraNames = useCameraNames(link, playback);
 
   useEffect(() => {
     setMac(/Mac|iPhone|iPad/.test(navigator.userAgent));
@@ -1627,6 +1631,17 @@ export function SceneView({
                     {selectedShape}
                   </p>
                 )}
+                {cameraNames.includes(selectedNode.name) &&
+                  calibrating !== selectedNode.name && (
+                    <button
+                      type="button"
+                      data-testid="scene-calibrate"
+                      onClick={() => setCalibrating(selectedNode.name)}
+                      className={`self-start px-3 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
+                    >
+                      Calibrate
+                    </button>
+                  )}
                 {!/^[lg]:/.test(selectedNode.id) && (
                   <>
                     <p className="pt-1 text-xs text-zinc-500">
@@ -1857,6 +1872,24 @@ export function SceneView({
             ))}
           </div>
         </div>
+
+        <SidePanel
+          name="calibration"
+          open={calibrating !== null}
+          motion="slide"
+          side="right"
+          width="w-[26rem]"
+        >
+          {calibrating !== null && (
+            <CalibrationPanel
+              key={calibrating}
+              link={link}
+              camera={calibrating}
+              placedRef={placedRef}
+              onClose={() => setCalibrating(null)}
+            />
+          )}
+        </SidePanel>
       </div>
 
       <TimeStrip

@@ -4,6 +4,7 @@ import {
   BUILD_RECORDINGS_FOLDER,
   BUILD_VERSIONS_FOLDER,
 } from "./e2e/build-folder";
+import { CALIBRATION_VERSIONS_FOLDER } from "./e2e/calibration-folder";
 import { HOLD_FILE, HOLD_SOCKET } from "./e2e/hold-engine";
 import { CONFIG_VERSIONS_FOLDER, MACHINES_FOLDER } from "./e2e/machines-folder";
 import { MOTION_AGENT_SOCKET } from "./e2e/motion-socket";
@@ -430,6 +431,23 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_RECORDINGS: SEGMENTS_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the calibration tests, which run a viam-server from a
+      // configuration file on 18117 with Disrupt's board camera, and save calibrations
+      // to that file, keeping its versions in a folder made fresh for each run.
+      // Pages reach it with `?port=4802&token=calibration`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4802",
+        DISRUPT_TOKEN: "calibration",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_CONFIG_VERSIONS: CALIBRATION_VERSIONS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

@@ -25,6 +25,20 @@ import {
   recordedPlanFromWire,
   type WireRecordedPlan,
 } from "../scene/recorded-plans";
+import {
+  type Board,
+  type BoardSeen,
+  CALIBRATION_REPLIES,
+  type Calibration,
+  type CameraLens,
+  type CameraPlacement,
+  calibrationFromWire,
+  type Distortion,
+  type Intrinsics,
+  type Pixel,
+  type Sighting,
+  type WireCalibrationReply,
+} from "./calibration";
 import { decodeCloud, isCloud, type PointCloud } from "./cloud";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
@@ -873,6 +887,7 @@ type TextReply =
       obstacles: Obstacle[] | null;
       stores: StoreState[];
     }
+  | WireCalibrationReply
   | { type: "plan"; id: number; plan: WirePlan }
   | { type: "plan_ran"; id: number }
   | { type: "recorded_plans"; id: number; plans: WireRecordedPlan[] }
@@ -1040,6 +1055,8 @@ export class DataLink {
     Pending<ReportedObstacles>
   >();
   private readonly plans = new Map<number, Pending<Plan>>();
+  /** Every calibration reply; each request knows which it gets. */
+  private readonly calibrations = new Map<number, Pending<unknown>>();
   private readonly planRuns = new Map<number, Pending<void>>();
   private readonly drawingLists = new Map<number, Pending<Drawings>>();
   private readonly recordedPlanLists = new Map<
@@ -1157,6 +1174,7 @@ export class DataLink {
       this.frameSystems.size +
       this.obstacleLists.size +
       this.plans.size +
+      this.calibrations.size +
       this.planRuns.size +
       this.drawingLists.size +
       this.recordedPlanLists.size +
@@ -1651,6 +1669,66 @@ export class DataLink {
   }
 
   /**
+   * Where `board`'s corners are in the newest picture from the camera called
+   * `camera`, waiting for one newer than `afterNs` when given; `corners` is null when
+   * not every one shows. The picture is the `image` at the time given back.
+   */
+  board(camera: string, board: Board, afterNs?: bigint): Promise<BoardSeen> {
+    return this.request(this.calibrations, {
+      type: "board",
+      camera,
+      board,
+      after_ns: afterNs?.toString(),
+    }) as Promise<BoardSeen>;
+  }
+
+  /** The lens of a camera whose pictures of `board` had these corners. */
+  calibrate(
+    board: Board,
+    widthPx: number,
+    heightPx: number,
+    pictures: readonly (readonly Pixel[])[],
+  ): Promise<Calibration> {
+    return this.request(this.calibrations, {
+      type: "calibrate",
+      board,
+      width_px: widthPx,
+      height_px: heightPx,
+      pictures,
+    }) as Promise<Calibration>;
+  }
+
+  /**
+   * Where a camera with this lens is in its parent frame, from pictures of `board`
+   * at places in that frame it was known to be.
+   */
+  placeCamera(
+    board: Board,
+    intrinsics: Intrinsics,
+    distortion: Distortion,
+    sightings: readonly Sighting[],
+  ): Promise<CameraPlacement> {
+    return this.request(this.calibrations, {
+      type: "place_camera",
+      board,
+      intrinsics,
+      distortion,
+      sightings: sightings.map((s) => ({
+        corners: s.corners,
+        board_in_parent: s.boardInParent,
+      })),
+    }) as Promise<CameraPlacement>;
+  }
+
+  /** What the camera called `camera` says of its lens. */
+  cameraLens(camera: string): Promise<CameraLens> {
+    return this.request(this.calibrations, {
+      type: "camera_lens",
+      camera,
+    }) as Promise<CameraLens>;
+  }
+
+  /**
    * The plans a recording played back holds, oldest first, each with who asked and
    * what became of its runs. None live. Only to be looked at: none can be run.
    */
@@ -2135,6 +2213,13 @@ export class DataLink {
         obstacles: reply.obstacles,
         stores: reply.stores,
       });
+    } else if (CALIBRATION_REPLIES.has(reply.type)) {
+      const calibration = reply as WireCalibrationReply;
+      settle(
+        this.calibrations,
+        calibration.id,
+        calibrationFromWire(calibration),
+      );
     } else if (reply.type === "plan") {
       settle(this.plans, reply.id, planFromWire(reply.plan));
     } else if (reply.type === "plan_ran") {
@@ -2255,6 +2340,7 @@ export class DataLink {
       this.frameSystems,
       this.obstacleLists,
       this.plans,
+      this.calibrations,
       this.planRuns,
       this.drawingLists,
       this.recordedPlanLists,
