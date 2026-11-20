@@ -1574,7 +1574,7 @@ mod tests {
             "plan": 4, "component": "arm1",
             "goal": { "frame": null, "pose": { "x": 0, "y": 0, "z": 0, "o_x": 0, "o_y": 0, "o_z": 1, "theta": 0 } },
             "steps": [[0.0], [1.0], [2.0]], "units": ["deg"], "travel": [2.0], "path_mm": 412.46,
-            "touching": touching, "unchecked": [], "unplanned": [], "planned_ms": 20.0, "t_ns": "5",
+            "touching": touching, "unchecked": [], "planned_ms": 20.0, "t_ns": "5",
         }))
         .expect("a plan")
     }

@@ -21,7 +21,6 @@ import {
   touchingLine,
   travelText,
   uncheckedLine,
-  unplannedLine,
 } from "@/lib/scene/plan";
 import { type PlanPreview, planPreview } from "@/lib/scene/plan-preview";
 import { fixed } from "@/lib/scene/pose-text";
@@ -211,7 +210,8 @@ function GoalForm({
         ))}
       </div>
       <p className="text-xs text-pretty text-zinc-500">
-        Planned around every part with a shape. Nothing moves until you run it.
+        Planned around every part with a shape and every obstacle the machine
+        reports. Nothing moves until you run it.
       </p>
       {problem && (
         <p
@@ -277,9 +277,7 @@ function PlanCard({
   const joints = jointsAt(plan, at);
   const last = lastPosition(plan);
   const touching = touchingLine(plan);
-  const notes = [unplannedLine(plan), uncheckedLine(plan)].filter(
-    (line): line is string => line !== null,
-  );
+  const unchecked = uncheckedLine(plan);
   const { x, y, z } = plan.goal.pose;
 
   const run = () => {
@@ -379,11 +377,9 @@ function PlanCard({
           {touching}
         </p>
       )}
-      {notes.map((line) => (
-        <p key={line} className="text-xs text-pretty text-zinc-500">
-          {line}
-        </p>
-      ))}
+      {unchecked && (
+        <p className="text-xs text-pretty text-zinc-500">{unchecked}</p>
+      )}
 
       {/* Where along the plan the arm is shown: the keys step along it. */}
       <div className="flex items-center gap-3">

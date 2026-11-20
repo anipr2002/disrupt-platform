@@ -5,13 +5,23 @@
 //! Its messages are written out here rather than generated, since this crate uses
 //! two of its calls and nothing else of the service: `ListUUIDs`, which names what the
 //! store holds, and `GetTransform`, which gives one thing's place and shape.
+//!
+//! A plan avoids every obstacle the stores hold (`docs/plan.md`, decisions): each is
+//! handed to the motion service as an obstacle of the request's world state, in the
+//! frame the store placed it in ([`world_state`]). A store that cannot say what it
+//! holds, because it did not answer or viam-server says it has failed, stops the plan
+//! ([`Connector::obstacles_to_plan_around`]): a plan shown without its obstacles would
+//! look as trustworthy as one with them.
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::MachineError;
 use crate::client::Client;
-use crate::connector::Connector;
+use crate::connector::{Connector, Resource};
 use crate::frames::{Geometry, Placement, WORLD};
+use crate::health::{Health, PartState};
 use crate::proto::viam::common::v1 as common;
 
 /// The kind of resource a world state store is.
@@ -80,9 +90,144 @@ impl Obstacle {
     }
 }
 
+/// An obstacle a store holds, as the store gave it, to be handed to the planner.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Held {
+    /// The store that holds it.
+    pub store: String,
+    /// Its name, frame, place and shape, exactly as the store gave them.
+    pub transform: common::Transform,
+}
+
+impl Held {
+    /// The obstacle, as the Scene shows it.
+    pub(crate) fn obstacle(&self) -> Obstacle {
+        Obstacle::of(&self.store, &self.transform)
+    }
+}
+
+/// The world state stores to ask before planning, by name, and those viam-server says
+/// have failed, with its reason.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Stores {
+    pub ask: Vec<String>,
+    pub failed: Vec<(String, String)>,
+}
+
+impl Stores {
+    /// The stores of a machine with `resources` and `health`: those it lists, and those
+    /// its health says have failed, which a machine leaves out of what it lists.
+    pub(crate) fn of(resources: &[Resource], health: Option<&Health>) -> Self {
+        let mut ask: Vec<String> = resources
+            .iter()
+            .filter(|r| r.api == WORLD_STATE_STORE)
+            .map(|r| r.name.clone())
+            .collect();
+        let mut failed: Vec<(String, String)> = health
+            .into_iter()
+            .flat_map(|health| &health.parts)
+            .filter(|p| p.name.api == WORLD_STATE_STORE && p.state == PartState::Unhealthy)
+            .map(|p| {
+                let why = p
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "no reason given".to_owned());
+                (p.name.name.clone(), why)
+            })
+            .collect();
+        ask.sort();
+        ask.dedup();
+        failed.sort();
+        ask.retain(|name| !failed.iter().any(|(f, _)| f == name));
+        Self { ask, failed }
+    }
+}
+
+/// A pose as protobuf JSON: millimetres and an orientation vector in degrees.
+fn pose_json(at: Placement) -> Value {
+    let (o_x, o_y, o_z, theta) = at.rotation.orientation_vector();
+    json!({ "x": at.x, "y": at.y, "z": at.z, "o_x": o_x, "o_y": o_y, "o_z": o_z, "theta": theta })
+}
+
+/// A shape as protobuf JSON, its centre at `center` and labelled `label`; `None` for a
+/// geometry with no shape.
+fn geometry_json(geometry: &common::Geometry, center: Placement, label: &str) -> Option<Value> {
+    use common::geometry::GeometryType;
+    let base64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let (kind, shape) = match geometry.geometry_type.as_ref()? {
+        GeometryType::Box(b) => {
+            let dims = b.dims_mm.clone().unwrap_or_default();
+            (
+                "box",
+                json!({ "dims_mm": { "x": dims.x, "y": dims.y, "z": dims.z } }),
+            )
+        }
+        GeometryType::Sphere(s) => ("sphere", json!({ "radius_mm": s.radius_mm })),
+        GeometryType::Capsule(c) => (
+            "capsule",
+            json!({ "radius_mm": c.radius_mm, "length_mm": c.length_mm }),
+        ),
+        GeometryType::Mesh(m) => (
+            "mesh",
+            json!({ "content_type": m.content_type, "mesh": base64(&m.mesh) }),
+        ),
+        GeometryType::Pointcloud(p) => (
+            "pointcloud",
+            json!({ "point_cloud": base64(&p.point_cloud) }),
+        ),
+    };
+    let mut value = json!({ "center": pose_json(center), "label": label });
+    value[kind] = shape;
+    Some(value)
+}
+
+/// The world state that hands the planner every obstacle in `held`: each in the frame
+/// its store placed it in, its shape where the Scene draws it, the store's place for it
+/// and then the shape's own centre. Labels must be unique (viam-server refuses two
+/// alike), so each is the store's name and the obstacle's, numbered when that repeats.
+/// A transform with no shape places nothing and is left out.
+pub(crate) fn world_state(held: &[Held]) -> Value {
+    let mut frames: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    for item in held {
+        let Some(geometry) = &item.transform.physical_object else {
+            continue;
+        };
+        let obstacle = item.obstacle();
+        let mut label = format!("{}/{}", item.store, obstacle.name);
+        let mut n = 1;
+        while labels.contains(&label) {
+            n += 1;
+            label = format!("{}/{} {n}", item.store, obstacle.name);
+        }
+        let center = obstacle
+            .placement
+            .then(Placement::of_pose(geometry.center.as_ref()));
+        let Some(value) = geometry_json(geometry, center, &label) else {
+            continue;
+        };
+        labels.push(label);
+        match frames
+            .iter_mut()
+            .find(|(frame, _)| *frame == obstacle.parent)
+        {
+            Some((_, geometries)) => geometries.push(value),
+            None => frames.push((obstacle.parent, vec![value])),
+        }
+    }
+    let obstacles: Vec<Value> = frames
+        .into_iter()
+        .map(|(frame, geometries)| json!({ "reference_frame": frame, "geometries": geometries }))
+        .collect();
+    json!({ "obstacles": obstacles })
+}
+
 impl Client {
-    /// Everything the world state store called `service` holds now.
-    pub async fn reported_obstacles(&self, service: &str) -> Result<Vec<Obstacle>, MachineError> {
+    /// Everything the world state store called `service` holds now, as it gave it.
+    pub(crate) async fn store_transforms(
+        &self,
+        service: &str,
+    ) -> Result<Vec<common::Transform>, MachineError> {
         let listed: ListUuidsResponse = self
             .call(
                 "/viam.service.worldstatestore.v1.WorldStateStoreService/ListUUIDs",
@@ -92,7 +237,7 @@ impl Client {
                 },
             )
             .await?;
-        let mut obstacles = Vec::with_capacity(listed.uuids.len());
+        let mut transforms = Vec::with_capacity(listed.uuids.len());
         for uuid in listed.uuids {
             let reply: GetTransformResponse = self
                 .call(
@@ -105,9 +250,20 @@ impl Client {
                 )
                 .await?;
             if let Some(transform) = reply.transform {
-                obstacles.push(Obstacle::of(service, &transform));
+                transforms.push(transform);
             }
         }
+        Ok(transforms)
+    }
+
+    /// Everything the world state store called `service` holds now.
+    pub async fn reported_obstacles(&self, service: &str) -> Result<Vec<Obstacle>, MachineError> {
+        let mut obstacles: Vec<Obstacle> = self
+            .store_transforms(service)
+            .await?
+            .iter()
+            .map(|transform| Obstacle::of(service, transform))
+            .collect();
         obstacles.sort_by(|a, b| (&a.service, &a.name).cmp(&(&b.service, &b.name)));
         Ok(obstacles)
     }
@@ -141,12 +297,50 @@ impl Connector {
             Ok(obstacles)
         }
     }
+
+    /// Everything every world state store on the connected machine holds now, to plan
+    /// around. Fails, naming the store, when one does not answer, or viam-server says
+    /// one has failed, since what it holds is then unknown.
+    pub(crate) fn obstacles_to_plan_around(
+        &self,
+    ) -> impl Future<Output = Result<Vec<Held>, MachineError>> + Send + 'static {
+        let client = self.client();
+        let status = self.status();
+        let stores = Stores::of(&status.resources, status.health.as_ref());
+        async move {
+            if let Some((store, why)) = stores.failed.into_iter().next() {
+                return Err(MachineError::ObstaclesUnknown {
+                    store,
+                    reason: format!("has failed: {why}"),
+                });
+            }
+            let client = client.ok_or(MachineError::NotConnected)?;
+            let mut held = Vec::new();
+            for store in stores.ask {
+                match client.store_transforms(&store).await {
+                    Ok(found) => held.extend(found.into_iter().map(|transform| Held {
+                        store: store.clone(),
+                        transform,
+                    })),
+                    Err(error) => {
+                        return Err(MachineError::ObstaclesUnknown {
+                            store,
+                            reason: format!("did not answer ({error})"),
+                        });
+                    }
+                }
+            }
+            Ok(held)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frames::Shape;
+    use crate::ResourceName;
+    use crate::frames::{Rotation, Shape};
+    use crate::health::PartHealth;
 
     fn transform(name: &str, parent: &str) -> common::Transform {
         common::Transform {
@@ -199,5 +393,211 @@ mod tests {
             (obstacle.service.as_str(), obstacle.parent.as_str()),
             ("shelf-scanner", "cam1")
         );
+    }
+
+    fn held(store: &str, name: &str, parent: &str) -> Held {
+        let mut transform = transform(name, parent);
+        transform.pose_in_observer_frame = Some(common::PoseInFrame {
+            reference_frame: parent.to_owned(),
+            // Turned a quarter about z.
+            pose: Some(common::Pose {
+                x: 100.0,
+                y: 200.0,
+                z: 300.0,
+                o_z: 1.0,
+                theta: 90.0,
+                ..Default::default()
+            }),
+            goal_cloud: None,
+        });
+        if let Some(geometry) = &mut transform.physical_object {
+            geometry.center = Some(common::Pose {
+                x: 50.0,
+                o_z: 1.0,
+                ..Default::default()
+            });
+        }
+        Held {
+            store: store.to_owned(),
+            transform,
+        }
+    }
+
+    fn near(value: &Value, expected: f64) -> bool {
+        value.as_f64().is_some_and(|v| (v - expected).abs() < 1e-9)
+    }
+
+    #[test]
+    fn world_state_should_put_an_obstacle_in_its_stores_frame() {
+        let state = world_state(&[held("seen", "wall", "table")]);
+
+        let frames = state["obstacles"].as_array().unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["reference_frame"], "table");
+    }
+
+    #[test]
+    fn world_state_should_centre_the_shape_by_its_place_then_its_own_centre() {
+        let state = world_state(&[held("seen", "wall", "table")]);
+
+        // 50 mm along the obstacle's x, which a quarter turn about z makes the table's y.
+        let center = &state["obstacles"][0]["geometries"][0]["center"];
+        assert!(near(&center["x"], 100.0), "{center}");
+        assert!(near(&center["y"], 250.0), "{center}");
+        assert!(near(&center["z"], 300.0), "{center}");
+        assert!(near(&center["o_z"], 1.0), "{center}");
+        assert!(near(&center["theta"], 90.0), "{center}");
+    }
+
+    #[test]
+    fn world_state_should_give_the_shape_in_protobuf_json() {
+        let state = world_state(&[held("seen", "ball", "world")]);
+
+        let geometry = &state["obstacles"][0]["geometries"][0];
+        assert!(near(&geometry["sphere"]["radius_mm"], 500.0), "{geometry}");
+        assert_eq!(geometry["label"], "seen/ball");
+    }
+
+    #[test]
+    fn world_state_should_label_every_obstacle_differently() {
+        let state = world_state(&[
+            held("seen", "box", "world"),
+            held("seen", "box", "world"),
+            held("other", "box", "world"),
+        ]);
+
+        let labels: Vec<&str> = state["obstacles"][0]["geometries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, ["seen/box", "seen/box 2", "other/box"]);
+    }
+
+    #[test]
+    fn world_state_should_leave_out_a_transform_with_no_shape() {
+        let mut empty = held("seen", "mark", "world");
+        empty.transform.physical_object = None;
+
+        let state = world_state(&[empty]);
+
+        assert_eq!(state["obstacles"], json!([]));
+    }
+
+    #[test]
+    fn world_state_should_hand_a_mesh_over_as_it_came() {
+        let mut scan = held("seen", "scan", "world");
+        if let Some(geometry) = &mut scan.transform.physical_object {
+            geometry.geometry_type = Some(common::geometry::GeometryType::Mesh(common::Mesh {
+                content_type: "ply".to_owned(),
+                mesh: b"ply".to_vec(),
+                original_file_source_path_diagnostic: None,
+            }));
+        }
+
+        let state = world_state(&[scan]);
+
+        let mesh = &state["obstacles"][0]["geometries"][0]["mesh"];
+        assert_eq!(mesh["content_type"], "ply");
+        assert_eq!(mesh["mesh"], "cGx5");
+    }
+
+    fn resource(api: &str, name: &str) -> Resource {
+        Resource {
+            api: api.to_owned(),
+            name: name.to_owned(),
+            plotted: false,
+            problem: None,
+        }
+    }
+
+    fn part(name: &str, state: PartState, error: Option<&str>) -> PartHealth {
+        PartHealth {
+            name: ResourceName {
+                api: WORLD_STATE_STORE.to_owned(),
+                name: name.to_owned(),
+            },
+            state,
+            error: error.map(str::to_owned),
+            since_ns: None,
+        }
+    }
+
+    #[test]
+    fn stores_should_ask_every_world_state_store_listed() {
+        let stores = Stores::of(
+            &[
+                resource(WORLD_STATE_STORE, "seen"),
+                resource("rdk:component:arm", "arm1"),
+            ],
+            None,
+        );
+
+        assert_eq!(stores.ask, ["seen"]);
+        assert!(stores.failed.is_empty());
+    }
+
+    #[test]
+    fn stores_should_name_a_store_viam_server_says_has_failed_with_its_reason() {
+        let health = Health {
+            starting: false,
+            parts: vec![
+                part("broken", PartState::Unhealthy, Some("bad shape")),
+                part("seen", PartState::Ready, None),
+            ],
+            modules: Vec::new(),
+        };
+
+        let stores = Stores::of(&[resource(WORLD_STATE_STORE, "seen")], Some(&health));
+
+        assert_eq!(stores.ask, ["seen"]);
+        assert_eq!(
+            stores.failed,
+            [("broken".to_owned(), "bad shape".to_owned())]
+        );
+    }
+
+    #[test]
+    fn stores_should_not_ask_a_listed_store_that_has_failed_since() {
+        let health = Health {
+            starting: false,
+            parts: vec![part("seen", PartState::Unhealthy, None)],
+            modules: Vec::new(),
+        };
+
+        let stores = Stores::of(&[resource(WORLD_STATE_STORE, "seen")], Some(&health));
+
+        assert!(stores.ask.is_empty());
+        assert_eq!(
+            stores.failed,
+            [("seen".to_owned(), "no reason given".to_owned())]
+        );
+    }
+
+    #[test]
+    fn pose_json_should_turn_back_into_the_same_placement() {
+        let at = Placement {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            rotation: Rotation::from_orientation_vector(0.3, -0.4, 0.5, 25.0),
+        };
+
+        let json = pose_json(at);
+        let back = Placement::of_pose(Some(&common::Pose {
+            x: json["x"].as_f64().unwrap(),
+            y: json["y"].as_f64().unwrap(),
+            z: json["z"].as_f64().unwrap(),
+            o_x: json["o_x"].as_f64().unwrap(),
+            o_y: json["o_y"].as_f64().unwrap(),
+            o_z: json["o_z"].as_f64().unwrap(),
+            theta: json["theta"].as_f64().unwrap(),
+        }));
+
+        let r = (back.rotation, at.rotation);
+        let dot = r.0.w * r.1.w + r.0.x * r.1.x + r.0.y * r.1.y + r.0.z * r.1.z;
+        assert!((dot.abs() - 1.0).abs() < 1e-9, "{back:?} is not {at:?}");
+        assert_eq!((back.x, back.y, back.z), (1.0, 2.0, 3.0));
     }
 }

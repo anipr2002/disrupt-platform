@@ -218,7 +218,6 @@ describe("DataLink.recordedPlans", () => {
               path_mm: 5,
               touching: [],
               unchecked: [],
-              unplanned: [],
               planned_ms: 9,
               t_ns: "1763000000000000001",
               by: "Codex",

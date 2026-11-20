@@ -59,7 +59,6 @@ export interface WirePlan {
   path_mm: number;
   touching: Touch[];
   unchecked: string[];
-  unplanned: string[];
   planned_ms: number;
   t_ns: string;
   /** Who asked for it: `operator`, or an agent's name. Absent from older engines. */
@@ -85,8 +84,6 @@ export interface Plan {
   touching: Touch[];
   /** Shapes that could not be checked for touching. */
   unchecked: string[];
-  /** Obstacles world state stores report, which the planner was not given. */
-  unplanned: string[];
   /** How long the motion service took to plan it. */
   plannedMs: number;
   /** When it was made, nanoseconds since 1970. */
@@ -106,7 +103,6 @@ export function planFromWire(wire: WirePlan): Plan {
     pathMm: wire.path_mm,
     touching: wire.touching,
     unchecked: wire.unchecked,
-    unplanned: wire.unplanned,
     plannedMs: wire.planned_ms,
     tNs: BigInt(wire.t_ns),
     by: wire.by ?? "",
@@ -298,16 +294,10 @@ export function touchingLine(plan: Plan): string | null {
   return `Already touches ${each.join(" and ")} where it starts. The planner does not keep it away from ${plan.touching.length === 1 ? "it" : "them"}.`;
 }
 
-/** What the planner was not told about, in a sentence, or null. */
-export function unplannedLine(plan: Plan): string | null {
-  if (plan.unplanned.length === 0) return null;
-  return `Not planned around: ${plan.unplanned.join(", ")}, reported by the machine's world state store.`;
-}
-
 /** Shapes that were not checked for touching, in a sentence, or null. */
 export function uncheckedLine(plan: Plan): string | null {
   if (plan.unchecked.length === 0) return null;
-  return `Not checked for touching: ${plan.unchecked.join(", ")}, which have no shape this app keeps.`;
+  return `Not checked for touching: ${plan.unchecked.join(", ")}, whose shape or place this app does not know.`;
 }
 
 /** Whether `name` names the shape `frame`'s `link` (or the frame's own shape). */

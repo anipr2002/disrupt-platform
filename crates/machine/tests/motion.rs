@@ -50,6 +50,51 @@ const ARM_IN_A_CRATE: &str = r#"[
                  "geometry": { "type": "box", "x": 200, "y": 200, "z": 20 } } }
 ]"#;
 
+/// The fake UR5e at the world's origin, and a table frame, with no shape, turned a
+/// quarter about z and set off from the origin, for obstacles to be placed in.
+const ARM_AND_TABLE: &str = r#"[
+    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" }, "frame": { "parent": "world" } },
+    { "name": "table", "api": "rdk:component:generic", "model": "rdk:builtin:fake",
+      "frame": { "parent": "world", "translation": { "x": -400, "y": -500, "z": 30 },
+                 "orientation": { "type": "ov_degrees",
+                                  "value": { "x": 0, "y": 0, "z": 1, "th": 90 } } } }
+]"#;
+
+/// Where the table frame of [`ARM_AND_TABLE`] is in the world, and how it is turned: a
+/// quarter about z, so its x is the world's y and its y the world's -x.
+const TABLE: [f64; 3] = [-400.0, -500.0, 30.0];
+
+/// A world state store of Disrupt's module (`disrupt:sim:obstacles`) called `name`,
+/// holding `obstacles`, a JSON list; with `silent`, it never answers.
+fn store(name: &str, obstacles: &str, silent: bool) -> String {
+    format!(
+        r#"{{ "name": "{name}", "api": "rdk:service:world_state_store", "model": "disrupt:sim:obstacles",
+              "attributes": {{ "obstacles": {obstacles}, "silent": {silent} }} }}"#
+    )
+}
+
+/// Waits until the connector lists the world state store `name` among the machine's
+/// resources.
+async fn store_listed(connector: &Connector, name: &str) -> bool {
+    eventually(Duration::from_secs(30), || {
+        connector
+            .status()
+            .resources
+            .iter()
+            .any(|r| r.name == name && r.api == "rdk:service:world_state_store")
+    })
+    .await
+}
+
+/// Whether `point` lies inside a box centred on `centre` with half sizes `half`, all
+/// along the world's axes.
+fn inside(point: &Pose, centre: [f64; 3], half: [f64; 3]) -> bool {
+    (point.x - centre[0]).abs() < half[0]
+        && (point.y - centre[1]).abs() < half[1]
+        && (point.z - centre[2]).abs() < half[2]
+}
+
 /// Where the arms start each test, in degrees: bent, away from the arm's singularities.
 const BENT: [f64; 6] = [0.0, -68.75, 80.21, -103.13, -89.95, 0.0];
 
@@ -61,6 +106,18 @@ async fn connected(machine: &FakeMachine) -> (Arc<Engine>, Connector) {
         eventually(SOON, || connector.status().state == State::Connected).await,
         "status is {:?}",
         connector.status()
+    );
+    // With a module to start, viam-server answers before it has built every part.
+    assert!(
+        eventually(Duration::from_secs(30), || connector
+            .frame_system()
+            .is_some_and(|(_, system)| system
+                .frames
+                .iter()
+                .any(|f| f.name == "arm1")))
+        .await,
+        "arm1 never had a frame: {:?}",
+        connector.frame_system()
     );
     (engine, connector)
 }
@@ -334,6 +391,156 @@ async fn a_plan_should_name_what_the_arm_touches_where_it_starts() {
         plan.touching[0].parts.iter().any(|p| p == "ee_link"),
         "{:?}",
         plan.touching[0].parts
+    );
+}
+
+/// A wall across the straight way from where the end starts at [`BENT`] to 300 mm along
+/// y, held by a world state store in the turned table frame of [`ARM_AND_TABLE`], with
+/// its shape set off from its place. Placed wrongly by any of the three (the table's
+/// place, its turn, the shape's offset) it misses the arm's way altogether.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_should_go_around_an_obstacle_a_world_state_store_holds_in_a_parts_frame() {
+    let mut machine = FakeMachine::start_with_module_and_services("[]", ARM_AND_TABLE);
+    let (engine, connector) = connected(&machine).await;
+    let start = end_at(&connector, &engine, &machine, &BENT).await;
+    let goal = moved_by(start, 0.0, 300.0, 0.0);
+    // The wall in the world: 300 mm along x, 40 along y, 300 along z, half way there.
+    let wall = [start.x, start.y + 150.0, start.z];
+    let half = [150.0, 20.0, 150.0];
+    // Straight there, the end goes through where the wall will be.
+    let straight = connector.plan("arm1", &goal).await.expect("plans");
+    assert_eq!(straight.steps.len(), 2, "{:?}", straight.steps);
+    let halfway: Vec<f64> = straight.steps[0]
+        .iter()
+        .zip(&straight.steps[1])
+        .map(|(a, b)| (a + b) / 2.0)
+        .collect();
+    let through = end_at(&connector, &engine, &machine, &halfway).await;
+    assert!(
+        inside(&through, wall, half),
+        "the straight way passes {through:?}"
+    );
+
+    // In the table's frame, turned a quarter about z: the world's (x, y) is the
+    // table's (y, -x) from the table's place. The shape sits 400 mm along the
+    // obstacle's -y from its place, which is the world's +x.
+    let (dx, dy, dz) = (wall[0] - TABLE[0], wall[1] - TABLE[1], wall[2] - TABLE[2]);
+    let placed = (dy, -dx + 400.0, dz);
+    let obstacles = format!(
+        r#"[ {{ "name": "wall", "parent": "table",
+                "translation": {{ "x": {}, "y": {}, "z": {} }},
+                "geometry": {{ "type": "box", "x": 40, "y": 300, "z": 300,
+                              "translation": {{ "x": 0, "y": -400, "z": 0 }} }} }} ]"#,
+        placed.0, placed.1, placed.2
+    );
+    machine.configure_services(
+        &format!("[ {} ]", store("seen", &obstacles, false)),
+        ARM_AND_TABLE,
+    );
+    assert!(
+        store_listed(&connector, "seen").await,
+        "the store never arrived"
+    );
+    put(&connector, &engine, &machine, &BENT).await;
+
+    let plan = connector
+        .plan("arm1", &goal)
+        .await
+        .expect("plans around it");
+
+    assert!(plan.steps.len() > 2, "{} steps", plan.steps.len());
+    assert!(
+        plan.path_mm > straight.path_mm,
+        "{} mm, against {} mm straight",
+        plan.path_mm,
+        straight.path_mm
+    );
+    let mut on_the_way = Vec::new();
+    for pair in plan.steps.windows(2) {
+        on_the_way.push(pair[0].clone());
+        on_the_way.push(
+            pair[0]
+                .iter()
+                .zip(&pair[1])
+                .map(|(a, b)| (a + b) / 2.0)
+                .collect(),
+        );
+    }
+    for joints in &on_the_way {
+        let end = end_at(&connector, &engine, &machine, joints).await;
+        assert!(!inside(&end, wall, half), "the end passes {end:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_should_refuse_and_name_a_world_state_store_that_does_not_answer() {
+    let services = format!(
+        "[ {}, {} ]",
+        store("seen", "[]", false),
+        store("hung", "[]", true)
+    );
+    let machine = FakeMachine::start_with_module_and_services(&services, FAKE_ARM);
+    let (engine, connector) = connected(&machine).await;
+    assert!(
+        store_listed(&connector, "hung").await,
+        "the store never arrived"
+    );
+    let goal = moved_by(
+        end_at(&connector, &engine, &machine, &BENT).await,
+        0.0,
+        200.0,
+        0.0,
+    );
+    let asked = Instant::now();
+
+    let refused = connector.plan("arm1", &goal).await;
+
+    assert!(
+        matches!(&refused, Err(MachineError::ObstaclesUnknown { store, .. }) if store == "hung"),
+        "{refused:?}"
+    );
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        asked.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_should_refuse_and_name_a_world_state_store_viam_server_says_has_failed() {
+    // A mesh is not a shape the store can hold, so viam-server fails to build it.
+    let broken = store(
+        "broken",
+        r#"[ { "name": "scan", "geometry": { "type": "mesh" } } ]"#,
+        false,
+    );
+    let machine = FakeMachine::start_with_module_and_services(&format!("[ {broken} ]"), FAKE_ARM);
+    let (engine, connector) = connected(&machine).await;
+    assert!(
+        eventually(Duration::from_secs(30), || {
+            connector.status().health.is_some_and(|health| {
+                health
+                    .parts
+                    .iter()
+                    .any(|p| p.name.name == "broken" && p.error.is_some())
+            })
+        })
+        .await,
+        "viam-server never said the store failed: {:?}",
+        connector.status().health
+    );
+    let goal = moved_by(
+        end_at(&connector, &engine, &machine, &BENT).await,
+        0.0,
+        200.0,
+        0.0,
+    );
+
+    let refused = connector.plan("arm1", &goal).await;
+
+    assert!(
+        matches!(&refused, Err(MachineError::ObstaclesUnknown { store, reason }) if store == "broken" && reason.contains("mesh")),
+        "{refused:?}"
     );
 }
 

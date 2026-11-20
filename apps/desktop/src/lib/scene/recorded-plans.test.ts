@@ -25,7 +25,6 @@ function wirePlan(plan: number, by: string, tNs: string): WirePlan {
     path_mm: 12,
     touching: [],
     unchecked: [],
-    unplanned: [],
     planned_ms: 20,
     t_ns: tNs,
     by,

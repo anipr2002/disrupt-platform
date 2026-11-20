@@ -138,6 +138,36 @@ impl Rotation {
             z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
         }
     }
+
+    /// The orientation vector, `theta` in degrees, that viam-server reads back as this
+    /// turn: where the turned z axis points, then the twist about it after the turn
+    /// about z by the longitude and about y by the latitude. Within viam's pole radius
+    /// viam-server measures the twist as if the longitude were zero and turns by it
+    /// again (RDK 1.16, `OrientationVector.Quaternion`), so the twist carries it here.
+    pub(crate) fn orientation_vector(self) -> (f64, f64, f64, f64) {
+        let q = self.normalized();
+        let [o_x, o_y, o_z] = q.rotate([0.0, 0.0, 1.0]);
+        let lat = o_z.clamp(-1.0, 1.0).acos();
+        let lon = if o_x == 0.0 && o_y == 0.0 {
+            0.0
+        } else {
+            o_y.atan2(o_x)
+        };
+        let base = about_z(lon).then(about_y(lat));
+        let unturned = Self {
+            w: base.w,
+            x: -base.x,
+            y: -base.y,
+            z: -base.z,
+        };
+        let twist = unturned.then(q);
+        let mut theta = 2.0 * twist.z.atan2(twist.w);
+        if 1.0 - o_z.abs() <= NEAR_THE_POLE {
+            theta += if o_z > 0.0 { lon } else { -lon };
+        }
+        let theta = theta.sin().atan2(theta.cos());
+        (o_x, o_y, o_z, theta.to_degrees())
+    }
 }
 
 fn about_z(radians: f64) -> Rotation {
@@ -521,6 +551,41 @@ mod tests {
         // q and -q are the same turn.
         let dot = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
         assert!((dot.abs() - 1.0).abs() < 1e-9, "{a:?} is not {b:?}");
+    }
+
+    /// Orientation vectors and back, theta in degrees, for turns away from the pole,
+    /// on it and inside viam's pole radius.
+    fn round_trip(o_x: f64, o_y: f64, o_z: f64, theta: f64) -> (f64, f64, f64, f64) {
+        Rotation::from_orientation_vector(o_x, o_y, o_z, theta).orientation_vector()
+    }
+
+    fn assert_vector_alike(got: (f64, f64, f64, f64), want: (f64, f64, f64, f64)) {
+        let length = (want.0 * want.0 + want.1 * want.1 + want.2 * want.2).sqrt();
+        let unit = (want.0 / length, want.1 / length, want.2 / length);
+        let off = [got.0 - unit.0, got.1 - unit.1, got.2 - unit.2];
+        let turn = (got.3 - want.3 + 540.0).rem_euclid(360.0) - 180.0;
+        assert!(
+            off.iter().all(|d| d.abs() < 1e-9) && turn.abs() < 1e-7,
+            "{got:?} is not {want:?}"
+        );
+    }
+
+    #[test]
+    fn orientation_vector_should_come_back_from_a_turn_it_made() {
+        for want in [
+            (0.3, -0.4, 0.5, 25.0),
+            (1.0, 0.0, 0.0, -90.0),
+            (0.0, -1.0, 0.0, 170.0),
+            (-0.2, 0.1, -0.9, 45.0),
+        ] {
+            assert_vector_alike(round_trip(want.0, want.1, want.2, want.3), want);
+        }
+    }
+
+    #[test]
+    fn orientation_vector_should_come_back_on_the_poles() {
+        assert_vector_alike(round_trip(0.0, 0.0, 1.0, 90.0), (0.0, 0.0, 1.0, 90.0));
+        assert_vector_alike(round_trip(0.0, 0.0, -1.0, -30.0), (0.0, 0.0, -1.0, -30.0));
     }
 
     #[test]

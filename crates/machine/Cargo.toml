@@ -6,6 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# A mesh or point cloud a world state store holds travels to the planner as base64 in JSON.
+base64 = "0.22"
 disrupt-engine.workspace = true
 # What a frame system is, as the data link sends it and a recording keeps it.
 serde.workspace = true

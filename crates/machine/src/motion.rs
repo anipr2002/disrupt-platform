@@ -4,7 +4,9 @@
 //! pose, without moving anything, and keeps the answer as a [`Plan`]: the arm's joints
 //! at each step, with what a person needs to judge it before it runs. viam-server
 //! always has a motion service, called `builtin`, which plans around every part of the
-//! machine that has a shape in its frame system.
+//! machine that has a shape in its frame system. It is also handed every obstacle the
+//! machine's world state stores hold, so a plan avoids everything the Scene shows; a
+//! store that cannot say what it holds stops the plan (see `obstacles.rs`).
 //!
 //! [`Connector::run_plan`] runs a kept plan exactly: it hands the arm's own
 //! `MoveThroughJointPositions` the very steps planned, in the connector's session,
@@ -42,6 +44,7 @@ use crate::command::{self, Pose};
 use crate::connector::Connector;
 use crate::frames::{FrameSystem, Model};
 use crate::kinematics::{hangs_below, joint_order, place, unit_of};
+use crate::obstacles::{Obstacle, world_state};
 use crate::plan_log::{OPERATOR, PlanEvent, PlanHappened, PlanLog, PlanRun, RunState};
 use crate::proto::viam::component::arm;
 
@@ -115,11 +118,8 @@ pub struct Plan {
     /// away from the parts touching them, for the whole move.
     pub touching: Vec<Touch>,
     /// Shapes that could not be checked for touching, by name: meshes and point clouds,
-    /// whose shapes are not kept.
+    /// whose shapes are not kept, and obstacles in a frame this app cannot place.
     pub unchecked: Vec<String>,
-    /// Obstacles the machine's world state stores report, by name, which the planner
-    /// was not given and so does not keep the arm away from.
-    pub unplanned: Vec<String>,
     /// How long the motion service took to plan it, in milliseconds.
     pub planned_ms: f64,
     /// When it was made, in nanoseconds since 1970. Sent as text, as JSON numbers
@@ -179,8 +179,9 @@ impl PlanBook {
     }
 }
 
-/// A `MoveRequest` in protobuf JSON, which the built-in motion service's `plan` takes.
-fn move_request(service: &str, component: &str, goal: &Goal) -> String {
+/// A `MoveRequest` in protobuf JSON, which the built-in motion service's `plan` takes,
+/// with `world_state` the obstacles to plan around besides the machine's own parts.
+fn move_request(service: &str, component: &str, goal: &Goal, world_state: &Value) -> String {
     let pose = &goal.pose;
     json!({
         "name": service,
@@ -193,6 +194,7 @@ fn move_request(service: &str, component: &str, goal: &Goal) -> String {
                 "theta": pose.theta,
             },
         },
+        "world_state": world_state,
     })
     .to_string()
 }
@@ -339,11 +341,13 @@ fn path_length(
 }
 
 /// What the parts that move with `component` touch where they stand, with every part's
-/// inputs in `inputs`; and the shapes that could not be checked.
+/// inputs in `inputs`, among the machine's parts and the obstacles its world state
+/// stores hold (`reported`); and the shapes that could not be checked.
 fn touching(
     system: &FrameSystem,
     component: &str,
     inputs: &HashMap<String, Vec<f64>>,
+    reported: &[Obstacle],
 ) -> (Vec<Touch>, Vec<String>) {
     let placed = place(system, &|name| {
         inputs.get(name).cloned().unwrap_or_default()
@@ -371,6 +375,20 @@ fn touching(
             Some(solid) if mover => movers.push((name, solid)),
             Some(solid) => obstacles.push((name, solid)),
             None => unchecked.push(name),
+        }
+    }
+    // The planner places a store's obstacle where its frame is when the move starts, and
+    // keeps it there.
+    for obstacle in reported {
+        let Some(geometry) = &obstacle.geometry else {
+            continue;
+        };
+        let at = placed
+            .frame(&obstacle.parent)
+            .map(|frame| frame.then(obstacle.placement).then(geometry.center));
+        match at.and_then(|at| solid(&geometry.shape, at)) {
+            Some(solid) => obstacles.push((obstacle.name.clone(), solid)),
+            None => unchecked.push(obstacle.name.clone()),
         }
     }
     let mut touches: Vec<Touch> = Vec::new();
@@ -407,13 +425,15 @@ fn now_ns() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
 }
 
-/// Turns a plan the motion service gave into one of this app's, before it is numbered.
+/// Turns a plan the motion service gave into one of this app's, before it is numbered,
+/// made around the parts of `system` and the obstacles in `reported`.
 fn make_plan(
     system: &FrameSystem,
     component: &str,
     goal: &Goal,
     reply: &Value,
     planned_ms: f64,
+    reported: &[Obstacle],
 ) -> Result<Plan, MachineError> {
     let raw = steps_of(reply)?;
     let arm = system
@@ -459,7 +479,7 @@ fn make_plan(
         .iter()
         .map(|(part, values)| (part.clone(), in_part_units(model_of(part), values)))
         .collect();
-    let (touching, unchecked) = touching(system, component, &inputs);
+    let (touching, unchecked) = touching(system, component, &inputs, reported);
     let path_mm = path_length(system, component, &inputs, &steps);
     inputs.remove(component);
     Ok(Plan {
@@ -472,7 +492,6 @@ fn make_plan(
         path_mm,
         touching,
         unchecked,
-        unplanned: Vec::new(),
         planned_ms,
         t_ns: now_ns(),
         by: String::new(),
@@ -515,8 +534,9 @@ impl Client {
         service: &str,
         component: &str,
         goal: &Goal,
+        world_state: &Value,
     ) -> Result<(Value, f64), MachineError> {
-        let request = json!({ "plan": move_request(service, component, goal) });
+        let request = json!({ "plan": move_request(service, component, goal, world_state) });
         let request = command::to_struct(&request)?;
         let started = Instant::now();
         let reply = command::do_command(
@@ -563,7 +583,9 @@ impl Connector {
     /// ([`Connector::plan_events`]).
     ///
     /// Fails with viam-server's reason when there is no way there, and when the plan
-    /// would move any other part, which this app does not run.
+    /// would move any other part, which this app does not run. Fails, planning nothing,
+    /// when a world state store on the machine cannot say what it holds
+    /// ([`MachineError::ObstaclesUnknown`]).
     pub fn plan_by(
         &self,
         by: &str,
@@ -599,7 +621,7 @@ impl Connector {
         let kept = self.frame_system();
         let generation = self.generation();
         let shared = self.plans_handle();
-        let reported = self.reported_obstacles();
+        let reported = self.obstacles_to_plan_around();
         let component = component.to_owned();
         let goal = goal.clone();
         let by = by.to_owned();
@@ -626,19 +648,14 @@ impl Connector {
                     ),
                 });
             }
+            let held = reported.await?;
             let (reply, planned_ms) = current
                 .client
-                .plan_move(&service, &component, &goal)
+                .plan_move(&service, &component, &goal, &world_state(&held))
                 .await?;
-            let mut plan = make_plan(&system, &component, &goal, &reply, planned_ms)?;
+            let obstacles: Vec<Obstacle> = held.iter().map(|h| h.obstacle()).collect();
+            let mut plan = make_plan(&system, &component, &goal, &reply, planned_ms, &obstacles)?;
             plan.by = by;
-            plan.unplanned = reported
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|o| o.geometry.is_some())
-                .map(|o| o.name)
-                .collect();
             Ok(shared.keep(generation, plan))
         }
     }
@@ -834,7 +851,7 @@ mod tests {
     #[test]
     fn move_request_should_name_the_arm_and_the_goal_frame() {
         let request: Value =
-            serde_json::from_str(&move_request("builtin", "arm1", &goal())).unwrap();
+            serde_json::from_str(&move_request("builtin", "arm1", &goal(), &json!({}))).unwrap();
 
         assert_eq!(request["component_name"], "arm1");
         assert_eq!(request["destination"]["reference_frame"], "world");
@@ -847,7 +864,8 @@ mod tests {
         let mut goal = goal();
         goal.frame = None;
 
-        let request: Value = serde_json::from_str(&move_request("builtin", "arm1", &goal)).unwrap();
+        let request: Value =
+            serde_json::from_str(&move_request("builtin", "arm1", &goal, &json!({}))).unwrap();
 
         assert_eq!(request["destination"]["reference_frame"], "arm1_origin");
     }
@@ -954,7 +972,6 @@ mod tests {
             path_mm: 0.0,
             touching: Vec::new(),
             unchecked: Vec::new(),
-            unplanned: Vec::new(),
             planned_ms: 0.0,
             t_ns,
             by: OPERATOR.to_owned(),
@@ -1100,6 +1117,7 @@ mod tests {
             &system,
             "arm",
             &HashMap::from([("arm".to_owned(), vec![0.0])]),
+            &[],
         );
 
         assert_eq!(
@@ -1122,6 +1140,7 @@ mod tests {
             &system,
             "arm",
             &HashMap::from([("arm".to_owned(), vec![90.0])]),
+            &[],
         );
 
         assert!(touches.is_empty());
@@ -1137,6 +1156,7 @@ mod tests {
             &system,
             "arm",
             &HashMap::from([("arm".to_owned(), vec![90.0])]),
+            &[],
         );
 
         assert!(
@@ -1160,10 +1180,88 @@ mod tests {
             &system,
             "arm",
             &HashMap::from([("arm".to_owned(), vec![0.0])]),
+            &[],
         );
 
         assert_eq!(touches.len(), 1);
         assert_eq!(touches[0].parts, ["gripper", "reach"]);
+    }
+
+    /// An obstacle a store holds: a 20 mm box at `placement` in `parent`.
+    fn held_box(name: &str, parent: &str, placement: Placement) -> Obstacle {
+        Obstacle {
+            service: "seen".to_owned(),
+            name: name.to_owned(),
+            parent: parent.to_owned(),
+            placement,
+            geometry: block(name, WORLD, Placement::ORIGIN).geometry,
+        }
+    }
+
+    /// A frame with no shape at (100, 0, 0), turned a quarter about z.
+    fn table() -> Frame {
+        Frame {
+            geometry: None,
+            ..block(
+                "table",
+                WORLD,
+                Placement {
+                    rotation: Rotation::from_axis_angle(0.0, 0.0, 1.0, 90.0),
+                    ..at(100.0, 0.0, 0.0)
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn touching_should_name_an_obstacle_a_store_holds_in_a_parts_frame() {
+        let system = FrameSystem {
+            frames: vec![one_joint_arm(), table()],
+        };
+        // The table's -y is the world's +x, so this is at (215, 0, 0), on the arm's end.
+        let wall = held_box("wall", "table", at(0.0, -115.0, 0.0));
+
+        let (touches, _) = touching(
+            &system,
+            "arm",
+            &HashMap::from([("arm".to_owned(), vec![0.0])]),
+            &[wall],
+        );
+
+        assert_eq!(
+            touches,
+            [Touch {
+                obstacle: "wall".to_owned(),
+                parts: vec!["reach".to_owned()]
+            }]
+        );
+    }
+
+    #[test]
+    fn touching_should_list_a_stores_obstacle_in_an_unknown_frame_as_unchecked() {
+        let system = FrameSystem {
+            frames: vec![one_joint_arm()],
+        };
+
+        let (touches, unchecked) = touching(
+            &system,
+            "arm",
+            &HashMap::new(),
+            &[held_box("wall", "nowhere", at(215.0, 0.0, 0.0))],
+        );
+
+        assert!(touches.is_empty());
+        assert_eq!(unchecked, ["wall"]);
+    }
+
+    #[test]
+    fn move_request_should_carry_the_world_state() {
+        let state = json!({ "obstacles": [ { "reference_frame": "table", "geometries": [] } ] });
+
+        let request: Value =
+            serde_json::from_str(&move_request("builtin", "arm1", &goal(), &state)).unwrap();
+
+        assert_eq!(request["world_state"], state);
     }
 
     #[test]
@@ -1178,7 +1276,7 @@ mod tests {
             frames: vec![one_joint_arm(), mesh],
         };
 
-        let (_, unchecked) = touching(&system, "arm", &HashMap::new());
+        let (_, unchecked) = touching(&system, "arm", &HashMap::new(), &[]);
 
         assert_eq!(unchecked, ["scan"]);
     }
@@ -1204,7 +1302,7 @@ mod tests {
         let reply =
             json!({ "plan": [ { "arm": [0.0] }, { "arm": [std::f64::consts::FRAC_PI_2] } ] });
 
-        let plan = make_plan(&system, "arm", &goal(), &reply, 12.0).unwrap();
+        let plan = make_plan(&system, "arm", &goal(), &reply, 12.0, &[]).unwrap();
 
         assert_eq!(plan.steps.len(), 2);
         assert!((plan.steps[1][0] - 90.0).abs() < 1e-12);
@@ -1222,7 +1320,7 @@ mod tests {
         let reply =
             json!({ "plan": [ { "arm": [0.0], "arm2": [0.0] }, { "arm": [1.0], "arm2": [0.3] } ] });
 
-        let refused = make_plan(&system, "arm", &goal(), &reply, 12.0);
+        let refused = make_plan(&system, "arm", &goal(), &reply, 12.0, &[]);
 
         assert!(
             matches!(refused, Err(MachineError::InvalidCommand { reason }) if reason.contains("arm2"))

@@ -2430,7 +2430,6 @@ describe("DataLink plans", () => {
     path_mm: 120.5,
     touching: [],
     unchecked: [],
-    unplanned: [],
     planned_ms: 14,
     t_ns: "1763000000123456789",
   };

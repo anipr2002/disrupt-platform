@@ -271,4 +271,15 @@ pub enum MachineError {
         /// The plan's number.
         plan: u64,
     },
+    /// A world state store on the machine could not say what it holds, so a plan
+    /// could not be kept clear of it, and none was made.
+    #[error(
+        "the world state store {store} {reason}, so the obstacles it holds are unknown and nothing was planned"
+    )]
+    ObstaclesUnknown {
+        /// The store, by name.
+        store: String,
+        /// Why: `did not answer (…)`, or `has failed: …` with viam-server's reason.
+        reason: String,
+    },
 }

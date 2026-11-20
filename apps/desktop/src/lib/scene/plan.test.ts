@@ -22,7 +22,6 @@ import {
   toolPath,
   touchingLine,
   uncheckedLine,
-  unplannedLine,
 } from "./plan";
 
 const system = scene as FrameSystem;
@@ -41,7 +40,6 @@ function plan(steps: number[][], extra: Partial<Plan> = {}): Plan {
     pathMm: 789.44,
     touching: [],
     unchecked: [],
-    unplanned: [],
     plannedMs: 21.4,
     tNs: 0n,
     by: "operator",
@@ -66,7 +64,6 @@ describe("planFromWire", () => {
       path_mm: 12.5,
       touching: [],
       unchecked: [],
-      unplanned: [],
       planned_ms: 3,
       t_ns: "1763000000123456789",
     });
@@ -236,13 +233,6 @@ describe("the plan in words", () => {
       "Already touches crate (ee_link, wrist_3_link) where it starts. The planner does not keep it away from it.",
     );
     expect(touchingLine(twoSteps)).toBeNull();
-  });
-
-  it("says which reported obstacles the planner was not given", () => {
-    expect(unplannedLine(plan([[0]], { unplanned: ["static-box"] }))).toContain(
-      "static-box",
-    );
-    expect(unplannedLine(twoSteps)).toBeNull();
   });
 
   it("says which shapes were not checked", () => {

@@ -9,14 +9,15 @@
 //! | `{"type":"recorded_plans","id":4}` | text: `{"type":"recorded_plans","id":4,"plans":[{"plan":{…},"recorded_ns","runs":[{"t_ns","plan","by","state","reason"}]}]}`, the plans a recording played back holds, oldest first; none live |
 //!
 //! A plan is `{"plan","component","goal","steps","units","travel","path_mm","touching",
-//! "unchecked","unplanned","planned_ms","t_ns"}`: its number; the arm; where its end was
+//! "unchecked","planned_ms","t_ns"}`: its number; the arm; where its end was
 //! asked to go; the arm's joints at each step in its own units, the first where it
 //! stood; each joint's unit, `deg` or `mm`; how far each joint goes; how far the end
 //! goes in millimetres; what the arm already touches where it starts, each
 //! `{"obstacle","parts"}`, which the planner does not keep it away from; shapes that
-//! could not be checked; obstacles world state stores report, which the planner was not
-//! given; how long planning took; when it was made; and who asked for it, `operator`
-//! or the name an agent gave itself.
+//! could not be checked; how long planning took; when it was made; and who asked for
+//! it, `operator` or the name an agent gave itself. A plan avoids every part with a
+//! shape and every obstacle the machine's world state stores hold; when a store cannot
+//! say what it holds, nothing is planned and the error names it.
 //!
 //! A recorded plan is as it was shown, `recorded_ns` when the recording has it from
 //! (when it was made, or when it was first run if it was made before the recording

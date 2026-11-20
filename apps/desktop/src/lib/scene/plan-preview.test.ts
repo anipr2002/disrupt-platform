@@ -16,7 +16,6 @@ function plan(number: number, steps = 3): Plan {
     pathMm: 0,
     touching: [],
     unchecked: [],
-    unplanned: [],
     plannedMs: 0,
     tNs: 0n,
     by: "operator",

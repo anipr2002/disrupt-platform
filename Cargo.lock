@@ -1582,6 +1582,7 @@ dependencies = [
 name = "disrupt-machine"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "disrupt-engine",
  "http 0.2.12",
  "prost",

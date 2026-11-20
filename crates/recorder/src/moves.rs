@@ -25,7 +25,7 @@ pub(crate) const RUNS: &str = "/motion/runs";
 
 pub(crate) const PLAN: Kind = Kind {
     name: "disrupt.Plan",
-    schema: r#"{"type":"object","properties":{"plan":{"type":"integer","description":"Its number while the app ran"},"component":{"type":"string","description":"The arm it moves"},"goal":{"type":"object","description":"Where the arm's end was asked to go: a pose in millimetres and an orientation vector with theta in degrees, in a frame, or in the arm's own base when frame is null"},"steps":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"The arm's joints at each step, in its own units, the first where it stood"},"units":{"type":"array","items":{"type":"string"}},"travel":{"type":"array","items":{"type":"number"}},"path_mm":{"type":"number"},"touching":{"type":"array","description":"What the arm already touched where it started, which the planner did not keep it away from"},"unchecked":{"type":"array","items":{"type":"string"}},"unplanned":{"type":"array","items":{"type":"string"}},"planned_ms":{"type":"number"},"t_ns":{"type":"string","description":"When it was made, nanoseconds since 1970"},"by":{"type":"string","description":"Who asked for it: operator, or the agent's name"}},"required":["plan","component","steps"]}"#,
+    schema: r#"{"type":"object","properties":{"plan":{"type":"integer","description":"Its number while the app ran"},"component":{"type":"string","description":"The arm it moves"},"goal":{"type":"object","description":"Where the arm's end was asked to go: a pose in millimetres and an orientation vector with theta in degrees, in a frame, or in the arm's own base when frame is null"},"steps":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"The arm's joints at each step, in its own units, the first where it stood"},"units":{"type":"array","items":{"type":"string"}},"travel":{"type":"array","items":{"type":"number"}},"path_mm":{"type":"number"},"touching":{"type":"array","description":"What the arm already touched where it started, which the planner did not keep it away from"},"unchecked":{"type":"array","items":{"type":"string"}},"planned_ms":{"type":"number"},"t_ns":{"type":"string","description":"When it was made, nanoseconds since 1970"},"by":{"type":"string","description":"Who asked for it: operator, or the agent's name"}},"required":["plan","component","steps"]}"#,
 };
 
 pub(crate) const PLAN_RUN: Kind = Kind {
@@ -184,7 +184,7 @@ mod tests {
             "goal": { "frame": "world", "pose": { "x": 1.0, "y": 2.0, "z": 3.0,
                 "o_x": 0.0, "o_y": 0.0, "o_z": 1.0, "theta": 0.0 } },
             "steps": [[0.0, 1.0], [2.0, 3.0]], "units": ["deg", "deg"], "travel": [2.0, 2.0],
-            "path_mm": 10.0, "touching": [], "unchecked": [], "unplanned": [],
+            "path_mm": 10.0, "touching": [], "unchecked": [],
             "planned_ms": 12.0, "t_ns": t_ns, "by": "Codex",
         }))
         .unwrap()

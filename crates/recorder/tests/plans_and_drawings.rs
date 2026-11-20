@@ -205,7 +205,7 @@ fn plan(number: u64, by: &str, t_ns: i64) -> Plan {
         "steps": [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [10.0, -20.0, 30.0, 0.0, 45.0, 0.0]],
         "units": ["deg", "deg", "deg", "deg", "deg", "deg"],
         "travel": [10.0, 20.0, 30.0, 0.0, 45.0, 0.0],
-        "path_mm": 125.5, "touching": [], "unchecked": [], "unplanned": ["crate"],
+        "path_mm": 125.5, "touching": [], "unchecked": [],
         "planned_ms": 21.0, "t_ns": t_ns.to_string(), "by": by,
     }))
     .expect("a plan")
