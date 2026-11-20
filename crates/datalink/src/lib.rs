@@ -52,6 +52,9 @@
 //! | `{"type":"drawings","id":66,"since":41}` | text: `{"type":"drawings","id":66,"revision":42,"listening":{"state":"on","port":3030},"count":3,"entities":[…]}`, what programs drew with Viam's visualizer client; `entities` is null when nothing changed since `since`, which is optional; `"at_ns":"…"` asks a recording for what was drawn then, with `cleared_ns` when everything was last cleared by then; see `drawn.rs` |
 //! | `{"type":"drawn_points","id":67,"uuid":"…","points":200000}` | binary point cloud: the points of the thing drawn with that id, thinned like a camera's; `"at_ns":"…"` asks a recording for those it had then |
 //! | `{"type":"clear_drawings","id":68}` | text: `{"type":"drawings_cleared","id":68,"removed":3}`, once everything drawn is taken away |
+//! | `{"type":"segmenters","id":70}` | text: `{"type":"segmenters","id":70,"cameras":[{"camera":"cam1","services":["segmenter"]}]}`, each camera whose view a vision service segments in 3D, with those services; in a recording, each camera it holds segments of, with none |
+//! | `{"type":"segments","id":71,"camera":"cam1","service":"segmenter","points":200000}` | binary segments, laid out as `segments.rs` says: the objects the service finds in the camera's view now, at most `points` of their points in all, asked at most ten times a second a camera |
+//! | `{"type":"segments","id":72,"camera":"cam1","points":200000,"at_ns":"…"}` | binary segments: the newest found by then that are still kept, or that a recording holds |
 //! | `{"type":"vision","id":54,"camera":"cam1"}` | text: `{"type":"vision","id":54,"services":[{"name","detections","classifications","segments"}]}`, the vision services whose own camera this is, by name; none in a recording |
 //! | `{"type":"image","id":55,"component":"cam1","vision":"finder"}` | binary picture taken by that vision service, with what it found in the header's `vision` |
 //! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem","episode"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
@@ -371,6 +374,7 @@ mod motion;
 mod picture;
 mod protocol;
 mod scene;
+mod segments;
 mod shells;
 mod video;
 mod vision;

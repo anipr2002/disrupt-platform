@@ -310,6 +310,26 @@ pub(crate) enum Request {
     Clouds {
         id: u32,
     },
+    /// What a vision service finds in 3D in a camera's view, thinned to at most
+    /// `points` in all (see `segments.rs`).
+    Segments {
+        id: u32,
+        /// The camera's name in the machine's configuration.
+        camera: String,
+        /// The vision service to ask, live. A recording names its own.
+        #[serde(default)]
+        service: Option<String>,
+        /// The most points the view asking can show: no more than its pixels.
+        points: usize,
+        /// What was found at or before this time, as a decimal string, from what is
+        /// kept or recorded. Absent means found now, live, or a recording's last.
+        #[serde(default)]
+        at_ns: Option<String>,
+    },
+    /// The cameras with a vision service that segments their view in 3D.
+    Segmenters {
+        id: u32,
+    },
     /// What programs drew, unless nothing changed since revision `since` (see `drawn.rs`).
     Drawings {
         id: u32,
@@ -523,6 +543,10 @@ impl Request {
                 | Self::Cloud { .. }
                 // Asks each camera whether it gives clouds.
                 | Self::Clouds { .. }
+                // Waits its camera's turn, asks the service, and thins what it gives.
+                | Self::Segments { .. }
+                // Asks each vision service on the machine what it does.
+                | Self::Segmenters { .. }
                 // Asks each vision service on the machine what it does.
                 | Self::Vision { .. }
                 | Self::Run { .. }
@@ -2384,6 +2408,38 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             }
         }
 
+        Request::Segments {
+            id,
+            camera,
+            service,
+            points,
+            at_ns,
+        } => {
+            let sent = match (view, at_ns, service) {
+                (View::Live(_), Some(raw), _) => {
+                    crate::segments::kept(connector, id, &camera, &raw, points).await
+                }
+                (View::Live(_), None, Some(service)) => {
+                    crate::segments::taken(link, id, &camera, &service, points).await
+                }
+                (View::Live(_), None, None) => {
+                    Err("name the vision service to find objects with".to_owned())
+                }
+                (View::Recording(replay), at_ns, _) => {
+                    crate::segments::replayed(Arc::clone(replay), id, camera, at_ns, points).await
+                }
+            };
+            match sent {
+                Ok(bytes) => Reply::Binary(bytes),
+                Err(message) => error(Some(id), message),
+            }
+        }
+
+        Request::Segmenters { id } => match view {
+            View::Live(_) => crate::segments::segmenters_reply(id, connector.segmenters().await),
+            View::Recording(replay) => crate::segments::recorded_segmenters(id, replay.segmented()),
+        },
+
         Request::Clouds { id } => text(&TextReply::Clouds {
             id,
             cameras: match view {
@@ -3828,6 +3884,67 @@ mod tests {
             reply,
             Reply::Text(
                 r#"{"type":"error","id":18,"message":"not connected to a machine"}"#.to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn segments_should_report_that_nothing_is_connected() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"segments","id":70,"camera":"cam1","service":"finder","points":1000}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":70,"message":"not connected to a machine"}"#.to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn segments_at_a_moment_past_should_say_when_none_are_kept() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"segments","id":71,"camera":"cam1","points":1000,"at_ns":"5"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":71,"message":"no objects found in cam1 by then are kept: they are kept while the Scene shows them"}"#.to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn segments_should_need_the_points_a_view_can_show() {
+        let request = parse(r#"{"type":"segments","id":1,"camera":"cam1","service":"f"}"#);
+
+        assert!(request.is_err());
+    }
+
+    #[test]
+    fn segments_and_segmenters_should_run_long() {
+        let segments =
+            parse(r#"{"type":"segments","id":1,"camera":"cam1","service":"f","points":10}"#);
+        let segmenters = parse(r#"{"type":"segmenters","id":2}"#);
+
+        assert!(segments.is_ok_and(|r| r.runs_long()));
+        assert!(segmenters.is_ok_and(|r| r.runs_long()));
+    }
+
+    #[tokio::test]
+    async fn segmenters_should_say_when_nothing_is_connected() {
+        let reply = ask(&engine(), r#"{"type":"segmenters","id":72}"#).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"error","id":72,"message":"not connected to a machine"}"#.to_owned()
             )
         );
     }
