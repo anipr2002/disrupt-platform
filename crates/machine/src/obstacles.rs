@@ -32,6 +32,9 @@ pub(crate) const WORLD_STATE_STORE: &str = "rdk:service:world_state_store";
 pub struct Obstacle {
     /// The world state store that reports it.
     pub service: String,
+    /// The store's id for it, in hexadecimal: what its changes are known by.
+    #[serde(default)]
+    pub uuid: String,
     /// What the store calls it.
     pub name: String,
     /// The frame it is placed in: [`WORLD`] or a part's.
@@ -41,6 +44,77 @@ pub struct Obstacle {
     /// Its shape, centred relative to its placement. None for a transform with no
     /// shape, which places nothing that can be hit.
     pub geometry: Option<Geometry>,
+    /// The colour the store gave it, red, green and blue bytes, if any.
+    #[serde(default)]
+    pub colour: Option<[u8; 3]>,
+    /// How opaque the store said it is, 0 to 1, if it said.
+    #[serde(default)]
+    pub opacity: Option<f64>,
+    /// Whether the store asked for it to be hidden while still held.
+    #[serde(default)]
+    pub invisible: bool,
+}
+
+/// How a transform's metadata says to show it. Viam gives two forms: its
+/// visualizer's `draw` package puts `colors` and `opacities` as base64 bytes
+/// (`metadata.colors` is red, green and blue, an opacity a byte), and viam-server's own
+/// fake store puts `color` as an object of `r`, `g` and `b` bytes and `opacity` from 0
+/// to 1. Both are read; a value of neither form is no colour.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Look {
+    pub colour: Option<[u8; 3]>,
+    pub opacity: Option<f64>,
+    pub invisible: bool,
+}
+
+impl Look {
+    pub(crate) fn of(metadata: Option<&prost_types::Struct>) -> Self {
+        use prost_types::value::Kind;
+        let Some(fields) = metadata.map(|m| &m.fields) else {
+            return Self::default();
+        };
+        let kind = |key: &str| fields.get(key).and_then(|v| v.kind.as_ref());
+        let base64 = |key: &str| match kind(key) {
+            Some(Kind::StringValue(text)) => {
+                base64::engine::general_purpose::STANDARD.decode(text).ok()
+            }
+            _ => None,
+        };
+        let byte = |value: f64| (0.0..=255.0).contains(&value).then(|| value.round() as u8);
+        let drawn_colour =
+            base64("colors").and_then(|b| Some([*b.first()?, *b.get(1)?, *b.get(2)?]));
+        let fake_colour = match kind("color") {
+            Some(Kind::StructValue(c)) => {
+                let part = |key: &str| match c.fields.get(key).and_then(|v| v.kind.as_ref()) {
+                    Some(Kind::NumberValue(n)) => byte(*n),
+                    _ => None,
+                };
+                (|| Some([part("r")?, part("g")?, part("b")?]))()
+            }
+            _ => None,
+        };
+        let drawn_opacity =
+            base64("opacities").and_then(|b| b.first().map(|&a| f64::from(a) / 255.0));
+        let fake_opacity = match kind("opacity") {
+            Some(Kind::NumberValue(n)) if (0.0..=1.0).contains(n) => Some(*n),
+            _ => None,
+        };
+        Self {
+            colour: drawn_colour.or(fake_colour),
+            opacity: drawn_opacity.or(fake_opacity),
+            invisible: matches!(kind("invisible"), Some(Kind::BoolValue(true))),
+        }
+    }
+}
+
+/// An id as text: hexadecimal, so any bytes a store uses can be told apart.
+pub(crate) fn uuid_text(uuid: &[u8]) -> String {
+    use std::fmt::Write as _;
+    uuid.iter()
+        .fold(String::with_capacity(uuid.len() * 2), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -75,10 +149,12 @@ struct GetTransformResponse {
 
 impl Obstacle {
     /// The obstacle `transform` describes, as reported by `service`.
-    fn of(service: &str, transform: &common::Transform) -> Self {
+    pub(crate) fn of(service: &str, transform: &common::Transform) -> Self {
         let observed = transform.pose_in_observer_frame.as_ref();
+        let look = Look::of(transform.metadata.as_ref());
         Self {
             service: service.to_owned(),
+            uuid: uuid_text(&transform.uuid),
             name: transform.reference_frame.clone(),
             parent: observed
                 .map(|p| p.reference_frame.clone())
@@ -86,7 +162,23 @@ impl Obstacle {
                 .unwrap_or_else(|| WORLD.to_owned()),
             placement: Placement::of_pose(observed.and_then(|p| p.pose.as_ref())),
             geometry: transform.physical_object.as_ref().and_then(Geometry::of),
+            colour: look.colour,
+            opacity: look.opacity,
+            invisible: look.invisible,
         }
+    }
+}
+
+impl Obstacle {
+    /// Where its shape is in its parent frame, set off `along_z` millimetres along the
+    /// shape's own z and turned as the shape: its centre for 0, and a capsule's end
+    /// caps for plus and minus half its length less its radius. None with no shape.
+    pub fn shape_in_parent(&self, along_z: f64) -> Option<Placement> {
+        let geometry = self.geometry.as_ref()?;
+        Some(self.placement.then(geometry.center).then(Placement {
+            z: along_z,
+            ..Placement::ORIGIN
+        }))
     }
 }
 
@@ -254,6 +346,26 @@ impl Client {
             }
         }
         Ok(transforms)
+    }
+
+    /// The thing with id `uuid` the world state store called `service` holds now, as
+    /// it gave it; `None` when it gave nothing.
+    pub(crate) async fn store_transform(
+        &self,
+        service: &str,
+        uuid: Vec<u8>,
+    ) -> Result<Option<common::Transform>, MachineError> {
+        let reply: GetTransformResponse = self
+            .call(
+                "/viam.service.worldstatestore.v1.WorldStateStoreService/GetTransform",
+                GetTransformRequest {
+                    name: service.to_owned(),
+                    uuid,
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.transform)
     }
 
     /// Everything the world state store called `service` holds now.
@@ -573,6 +685,104 @@ mod tests {
             stores.failed,
             [("seen".to_owned(), "no reason given".to_owned())]
         );
+    }
+
+    fn metadata(fields: &[(&str, prost_types::value::Kind)]) -> prost_types::Struct {
+        prost_types::Struct {
+            fields: fields
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        (*k).to_owned(),
+                        prost_types::Value {
+                            kind: Some(v.clone()),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn look_should_read_the_colour_and_opacity_viam_servers_fake_store_gives() {
+        use prost_types::value::Kind;
+        let colour = metadata(&[
+            ("r", Kind::NumberValue(255.0)),
+            ("g", Kind::NumberValue(0.0)),
+            ("b", Kind::NumberValue(128.0)),
+        ]);
+        let given = metadata(&[
+            ("color", Kind::StructValue(colour)),
+            ("opacity", Kind::NumberValue(0.5)),
+        ]);
+
+        let look = Look::of(Some(&given));
+
+        assert_eq!(
+            (look.colour, look.opacity),
+            (Some([255, 0, 128]), Some(0.5))
+        );
+    }
+
+    #[test]
+    fn look_should_read_the_colours_and_opacities_viams_draw_package_gives() {
+        use prost_types::value::Kind;
+        // [255, 0, 0] and [128], in base64.
+        let given = metadata(&[
+            ("colors", Kind::StringValue("/wAA".to_owned())),
+            ("opacities", Kind::StringValue("gA==".to_owned())),
+            ("invisible", Kind::BoolValue(true)),
+        ]);
+
+        let look = Look::of(Some(&given));
+
+        assert_eq!(look.colour, Some([255, 0, 0]));
+        assert_eq!(look.opacity, Some(128.0 / 255.0));
+        assert!(look.invisible);
+    }
+
+    #[test]
+    fn look_should_give_no_colour_for_values_out_of_range() {
+        use prost_types::value::Kind;
+        let colour = metadata(&[
+            ("r", Kind::NumberValue(300.0)),
+            ("g", Kind::NumberValue(0.0)),
+            ("b", Kind::NumberValue(0.0)),
+        ]);
+        let given = metadata(&[
+            ("color", Kind::StructValue(colour)),
+            ("opacity", Kind::NumberValue(2.0)),
+            ("colors", Kind::StringValue("%%".to_owned())),
+        ]);
+
+        assert_eq!(Look::of(Some(&given)), Look::default());
+    }
+
+    #[test]
+    fn shape_in_parent_should_set_off_along_the_shapes_own_z() {
+        let mut ball = Obstacle::of("seen", &held("seen", "ball", "world").transform);
+        // A quarter turn about x makes the shape's z the parent's -y.
+        if let Some(g) = &mut ball.geometry {
+            g.center.rotation = Rotation::from_axis_angle(1.0, 0.0, 0.0, 90.0);
+        }
+
+        let at = ball.shape_in_parent(10.0).expect("a shape");
+
+        // 10 along the shape's z is 10 along the centre's -y, turned to the parent's x;
+        // the centre is 50 along the place's x, turned to the parent's y.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(
+            near(at.x, 110.0) && near(at.y, 250.0) && near(at.z, 300.0),
+            "{at:?}"
+        );
+    }
+
+    #[test]
+    fn obstacle_should_be_known_by_its_id_in_hexadecimal() {
+        let mut t = transform("ball", "world");
+        t.uuid = vec![0x0f, 0xa0, b'a'];
+
+        assert_eq!(Obstacle::of("seen", &t).uuid, "0fa061");
     }
 
     #[test]

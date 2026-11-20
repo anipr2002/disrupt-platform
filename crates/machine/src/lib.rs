@@ -107,6 +107,7 @@ mod teleop;
 mod tune;
 mod versions;
 mod vision;
+mod visuals;
 mod watch;
 
 pub use access::Access;
@@ -139,6 +140,10 @@ pub use teleop::{BUILTIN_MOTION, MOTION, Stopped, TELEOP_PATIENCE, TeleopEnded};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
 pub use versions::{ConfigVersion, ConfigVersions, MOST_VERSIONS, Source};
 pub use vision::{Classification, Detection, Look, Seen, VISION, VisionService};
+pub use visuals::{
+    CHECK_EVERY, Following, MOST_VISUAL_EVENTS, POLL_EVERY, StoreState, VisualChange, VisualEvent,
+    Visuals, VisualsNow,
+};
 
 /// Why talking to a machine failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

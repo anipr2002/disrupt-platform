@@ -1191,10 +1191,14 @@ mod tests {
     fn held_box(name: &str, parent: &str, placement: Placement) -> Obstacle {
         Obstacle {
             service: "seen".to_owned(),
+            uuid: String::new(),
             name: name.to_owned(),
             parent: parent.to_owned(),
             placement,
             geometry: block(name, WORLD, Placement::ORIGIN).geometry,
+            colour: None,
+            opacity: None,
+            invisible: false,
         }
     }
 

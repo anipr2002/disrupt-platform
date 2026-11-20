@@ -208,6 +208,11 @@ impl FakeMachine {
         self
     }
 
+    /// The process id of viam-server, while it runs.
+    pub fn pid(&self) -> Option<u32> {
+        self.process.as_ref().map(Child::id)
+    }
+
     /// Kills viam-server at once, as a crash or a pulled cable would.
     pub fn kill(&mut self) {
         if let Some(mut process) = self.process.take() {

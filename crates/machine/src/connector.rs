@@ -20,11 +20,13 @@ use crate::frames::{self, FrameSystem, FramesSeen};
 use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::motion::Plans;
+use crate::obstacles::Stores;
 use crate::pictures::{KeptPicture, PictureBook, TakenPictures};
 use crate::sample::{self, Clock, Sampling};
 use crate::shell::{SHELL, Shell, TermSize};
 use crate::teleop::{self, Stopped, TeleopEnded};
 use crate::versions::{ConfigVersion, ConfigVersions, Source};
+use crate::visuals::{self, Visuals};
 use crate::watch::{self, Kind};
 
 mod clouds;
@@ -240,6 +242,8 @@ struct Shared {
     stops: tokio::sync::watch::Sender<Stops>,
     /// The plans made, to show and to run.
     plans: Plans,
+    /// What the world state stores hold, followed as it changes.
+    visuals: Arc<Visuals>,
 }
 
 /// How many stops have been asked for: of the whole machine, and of each component.
@@ -339,6 +343,7 @@ impl Connector {
                 watches: Watches::default(),
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
                 plans: Plans::default(),
+                visuals: Arc::new(Visuals::default()),
             }),
             task: Mutex::new(None),
             versions: ConfigVersions::off(),
@@ -381,6 +386,8 @@ impl Connector {
             inner.generation += 1;
             inner.health.clear();
             inner.frames = None;
+            // A new machine's stores are not the last one's, whatever their names.
+            self.shared.visuals.clear(now_ns());
             inner.machine_offset_ns = None;
             self.shared.watches.clear();
             // A new machine's cameras are not the last one's, whatever their names.
@@ -438,6 +445,7 @@ impl Connector {
         let mut inner = self.shared.lock();
         inner.generation += 1;
         inner.frames = None;
+        self.shared.visuals.clear(now_ns());
         self.shared.gap(&mut inner, now_ns());
         inner.signals.clear();
         self.shared.set_client(&mut inner, None);
@@ -758,6 +766,12 @@ impl Connector {
     /// The client of the machine connected now, for calls made in other modules.
     pub(crate) fn client(&self) -> Option<Client> {
         self.shared.lock().client.clone()
+    }
+
+    /// What the connected machine's world state stores hold, followed as it changes,
+    /// and every change to it (see `visuals.rs`).
+    pub fn visuals(&self) -> &Arc<Visuals> {
+        &self.shared.visuals
     }
 
     /// The connected machine's frame system, with its revision (see
@@ -1458,6 +1472,10 @@ async fn connected(
         never = serve_access(shared, generation, &client) => match never {},
         never = serve_sampler(shared, generation, &client, address) => match never {},
         never = keep_frames(shared, generation, &client) => match never {},
+        never = visuals::follow(Arc::clone(&shared.visuals), client.clone(), || {
+            let inner = shared.lock();
+            Stores::of(&inner.status.resources, inner.status.health.as_ref())
+        }) => match never {},
     };
     (lost, true)
 }

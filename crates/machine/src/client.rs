@@ -646,6 +646,65 @@ impl Client {
             })?
     }
 
+    /// Starts a call that sends `request` and streams its replies back. Only starting
+    /// is limited by the timeout: a server sends nothing until its first reply, so a
+    /// store that never replies is given up on then. The call lasts until the server
+    /// ends it, and dropping the replies ends it.
+    pub(crate) async fn server_stream<Req, Resp>(
+        &self,
+        path: &'static str,
+        request: Req,
+    ) -> Result<tonic::Streaming<Resp>, MachineError>
+    where
+        Req: prost::Message + 'static,
+        Resp: prost::Message + Default + 'static,
+    {
+        let method = path.rsplit('/').next().unwrap_or_default().to_owned();
+        let call = async {
+            let mut grpc = tonic::client::Grpc::new(self.channel.clone())
+                .max_decoding_message_size(MOST_MESSAGE_BYTES);
+            grpc.ready().await.map_err(|error| MachineError::Call {
+                method: method.clone(),
+                reason: error.to_string(),
+            })?;
+            grpc.server_streaming(
+                tonic::Request::new(request),
+                http::uri::PathAndQuery::from_static(path),
+                tonic::codec::ProstCodec::default(),
+            )
+            .await
+            .map(tonic::Response::into_inner)
+            .map_err(|status| self.status_error(&method, &status))
+        };
+        tokio::time::timeout(self.timeout, call)
+            .await
+            .map_err(|_| MachineError::TimedOut {
+                what: format!("starting {method} ({} ms)", self.timeout.as_millis()),
+            })?
+    }
+
+    /// How long each call may take.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// What a call to `method` that ended with `status` failed with.
+    pub(crate) fn status_error(&self, method: &str, status: &tonic::Status) -> MachineError {
+        match status.code() {
+            tonic::Code::Unauthenticated => MachineError::NeedsKey {
+                address: self.address.clone(),
+            },
+            _ => MachineError::Call {
+                method: method.to_owned(),
+                reason: if status.message().is_empty() {
+                    status.code().description().to_owned()
+                } else {
+                    status.message().to_owned()
+                },
+            },
+        }
+    }
+
     async fn unary<Req, Resp>(
         &self,
         path: http::uri::PathAndQuery,
