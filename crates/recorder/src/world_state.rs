@@ -981,4 +981,66 @@ mod tests {
         assert_eq!(drawn.spheres[0].color.a, 0.6);
         assert_eq!(drawn.spheres[0].color.r, 228.0 / 255.0);
     }
+
+    /// What recording a store whose things move often costs the recorder's thread and
+    /// the file. A measurement, run by hand:
+    /// `cargo test --release -p disrupt-recorder --lib cost_of_a_moving_store -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn cost_of_a_moving_store() {
+        use std::time::Instant;
+
+        // 20 boxes, each moved 27 times a second for 60 s: 540 changes a second.
+        let changes: u32 = 20 * 27 * 60;
+        let machine = Stores::default();
+        *machine.events.lock().unwrap() = (0..changes)
+            .map(|i| {
+                let mut moved = thing(
+                    "seen",
+                    &format!("{:032x}", i % 20),
+                    f64::from(i) * 0.37,
+                    Shape::Box {
+                        x: 200.0,
+                        y: 150.0,
+                        z: 120.0,
+                    },
+                );
+                moved.name = format!("crate {}", i % 20);
+                event(u64::from(i) + 1, 10 + i64::from(i) * 1_851_851, set(moved))
+            })
+            .collect();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("moving.mcap");
+        let mut writer = FileWriter::create(
+            &path,
+            &About {
+                machine: "bench:8080".to_owned(),
+                name: String::new(),
+                by_hand: false,
+                started_ns: 10,
+            },
+        )
+        .unwrap();
+        let mut so_far = WorldStateSoFar::default();
+        let started = Instant::now();
+        so_far.catch_up(&mut writer, &machine, 20).unwrap();
+        let written = started.elapsed();
+        writer.finish().unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        let started = Instant::now();
+        let replay = crate::Replay::open(&path).unwrap();
+        let opened = started.elapsed();
+        let started = Instant::now();
+        let then = replay.world_state().at(30_000_000_000);
+        let rebuilt = started.elapsed();
+        assert_eq!(then.obstacles.len(), 20);
+        println!(
+            "{changes} changes: {:.1} µs each on the recorder's thread, {:.0} bytes each in the file ({:.0} MB an hour at 540 a second); opened in {:.0} ms; the moment half way rebuilt in {:.1} ms",
+            written.as_secs_f64() * 1e6 / f64::from(changes),
+            bytes as f64 / f64::from(changes),
+            bytes as f64 / f64::from(changes) * 540.0 * 3600.0 / 1e6,
+            opened.as_secs_f64() * 1e3,
+            rebuilt.as_secs_f64() * 1e3,
+        );
+    }
 }
