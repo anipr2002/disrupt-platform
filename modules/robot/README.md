@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
 Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
-four models.
+six models.
 
 ## `disrupt:sim:encoder`
 
@@ -130,3 +130,25 @@ measuring speed was chosen for.
 A sensor whose one reading, `unix_ms`, is the machine's clock when it is read, in
 milliseconds since 1970. A sample of it should equal its own time, so the difference
 shows how far the times Disrupt gives are off.
+
+## `disrupt:sim:clockcamera`
+
+A camera whose every picture shows when it was taken. The top half of each JPEG is a
+code of 4 × 12 black and white cells: the time in milliseconds since 1970 (44 bits)
+and a 4-bit check, read left to right and top to bottom (`clockcamera/picture.go`);
+below it the time is written out in UTC, and a bar sweeps across once a second. Its
+answer also says when it took the picture (`captured_at`), so a program showing it can
+check that the time it puts beside a picture is the camera's own, and that the
+picture it shows for a moment is the one taken then, with no hardware. Disrupt's video
+benchmark and end-to-end tests read the code back off the screen.
+
+```json
+{ "name": "clockcam", "api": "rdk:component:camera", "model": "disrupt:sim:clockcamera",
+  "attributes": { "width": 640, "height": 480, "latency_ms": 150 } }
+```
+
+| Attribute | Meaning |
+|---|---|
+| `width`, `height` | the picture's size; 640 × 480 when not given, and at least 48 × 32 to hold the code |
+| `latency_ms` | how long after taking a picture the camera answers, as a real camera's exposure, readout and queue hold it back |
+| `quality` | JPEG quality from 1 to 100; 75 when not given |
