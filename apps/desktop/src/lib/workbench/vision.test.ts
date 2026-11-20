@@ -8,6 +8,7 @@ import {
   labelAbove,
   labelColour,
   OFF,
+  pictureServices,
   problemText,
   sameVision,
   servicesFor,
@@ -225,5 +226,17 @@ describe("sameVision", () => {
       ),
     ).toBe(false);
     expect(sameVision(vision(), null)).toBe(false);
+  });
+});
+
+describe("pictureServices", () => {
+  it("offers over a picture only the services that detect or classify", () => {
+    const services = [
+      { name: "finder", detections: true, classifications: false },
+      { name: "labeller", detections: false, classifications: true },
+      { name: "segmenter", detections: false, classifications: false },
+    ];
+
+    expect(pictureServices(services)).toEqual(["finder", "labeller"]);
   });
 });

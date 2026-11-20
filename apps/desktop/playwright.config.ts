@@ -14,6 +14,7 @@ import {
   REPLAY_RECORDINGS,
   REPLAY_SOCKET,
 } from "./e2e/replay-engine";
+import { SEGMENTS_RECORDINGS_FOLDER } from "./e2e/segments-folder";
 import { VIDEO_RECORDINGS_FOLDER } from "./e2e/video-folder";
 import { VISION_RECORDINGS_FOLDER } from "./e2e/vision-folder";
 import { VISUALS_RECORDINGS_FOLDER } from "./e2e/visuals-folder";
@@ -350,6 +351,22 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_RECORDINGS: VISUALS_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the segments tests, which connect to a viam-server
+      // with Disrupt's simulated segmenter that they start on 18112, and record into a
+      // folder made fresh for each run. Pages reach it with `?port=4797&token=segments`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4797",
+        DISRUPT_TOKEN: "segments",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: SEGMENTS_RECORDINGS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

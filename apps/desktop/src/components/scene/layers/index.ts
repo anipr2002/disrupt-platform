@@ -9,10 +9,12 @@ import { drawn } from "./drawn";
 import { plannedMotion } from "./planned-motion";
 import { pointClouds } from "./point-clouds";
 import { reportedObstacles } from "./reported-obstacles";
+import { segments } from "./segments";
 
 export const SCENE_LAYERS: SceneLayer[] = [
   reportedObstacles,
   pointClouds,
+  segments,
   plannedMotion,
   drawn,
 ];

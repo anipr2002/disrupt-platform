@@ -29,6 +29,7 @@ import { decodeCloud, isCloud, type PointCloud } from "./cloud";
 import type { DataEndpoint } from "./endpoint";
 import { decodeFrame, type Frame } from "./frame";
 import { decodePicture, isPicture, type Picture } from "./picture";
+import { decodeSegments, isSegments, type Segments } from "./segments";
 
 export interface SignalInfo {
   id: number;
@@ -42,6 +43,13 @@ export interface SignalInfo {
 export type MachineState = "idle" | "connecting" | "connected" | "reconnecting";
 
 /** A component or service on the connected machine. */
+/** A camera whose view vision services segment in 3D, as `DataLink.segmenters` lists it. */
+export interface Segmenter {
+  camera: string;
+  /** The services, by name; none for a recording played back, which names its own. */
+  services: string[];
+}
+
 /** A vision service on the machine, as `DataLink.visionServices` lists it. */
 export interface VisionService {
   /** Its name in the machine's configuration. */
@@ -924,6 +932,7 @@ type TextReply =
   | { type: "recorded_signals"; id: number; signals: RecordedSignal[] }
   | { type: "cameras"; id: number; cameras: string[] }
   | { type: "clouds"; id: number; cameras: string[] }
+  | { type: "segmenters"; id: number; cameras: Segmenter[] }
   | { type: "vision"; id: number; services: VisionService[] }
   | { type: "alerts"; id: number; alerts: WireAlert[] }
   | { type: "alert"; id: number; alert: WireAlert }
@@ -974,6 +983,8 @@ export class DataLink {
   private readonly pictures = new Map<number, Pending<Picture>>();
   private readonly cloudReplies = new Map<number, Pending<PointCloud>>();
   private readonly cloudLists = new Map<number, Pending<string[]>>();
+  private readonly segmentReplies = new Map<number, Pending<Segments>>();
+  private readonly segmenterLists = new Map<number, Pending<Segmenter[]>>();
   private readonly agentStatuses = new Map<number, Pending<AgentsStatus>>();
   private readonly callPages = new Map<number, Pending<CallPage>>();
   private readonly healthPages = new Map<number, Pending<HealthChangePage>>();
@@ -1094,6 +1105,8 @@ export class DataLink {
       this.pictures.size +
       this.cloudReplies.size +
       this.cloudLists.size +
+      this.segmentReplies.size +
+      this.segmenterLists.size +
       this.agentStatuses.size +
       this.callPages.size +
       this.healthPages.size +
@@ -1412,6 +1425,36 @@ export class DataLink {
    */
   clouds(): Promise<string[]> {
     return this.request(this.cloudLists, { type: "clouds" });
+  }
+
+  /**
+   * What the vision service called `service` finds in 3D in the view of the camera
+   * called `camera` now, its objects' points thinned by the engine to at most `points`
+   * in all. With `atNs`, what was found by then, from what is kept or the recording
+   * played back, which needs no service. The engine asks a camera at most ten times a
+   * second, so to show them live, ask again when each arrives.
+   */
+  segments(
+    camera: string,
+    service: string | null,
+    points: number,
+    atNs?: bigint,
+  ): Promise<Segments> {
+    return this.request(this.segmentReplies, {
+      type: "segments",
+      camera,
+      service: service ?? undefined,
+      points,
+      at_ns: atNs?.toString(),
+    });
+  }
+
+  /**
+   * The cameras whose view a vision service segments in 3D, each with those services:
+   * the machine's, or the cameras a recording played back has segments of.
+   */
+  segmenters(): Promise<Segmenter[]> {
+    return this.request(this.segmenterLists, { type: "segmenters" });
   }
 
   /**
@@ -1839,6 +1882,11 @@ export class DataLink {
           settle(this.cloudReplies, cloud.requestId, cloud);
           return;
         }
+        if (isSegments(data)) {
+          const found = decodeSegments(data);
+          settle(this.segmentReplies, found.requestId, found);
+          return;
+        }
         frame = decodeFrame(data);
       } catch (error) {
         // A frame we cannot parse means the two sides disagree on the format; nothing
@@ -2017,6 +2065,8 @@ export class DataLink {
       settle(this.cameraLists, reply.id, reply.cameras);
     } else if (reply.type === "clouds") {
       settle(this.cloudLists, reply.id, reply.cameras);
+    } else if (reply.type === "segmenters") {
+      settle(this.segmenterLists, reply.id, reply.cameras);
     } else if (reply.type === "vision") {
       settle(this.visionLists, reply.id, reply.services);
     } else if (reply.type === "obstacles") {
@@ -2128,6 +2178,8 @@ export class DataLink {
       this.pictures,
       this.cloudReplies,
       this.cloudLists,
+      this.segmentReplies,
+      this.segmenterLists,
       this.agentStatuses,
       this.callPages,
       this.healthPages,

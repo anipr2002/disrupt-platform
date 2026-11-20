@@ -3,13 +3,18 @@
 import { useEffect, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import { sameSources } from "@/lib/workbench/camera";
-import { type ListedServices, servicesFor } from "@/lib/workbench/vision";
+import {
+  type ListedServices,
+  pictureServices,
+  servicesFor,
+} from "@/lib/workbench/vision";
 
 /** How often the services are asked again: one may be added, or built late. */
 const ASK_EVERY_MS = 5000;
 
 /**
- * The vision services whose own camera is `camera`, by name, asked for while `live`
+ * The vision services whose own camera is `camera` and that can show something over
+ * its picture, by name, asked for while `live`
  * and again every few seconds, since viam-server may build a service a few seconds
  * after its camera. None for a recording played back.
  */
@@ -28,7 +33,7 @@ export function useVisionServices(
         .visionServices(camera)
         .then((found) => {
           if (!on) return;
-          const names = found.map((s) => s.name);
+          const names = pictureServices(found);
           setListed((before) =>
             before?.camera === camera && sameSources(before.names, names)
               ? before

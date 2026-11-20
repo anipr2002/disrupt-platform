@@ -104,6 +104,23 @@ export function contained(
  */
 export const OFF = "";
 
+/**
+ * The names of the services that can show something over a camera's picture: those
+ * that find things in it or label it. One that only segments in 3D has nothing to
+ * draw there, and is offered in the Scene instead.
+ */
+export function pictureServices(
+  services: readonly {
+    name: string;
+    detections: boolean;
+    classifications: boolean;
+  }[],
+): string[] {
+  return services
+    .filter((s) => s.detections || s.classifications)
+    .map((s) => s.name);
+}
+
 /** The vision services listed for one camera. */
 export interface ListedServices {
   camera: string;
