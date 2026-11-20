@@ -3270,5 +3270,11 @@ as a frame missed. WebKit times to the whole millisecond. Not the desktop window
   row picked only when it is out of sight did not change it. three.js and the page's own code are
   fetched as one chunk the first time Scene is opened: 636 kB, 163 kB gzipped,
   against 599 kB and 151 kB for the panel; the main screen still carries none of it.
+- **After the store visuals and 3D segments joined the page**, with each store's
+  things and each camera's objects listed in the World tree, the page and the build
+  before them, run alternately at load 5 to 25: frames missed live 3.6 to 7.7 %
+  against 1.5 to 3.9 %, the same GPU time (p50 3 to 4 ms), draws a second and picks.
+  The bench's machine has no store or vision service, so the two layers only ask and
+  find nothing; the difference is within what the runs vary by.
 - **Playing on from a moment past never catches up with a live machine**: the newest
   sample moves on as fast as the moment does. A recording stops at its end.

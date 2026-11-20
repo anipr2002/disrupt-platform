@@ -142,7 +142,10 @@ test("moves through the tree from the keyboard, and selects what is clicked in t
 }) => {
   await tree(page).focus();
   await page.keyboard.press("Home");
-  await expect(treeRow(page, "world")).toHaveAttribute("aria-selected", "true");
+  await expect(frameRow(page, "world")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await page.keyboard.press("ArrowDown");
   await expect(frameRow(page, "cam1")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("scene-selected-name")).toHaveText("cam1");
