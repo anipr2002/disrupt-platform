@@ -315,6 +315,33 @@ export interface MachineConfig {
   text: string;
 }
 
+/**
+ * One change to a machine's configuration, kept to one component: its frame set (or
+ * taken away with null), some of its attributes set (null taking one away), a whole
+ * component added, or one taken out. Everything else is kept as written.
+ */
+export type ConfigChange =
+  | {
+      kind: "frame";
+      component: string;
+      frame: Record<string, unknown> | null;
+    }
+  | {
+      kind: "attributes";
+      component: string;
+      set: Record<string, unknown>;
+    }
+  | { kind: "add"; component: Record<string, unknown> }
+  | { kind: "remove"; component: string };
+
+/** What a configuration was, and is or would be with changes made to it. */
+export interface ConfigChanged {
+  before: string;
+  after: string;
+  /** Whether the change was saved, or only worked out. */
+  saved: boolean;
+}
+
 /** An API key for a machine, as Viam's app shows it. */
 export interface ApiKey {
   id: string;
@@ -866,6 +893,13 @@ type TextReply =
   | { type: "config"; id: number; path: string; text: string }
   | { type: "config_saved"; id: number }
   | {
+      type: "config_changed";
+      id: number;
+      before: string;
+      after: string;
+      saved: boolean;
+    }
+  | {
       type: "machines";
       id: number;
       folder: string | null;
@@ -976,6 +1010,7 @@ export class DataLink {
   private readonly logPages = new Map<number, Pending<LogPage>>();
   private readonly configs = new Map<number, Pending<MachineConfig>>();
   private readonly saves = new Map<number, Pending<void>>();
+  private readonly configChanges = new Map<number, Pending<ConfigChanged>>();
   private readonly commandResults = new Map<
     number,
     Pending<Record<string, unknown>>
@@ -1101,6 +1136,7 @@ export class DataLink {
       this.logPages.size +
       this.configs.size +
       this.saves.size +
+      this.configChanges.size +
       this.commandResults.size +
       this.pictures.size +
       this.cloudReplies.size +
@@ -1354,6 +1390,24 @@ export class DataLink {
   /** Writes the configuration of the machine this app started; viam-server applies it. */
   saveConfig(text: string): Promise<void> {
     return this.request(this.saves, { type: "save_config", text });
+  }
+
+  /**
+   * Makes `changes` to the configuration of the machine connected to, keeping all
+   * else as written, and with `save` saves it as `saveConfig` does. Given `base`, the
+   * text the changes were made against, it is refused when the configuration says
+   * anything else now, rather than written over. Gives the text before and after.
+   */
+  changeConfig(
+    changes: readonly ConfigChange[],
+    options: { base?: string; save?: boolean } = {},
+  ): Promise<ConfigChanged> {
+    return this.request(this.configChanges, {
+      type: "change_config",
+      changes,
+      base: options.base ?? null,
+      save: options.save ?? false,
+    });
   }
 
   /**
@@ -1971,6 +2025,12 @@ export class DataLink {
       settle(this.configs, reply.id, { path: reply.path, text: reply.text });
     } else if (reply.type === "config_saved") {
       settle(this.saves, reply.id, undefined);
+    } else if (reply.type === "config_changed") {
+      settle(this.configChanges, reply.id, {
+        before: reply.before,
+        after: reply.after,
+        saved: reply.saved,
+      });
     } else if (reply.type === "machines") {
       settle(this.madeLists, reply.id, {
         folder: reply.folder,
@@ -2174,6 +2234,7 @@ export class DataLink {
       this.logPages,
       this.configs,
       this.saves,
+      this.configChanges,
       this.commandResults,
       this.pictures,
       this.cloudReplies,

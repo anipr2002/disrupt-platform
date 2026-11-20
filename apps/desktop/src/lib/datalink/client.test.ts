@@ -237,6 +237,37 @@ describe("DataLink.frame", () => {
     expect([(await first).buckets, (await second).buckets]).toEqual([1, 2]);
   });
 
+  it("changes a configuration and gives it before and after", async () => {
+    const { link, socket } = await connected();
+    const changing = link.changeConfig(
+      [{ kind: "remove", component: "crate1" }],
+      { base: "{}", save: true },
+    );
+
+    socket.reply(
+      JSON.stringify({
+        type: "config_changed",
+        id: 1,
+        before: "{}",
+        after: '{"components":[]}',
+        saved: true,
+      }),
+    );
+
+    expect(socket.sent[0]).toEqual({
+      type: "change_config",
+      id: 1,
+      changes: [{ kind: "remove", component: "crate1" }],
+      base: "{}",
+      save: true,
+    });
+    await expect(changing).resolves.toEqual({
+      before: "{}",
+      after: '{"components":[]}',
+      saved: true,
+    });
+  });
+
   it("fails only the request an error names", async () => {
     const { link, socket } = await connected();
     const bad = link.frame({ signals: [99], spanNs: 1e9, buckets: 1 });
