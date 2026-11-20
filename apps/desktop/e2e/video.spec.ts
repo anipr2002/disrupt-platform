@@ -9,7 +9,7 @@ import { clockOn, installClockReader } from "./clock-camera";
 import { frameCount, traceView } from "./helpers";
 
 /**
- * Video on the same timeline as the traces, against a viam-server of its own on 18106
+ * Video on the same timeline as the traces, against a viam-server of its own on 18108
  * running Disrupt's clock cameras (`modules/robot/clockcamera`), whose every picture
  * shows the moment it was taken as a code read back here off the screen. So these
  * tests check the picture on screen is the right one for the moment under the
@@ -23,7 +23,7 @@ import { frameCount, traceView } from "./helpers";
 
 const ENGINE = { url: "ws://127.0.0.1:4792", token: "video" };
 const PAGE = "/?port=4792&token=video#/timeline";
-const PORT = 18106;
+const PORT = 18108;
 const ADDRESS = `localhost:${PORT}`;
 const ROOT = path.resolve(__dirname, "../../..");
 const MODULE = path.join(ROOT, "target/robot-module/disrupt-robot-video");

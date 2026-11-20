@@ -323,7 +323,7 @@ export default defineConfig({
     },
     {
       // An engine of its own for the video tests, which connect to a viam-server with
-      // Disrupt's clock cameras that they start on 18106, and record into a folder made
+      // Disrupt's clock cameras that they start on 18108, and record into a folder made
       // fresh for each run. Pages reach it with `?port=4792&token=video`.
       command: "cargo run -p disrupt-datalink --bin disrupt-headless",
       env: {

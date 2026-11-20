@@ -246,7 +246,7 @@ The references and house style:
   13031, and connects to a viam-server of its own on 18107 with a fake UR5e
   (`e2e/fixtures/replay-machine.json`), for plans and drawings played back;
   and one for `video.spec.ts` alone (`?port=4792&token=video`), which records into a folder made fresh for each run
-  (`e2e/video-folder.ts`) and connects to a viam-server it starts itself on 18106 with
+  (`e2e/video-folder.ts`) and connects to a viam-server it starts itself on 18108 with
   two of Disrupt's clock cameras, whose pictures show when they were taken, read back
   off the screen by `e2e/clock-camera.ts`. The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
