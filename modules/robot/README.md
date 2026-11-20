@@ -152,3 +152,43 @@ benchmark and end-to-end tests read the code back off the screen.
 | `width`, `height` | the picture's size; 640 × 480 when not given, and at least 48 × 32 to hold the code |
 | `latency_ms` | how long after taking a picture the camera answers, as a real camera's exposure, readout and queue hold it back |
 | `quality` | JPEG quality from 1 to 100; 75 when not given |
+
+## `disrupt:sim:obstacles`
+
+A world state store (`rdk:service:world_state_store`): how a module tells clients
+about things in the world that are not parts of the machine, for Viam's 3D view and
+for planning around. viam-server's own fake store moves and resizes its shapes as it
+pleases, so nothing can be put where a test needs it; this one holds what its
+configuration gives it, where it says, in the frame it says. An obstacle can step
+along a path, at whole multiples of its step by the Unix clock, so whoever watches
+knows when each step was made; each step is streamed to every client following the
+store's changes (`StreamTransformChanges`), as the whole transform with the field mask
+`pose_in_observer_frame`. Colour and opacity go in each transform's metadata as
+viam-server's own fake puts them.
+
+```json
+{ "name": "shelf", "api": "rdk:service:world_state_store", "model": "disrupt:sim:obstacles",
+  "attributes": {
+    "obstacles": [
+      { "name": "crate", "parent": "table",
+        "translation": { "x": 0, "y": 0, "z": 100 },
+        "orientation": { "o_x": 0, "o_y": 0, "o_z": 1, "theta": 90 },
+        "geometry": { "type": "box", "x": 200, "y": 150, "z": 120,
+                      "translation": { "x": 0, "y": 0, "z": 0 } },
+        "color": { "r": 217, "g": 119, "b": 6 }, "opacity": 0.7,
+        "path": [ { "x": 0, "y": 0, "z": 100 }, { "x": 300, "y": 0, "z": 100 } ],
+        "every_ms": 2000 }
+    ],
+    "silent": false, "stream": true } }
+```
+
+| Attribute | Meaning |
+|---|---|
+| `obstacles[].name` | what the store calls it; unique within the store |
+| `obstacles[].parent` | the frame it is placed in; `world` when not given |
+| `obstacles[].translation`, `orientation` | where it is in that frame, in millimetres, and how it is turned, as viam's orientation vector in degrees |
+| `obstacles[].geometry` | `box` (`x`, `y`, `z`), `sphere` (`r`) or `capsule` (`r`, `l`), in millimetres, its centre set off by its own `translation` |
+| `obstacles[].color`, `opacity` | red, green and blue from 0 to 255, and opacity from 0 to 1, in the transform's metadata |
+| `obstacles[].path`, `every_ms` | places to step through in turn, one every `every_ms` (at least 10), instead of `translation` |
+| `silent` | every call waits until its caller gives up, as a store whose source has hung |
+| `stream` | `false` refuses the stream of changes, as a store built before stores were asked to stream; `ListUUIDs` and `GetTransform` still answer |

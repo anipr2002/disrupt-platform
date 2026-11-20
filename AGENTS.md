@@ -24,9 +24,9 @@ with a Rust core and a Next.js UI.
 | `crates/engine` | Sample storage and viewport queries, and point clouds kept by time and thinned to what a view can show. No I/O, no async, no UI |
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
-| `crates/recorder` | Recording a connected machine to MCAP files on its own thread, the folder they are kept in, opening one to play back, searching them for where a signal crossed a value, the episodes marked over stretches of a machine's time, and the alerts that mark one when a live signal crosses a value |
+| `crates/recorder` | Recording a connected machine to MCAP files on its own thread (with what its world state stores held, change by change), the folder they are kept in, opening one to play back, searching them for where a signal crossed a value, the episodes marked over stretches of a machine's time, and the alerts that mark one when a live signal crosses a value |
 | `crates/draw` | Takes the draw calls of Viam's standalone visualizer: a Connect server for `draw.v1.DrawService` on this computer's loopback, port 3030, which keeps what programs draw for the Scene and holds nothing that could move a machine |
-| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
+| `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
 | `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; and a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against |
@@ -208,7 +208,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run fourteen engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run fifteen engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -248,7 +248,12 @@ The references and house style:
   and one for `video.spec.ts` alone (`?port=4792&token=video`), which records into a folder made fresh for each run
   (`e2e/video-folder.ts`) and connects to a viam-server it starts itself on 18108 with
   two of Disrupt's clock cameras, whose pictures show when they were taken, read back
-  off the screen by `e2e/clock-camera.ts`. The tests of a machine with a remote part start their own
+  off the screen by `e2e/clock-camera.ts`; and one for `module-visuals.spec.ts` alone
+  (`?port=4798&token=visuals`), which records into a folder made fresh for each run
+  (`e2e/visuals-folder.ts`) and connects to a viam-server it starts itself on 18113
+  with Disrupt's module, whose world state stores hold a crate that steps between two
+  places every two seconds by the clock, a post in a store that cannot stream, and a
+  store that never answers. The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of

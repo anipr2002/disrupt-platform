@@ -345,9 +345,18 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   configuration gives parts frames. A recording keeps the frame system, so a recording
   played back has its scene too, but only the frame system the machine had when the
   recording ended: a frame moved during it is shown where it ended up throughout.
-  Obstacles a machine's world state stores report are drawn while the scene is live,
-  asked for twice a second; they are not recorded, so a recording played back shows
-  none. Meshes are not drawn, visual or collision, so an arm described only by meshes
+  What modules publish through a machine's world state stores is drawn as it
+  changes: each store's stream of changes is followed, and a store that cannot stream
+  is asked twice a second, so a change shows within milliseconds from one and within
+  half a second from the other. Boxes, balls and capsules are drawn in the colour and
+  opacity the store gives, or quiet grey, and listed by name; a mesh or a cloud of
+  points a store holds is named and not drawn. A store that does not answer, or that
+  viam-server says has failed, is named in red with the reason, and what it last held
+  is still drawn. A recording keeps every change, so a recording played back shows
+  what the stores held at the moment under the cursor; a store that is polled is
+  recorded as often as it is asked. A moment is rebuilt from every change before it, so
+  scrubbing a long recording of a store that changes hundreds of times a second is
+  slow (about 140 ms a moment after an hour at 540 changes a second). Meshes are not drawn, visual or collision, so an arm described only by meshes
   shows no links; nor are frames of a remote part, or a gripper's fingers. Move
   mode (dragging an arm to a pose) and build mode (placing frames and obstacles) are
   not built. Frames' axes are red, green and blue for x, y and z, the one place those

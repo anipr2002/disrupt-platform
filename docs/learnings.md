@@ -3039,3 +3039,86 @@ agents building and testing.
   (H.264 through VideoToolbox on macOS, and something else on Linux) and a decoder
   in the window, which may use no WebAssembly, is a large dependency; it would cut
   the size several times over and is the owner's call.
+
+## 2026-11-20: following what modules publish through world state stores
+
+**Trust level.** viam-server 1.16.0 (RDK v1.16.0, API v0.1.603) on an M1 Pro with 8
+cores, with Disrupt's simulated store (`disrupt:sim:obstacles`) and viam-server's own
+fake (`rdk:builtin:fake`). Load averages beside each number, while other projects
+built. Viam's Python SDK, real perception modules and Viam's browser page were not
+tried. The tests are `crates/machine/tests/visuals.rs`,
+`crates/recorder/tests/world_state.rs` and `apps/desktop/e2e/module-visuals.spec.ts`.
+
+- **Stores can stream their changes.** `StreamTransformChanges` sends each addition,
+  removal and update. viam-server's own server sends an empty reply first ("so the
+  client doesn't block while checking for errors"); without it, a client waits for the
+  stream's headers until its limit. The app opens the stream first, then reads all the
+  store holds (`ListUUIDs`, `GetTransform`), then applies each change. A store whose
+  stream fails to open, or sends nothing within the 2 s call limit, is asked twice a
+  second instead, as the Scene did before, and asked to stream again every half
+  minute.
+- **An update may carry only what changed, named two ways.** viam-server's fake sends a
+  transform holding only the new field and a mask in JSON names
+  (`poseInObserverFrame.pose.y`, `physicalObject.geometryType.value.radiusMm`); the
+  specification and Viam's `draw` package send the whole transform and masks in field
+  names (`pose_in_observer_frame`). The app turns either into field names and puts
+  exactly the fields named into what it holds; a path it does not know, or an update
+  of a thing it does not hold, makes it read that thing whole. Reading Viam's own
+  visualizer (motion-tools v1.45.1, `useWorldState.svelte.ts`, not run), it copies the
+  whole pose for any path under the pose, which would zero x and z of the fake's
+  sphere given only its y; it sits at x = 0, z = 0, so that does not show there.
+- **Stores drop changes.** viam-server's fake has one queue for all clients, so two
+  clients split its changes between them, and drops a change when the queue is full;
+  Viam's guide to writing a store does the same per client. So a streaming store is
+  asked for its ids every five seconds: ids other than those held bring a full read,
+  and no answer names the store silent. A dropped move of a thing still held is not
+  caught until its next change.
+- **Colour comes in two forms.** Viam's `draw` package puts `colors` (red, green and
+  blue bytes) and `opacities` (a byte each) as base64 in the transform's metadata, with
+  `show_axes_helper` and `invisible`; viam-server's fake puts `color` as `{r, g, b}`
+  and `opacity` from 0 to 1. Both are read. A thing given no colour keeps the Scene's
+  quiet grey.
+- **Delay and cost.** `cargo test --release -p disrupt-machine --test visuals
+  cost_of_following_a_store -- --ignored --nocapture`, load 6 to 16. From a change in
+  the store to the app holding it, 53 steps of a ball stepping every 1130 ms at whole
+  multiples of it by the clock (no multiple of the half second between polls, so the
+  polls fall everywhere in a step; a step of 1 s gave a constant 43 ms, the polls'
+  phase, at first):
+
+  | | p50 | p95 | most |
+  |---|---|---|---|
+  | Streaming | 3 ms | 4 ms | 24 ms |
+  | Polling | 253 ms | 470 ms | 498 ms |
+
+  With 20 things each stepping every 37 ms (540 changes a second), over 20 s: viam-server
+  and the module used 0.6 % of a core with no one following, 6.7 % streamed to the
+  app and 4.5 % polled; the app's process 1.7 % and 1.0 %. Polling took 19 changes a
+  second of the 540: it sees where things are twice a second, not how they got there,
+  and records only that. The Scene asks the engine twenty times a second with the
+  revision it has, so it adds up to 50 ms and a frame. To the screen, measured by
+  `module-visuals.spec.ts` in the dev build in headless WebKit (a page-side observer of
+  each thing's place in the list, against the clock its steps are made on): a crate
+  in a streaming store, p50 42 ms, p95 48 ms, most 53 ms over 12 changes; a beacon in
+  a polled store stepping every 2.3 s, p50 309 ms, p95 493 ms over 11.
+- **Recording every change is cheap.** `cargo test --release -p disrupt-recorder --lib
+  cost_of_a_moving_store -- --ignored --nocapture`, three runs at load 8 to 16: 32,400
+  changes of 20 boxes took 9.4 µs each on the recorder's thread and 52 bytes each in
+  the file once MCAP compressed it, about 101 MB an hour at 540 changes a second. The
+  file opened in 330 ms and the moment half way through was rebuilt in 2.2 ms.
+  Playing back rebuilds a moment from every change before it, so both grow with the
+  number of changes: an hour at that rate would take about 20 s to open and 140 ms a
+  moment. Snapshots every so often would bound that; not built.
+- **Decision: Foxglove's `SceneUpdate`.** One topic per store, so deleting all of a
+  topic's entities clears one store, which is how each file starts and how a recorder
+  that fell behind starts again. Each thing is an entity in its store's frame, drawn
+  as cubes, spheres, and a cylinder between two spheres for a capsule, in metres, with
+  its name; Foxglove's 3D panel places them only when given the frames, which the
+  recording keeps in its own form. What is read back is the thing as the Scene shows
+  it, in the entity's metadata, since a capsule and millimetres do not survive the
+  trip through Foxglove's shapes; serde_json reads a turned thing's quaternion back to
+  within its last bit. How each store was followed is on `/world_state/stores`.
+- **Decision: a silent or failed store's things are kept.** What it last said it held
+  is still drawn, and the store is named in red with the reason and since when, saying
+  how many things are shown. The planner does not use what the app follows: it still
+  asks each store as a plan is asked for, and refuses to plan when one does not answer
+  (2026-11-20).
