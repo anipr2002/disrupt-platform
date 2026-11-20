@@ -63,7 +63,12 @@ const readout = (plot: Locator, name: string) =>
 const measurement = (page: Page) =>
   page.getByRole("region", { name: "Measurement" });
 
-/** Shift-drags across the first plot from one fraction of its width to another. */
+/**
+ * Shift-drags across the first plot from one fraction of its width to another, and
+ * waits for the Measurement panel to finish opening. It slides open over 200 ms and
+ * the plots narrow as it does, so anything read off them before then, such as where
+ * the marked stretch is, belongs to a layout that is still moving.
+ */
 async function measureAcross(page: Page, from: number, to: number) {
   const box = await pointAt(page, plots(page).first(), from);
   await page.keyboard.down("Shift");
@@ -73,6 +78,14 @@ async function measureAcross(page: Page, from: number, to: number) {
   });
   await page.mouse.up();
   await page.keyboard.up("Shift");
+  await expect(measurement(page)).toBeVisible();
+  await page
+    .locator('[data-panel="measurement"]')
+    .evaluate((panel) =>
+      Promise.all(
+        panel.getAnimations({ subtree: true }).map((motion) => motion.finished),
+      ),
+    );
 }
 
 test.describe("the crosshair", () => {

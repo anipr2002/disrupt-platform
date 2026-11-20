@@ -2933,3 +2933,19 @@ other agents built and tested. `crates/machine/tests/step_accuracy.rs`.
   had at their time, the rest falling about a step's change from it, and the error
   stayed far under the limit. The tick's time is kept.
 
+
+## 2026-11-20: a test that read the plots while a side panel was opening
+
+`reading-values.spec.ts`, "the marked stretch stays on the same times when the view
+moves", failed about once in fifty runs (1 of 50 at load 19 to 29). It read where the
+marked stretch was 36 ms after the drag was let go, stepped back in time, and asked
+that the stretch had moved right by more than 20 px. Letting go opens the Measurement
+panel, which widens over 200 ms (`side-panel.tsx`), and the plots narrow as it does,
+pulling the stretch left. Read early in that slide, a step of a tenth of the plot's
+width showed as 18 px.
+The trace's own pictures show the panel shut at the first reading and open at the
+last. Nothing in the app was wrong: the stretch kept its times throughout. The tests
+that measure now wait for the panel to finish opening, through the browser's own
+list of running transitions (`getAnimations`), before reading anything off the plots.
+Any test that reads positions on the plots just after opening or shutting a side
+panel must do the same.
