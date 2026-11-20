@@ -30,6 +30,9 @@ const DRAW_PORT = 13034;
 export default defineConfig({
   testDir: "./bench",
   testMatch: "scene.bench.ts",
+  // Not test-results itself, which Playwright empties first: the end-to-end tests'
+  // pictures of the Scene are kept there.
+  outputDir: "test-results/scene-bench",
   timeout: 900_000,
   workers: 1,
   reporter: [["list"]],

@@ -172,7 +172,7 @@ export function WorldTree({
                 onClick={(event) => onSelect(row.id, event.shiftKey)}
                 title={on ? "Shift-click another to measure to it" : undefined}
                 className={clsx(
-                  "group absolute inset-x-0 flex cursor-default items-center gap-1 rounded-lg pr-1 text-[13px] select-none",
+                  "group absolute inset-x-0 flex cursor-default items-center outline-none gap-1 rounded-lg pr-1 text-[13px] select-none",
                   on
                     ? "bg-indigo-50 text-indigo-700"
                     : mark >= 0
