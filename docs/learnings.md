@@ -3332,3 +3332,66 @@ and `motion.rs`, `crates/datalink/tests/config_change.rs`, `lib/scene/build.test
   from the joints read at the moment shown; while a frame is dragged the moment does
   not change, so the joints last read are used again rather than asked of the engine
   for every pointer move. How long a drag takes to reach the screen was not measured.
+
+## 2026-11-20: move mode, dragging an arm's end to a goal
+
+**Trust level.** viam-server 1.16.0 on an M1 Pro with 8 cores, a fake UR5e
+(`"arm-model": "ur5e"`) and one on viam-server's simulated driver, with Disrupt's
+module holding a slab under the end (`disrupt:sim:obstacles`). Load averages of 18 to
+35 on 8 cores while other agents built. Planning times are from `planning_times` in
+`crates/machine/tests/motion.rs`, run by hand, which times the motion service's
+`DoCommand {"plan": …}` in the engine; the page's times are from
+`apps/desktop/e2e/move-mode.spec.ts` in WebKit driven by Playwright, and from
+`pnpm --filter @disrupt/desktop bench:scene`. Not the desktop window, not a real arm.
+
+- **No preview while dragging.** The only inverse kinematics viam-server offers a
+  client is the motion service's planner; its frame system service turns joints into
+  poses, not back. A plan to each pointer position, 20 tries each at load 18 to 32:
+
+  | Move from the bent UR5e | Time, min, median, max | Within two frames (33 ms) |
+  |---|---|---|
+  | End nudged 20 mm, nothing in the way | 1, 1, 94 ms | 19 of 20 |
+  | End moved (150, 150, −100) mm | 3, 3, 58 ms | 19 of 20 |
+  | Base and shoulder turned, end moved 1.0 m | 5, 9, 20 ms | 20 of 20 |
+  | End moved 300 mm past a wall in the way | 76, 93, 141 ms | 0 of 20 |
+
+  It answers within two frames in free space, but not reliably (one in twenty took
+  58 to 94 ms), and never near something to go around, which is where seeing the arm
+  before planning would matter. Each answer is also a plan the engine keeps (the newest
+  64) and writes down for the recorder, so a plan per pointer move would push out the
+  plan shown and fill recordings with plans nobody asked for. So the goal is planned
+  once, when the drag ends, and nothing shows the arm before that. A preview would need
+  inverse kinematics of our own on the kinematic model the Scene already places, which
+  is not built.
+- **From letting go to the plan drawn**, the slab in the way, at load about 35: 571 ms,
+  of which the motion service took 519 ms, for 7 steps round the slab. The rest is the
+  store's obstacles read, the plan checked for touching and sent, and the page drawing
+  the ghost arm on its next frame.
+- **The page holds its frame rate while the goal is dragged.** The Scene benchmark
+  (125 frames, a moving arm, three cameras' clouds, drawings) now drags the goal for
+  the arm's end up and down for five seconds and compares that with turning the view
+  for five seconds in the same run. First built, dragging missed 3.3, 5.0 and 11 % of
+  frames in three runs against 0.7, 4.3 and 3.3 % for turning (p99 32 to 34 ms against
+  24 to 31). Two costs were the page's own: the label for what the planner says at the
+  goal had its size read every frame though it was empty, which forced a layout after
+  the goal's numbers were written; and React was told the goal was proposed at every
+  move of the pointer. With both gone, three runs at load 17 to 55: dragging missed
+  1.6, 2.6 and 3.1 % against 2.7, 4.5 and 1.9 % turning, p50 17 ms throughout, and the
+  scene's own work per frame was 2 ms at p95 either way. That is within what runs vary
+  by.
+- **From letting go to the plan drawn in the benchmark**, nothing in the way, six
+  drags each run: the first 308 to 1,408 ms, the rest 33 to 420 ms, mostly 40 to 130.
+  The first plan after connecting is the slow one every time.
+- **A plan asked for cannot be called off.** The data link has no way to cancel a
+  request, and a plan in viam-server runs to its end. So the page asks for one plan at
+  a time: a goal dragged again while one is planned waits, replacing any goal already
+  waiting, and goes as soon as the answer in flight comes back, which is thrown away.
+  Asking for both at once would only have them share viam-server's cores.
+- **A gripper can be what is put at the goal.** Naming the gripper as the motion
+  service's `component_name` moves the arm so the gripper's frame lands there; the
+  test's gripper, 100 mm out along the end's z, landed within 1 mm, and naming the arm
+  instead missed by exactly 100 mm. A part not mounted on the arm is refused before
+  anything is planned.
+- **A goal is sent in the arm's own base** (`<arm>_origin`), the frame viam-server reads
+  the end in, so it means the same whatever the arm stands on. Turned into the base and
+  back it comes to the same pose in the world to 10⁻⁹ mm, pointing straight down too.

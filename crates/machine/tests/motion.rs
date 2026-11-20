@@ -878,7 +878,7 @@ async fn plan_events_should_forget_the_plans_of_the_machine_connected_before() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement, not a test"]
 async fn planning_times() {
-    const RUNS: usize = 10;
+    const RUNS: usize = 20;
     let machine = FakeMachine::start(ARM_IN_A_CRATE);
     let (engine, connector) = connected(&machine).await;
     let near_goal = moved_by(
@@ -911,7 +911,15 @@ async fn planning_times() {
     let mut components: Vec<serde_json::Value> =
         serde_json::from_str(ARM_IN_A_CRATE).expect("the components are JSON");
     components.push(serde_json::from_str(&wall).expect("the wall is JSON"));
+    // A step of a drag, as an instant preview would plan it at each move of the pointer.
+    let nudge = moved_by(
+        end_at(&connector, &engine, &machine, &BENT).await,
+        20.0,
+        0.0,
+        0.0,
+    );
     let goals = [
+        ("a 20 mm nudge", nudge),
         ("near", near_goal),
         ("far", far_goal),
         ("around a wall", past_wall),
@@ -949,9 +957,12 @@ async fn planning_times() {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
             .unwrap_or_default();
         if let (Some(least), Some(most)) = (times.first(), times.last()) {
+            // Two frames at 60 Hz: what an instant preview would have to answer within.
+            let in_two_frames = times.iter().filter(|t| **t <= 33.4).count();
             println!(
-                "{name}: min {least:.0} ms, median {:.0} ms, max {most:.0} ms, steps {steps:?}, load {load}",
+                "{name}: min {least:.0} ms, median {:.0} ms, max {most:.0} ms, {in_two_frames} of {} within two frames, steps {steps:?}, load {load}",
                 times[times.len() / 2],
+                times.len(),
             );
         }
     }

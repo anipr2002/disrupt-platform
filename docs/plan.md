@@ -369,9 +369,17 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   slow (about 140 ms a moment after an hour at 540 changes a second). Meshes are not
   drawn, visual or collision, so an arm described only by meshes shows no links; nor
   are frames of a remote part, or a gripper's fingers. A gizmo moves and turns a
-  selected frame and proposes the pose, in the world and in its parent, but nothing
-  moves anything to it yet: move mode (dragging an arm to a pose, then planning) is not
-  built. Build mode (B) changes the configuration instead: a part's frame moved and
+  selected frame and proposes the pose, in the world and in its parent. Move mode (E)
+  drags an arm's end, or a part mounted on the arm such as its gripper, to a goal,
+  plans when the drag ends and runs the plan as any other; it plans only while the
+  Scene follows the machine live, never on a recording, in build mode, or while build
+  mode has changes not saved, since the scene then shows frames the machine does not
+  have. Nothing shows where the arm would be while the goal is dragged, since the
+  motion service is the only inverse kinematics viam-server offers and answers too
+  slowly to follow the pointer; a goal is only seen planned once the drag ends. A plan
+  asked for cannot be called off, so a goal dragged again waits for the plan in flight,
+  whose answer is then thrown away. Build mode (B) changes the configuration instead:
+  a part's frame moved and
   turned with the gizmo or typed in exact numbers (its turn in the form the file
   writes it), hung from another frame, and given a box, ball or capsule; obstacles
   added in the world or under any frame, and taken out. What is not saved is drawn
@@ -381,7 +389,8 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   changed elsewhere since build mode read it is not written over: the bar says so,
   and offers to put the changes on the new file. It works for a machine this app runs
   from a file and one with Disrupt's access service, as Configure does; a recording
-  played back has no build mode. Only a component's own frame is changed: a remote
+  played back has no build mode. Move mode and build mode are never on together:
+  entering either leaves the other. Only a component's own frame is changed: a remote
   part's frames, a frame's second shape, a shape's turn and meshes are not, and
   there are no handles to drag a shape's size. Going to the timeline and back keeps the moment but not what the plots had
   open, such as a measurement. Frames' axes are red, green and blue for x, y and z, the
