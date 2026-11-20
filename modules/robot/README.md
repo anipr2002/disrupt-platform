@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
 Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
-six models.
+seven models.
 
 ## `disrupt:sim:encoder`
 
@@ -192,3 +192,34 @@ viam-server's own fake puts them.
 | `obstacles[].path`, `every_ms` | places to step through in turn, one every `every_ms` (at least 10), instead of `translation` |
 | `silent` | every call waits until its caller gives up, as a store whose source has hung |
 | `stream` | `false` refuses the stream of changes, as a store built before stores were asked to stream; `ListUUIDs` and `GetTransform` still answer |
+
+## `disrupt:sim:segments`
+
+A vision service that finds the objects its configuration gives it, in 3D: its
+`GetObjectPointClouds` answers with each object as points over the faces of a box,
+and the box itself with the object's label, whatever the camera sees. viam-server
+1.16 has no 3D segmenter built in (`obstacles_pointcloud`, `obstacles_depth`,
+`obstacles_distance` and `detections_to_segments` are not registered), so nothing
+else gives a fake machine segments. It has no detections or classifications, and
+never reads its camera.
+
+```json
+{ "name": "segmenter", "api": "rdk:service:vision", "model": "disrupt:sim:segments",
+  "attributes": { "camera_name": "cam",
+    "objects": [
+      { "label": "crate", "translation": { "x": 0, "y": 0, "z": 600 },
+        "orientation": { "o_x": 0, "o_y": 0, "o_z": 1, "theta": 30 },
+        "box": { "x": 200, "y": 150, "z": 100 }, "spacing": 10, "color": "#c2410c" } ] } }
+```
+
+| Attribute | Meaning |
+|---|---|
+| `camera_name` | the camera it is for, which it names as its default camera |
+| `objects[].label` | what it calls the object |
+| `objects[].translation`, `orientation` | where the box's centre is in the camera's frame, in millimetres, and how it is turned, as viam's orientation vector in degrees |
+| `objects[].box` | the box's size along x, y and z, in millimetres |
+| `objects[].spacing` | how far apart its points are, in millimetres; 10 when not given. At most a million points an object |
+| `objects[].color` | the points' colour, `#rrggbb`; none when not given |
+
+`DoCommand {"objects": [...]}` replaces the objects with those given, in the same
+form, as an object moving would, and answers `{"objects": n}`.

@@ -1,6 +1,6 @@
 // Command disrupt-robot is Disrupt's module for viam-server.
 //
-// It holds six models: disrupt:sim:encoder (see package simencoder), an encoder on a
+// It holds seven models: disrupt:sim:encoder (see package simencoder), an encoder on a
 // simulated motor, so viam-server's control loops can be run and tuned with no
 // hardware; disrupt:robot:access (see package access), which serves the machine's log
 // and configuration file to Disrupt, as viam-server's own API cannot;
@@ -10,7 +10,8 @@
 // disrupt:sim:obstacles (see package simobstacles), a world state store holding
 // the obstacles its configuration gives it, still, or silent when told to be; and
 // disrupt:sim:clockcamera (see package clockcamera), a camera whose every picture
-// shows when it was taken.
+// shows when it was taken; and disrupt:sim:segments (see package simsegments), a
+// vision service that finds the objects its configuration gives it in 3D.
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	"go.viam.com/rdk/module"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/services/generic"
+	"go.viam.com/rdk/services/vision"
 	"go.viam.com/rdk/services/worldstatestore"
 
 	"disrupt/robot/access"
@@ -28,6 +30,7 @@ import (
 	"disrupt/robot/simclock"
 	"disrupt/robot/simencoder"
 	"disrupt/robot/simobstacles"
+	"disrupt/robot/simsegments"
 )
 
 func main() {
@@ -38,5 +41,6 @@ func main() {
 		resource.APIModel{API: sensor.API, Model: simclock.Model},
 		resource.APIModel{API: worldstatestore.API, Model: simobstacles.Model},
 		resource.APIModel{API: camera.API, Model: clockcamera.Model},
+		resource.APIModel{API: vision.API, Model: simsegments.Model},
 	)
 }

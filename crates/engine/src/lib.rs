@@ -12,7 +12,9 @@
 //!
 //! A camera's point cloud is not a time series, so it has a module of its own, [`cloud`],
 //! held to the same rule: a view is given no more points than it has pixels, thinned
-//! on a voxel grid, and clouds are kept by time within a set amount of memory.
+//! on a voxel grid, and clouds are kept by time within a set amount of memory. A
+//! vision service's 3D segments, objects each with their own small cloud, are kept and
+//! thinned the same way in [`segments`].
 //!
 //! The crate does no I/O and knows nothing about async runtimes, sockets or Tauri, so
 //! it can be tested and benchmarked on its own and reused by any front end.
@@ -40,6 +42,7 @@ pub mod pcd;
 mod profile;
 mod ring;
 pub mod robot;
+pub mod segments;
 pub mod step;
 pub mod synthetic;
 pub mod wire;

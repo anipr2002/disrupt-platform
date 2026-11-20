@@ -30,7 +30,9 @@ use crate::visuals::{self, Visuals};
 use crate::watch::{self, Kind};
 
 mod clouds;
+mod segments;
 pub use clouds::TakenCloud;
+pub use segments::{SEGMENTS_PER_SECOND, TakenSegments};
 
 /// The kind of resource a camera is.
 const CAMERA: &str = "rdk:component:camera";
@@ -235,6 +237,8 @@ struct Shared {
     pictures: Mutex<PictureBook>,
     /// The point clouds kept, apart for the same reason.
     clouds: Mutex<Clouds>,
+    /// What vision services found in 3D, kept, and when each camera may next be asked.
+    segments: Mutex<segments::SegmentBook>,
     /// Which cameras are shown live, and how each camera's loop is doing.
     watches: Watches,
     /// Counts the stops asked for, so a command can tell whether one came after it
@@ -340,6 +344,7 @@ impl Connector {
                 log: Arc::new(Mutex::new(LogBook::default())),
                 pictures: Mutex::new(PictureBook::default()),
                 clouds: Mutex::new(Clouds::default()),
+                segments: Mutex::new(segments::SegmentBook::default()),
                 watches: Watches::default(),
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
                 plans: Plans::default(),
@@ -398,6 +403,11 @@ impl Connector {
                 .clear();
             self.shared
                 .clouds
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.shared
+                .segments
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();

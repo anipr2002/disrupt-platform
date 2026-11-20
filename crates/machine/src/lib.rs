@@ -50,7 +50,9 @@
 //! with a label and how sure the service is, and labels for the whole picture. The
 //! results arrive with, and are kept with, the very picture they were computed from.
 //! [`Connector::vision_services`] says which services there are and which camera each
-//! is for.
+//! is for. [`Connector::segments`] asks a service that segments in 3D for the objects
+//! in a camera's point cloud ([`Segments`]), each its own points and a labelled box,
+//! paced to at most [`SEGMENTS_PER_SECOND`] a camera, and keeps some to look back at.
 //!
 //! [`Connector::open_shell`] opens a [`Shell`] on the machine through viam-server's own
 //! shell service, when its configuration has one: a terminal on the robot, reached the
@@ -102,6 +104,7 @@ mod proto;
 mod reach;
 mod readings;
 mod sample;
+mod segments;
 mod shell;
 mod teleop;
 mod tune;
@@ -115,8 +118,8 @@ pub use capture::{KEPT_PER_SECOND, LIVE_PATIENCE, SHOWN_PER_SECOND};
 pub use client::{ApiKey, Client, Image, ResourceName};
 pub use command::{Command, Outcome, Pose, can_move};
 pub use connector::{
-    Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, Snapshot, State, Status,
-    TakenCloud,
+    Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, SEGMENTS_PER_SECOND, Snapshot,
+    State, Status, TakenCloud, TakenSegments,
 };
 pub use frames::{
     Frame, FrameSystem, FramesSeen, Geometry, Joint, JointKind, Link, Model, Placement, Rotation,
@@ -135,6 +138,7 @@ pub use plan_log::{MOST_PLAN_EVENTS, OPERATOR, PlanEvent, PlanHappened, PlanRun,
 pub use point_cloud::{PCD, decode_pcd};
 pub use reach::{ANSWER_WITHIN, answers};
 pub use sample::Sampling;
+pub use segments::{Segments, segments_of};
 pub use shell::{SHELL, Shell, ShellOutput, TermSize};
 pub use teleop::{BUILTIN_MOTION, MOTION, Stopped, TELEOP_PATIENCE, TeleopEnded};
 pub use tune::{Gains, LONGEST_STEP, StepRun, StopMark, gains_in, with_gains};
