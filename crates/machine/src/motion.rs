@@ -78,7 +78,12 @@ pub struct Goal {
     /// The frame the pose is in: [`WORLD`](crate::WORLD), another part's frame, or `None` for the
     /// arm's own base, which is the frame its end pose is read in.
     pub frame: Option<String>,
-    /// Where the end is to be, and which way it is to face.
+    /// The part to put at `pose`: one mounted on the arm, such as its gripper, by its
+    /// frame's name; `None` for the arm's own end. The arm moves either way. Absent from
+    /// goals made before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// Where the end, or the part, is to be, and which way it is to face.
     pub pose: Pose,
 }
 
@@ -185,7 +190,8 @@ fn move_request(service: &str, component: &str, goal: &Goal, world_state: &Value
     let pose = &goal.pose;
     json!({
         "name": service,
-        "component_name": component,
+        // The motion service moves the arm to put whichever frame it is named at the pose.
+        "component_name": goal.part.as_deref().unwrap_or(component),
         "destination": {
             "reference_frame": goal.frame.clone().unwrap_or_else(|| format!("{component}_origin")),
             "pose": {
@@ -301,9 +307,11 @@ fn others_moving(steps: &[HashMap<String, Vec<f64>>], component: &str) -> Vec<St
 fn path_length(
     system: &FrameSystem,
     component: &str,
+    part: Option<&str>,
     inputs: &HashMap<String, Vec<f64>>,
     steps: &[Vec<f64>],
 ) -> f64 {
+    let measured = part.unwrap_or(component);
     let mut total = 0.0;
     let mut last: Option<[f64; 3]> = None;
     let end_at = |joints: &[f64]| {
@@ -314,7 +322,7 @@ fn path_length(
                 inputs.get(name).cloned().unwrap_or_default()
             }
         });
-        placed.frame(component).map(|p| p.point())
+        placed.frame(measured).map(|p| p.point())
     };
     for (i, pair) in steps.windows(2).enumerate() {
         let from = if i == 0 { 0 } else { 1 };
@@ -480,7 +488,7 @@ fn make_plan(
         .map(|(part, values)| (part.clone(), in_part_units(model_of(part), values)))
         .collect();
     let (touching, unchecked) = touching(system, component, &inputs, reported);
-    let path_mm = path_length(system, component, &inputs, &steps);
+    let path_mm = path_length(system, component, goal.part.as_deref(), &inputs, &steps);
     inputs.remove(component);
     Ok(Plan {
         plan: 0,
@@ -645,6 +653,16 @@ impl Connector {
                 return Err(MachineError::InvalidCommand {
                     reason: format!(
                         "{component} has no frame in the machine's configuration, so the motion service cannot plan for it"
+                    ),
+                });
+            }
+            if let Some(part) = goal.part.as_deref()
+                && part != component
+                && !hangs_below(&system, part, &component)
+            {
+                return Err(MachineError::InvalidCommand {
+                    reason: format!(
+                        "{part} is not mounted on {component}, so moving {component} cannot put it there"
                     ),
                 });
             }
@@ -836,6 +854,7 @@ mod tests {
     fn goal() -> Goal {
         Goal {
             frame: Some(WORLD.to_owned()),
+            part: None,
             pose: Pose {
                 x: 300.0,
                 y: -20.0,
@@ -857,6 +876,30 @@ mod tests {
         assert_eq!(request["destination"]["reference_frame"], "world");
         assert_eq!(request["destination"]["pose"]["o_z"], -1.0);
         assert_eq!(request["destination"]["pose"]["theta"], 45.0);
+    }
+
+    #[test]
+    fn move_request_should_name_the_part_to_put_at_the_pose_when_there_is_one() {
+        let mut goal = goal();
+        goal.frame = None;
+        goal.part = Some("gripper1".to_owned());
+
+        let request: Value =
+            serde_json::from_str(&move_request("builtin", "arm1", &goal, &json!({}))).unwrap();
+
+        assert_eq!(request["component_name"], "gripper1");
+        assert_eq!(request["destination"]["reference_frame"], "arm1_origin");
+    }
+
+    #[test]
+    fn goal_should_read_one_written_before_it_named_a_part() {
+        let goal: Goal = serde_json::from_value(json!({
+            "frame": "world",
+            "pose": { "x": 1.0, "y": 2.0, "z": 3.0, "o_x": 0.0, "o_y": 0.0, "o_z": 1.0, "theta": 0.0 }
+        }))
+        .unwrap();
+
+        assert_eq!(goal.part, None);
     }
 
     #[test]
@@ -1292,7 +1335,13 @@ mod tests {
         };
 
         // A quarter turn of a 200 mm reach sweeps a quarter circle, 314 mm.
-        let length = path_length(&system, "arm", &HashMap::new(), &[vec![0.0], vec![90.0]]);
+        let length = path_length(
+            &system,
+            "arm",
+            None,
+            &HashMap::new(),
+            &[vec![0.0], vec![90.0]],
+        );
 
         let arc = std::f64::consts::FRAC_PI_2 * 200.0;
         assert!((length - arc).abs() < 0.5, "{length} is not about {arc}");

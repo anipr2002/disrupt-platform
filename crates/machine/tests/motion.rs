@@ -61,6 +61,17 @@ const ARM_AND_TABLE: &str = r#"[
                                   "value": { "x": 0, "y": 0, "z": 1, "th": 90 } } } }
 ]"#;
 
+/// The fake UR5e with a gripper on its end, 100 mm out along the end's z, and a box on
+/// the world that is not on the arm.
+const ARM_WITH_GRIPPER: &str = r#"[
+    { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" }, "frame": { "parent": "world" } },
+    { "name": "gripper1", "api": "rdk:component:gripper", "model": "rdk:builtin:fake",
+      "frame": { "parent": "arm1", "translation": { "x": 0, "y": 0, "z": 100 } } },
+    { "name": "post", "api": "rdk:component:generic", "model": "rdk:builtin:fake",
+      "frame": { "parent": "world", "translation": { "x": 0, "y": 900, "z": 0 } } }
+]"#;
+
 /// Where the table frame of [`ARM_AND_TABLE`] is in the world, and how it is turned: a
 /// quarter about z, so its x is the world's y and its y the world's -x.
 const TABLE: [f64; 3] = [-400.0, -500.0, 30.0];
@@ -185,6 +196,7 @@ fn end(engine: &Engine, machine: &FakeMachine) -> Pose {
 fn moved_by(from: Pose, dx: f64, dy: f64, dz: f64) -> Goal {
     Goal {
         frame: None,
+        part: None,
         pose: Pose {
             x: from.x + dx,
             y: from.y + dy,
@@ -256,6 +268,58 @@ async fn a_plan_should_end_with_the_arms_end_at_the_goal() {
     );
     // Straight from start to goal is 234.5 mm; the end cannot go less far.
     assert!(plan.path_mm >= 234.0, "the end goes {} mm", plan.path_mm);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_for_a_gripper_should_put_the_gripper_at_the_goal() {
+    let machine = FakeMachine::start(ARM_WITH_GRIPPER);
+    let (engine, connector) = connected(&machine).await;
+    let end_now = end_at(&connector, &engine, &machine, &BENT).await;
+    // The gripper is 100 mm along the end's z, which is the direction the pose gives.
+    let out = |p: &Pose, by: f64| [p.x + p.o_x * by, p.y + p.o_y * by, p.z + p.o_z * by];
+    let [x, y, z] = out(&end_now, 100.0);
+    let mut goal = moved_by(Pose { x, y, z, ..end_now }, 150.0, 150.0, -100.0);
+    goal.part = Some("gripper1".to_owned());
+
+    let plan = connector.plan("arm1", &goal).await.expect("plans");
+    let reached = end_at(
+        &connector,
+        &engine,
+        &machine,
+        plan.steps.last().expect("a last step"),
+    )
+    .await;
+
+    let gripper = out(&reached, 100.0);
+    let off = ((gripper[0] - goal.pose.x).powi(2)
+        + (gripper[1] - goal.pose.y).powi(2)
+        + (gripper[2] - goal.pose.z).powi(2))
+    .sqrt();
+    assert!(
+        off < 1.0,
+        "the last step puts the gripper {off} mm from the goal"
+    );
+    assert_eq!(plan.goal.part.as_deref(), Some("gripper1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_should_refuse_a_part_that_is_not_on_the_arm() {
+    let machine = FakeMachine::start(ARM_WITH_GRIPPER);
+    let (engine, connector) = connected(&machine).await;
+    let mut goal = moved_by(
+        end_at(&connector, &engine, &machine, &BENT).await,
+        0.0,
+        50.0,
+        0.0,
+    );
+    goal.part = Some("post".to_owned());
+
+    let error = connector.plan("arm1", &goal).await.expect_err("refuses");
+
+    assert!(
+        error.to_string().contains("post is not mounted on arm1"),
+        "{error}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -354,6 +418,7 @@ async fn plan_should_say_an_arm_with_no_frame_cannot_be_planned_for() {
     let (_engine, connector) = connected(&machine).await;
     let goal = Goal {
         frame: None,
+        part: None,
         pose: Pose {
             x: 300.0,
             y: 0.0,
@@ -379,6 +444,7 @@ async fn a_plan_should_name_what_the_arm_touches_where_it_starts() {
     let (engine, connector) = connected(&machine).await;
     let goal = Goal {
         frame: None,
+        part: None,
         pose: end_at(&connector, &engine, &machine, &BENT).await,
     };
     put(&connector, &engine, &machine, &[0.0; 6]).await;
@@ -631,6 +697,7 @@ async fn stop_should_end_a_running_plan() {
             "arm1",
             &Goal {
                 frame: None,
+                part: None,
                 pose: goal_pose,
             },
         )
@@ -767,6 +834,7 @@ async fn plan_events_should_say_a_run_ended_by_a_stop_was_stopped() {
             "arm1",
             &Goal {
                 frame: None,
+                part: None,
                 pose: goal_pose,
             },
         )
@@ -826,6 +894,7 @@ async fn planning_times() {
     far[3] += 11.46;
     let far_goal = Goal {
         frame: None,
+        part: None,
         pose: end_at(&connector, &engine, &machine, &far).await,
     };
     let start = end_at(&connector, &engine, &machine, &BENT).await;

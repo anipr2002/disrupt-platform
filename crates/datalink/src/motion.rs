@@ -3,7 +3,7 @@
 //!
 //! | Client sends | Server replies |
 //! |---|---|
-//! | `{"type":"plan","id":1,"component":"arm1","goal":{"frame":"world","pose":{"x","y","z","o_x","o_y","o_z","theta"}}}` | text: `{"type":"plan","id":1,"plan":{…}}`, once the machine's motion service has planned. Nothing moves. `frame` null is the arm's own base, where its end pose is read |
+//! | `{"type":"plan","id":1,"component":"arm1","goal":{"frame":"world","pose":{"x","y","z","o_x","o_y","o_z","theta"}}}` | text: `{"type":"plan","id":1,"plan":{…}}`, once the machine's motion service has planned. Nothing moves. `frame` null is the arm's own base, where its end pose is read; `part`, if given, names a part mounted on the arm, such as its gripper, to put at the pose instead of the arm's end |
 //! | `{"type":"planned","id":2,"plan":3}` | text: a `plan` reply with plan 3, as it was kept |
 //! | `{"type":"run_plan","id":3,"plan":3}` | text: `{"type":"plan_ran","id":3}`, once the arm has gone through every step of plan 3 |
 //! | `{"type":"recorded_plans","id":4}` | text: `{"type":"recorded_plans","id":4,"plans":[{"plan":{…},"recorded_ns","runs":[{"t_ns","plan","by","state","reason"}]}]}`, the plans a recording played back holds, oldest first; none live |

@@ -234,6 +234,7 @@ async fn connect_and_aim(rig: &Rig, machine: &support::FakeMachine) -> Goal {
     let read = |name: &str| newest(&rig.engine, &format!("end/{name}")).expect("the end is read");
     Goal {
         frame: None,
+        part: None,
         pose: Pose {
             x: read("x") + 100.0,
             y: read("y"),

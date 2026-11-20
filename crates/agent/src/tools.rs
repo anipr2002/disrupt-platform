@@ -616,6 +616,7 @@ impl Tools {
                 Ok(a) => {
                     let goal = Goal {
                         frame: a.frame.clone(),
+                        part: None,
                         pose: Pose {
                             x: a.x,
                             y: a.y,
@@ -690,6 +691,7 @@ impl Tools {
                     let words = words(&component, &order);
                     let goal = Goal {
                         frame: None,
+                        part: None,
                         pose: Pose {
                             x,
                             y,
