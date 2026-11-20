@@ -9,7 +9,11 @@
 import type { FrameNode } from "../charts/flame";
 import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
-import type { Obstacle } from "../scene/obstacles";
+import type {
+  Obstacle,
+  ReportedObstacles,
+  StoreState,
+} from "../scene/obstacles";
 import {
   type Goal,
   type Plan,
@@ -827,7 +831,13 @@ type TextReply =
       revision: number | null;
       system: FrameSystem | null;
     }
-  | { type: "obstacles"; id: number; obstacles: Obstacle[] }
+  | {
+      type: "obstacles";
+      id: number;
+      revision: number;
+      obstacles: Obstacle[] | null;
+      stores: StoreState[];
+    }
   | { type: "plan"; id: number; plan: WirePlan }
   | { type: "plan_ran"; id: number }
   | { type: "recorded_plans"; id: number; plans: WireRecordedPlan[] }
@@ -979,7 +989,10 @@ export class DataLink {
   private readonly cameraLists = new Map<number, Pending<string[]>>();
   private readonly visionLists = new Map<number, Pending<VisionService[]>>();
   private readonly frameSystems = new Map<number, Pending<FramesReply>>();
-  private readonly obstacleLists = new Map<number, Pending<Obstacle[]>>();
+  private readonly obstacleLists = new Map<
+    number,
+    Pending<ReportedObstacles>
+  >();
   private readonly plans = new Map<number, Pending<Plan>>();
   private readonly planRuns = new Map<number, Pending<void>>();
   private readonly drawingLists = new Map<number, Pending<Drawings>>();
@@ -1518,11 +1531,17 @@ export class DataLink {
   }
 
   /**
-   * What the machine's world state stores hold now, each placed in a frame. None for
-   * a recording, which keeps none.
+   * What the machine's world state stores hold, each placed in a frame, as the engine
+   * follows them, and how each store is followed. `obstacles` is null when nothing
+   * changed since revision `since`. A recording played back gives what they held at
+   * `atNs`, or at its end.
    */
-  obstacles(): Promise<Obstacle[]> {
-    return this.request(this.obstacleLists, { type: "obstacles" });
+  obstacles(since?: number, atNs?: bigint): Promise<ReportedObstacles> {
+    return this.request(this.obstacleLists, {
+      type: "obstacles",
+      since,
+      at_ns: atNs === undefined ? undefined : String(atNs),
+    });
   }
 
   /**
@@ -2001,7 +2020,11 @@ export class DataLink {
     } else if (reply.type === "vision") {
       settle(this.visionLists, reply.id, reply.services);
     } else if (reply.type === "obstacles") {
-      settle(this.obstacleLists, reply.id, reply.obstacles);
+      settle(this.obstacleLists, reply.id, {
+        revision: reply.revision,
+        obstacles: reply.obstacles,
+        stores: reply.stores,
+      });
     } else if (reply.type === "plan") {
       settle(this.plans, reply.id, planFromWire(reply.plan));
     } else if (reply.type === "plan_ran") {

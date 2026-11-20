@@ -2233,13 +2233,14 @@ describe("DataLink.cameras", () => {
     expect([sent.type, await listing]).toEqual(["cameras", ["cam1", "wrist"]]);
   });
 
-  it("reads the obstacles the machine reports", async () => {
+  it("reads the obstacles the machine reports, and how each store is followed", async () => {
     const { link, socket } = await connected();
-    const asking = link.obstacles();
+    const asking = link.obstacles(41, 1_763_000_000_123_456_789n);
     const sent = socket.sent[0];
     const obstacles = [
       {
         service: "world",
+        uuid: "626f782d303031",
         name: "static-box",
         parent: "world",
         placement: {
@@ -2249,11 +2250,28 @@ describe("DataLink.cameras", () => {
           rotation: { w: 1, x: 0, y: 0, z: 0 },
         },
         geometry: null,
+        colour: [255, 0, 0],
+        opacity: 0.5,
+        invisible: false,
       },
     ];
-    socket.reply(JSON.stringify({ type: "obstacles", id: sent.id, obstacles }));
+    const stores = [{ store: "world", state: "streaming", since_ns: "12" }];
+    socket.reply(
+      JSON.stringify({
+        type: "obstacles",
+        id: sent.id,
+        revision: 42,
+        obstacles,
+        stores,
+      }),
+    );
 
-    expect([sent.type, await asking]).toEqual(["obstacles", obstacles]);
+    expect([sent.type, sent.since, sent.at_ns, await asking]).toEqual([
+      "obstacles",
+      41,
+      "1763000000123456789",
+      { revision: 42, obstacles, stores },
+    ]);
   });
 
   it("reads the machine's frame system with its revision", async () => {

@@ -16,6 +16,7 @@ import {
 } from "./e2e/replay-engine";
 import { VIDEO_RECORDINGS_FOLDER } from "./e2e/video-folder";
 import { VISION_RECORDINGS_FOLDER } from "./e2e/vision-folder";
+import { VISUALS_RECORDINGS_FOLDER } from "./e2e/visuals-folder";
 
 /**
  * End-to-end tests run the real UI in a browser against the real engine, with no
@@ -332,6 +333,23 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_RECORDINGS: VIDEO_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the tests of what modules publish through world state
+      // stores, which connect to a viam-server with Disrupt's module that they start
+      // on 18113, and record into a folder made fresh for each run.
+      // Pages reach it with `?port=4798&token=visuals`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4798",
+        DISRUPT_TOKEN: "visuals",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: VISUALS_RECORDINGS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,
