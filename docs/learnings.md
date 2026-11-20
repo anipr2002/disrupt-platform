@@ -2796,4 +2796,68 @@ them.
   them back at the cursor would need each change, or a snapshot of the whole set,
   written with its time and the set rebuilt for any moment, with clouds thinned as
   camera clouds are when kept. That is not simple, so drawings are shown live only,
-  like reported obstacles, and a recording keeps none.
+  like reported obstacles, and a recording keeps none. Since built: see the entry of
+  2026-11-20 on plans and drawings in recordings.
+
+## 2026-11-20: plans and drawings in recordings
+
+**Trust level.** Measured on an M1 Pro with 8 cores and 16 GB, release build, with
+other projects building on the same computer: the load average is beside each
+number. `cargo test --release -p disrupt-recorder --lib cost_of_a_large_drawing --
+--ignored --nocapture` pushes a drawn cloud through exactly what the recorder's thread
+does with a change (thinning, encoding, writing to MCAP), five runs each, median. The
+cloud is a scan of a 2 m room, every point coloured. Nothing was tried with a real
+program streaming at that rate; the end-to-end tests draw a few points.
+
+- **One large drawing is cheap to keep.** At loads of 25 to 39:
+
+  | Points drawn | Recorder's thread | Moved only | File | Opened | Points read back | Points kept |
+  |---|---|---|---|---|---|---|
+  | 100,000 | 1.6 ms | under 0.01 ms | 0.47 MB | 1.0 ms | 3.2 ms | 31,225 |
+  | 1,000,000 | 2.0 ms | under 0.01 ms | 0.50 MB | 1.2 ms | 3.0 ms | 32,768 |
+  | 2,000,000 | 3.0 ms | under 0.01 ms | 0.50 MB | 0.8 ms | 3.1 ms | 32,768 |
+  | 5,000,000 | 7.6 ms | under 0.01 ms | 0.50 MB | 1.1 ms | 7.4 ms | 32,768 |
+
+  Thinning is one pass over points the draw listener already put in order when it
+  took them, so the recorder's cost barely grows with the cloud; the cost of a large
+  cloud is paid when it is taken (64 ms for a million, 2026-11-19). A change that only
+  moves a thing writes a line of JSON and no points. The finest grid under 50,000
+  voxels is 32 a side, so a kept cloud has at most 32,768 points.
+- **A cloud redrawn often was not.** A program drawing a new million-point cloud ten
+  times a second for ten seconds, every cloud written: 24.7 MB and 597 ms of the
+  recorder's thread (load 49 to 66), about 9 GB an hour, which would push every older
+  recording out of a 10 GB limit within the hour. So a drawn thing's points are kept
+  as a camera's are: at most once every half second (`KEEP_EVERY_NS`), new points
+  arriving sooner held back and written when the half second is up, at the time of
+  their own change, only the newest of them. The same stream then wrote 5.4 MB, about
+  1.9 GB an hour, in 99 to 249 ms of the recorder's thread (load 25 to 40, three
+  runs). Every change is still written, so what was drawn, where, and when it was
+  taken away are exact; only a thing's points can be up to half a second older than
+  its change when played back.
+- **What is drawn is rebuilt for a moment, not stored for each.** A recording holds
+  each change as it arrived (drawn or changed, taken away by a program, cleared by the
+  operator) and each file starts with everything drawn then, so a file plays back on
+  its own. Played back, the set is rebuilt from every change up to the moment asked,
+  and the number of changes by then serves as its revision, so the Scene's usual "the
+  same revision sends nothing" still keeps an unchanged answer to a few bytes while
+  scrubbing.
+- **Plans are journalled by the machine connection, not by the data link.** The
+  connection writes down each plan made, with who asked, and each run started, run,
+  refused by the check before running, stopped or failed, with the reason, and the
+  recorder reads the journal four times a second. An agent's plan is put down to the
+  agent by the name it gave itself. A plan made before a recording started is written
+  into it at its first run, so a recording holds every plan it says ran; one made
+  before and never run is not in it.
+- **A recorded plan has a store of its own in the UI.** Played back, the Scene shows the
+  newest plan made by the moment under the cursor, with what had become of it by then.
+  It is put in a second plan store rather than the one the live Scene and agents'
+  requests share, so a plan from a recording can never be offered to run, and the
+  data link refuses `run_plan` on a recording connection anyway. Plan numbers restart
+  with the app, so `planned` on a recording answers from the recording, not from the
+  live machine.
+- **Not done.** A recording of a machine whose parts have no frames offers no Scene,
+  so drawings made against such a machine are kept but cannot be played back in the
+  app. Drawings made while no machine is connected are not recorded, since a
+  recording belongs to a machine. A plan the operator discarded, and an agent's
+  request allowed or refused, are not plan events; the agent's request is on the
+  timeline among its calls.

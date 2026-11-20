@@ -589,9 +589,14 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   holds agents, `run_plan` and `arm_pose` are refused while `plan` goes on. Plans avoid every part of the
   machine with a shape, not the obstacles world state stores report, which a plan
   names. One arm at a time: a plan that would move another part is refused. A plan has
-  no times, so how long a move takes is not shown. Not built: constraints, obstacles
-  the person adds, moving a gripper rather than the arm's end, dragging the arm to a
-  pose (move mode), and plans in recordings, which keep only a call's plan number. The
+  no times, so how long a move takes is not shown. A recording keeps every plan made
+  while it was written, with who asked for it, the operator or an agent by its name,
+  and each run started, run to its end, refused by the check before running, stopped
+  or failed; played back, the Scene shows the newest plan made by the moment under the
+  cursor, called a recorded plan, with what had become of it by then, and offers
+  nothing to run. A plan made before a recording started is in it only if it was run
+  during it. Not built: constraints, obstacles the person adds, moving a gripper
+  rather than the arm's end, and dragging the arm to a pose (move mode). The
   arm pose on Control still goes to the arm's own `MoveToPosition`, unplanned. Plans
   around an obstacle differ from one request to the next, and planning took tens of
   milliseconds, a few hundred around an obstacle, at loads near 100 on 8 cores. Nothing
@@ -607,9 +612,17 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   are named and not drawn, and lines are a pixel wide whatever width was asked. A call
   carries at most 32 MiB, so larger clouds must come in chunks, which Viam's client
   sends when asked; all drawn points together are at most five million, thinned for
-  the view like a camera's. What is drawn is of now: hidden while the scene shows a
-  moment past, not recorded, and gone when the app closes; the operator clears it all
-  at once, not one thing at a time. A program's camera (`SetCamera`) is taken and not
+  the view like a camera's. Live, what is drawn is of now: hidden while the scene
+  shows a moment past, and gone when the app closes; the operator clears it all at
+  once, not one thing at a time. A recording of a connected machine keeps each change
+  as it arrives, the operator's Clear included, each file starting with all that is
+  drawn, and a drawn thing's points kept as a camera's are, thinned to at most 50,000
+  and at most twice a second, the newest of those arriving faster, so playing it back
+  shows what was drawn at the moment under the cursor, a cloud coarser than it was
+  live and at most half a second older than its change; nothing in a recording can be
+  cleared. What is drawn
+  while no machine is connected is not recorded, and a recording of a machine whose
+  parts have no frames offers no Scene to play its drawings back in. A program's camera (`SetCamera`) is taken and not
   followed. Viam's own page and the calls only it makes are not served, nor the older
   client's calls to port 3000. Only Go programs can draw, since Viam's visualizer has
   no client in another language. Tried with Viam's client at its last release and at
