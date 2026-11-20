@@ -173,6 +173,14 @@ async function openScene(page: Page) {
   // three.js is fetched the first time the page is shown.
   await expect(page.getByTestId("scene")).toBeVisible({ timeout: 30_000 });
   await expect(frameRow(page, CAMERA)).toBeVisible({ timeout: 30_000 });
+  // The arm's links fill the tree; folded, the camera views are in sight below.
+  const fold = page.getByRole("button", { name: "Fold arm1", exact: true });
+  await expect(fold).toBeAttached({ timeout: 30_000 });
+  await fold.click({ force: true });
+  await expect(frameRow(page, "arm1")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
 }
 
 const frameRow = (page: Page, name: string) =>
@@ -279,6 +287,7 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
   // press keeps the newest look, which may already be the next pose.
   const count = page.getByTestId("calibration-count");
   const poses = new Set<number>();
+  let pictures = 0;
   let after = 0n;
   const until = Date.now() + 120_000;
   while (poses.size < WAVING.length && Date.now() < until) {
@@ -294,11 +303,13 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
       .catch(() => undefined);
     const last = await count.getAttribute("data-last-t-ns");
     if (Number(await count.getAttribute("data-count")) > taken && last) {
+      // Usually the pose looked at; now and then the next, which may be one taken.
       poses.add(poseAt(BigInt(last)));
+      pictures += 1;
     }
   }
   expect(poses.size, "poses taken").toBeGreaterThanOrEqual(8);
-  await expect(count).toContainText(`${poses.size} pictures`);
+  await expect(count).toContainText(`${pictures} pictures`);
 
   // The lens found is the camera's true one, and the corners fit it.
   await expect(page.getByTestId("calibration-lens")).toBeVisible({

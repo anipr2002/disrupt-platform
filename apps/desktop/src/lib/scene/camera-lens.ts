@@ -159,3 +159,8 @@ export function unseenLine(cameras: readonly string[]): string | null {
     ? `${names} reports no intrinsics, so what it sees is not drawn.`
     : `${names} report no intrinsics, so what they see is not drawn.`;
 }
+
+/** Whether two lists name the same cameras in the same order. */
+export function sameNames(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, i) => name === b[i]);
+}

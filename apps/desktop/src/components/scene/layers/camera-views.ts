@@ -13,7 +13,12 @@
 
 import * as THREE from "three";
 import type { CameraLens } from "@/lib/datalink/calibration";
-import { frustum, NO_DISTORTION, unseenLine } from "@/lib/scene/camera-lens";
+import {
+  frustum,
+  NO_DISTORTION,
+  sameNames,
+  unseenLine,
+} from "@/lib/scene/camera-lens";
 import type { PlacedScene } from "@/lib/scene/frame-system";
 import {
   frameAt,
@@ -102,8 +107,54 @@ export const cameraViews: SceneLayer = {
       }
     };
 
+    const list = () =>
+      context.list(
+        views.map((view) => ({
+          id: view.camera,
+          name: view.camera,
+          kind: "view",
+          object: view.lines,
+          parent: view.camera,
+          world: () =>
+            scene ? (frameAt(scene, view.camera)?.world ?? null) : null,
+        })),
+      );
+
+    /**
+     * The machine's cameras now: asked every round, since a camera a module is still
+     * building when the Scene opens is listed only once it is ready.
+     */
+    const refresh = async () => {
+      const names = await context.link.cameras().catch(() => null);
+      if (closed || names === null) return;
+      if (
+        sameNames(
+          names,
+          views.map((v) => v.camera),
+        )
+      )
+        return;
+      const kept = new Map(views.map((v) => [v.camera, v]));
+      for (const view of views) {
+        if (!names.includes(view.camera)) {
+          context.group.remove(view.lines);
+          view.geometry.dispose();
+        }
+      }
+      views = names.map((name) => {
+        const known = kept.get(name);
+        if (known) return known;
+        const view = new View(name, material);
+        context.group.add(view.lines);
+        return view;
+      });
+      list();
+    };
+
     const ask = async () => {
       timer = null;
+      await refresh();
+      if (closed) return;
       await Promise.all(
         views.map((view) =>
           context.link
@@ -123,30 +174,7 @@ export const cameraViews: SceneLayer = {
       timer = setTimeout(() => void ask(), EVERY_MS);
     };
 
-    if (!context.playback) {
-      context.link
-        .cameras()
-        .then((names) => {
-          if (closed) return;
-          views = names.map((name) => new View(name, material));
-          for (const view of views) context.group.add(view.lines);
-          context.list(
-            views.map((view) => ({
-              id: view.camera,
-              name: view.camera,
-              kind: "view",
-              object: view.lines,
-              parent: view.camera,
-              world: () =>
-                scene ? (frameAt(scene, view.camera)?.world ?? null) : null,
-            })),
-          );
-          void ask();
-        })
-        .catch(() => {
-          // An engine too old to list cameras, or a link gone: nothing to draw.
-        });
-    }
+    if (!context.playback) void ask();
 
     return {
       show(_moment, placed) {

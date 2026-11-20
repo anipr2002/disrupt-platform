@@ -35,7 +35,11 @@ import {
   predictedCorners,
   withSpread,
 } from "@/lib/scene/calibration";
-import { axesInPicture, NO_DISTORTION } from "@/lib/scene/camera-lens";
+import {
+  axesInPicture,
+  NO_DISTORTION,
+  sameNames,
+} from "@/lib/scene/camera-lens";
 import type { PlacedScene } from "@/lib/scene/frame-system";
 import { type Orientation, orientationAs } from "@/lib/scene/orientation";
 import { compose, ORIGIN, type Placement } from "@/lib/scene/pose";
@@ -911,12 +915,22 @@ export function useCameraNames(link: DataLink, playback: boolean): string[] {
       return;
     }
     let live = true;
-    link
-      .cameras()
-      .then((cameras) => live && setNames(cameras))
-      .catch(() => live && setNames([]));
+    // Asked again every two seconds: a camera a module is still building when the
+    // Scene opens is listed only once it is ready.
+    const ask = () =>
+      link
+        .cameras()
+        .then(
+          (cameras) =>
+            live &&
+            setNames((now) => (sameNames(now, cameras) ? now : cameras)),
+        )
+        .catch(() => undefined);
+    void ask();
+    const every = setInterval(() => void ask(), 2000);
     return () => {
       live = false;
+      clearInterval(every);
     };
   }, [link, playback]);
   return names;

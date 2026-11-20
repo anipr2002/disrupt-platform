@@ -8,6 +8,7 @@ import {
   NO_DISTORTION,
   project,
   ray,
+  sameNames,
   undistort,
   unseenLine,
 } from "./camera-lens";
@@ -143,5 +144,13 @@ describe("unseenLine", () => {
     expect(unseenLine(["a", "b"])).toBe(
       "a, b report no intrinsics, so what they see is not drawn.",
     );
+  });
+});
+
+describe("sameNames", () => {
+  it("should hold only for the same cameras in the same order", () => {
+    expect(sameNames(["a", "b"], ["a", "b"])).toBe(true);
+    expect(sameNames([], ["cam"])).toBe(false);
+    expect(sameNames(["b", "a"], ["a", "b"])).toBe(false);
   });
 });
