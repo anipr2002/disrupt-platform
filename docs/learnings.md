@@ -3330,6 +3330,5 @@ and `motion.rs`, `crates/datalink/tests/config_change.rs`, `lib/scene/build.test
   the change. JSON has no comments, so there are none to keep.
 - **A drag places the scene again without asking the engine.** The scene is placed
   from the joints read at the moment shown; while a frame is dragged the moment does
-  not change, so the joints last read are used again and the drag reaches the screen
-  in the same frame, rather than after a round trip to the engine for every pointer
-  move.
+  not change, so the joints last read are used again rather than asked of the engine
+  for every pointer move. How long a drag takes to reach the screen was not measured.
