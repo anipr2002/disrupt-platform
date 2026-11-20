@@ -3395,3 +3395,85 @@ module holding a slab under the end (`disrupt:sim:obstacles`). Load averages of 
 - **A goal is sent in the arm's own base** (`<arm>_origin`), the frame viam-server reads
   the end in, so it means the same whatever the arm stands on. Turned into the base and
   back it comes to the same pose in the world to 10⁻⁹ mm, pointing straight down too.
+
+## 2026-11-20: calibrating a camera, and what calibration means here
+
+**Trust level.** Synthetic pictures only: Disrupt's board camera
+(`disrupt:sim:boardcamera`, in `modules/robot`) through viam-server 1.16.0, and the
+calibration crate's own renderer. No real camera, lens or printed board was tried.
+Times are `cargo run --release -p disrupt-calibration --example calibration_bench` on
+the M1 Pro at load average 27 to 30, seven rounds each, medians.
+
+- **What Viam offers.** A camera's configuration takes `intrinsic_parameters`
+  (`width_px`, `height_px`, `fx`, `fy`, `ppx`, `ppy`) and `distortion_parameters`
+  (`rk1`, `rk2`, `rk3`, `tp1`, `tp2`, Brown–Conrady exactly as OpenCV writes it:
+  RDK's `rimage/transform.BrownConrady`), and viam-server reports them back through
+  `GetProperties`; its fake camera reports fixed ones. Viam's own way to find them is
+  a Python script in viam-labs' calibration repository (OpenCV's
+  `findChessboardCorners` and `calibrateCamera` on 10 to 15 screenshots of an A4
+  8 × 6 board of 25 mm squares, then pasting the numbers in by hand), with "under
+  1 px good, over 2 px take them again" for the reprojection error. Where a camera is
+  is its `frame`, measured by hand; Viam's docs say to compare the camera's axes with
+  the real one in their 3D scene. No hand-eye tool was found in Viam's docs or
+  modules.
+- **Decision: calibration here is three things, all in the Scene.** (1) See how far
+  off a camera is: its view drawn from its frame and reported lens, and, in a panel
+  summoned from the camera, its picture live with the board's corners as found and
+  where the camera as configured puts a board at a known place, with the distance
+  between them in pixels. (2) Its lens from pictures of a board, solved as each is
+  taken, every number with one standard deviation. (3) Where it is, from pictures of
+  the board at a place the person types, in any frame the Scene has, so a fixed
+  camera looking at a board on the table and a camera on an arm looking at one are
+  the same sum. Saving writes the lens and the frame through the configuration file,
+  so it is a version like any other edit, after showing the diff. Proper hand-eye
+  calibration, where the board's place is not known, is not built.
+- **Libraries.** Corners: `calib-targets-chessboard` (MIT or Apache-2.0, pure Rust,
+  58 crates with its own nalgebra 0.35 and `image`), which finds ChESS corners and
+  labels them by row and column, refusing any label it cannot prove. Solving: written
+  here (Zhang's closed form, then Levenberg–Marquardt over every corner of every
+  picture) on that nalgebra, because the one Rust toolbox that solves,
+  `vision-calibration` 1.0.0-rc.1 from the same author, is a release candidate that
+  pulls in about 170 crates (faer, factrs, eight versions of glam). No OpenCV.
+- **The corner finder's own refinement was not enough.** Its corners were up to
+  0.4 to 0.6 px from the truth on sharp synthetic pictures. Refining each as OpenCV's
+  `cornerSubPix` does (every gradient near a corner is square to the line to it),
+  with Sobel gradients and a window sized from the neighbouring corners, brings them
+  within about 0.15 px and 0.05 px on average.
+- **A simulator's sampling showed as corner error.** A regular 3 × 3 grid of rays a
+  pixel places an edge square to the picture only to a third of a pixel: a board
+  lying square under the camera came back 0.35 px out at one corner, from where it
+  was drawn, not from where it was found. Nine rays as rooks on a chessboard lined up
+  with some slanted edges instead. Thirteen rays on a Fibonacci lattice (rows stepped
+  8 at a time) fixed both; the Go camera and the Rust tests draw the same way.
+- **rk3 is kept only when the pictures pin it down.** With the board kept near the
+  middle of a 1280 × 720 view, rk2 and rk3 traded off and rk3 came out 1.10 for a true
+  −0.012, which fits the middle and sends the edges anywhere. A first fit with all
+  five terms is kept when |rk3| is more than twice its standard deviation; otherwise
+  rk3 is held at zero and the fit made again, which the panel shows as "held".
+- **Accuracy, against the truth.** Twelve rendered pictures of a 9 × 6 board, 25 mm
+  squares, at 420 to 560 mm:
+
+  | | 640 × 480 | 1280 × 720 |
+  |---|---|---|
+  | fx, found (true) | 612.72 (612.50) | 1019.90 (1020.00) |
+  | fy | 608.48 (608.21) | 1012.67 (1012.86) |
+  | ppx | 318.87 (318.40) | 639.89 (638.40) |
+  | ppy | 244.62 (243.70) | 362.28 (363.70) |
+  | rk1 | −0.2103 (−0.21) | −0.2068 (−0.21) |
+  | Corners put back, root mean square | 0.067 px | 0.068 px |
+  | Camera placed from three pictures | 0.16 mm, 0.09° | 0.34 mm, 0.12° |
+
+  The principal point is the least certain number, as it always is; the panel gives
+  its spread (about ±0.8 px here). Through viam-server, the Go camera's JPEGs and the
+  data link (`crates/datalink/tests/calibration.rs`), corners came within 0.25 px of
+  the true lens's, 0.07 to 0.08 px off on average; fx, fy, ppx and ppy within 2 px;
+  and one picture of the board at rest placed the camera within 2.2 mm at 600 mm.
+- **One picture of a small board far away trades turning for moving.** At 900 mm, a
+  board 200 mm across placed the camera 4.8 mm off, 0.36° turned: the corners fit
+  either way to a tenth of a pixel. Closer, more of the view, or several known places
+  pin it down; the panel says how far apart the pictures alone put the camera.
+- **Time.** Finding the corners: 2.7 to 3.0 ms a picture at 640 × 480, 4.2 to 5.5 ms
+  at 1280 × 720, plus decoding the JPEG, on a blocking thread. Solving twelve
+  pictures: 17 to 19 ms (two fits when rk3 is dropped, 9 ms for one). Placing from
+  three: 0.4 to 0.6 ms. Fast enough to solve again after every picture taken, which
+  the panel does.

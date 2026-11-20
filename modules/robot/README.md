@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
 Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
-seven models.
+eight models.
 
 ## `disrupt:sim:encoder`
 
@@ -223,3 +223,39 @@ never reads its camera.
 
 `DoCommand {"objects": [...]}` replaces the objects with those given, in the same
 form, as an object moving would, and answers `{"objects": n}`.
+
+## `disrupt:sim:boardcamera`
+
+A camera that sees a checkerboard through a lens it knows exactly, to check a camera
+calibration against with no hardware. Each picture is drawn through a pinhole with the
+Brown–Conrady distortion `lens` gives, from where `place` puts the camera in the world,
+thirteen rays a pixel, then sent as a JPEG of quality 95 (`boardcamera/picture.go`).
+What it reports through `GetProperties` is its configuration's own
+`intrinsic_parameters` and `distortion_parameters`, as viam-server's webcam does, so
+saving a calibration changes what it reports and not what it sees.
+
+The board is waved in front of the camera through `waving` (poses in the camera's own
+frame), a new one every `period_ms` (600 unless given) at whole multiples of it by the
+Unix clock, or put down at `rest` in the world. `DoCommand` `{"put_down": true}` puts it
+down and `{"pick_up": true}` waves it again; both answer `{"board": "rest"}` or
+`"waving"`. A board is counted by its inner corners; its origin is the inner corner
+beside a dark corner square, x along `columns`, z out of the printed face.
+
+```json
+{ "name": "board_cam", "api": "rdk:component:camera", "model": "disrupt:sim:boardcamera",
+  "attributes": {
+    "width_px": 640, "height_px": 480,
+    "lens": { "fx": 604, "fy": 601.5, "ppx": 324.2, "ppy": 236.9,
+              "rk1": -0.18, "rk2": 0.05, "rk3": 0, "tp1": 0.0009, "tp2": -0.0006 },
+    "place": { "translation": { "x": 0, "y": 0, "z": 600 },
+               "orientation": { "o_x": 0, "o_y": 0, "o_z": -1, "theta": 0 } },
+    "board": { "columns": 9, "rows": 6, "square_mm": 25 },
+    "waving": [ { "translation": { "x": -100, "y": 62.5, "z": 620 },
+                  "orientation": { "o_x": 0, "o_y": 0, "o_z": -1, "theta": 180 } } ],
+    "rest": { "translation": { "x": -100, "y": -62.5, "z": 0 } },
+    "intrinsic_parameters": { "width_px": 640, "height_px": 480,
+                              "fx": 520, "fy": 520, "ppx": 320, "ppy": 240 } } }
+```
+
+It works out the ray through every part of every pixel once, as it starts: about
+32 MB for 640 × 480.

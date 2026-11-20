@@ -25,11 +25,12 @@ with a Rust core and a Next.js UI.
 | `crates/datalink` | WebSocket server that exposes the engine to a renderer; also the headless binary |
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
 | `crates/recorder` | Recording a connected machine to MCAP files on its own thread (with what its world state stores held, change by change), the folder they are kept in, opening one to play back, searching them for where a signal crossed a value, the episodes marked over stretches of a machine's time, and the alerts that mark one when a live signal crosses a value |
+| `crates/calibration` | Calibrating a camera from pictures of a checkerboard: finding its corners, solving for the camera's intrinsics and Brown–Conrady distortion, and where the camera is from a board at a known place; and drawing such pictures through a known lens for tests. No I/O, no async, no UI |
 | `crates/draw` | Takes the draw calls of Viam's standalone visualizer: a Connect server for `draw.v1.DrawService` on this computer's loopback, port 3030, which keeps what programs draw for the Scene and holds nothing that could move a machine |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | Plan and learnings |
-| `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; a simulated 3D segmenter (`disrupt:sim:segments`), a vision service that finds the boxes its configuration gives it, since viam-server has none built in; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; and a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against |
+| `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; a simulated 3D segmenter (`disrupt:sim:segments`), a vision service that finds the boxes its configuration gives it, since viam-server has none built in; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against; and a camera that sees a checkerboard through a lens and from a place it knows (`disrupt:sim:boardcamera`), to check a calibration against |
 | `inspo/` | The owner's design references. Look at them before designing anything |
 | `spikes/` | Throwaway experiments, outside both workspaces. Do not build on them |
 
@@ -69,6 +70,7 @@ internet the first time.
 | Query benchmark | `cargo run --release -p disrupt-engine --example query_bench` |
 | Ingest benchmark | `cargo run --release -p disrupt-engine --example ingest_bench` |
 | Point cloud benchmark | `cargo run --release -p disrupt-engine --example cloud_bench` |
+| Calibration benchmark: corner finding per picture, solving and placing | `cargo run --release -p disrupt-calibration --example calibration_bench` |
 | Frame benchmark (production build, own engine; workload settings in `apps/desktop/playwright.bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:frames` |
 | Video benchmark: pictures a second, capture-to-screen latency, frame cost and recording size of a camera under the plots (production build, own engine, viam-server on 18109 with the clock camera; settings in `apps/desktop/playwright.video-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:video` |
 | Scene benchmark: frame time, pick time and time to the first frame of the Scene with 125 frames, a moving arm, three cameras' clouds and drawings (production build, own engine on 4799 taking draw calls on 13034, viam-server on 18114; settings in `apps/desktop/playwright.scene-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:scene` |
@@ -209,7 +211,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run nineteen engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run twenty engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -258,7 +260,11 @@ The references and house style:
   (`?port=4797&token=segments`), which records into a folder made fresh for each run
   (`e2e/segments-folder.ts`) and connects to a viam-server it starts itself on 18112
   with Disrupt's simulated segmenter, whose objects it changes by rewriting that
-  viam-server's configuration; and one for `scene-page.spec.ts` alone
+  viam-server's configuration; and one for `calibration.spec.ts` alone
+  (`?port=4802&token=calibration`), which runs a viam-server from a configuration file
+  of its own on 18117 with Disrupt's board camera, whose lens and place the tests know,
+  saves calibrations to that file and keeps its versions in a folder made fresh for each
+  run (`e2e/calibration-folder.ts`); and one for `scene-page.spec.ts` alone
   (`?port=4796&token=scene-page`), which takes draw calls on 13032 and connects to a
   viam-server of its own on 18111 (`e2e/fixtures/scene-page-machine.json`, the scene
   machine again) whose frames its tests select, hide, measure and propose poses for; and

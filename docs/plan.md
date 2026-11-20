@@ -98,8 +98,10 @@ here first, with the reason.
   than from the app's own, and can add the sampler to a machine's configuration. It
   also holds a simulated motor, so control loops can be run and tuned with no
   hardware, which keeps its true speed so a measured step can be checked; a sensor of
-  the machine's clock, to check times against; and an access service that serves the
-  machine's log and configuration file, which the stock API cannot.
+  the machine's clock, to check times against; a camera that sees a checkerboard
+  through a lens and from a place it knows, to check a calibration against; and an
+  access service that serves the machine's log and configuration file, which the
+  stock API cannot.
 - **Cloud** (not built yet). Accounts and shared state, plus a gateway that robots and
   desktops reach over the internet.
 
@@ -717,6 +719,25 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   (`GetDetections3D`), the newer form, are not asked for. Nothing lists the objects
   yet but the line under the Scene; the engine keeps each one's label, frame and
   shapes for a list to come.
+- A camera is calibrated in the Scene, from a panel summoned by selecting it. What
+  each camera sees is drawn from its frame, 300 mm out, from the intrinsics and
+  distortion it reports, asked for every two seconds while live and not at all in a
+  recording. The panel shows its picture live, with a checkerboard's corners as found
+  and where the camera as configured puts a board at a place the person types, and how
+  far apart those are in pixels; finds its lens (Viam's `intrinsic_parameters` and
+  Brown–Conrady `distortion_parameters`) from pictures of the board, solved again as
+  each is taken, each number with its spread; and finds where it is in its parent from
+  pictures of the board at a known place in any frame of the Scene, which covers a
+  fixed camera and one on an arm. Saving writes both through the configuration file
+  after showing the diff, so the frame keeps its parent and the camera's view moves
+  once viam-server applies it. A board must show every corner to be used; one whose
+  two counts are both odd or both even (such as Viam's printed 8 × 6) can find a lens
+  but not place a camera, which the panel says. rk3 is held at zero unless the
+  pictures pin it down. Not built: hand-eye calibration where the board's place is not
+  known, ChArUco or other boards that need not show whole, a picture shown in the
+  camera's view in the Scene, calibrating from a recording, and checking a lens over
+  the parts of the view the board never reached. Tried only with Disrupt's simulated
+  board camera, never a real camera or printed board.
 - What we know about Viam's harness comes from reading their site and documentation,
   not from using it. Their home page describes memory and skills in more detail than
   their documentation supports.
