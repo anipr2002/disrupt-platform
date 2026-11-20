@@ -2,11 +2,6 @@
 //! segmenter (`disrupt:sim:segments`), which holds the objects its configuration gives
 //! it, beside viam-server's fake service, which cannot segment.
 
-#![expect(
-    clippy::expect_used,
-    reason = "test setup should fail loudly; helpers outside #[test] functions are not covered by clippy.toml"
-)]
-
 mod support;
 
 use std::sync::Arc;

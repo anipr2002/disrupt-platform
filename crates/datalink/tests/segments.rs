@@ -172,7 +172,9 @@ async fn segments(socket: &mut Socket, request: &str) -> Found {
     let header: Value = serde_json::from_slice(&bytes[20..20 + length]).expect("JSON");
     let start = (20 + length).div_ceil(4) * 4;
     let points = bytes[start..]
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
+        .iter()
         .map(|p| {
             let f = |at: usize| f32::from_le_bytes(p[at..at + 4].try_into().expect("4 bytes"));
             [f(0), f(4), f(8)]

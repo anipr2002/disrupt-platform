@@ -339,8 +339,10 @@ mod tests {
         let at = points_at(&bytes);
         assert_eq!(at % 4, 0);
         let floats: Vec<f32> = bytes[at..]
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().expect("4 bytes")))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
         // The crate's two points in Z order, then the other's one.
         assert_eq!(floats.len(), 9);
