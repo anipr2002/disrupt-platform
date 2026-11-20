@@ -6,6 +6,7 @@
 //! | `{"type":"plan","id":1,"component":"arm1","goal":{"frame":"world","pose":{"x","y","z","o_x","o_y","o_z","theta"}}}` | text: `{"type":"plan","id":1,"plan":{…}}`, once the machine's motion service has planned. Nothing moves. `frame` null is the arm's own base, where its end pose is read |
 //! | `{"type":"planned","id":2,"plan":3}` | text: a `plan` reply with plan 3, as it was kept |
 //! | `{"type":"run_plan","id":3,"plan":3}` | text: `{"type":"plan_ran","id":3}`, once the arm has gone through every step of plan 3 |
+//! | `{"type":"recorded_plans","id":4}` | text: `{"type":"recorded_plans","id":4,"plans":[{"plan":{…},"recorded_ns","runs":[{"t_ns","plan","by","state","reason"}]}]}`, the plans a recording played back holds, oldest first; none live |
 //!
 //! A plan is `{"plan","component","goal","steps","units","travel","path_mm","touching",
 //! "unchecked","unplanned","planned_ms","t_ns"}`: its number; the arm; where its end was
@@ -14,7 +15,15 @@
 //! goes in millimetres; what the arm already touches where it starts, each
 //! `{"obstacle","parts"}`, which the planner does not keep it away from; shapes that
 //! could not be checked; obstacles world state stores report, which the planner was not
-//! given; how long planning took; and when it was made.
+//! given; how long planning took; when it was made; and who asked for it, `operator`
+//! or the name an agent gave itself.
+//!
+//! A recorded plan is as it was shown, `recorded_ns` when the recording has it from
+//! (when it was made, or when it was first run if it was made before the recording
+//! started), and each thing that happened to a run of it, with who ran it: `started`,
+//! `ran`, `refused` by the check before running, `stopped` or `failed`, the last two
+//! with viam-server's or the check's reason. Played back, `planned` gives a plan the
+//! recording holds; nothing recorded can be run.
 //!
 //! `run_plan` is refused, moving nothing, when an arm in the plan has moved since it was
 //! made, saying which joint and by how much, and when the plan is not kept for the
@@ -25,6 +34,7 @@
 use std::sync::Arc;
 
 use disrupt_machine::{Connector, Goal, MachineError, Plan};
+use disrupt_recorder::RecordedPlan;
 use serde_json::json;
 
 use crate::protocol::{Reply, View};
@@ -59,14 +69,27 @@ pub(crate) async fn plan(
     }
 }
 
-/// The answer to a `planned` request.
-pub(crate) fn planned(id: u32, connector: &Connector, plan: u64) -> Reply {
-    plan_reply(
-        id,
-        connector
-            .planned(plan)
-            .ok_or(MachineError::NoSuchPlan { plan }),
-    )
+/// The answer to a `planned` request on a connection showing `view`: a plan kept for
+/// the machine live, or one the recording holds.
+pub(crate) fn planned(id: u32, view: &View, connector: &Connector, plan: u64) -> Reply {
+    let found = match view {
+        View::Live(_) => connector.planned(plan),
+        View::Recording(replay) => replay
+            .plans()
+            .iter()
+            .find(|p| p.plan.plan == plan)
+            .map(|p| Arc::new(p.plan.clone())),
+    };
+    plan_reply(id, found.ok_or(MachineError::NoSuchPlan { plan }))
+}
+
+/// The answer to a `recorded_plans` request on a connection showing `view`.
+pub(crate) fn recorded(id: u32, view: &View) -> Reply {
+    let plans: &[RecordedPlan] = match view {
+        View::Live(_) => &[],
+        View::Recording(replay) => replay.plans(),
+    };
+    Reply::Text(json!({ "type": "recorded_plans", "id": id, "plans": plans }).to_string())
 }
 
 /// The answer to a `run_plan` request, once the plan has run or failed.
@@ -123,7 +146,12 @@ mod tests {
             std::time::Duration::from_secs(1),
         );
 
-        let reply = planned(9, &connector, 3);
+        let reply = planned(
+            9,
+            &View::Live(crate::shells::Shells::default()),
+            &connector,
+            3,
+        );
 
         assert_eq!(said(&reply)["type"], "error");
         assert_eq!(

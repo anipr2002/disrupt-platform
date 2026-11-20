@@ -268,10 +268,14 @@ pub(crate) enum Request {
         component: String,
         goal: Goal,
     },
-    /// A plan kept, by its number.
+    /// A plan kept, by its number, or one a recording played back holds.
     Planned {
         id: u32,
         plan: u64,
+    },
+    /// The plans a recording played back holds, with what became of each.
+    RecordedPlans {
+        id: u32,
     },
     /// Run a plan kept, exactly as it was planned.
     RunPlan {
@@ -299,12 +303,20 @@ pub(crate) enum Request {
         id: u32,
         #[serde(default)]
         since: Option<u64>,
+        /// For a recording, the moment to show what was drawn at, as a decimal
+        /// string; absent means its end. Live, what is drawn now.
+        #[serde(default)]
+        at_ns: Option<String>,
     },
     /// The points of one thing drawn, thinned to at most `points`.
     DrawnPoints {
         id: u32,
         uuid: String,
         points: usize,
+        /// For a recording, the points it had at this moment, as a decimal string;
+        /// absent means its end.
+        #[serde(default)]
+        at_ns: Option<String>,
     },
     /// Takes away everything programs drew.
     ClearDrawings {
@@ -529,7 +541,7 @@ impl Request {
                 // Waits for the motion service to plan, and for the arm to move.
                 | Self::Plan { .. }
                 | Self::RunPlan { .. }
-                // Thins what a program drew.
+                // Thins what a program drew, read from a recording when one is shown.
                 | Self::DrawnPoints { .. }
                 // Read and write the files of the machines this app made.
                 | Self::Machines { .. }
@@ -2329,7 +2341,8 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             component,
             goal,
         } => crate::motion::plan(id, view, connector, &component, &goal).await,
-        Request::Planned { id, plan } => crate::motion::planned(id, connector, plan),
+        Request::Planned { id, plan } => crate::motion::planned(id, view, connector, plan),
+        Request::RecordedPlans { id } => crate::motion::recorded(id, view),
         Request::RunPlan { id, plan } => {
             let running = connector.run_plan(plan);
             if let Some(kept) = connector.planned(plan) {
@@ -2337,10 +2350,15 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             }
             crate::motion::ran(id, running.await)
         }
-        Request::Drawings { id, since } => crate::drawn::drawings_reply(id, since, view, link),
-        Request::DrawnPoints { id, uuid, points } => {
-            crate::drawn::points_reply(id, &uuid, points, view, link).await
+        Request::Drawings { id, since, at_ns } => {
+            crate::drawn::drawings_reply(id, since, at_ns.as_deref(), view, link)
         }
+        Request::DrawnPoints {
+            id,
+            uuid,
+            points,
+            at_ns,
+        } => crate::drawn::points_reply(id, &uuid, points, at_ns, view, link).await,
         Request::ClearDrawings { id } => crate::drawn::clear_reply(id, link),
         Request::Cloud {
             id,
@@ -3475,7 +3493,7 @@ mod tests {
         assert_eq!(
             reply,
             Reply::Text(
-                r#"{"type":"drawings","id":66,"revision":0,"listening":{"state":"off"},"count":0,"entities":[]}"#
+                r#"{"type":"drawings","id":66,"revision":0,"listening":{"state":"off"},"count":0,"entities":[],"cleared_ns":null}"#
                     .to_owned()
             )
         );

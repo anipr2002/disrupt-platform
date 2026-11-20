@@ -43,13 +43,14 @@
 //! | `{"type":"frames","id":54}` | text: `{"type":"frames","id":54,"revision":3,"system":{"frames":[…]}}`, the machine's frame system, to draw its scene; see `scene.rs` |
 //! | `{"type":"obstacles","id":55}` | text: `{"type":"obstacles","id":55,"obstacles":[…]}`, what the machine's world state stores hold now; see `scene.rs` |
 //! | `{"type":"plan","id":66,"component":"arm1","goal":{"frame":"world","pose":{…}}}` | text: `{"type":"plan","id":66,"plan":{…}}`, how the motion service would move the arm's end there, moving nothing; see `motion.rs` |
-//! | `{"type":"planned","id":67,"plan":3}` | text: a `plan` reply with plan 3 as it was kept |
+//! | `{"type":"planned","id":67,"plan":3}` | text: a `plan` reply with plan 3 as it was kept, or as a recording played back holds it |
+//! | `{"type":"recorded_plans","id":69}` | text: `{"type":"recorded_plans","id":69,"plans":[{"plan","recorded_ns","runs"}]}`, the plans a recording played back holds, each with what became of its runs and who asked; none live; see `motion.rs` |
 //! | `{"type":"run_plan","id":68,"plan":3}` | text: `{"type":"plan_ran","id":68}`, once the arm has gone through exactly the steps of plan 3; refused if an arm has moved since |
 //! | `{"type":"cloud","id":63,"component":"cam1","points":200000}` | binary point cloud, layout below: a new one from the camera, at most `points` of it |
 //! | `{"type":"cloud","id":64,"component":"cam1","points":200000,"at_ns":"…"}` | binary point cloud: the newest one taken by then that is still kept |
 //! | `{"type":"clouds","id":65}` | text: `{"type":"clouds","id":65,"cameras":["cam1"]}`, the cameras this connection can show point clouds of, by name |
-//! | `{"type":"drawings","id":66,"since":41}` | text: `{"type":"drawings","id":66,"revision":42,"listening":{"state":"on","port":3030},"count":3,"entities":[…]}`, what programs drew with Viam's visualizer client; `entities` is null when nothing changed since `since`, which is optional; see `drawn.rs` |
-//! | `{"type":"drawn_points","id":67,"uuid":"…","points":200000}` | binary point cloud: the points of the thing drawn with that id, thinned like a camera's |
+//! | `{"type":"drawings","id":66,"since":41}` | text: `{"type":"drawings","id":66,"revision":42,"listening":{"state":"on","port":3030},"count":3,"entities":[…]}`, what programs drew with Viam's visualizer client; `entities` is null when nothing changed since `since`, which is optional; `"at_ns":"…"` asks a recording for what was drawn then, with `cleared_ns` when everything was last cleared by then; see `drawn.rs` |
+//! | `{"type":"drawn_points","id":67,"uuid":"…","points":200000}` | binary point cloud: the points of the thing drawn with that id, thinned like a camera's; `"at_ns":"…"` asks a recording for those it had then |
 //! | `{"type":"clear_drawings","id":68}` | text: `{"type":"drawings_cleared","id":68,"removed":3}`, once everything drawn is taken away |
 //! | `{"type":"vision","id":54,"camera":"cam1"}` | text: `{"type":"vision","id":54,"services":[{"name","detections","classifications","segments"}]}`, the vision services whose own camera this is, by name; none in a recording |
 //! | `{"type":"image","id":55,"component":"cam1","vision":"finder"}` | binary picture taken by that vision service, with what it found in the header's `vision` |
