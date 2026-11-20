@@ -4,7 +4,13 @@ import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import type { Picture } from "@/lib/datalink/picture";
-import { cameraMoment, pictureLag, sameSources } from "@/lib/workbench/camera";
+import {
+  cameraMoment,
+  pictureLag,
+  sameSources,
+  shownCameras,
+  toggleCamera,
+} from "@/lib/workbench/camera";
 import { sentence } from "@/lib/workbench/sentence";
 import {
   OFF,
@@ -12,7 +18,7 @@ import {
   shownService,
   visionAsked,
 } from "@/lib/workbench/vision";
-import { FOCUS, NUMBER } from "../ui/styles";
+import { FOCUS, NUMBER, PRESS } from "../ui/styles";
 import { useVisionServices } from "../workbench/use-vision-services";
 import { drawVision, fitLayer } from "../workbench/vision-layer";
 import { clockTime } from "./axis";
@@ -20,7 +26,7 @@ import type { ShownWindow } from "./profile-panel";
 
 interface Props {
   link: DataLink;
-  /** The cameras there are pictures of, by name; at least one. */
+  /** The cameras there are pictures of, by name, in the machine's order; at least one. */
   cameras: string[];
   /** Kept up to date by the plots' drawing loop. */
   windowRef: React.RefObject<ShownWindow | null>;
@@ -37,17 +43,14 @@ const MILLISECOND = 1e6;
 const utcOffsetNs = () => -new Date().getTimezoneOffset() * 60e9;
 
 /**
- * What a camera saw, under the plots and in step with them: at the moment under the
- * pointer, or live while the plots follow live data, or at the right-hand edge of what
- * they show. Moving across the plots moves through the pictures.
+ * What the machine's cameras saw, under the plots and in step with them: at the
+ * moment under the pointer, or live while the plots follow live data, or at the
+ * right-hand edge of what they show. Moving across the plots moves through the
+ * pictures of every camera shown at once.
  *
- * Like the traces, pictures go straight onto a canvas and the line beside them is
- * written in place, so moving the pointer does not re-render the panel. One picture
- * is asked for at a time; a moment passed over while one was coming is skipped.
- *
- * What a vision service found in a picture is drawn over it, live and at any moment
- * past, since each picture is kept and recorded with its results. Live, the pictures
- * are taken through the service whose configuration names the camera.
+ * The machine's first camera is shown until the operator picks others; any number
+ * can be shown side by side. The engine takes every camera on its own, shown or not,
+ * so a camera picked now still has what it saw a minute ago.
  */
 export function CameraPanel({
   link,
@@ -56,9 +59,72 @@ export function CameraPanel({
   pointerRef,
   playback,
 }: Props) {
-  const [chosen, setChosen] = useState<string | null>(null);
-  const camera =
-    chosen !== null && cameras.includes(chosen) ? chosen : cameras[0];
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  const shown = shownCameras(chosen, cameras);
+  const several = cameras.length > 1;
+  return (
+    <section
+      aria-label="Camera"
+      data-testid="camera-panel"
+      className="flex h-72 shrink-0 flex-col gap-2 border-t border-zinc-100 px-6 py-3"
+    >
+      <header className="flex items-center gap-2 text-[13px]">
+        <h2 className="font-semibold tracking-tighter text-zinc-900">
+          {several ? "Cameras" : "Camera"}
+        </h2>
+        {several ? (
+          <Toggles
+            legend="Cameras"
+            options={cameras}
+            on={shown}
+            onToggle={(camera) => setChosen(toggleCamera(shown, camera))}
+          />
+        ) : (
+          <span className="text-zinc-500">{cameras[0]}</span>
+        )}
+      </header>
+      <div className="flex min-h-0 flex-1 gap-6 overflow-x-auto">
+        {shown.map((camera) => (
+          <CameraTile
+            key={camera}
+            link={link}
+            camera={camera}
+            named={several}
+            windowRef={windowRef}
+            pointerRef={pointerRef}
+            playback={playback}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * One camera under the plots, in step with them.
+ *
+ * Like the traces, pictures go straight onto a canvas and the line beside them is
+ * written in place, so moving the pointer does not re-render the panel. One picture
+ * is asked for at a time; a moment passed over while one was coming is skipped. Live,
+ * each request gives the time of the picture on screen and is answered as soon as the
+ * camera has a newer one.
+ *
+ * What a vision service found in a picture is drawn over it, live and at any moment
+ * past, since each picture is kept and recorded with its results. Live, the pictures
+ * are taken through the service whose configuration names the camera.
+ */
+function CameraTile({
+  link,
+  camera,
+  named,
+  windowRef,
+  pointerRef,
+  playback,
+}: Omit<Props, "cameras"> & {
+  camera: string;
+  /** Whether to say which camera this is: the machine has several. */
+  named: boolean;
+}) {
   const [sources, setSources] = useState<string[]>([]);
   const [source, setSource] = useState<string | undefined>(undefined);
   /** Why there is no picture of the moment shown, and whether that is a failure. */
@@ -102,6 +168,8 @@ export function CameraPanel({
     let shown = "";
     /** The picture on screen, so the same one is not decoded again. */
     let drawn = "";
+    /** When the live picture on screen was taken, so the next is a newer one. */
+    let liveNs: bigint | undefined;
     let retryAt = 0;
 
     const draw = async (picture: Picture) => {
@@ -146,11 +214,13 @@ export function CameraPanel({
               asked === undefined ? source : undefined,
               undefined,
               asked,
+              liveNs,
             )
           : link.image(camera, source, moment.tNs);
       asking
         .then(async (picture) => {
           if (!live) return;
+          if (moment.kind === "live") liveNs = picture.tNs;
           const pictureKey = `${picture.tNs}|${picture.source}`;
           if (pictureKey !== drawn) {
             await draw(picture);
@@ -191,6 +261,7 @@ export function CameraPanel({
           // Live, the camera failed; at a moment past, there is no picture of it.
           setMissing({ words, failed: moment.kind === "live" });
           canvas.current?.setAttribute("data-missing", "");
+          if (canvas.current) canvas.current.dataset.moment = key;
           if (moment.kind === "live") retryAt = performance.now() + RETRY_MS;
         })
         .finally(() => {
@@ -205,12 +276,12 @@ export function CameraPanel({
   }, [link, camera, source, asked, playback, windowRef, pointerRef]);
 
   return (
-    <section
-      aria-label="Camera"
-      data-testid="camera-panel"
-      className="flex h-64 shrink-0 gap-5 border-t border-zinc-100 px-6 py-3"
+    <figure
+      data-testid="camera-tile"
+      data-camera={camera}
+      className="flex h-full shrink-0 gap-4"
     >
-      <div className="relative flex h-full max-w-[60%] shrink-0">
+      <div className="relative flex h-full shrink-0">
         <canvas
           ref={canvas}
           data-testid="camera-panel-picture"
@@ -222,7 +293,7 @@ export function CameraPanel({
           // A picture of another moment than the one shown is dimmed, so it is not
           // taken for that moment.
           className={clsx(
-            "h-full w-auto max-w-full rounded-lg bg-zinc-100 object-contain",
+            "h-full w-auto rounded-lg bg-zinc-100 object-contain outline outline-1 -outline-offset-1 outline-black/10",
             missing && "opacity-40",
           )}
         />
@@ -235,44 +306,8 @@ export function CameraPanel({
           )}
         />
       </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-2 text-[13px]">
-        <header className="flex flex-wrap items-center gap-2">
-          <h2 className="font-semibold tracking-tighter text-zinc-900">
-            Camera
-          </h2>
-          {cameras.length > 1 ? (
-            <Choice
-              legend="Camera"
-              name="camera"
-              options={cameras}
-              value={camera}
-              onPick={setChosen}
-            />
-          ) : (
-            <span className="text-zinc-500">{camera}</span>
-          )}
-        </header>
-        {sources.length > 1 && (
-          <Choice
-            legend="Sensor"
-            name="sensor"
-            options={sources}
-            value={source ?? sources[0]}
-            onPick={setSource}
-          />
-        )}
-        {services.length > 0 && (
-          <Choice
-            legend="Vision service"
-            name="vision"
-            options={[...services, OFF]}
-            labelOf={(option) => (option === OFF ? "Off" : option)}
-            value={shownVision ?? OFF}
-            onPick={(option) =>
-              setChosenVision((all) => ({ ...all, [camera]: option }))
-            }
-          />
-        )}
+      <figcaption className="flex w-56 min-w-0 flex-col gap-2 text-[13px]">
+        {named && <span className="truncate text-zinc-500">{camera}</span>}
         <p data-testid="camera-when" className="flex items-baseline gap-2">
           <span
             ref={liveMark}
@@ -285,6 +320,27 @@ export function CameraPanel({
           <span ref={when} className={`text-zinc-900 ${NUMBER}`} />
           <span ref={lag} className="text-zinc-400" />
         </p>
+        {sources.length > 1 && (
+          <Choice
+            legend="Sensor"
+            name={`sensor-${camera}`}
+            options={sources}
+            value={source ?? sources[0]}
+            onPick={setSource}
+          />
+        )}
+        {services.length > 0 && (
+          <Choice
+            legend="Vision service"
+            name={`vision-${camera}`}
+            options={[...services, OFF]}
+            labelOf={(option) => (option === OFF ? "Off" : option)}
+            value={shownVision ?? OFF}
+            onPick={(option) =>
+              setChosenVision((all) => ({ ...all, [camera]: option }))
+            }
+          />
+        )}
         {missing && (
           <p
             data-testid="camera-missing"
@@ -301,8 +357,52 @@ export function CameraPanel({
             {visionProblem}
           </p>
         )}
-      </div>
-    </section>
+      </figcaption>
+    </figure>
+  );
+}
+
+/** A row of pills, any of which may be on: the cameras shown. */
+function Toggles({
+  legend,
+  options,
+  on,
+  onToggle,
+}: {
+  legend: string;
+  options: readonly string[];
+  on: readonly string[];
+  onToggle: (option: string) => void;
+}) {
+  return (
+    <fieldset className="flex w-fit rounded-full bg-zinc-100 p-0.5">
+      <legend className="sr-only">{legend}</legend>
+      {options.map((option) => {
+        const shown = on.includes(option);
+        return (
+          <label
+            key={option}
+            className={clsx(
+              "relative flex h-6 cursor-default items-center rounded-full px-2.5 has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
+              shown
+                ? "bg-white text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.08)]"
+                : "text-zinc-500 hover:text-zinc-900",
+              PRESS,
+              FOCUS,
+            )}
+          >
+            <input
+              type="checkbox"
+              value={option}
+              checked={shown}
+              onChange={() => onToggle(option)}
+              className="sr-only"
+            />
+            {option}
+          </label>
+        );
+      })}
+    </fieldset>
   );
 }
 

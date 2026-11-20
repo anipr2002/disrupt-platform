@@ -225,21 +225,22 @@ test.describe("beside the plots", () => {
     );
   }
 
-  /** Shows `camera` under the plots. */
-  /**
-   * Shows `camera` under the plots: picked from the machine's cameras live, or the
-   * only one a recording holds.
-   */
-  async function showCamera(page: Page, camera: string, only = false) {
+  /** Shows `camera` under the plots, and no other. */
+  async function showCamera(page: Page, camera: string) {
     await cameraButton(page).click();
     await expect(strip(page)).toBeVisible();
-    if (only) {
-      await expect(
-        strip(page).getByText(camera, { exact: true }),
-      ).toBeVisible();
-    } else {
-      await pick(strip(page).getByRole("group", { name: "Camera" }), camera);
+    const toggles = strip(page).getByRole("group", { name: "Cameras" });
+    if (!(await toggles.getByRole("checkbox", { name: camera }).isChecked())) {
+      await toggles.getByText(camera, { exact: true }).click();
     }
+    for (const other of await toggles.getByRole("checkbox").all()) {
+      const name = await other.getAttribute("value");
+      if (name !== camera && (await other.isChecked())) {
+        await toggles.getByText(name ?? "", { exact: true }).click();
+      }
+    }
+    await expect(page.getByTestId("camera-tile")).toHaveCount(1);
+    await expect(toggles.getByRole("checkbox", { name: camera })).toBeChecked();
   }
 
   test("draws the boxes live, and plays each picture back with what was found in it", async ({
@@ -284,12 +285,11 @@ test.describe("beside the plots", () => {
       .getByRole("button", { name: /^Play back/ })
       .click();
     await expect(page.getByTestId("playback")).toContainText("Playing back");
-    // Recorded by hand after `shapes` was chosen, and no camera unseen was asked for
-    // pictures meanwhile, so it holds no other camera.
-    await showCamera(page, "shapes", true);
+    // Every camera is taken whether shown or not, so the recording holds them all.
+    await showCamera(page, "shapes");
     await expect(
-      strip(page).getByRole("group", { name: "Camera" }),
-    ).toHaveCount(0);
+      strip(page).getByRole("group", { name: "Cameras" }).getByRole("checkbox"),
+    ).toHaveCount(3);
     // A recording offers no services to choose: it shows what was recorded.
     await expect(services(strip(page))).toHaveCount(0);
 

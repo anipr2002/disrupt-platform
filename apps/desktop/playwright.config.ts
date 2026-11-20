@@ -14,6 +14,7 @@ import {
   REPLAY_RECORDINGS,
   REPLAY_SOCKET,
 } from "./e2e/replay-engine";
+import { VIDEO_RECORDINGS_FOLDER } from "./e2e/video-folder";
 import { VISION_RECORDINGS_FOLDER } from "./e2e/vision-folder";
 
 /**
@@ -315,6 +316,22 @@ export default defineConfig({
         DISRUPT_RECORDINGS: REPLAY_RECORDINGS,
         DISRUPT_AGENT_SOCKET: REPLAY_SOCKET,
         DISRUPT_DRAW_PORT: String(REPLAY_DRAW_PORT),
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the video tests, which connect to a viam-server with
+      // Disrupt's clock cameras that they start on 18106, and record into a folder made
+      // fresh for each run. Pages reach it with `?port=4792&token=video`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4792",
+        DISRUPT_TOKEN: "video",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: VIDEO_RECORDINGS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

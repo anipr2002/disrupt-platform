@@ -208,7 +208,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run thirteen engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run fourteen engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -244,7 +244,11 @@ The references and house style:
   (`?port=4793&token=replay`), which records into a folder made fresh for each run,
   serves agents on a socket there (`e2e/replay-engine.ts`) and takes draw calls on
   13031, and connects to a viam-server of its own on 18107 with a fake UR5e
-  (`e2e/fixtures/replay-machine.json`), for plans and drawings played back. The tests of a machine with a remote part start their own
+  (`e2e/fixtures/replay-machine.json`), for plans and drawings played back;
+  and one for `video.spec.ts` alone (`?port=4792&token=video`), which records into a folder made fresh for each run
+  (`e2e/video-folder.ts`) and connects to a viam-server it starts itself on 18106 with
+  two of Disrupt's clock cameras, whose pictures show when they were taken, read back
+  off the screen by `e2e/clock-camera.ts`. The tests of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of

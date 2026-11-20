@@ -1348,25 +1348,32 @@ export class DataLink {
 
   /**
    * The newest picture from the camera called `component`, from its sensor called
-   * `source` when one is named. A camera can be slow, so other requests are answered
-   * meanwhile. To show a camera live, ask again when each picture arrives.
+   * `source` when one is named. The engine takes every camera on its own; with
+   * `atNs`, this gives the picture taken by then, from those kept or the recording
+   * played back. Other requests are answered meanwhile.
    *
-   * Live, naming a vision service as `vision` has it take the picture, from the
-   * camera's first sensor, and say what it found in it (`Picture.vision`).
+   * To show a camera live, give the time of the picture on screen as `afterNs` and
+   * ask again when each arrives: the engine answers as soon as the camera has a newer
+   * one, and asking is what tells it the camera is shown, so it takes it faster.
+   * Naming a vision service as `vision` has it take each picture, from the camera's
+   * first sensor, and say what it found in it (`Picture.vision`).
    */
   image(
     component: string,
     source?: string,
     atNs?: bigint,
     vision?: string,
+    afterNs?: bigint,
   ): Promise<Picture> {
     return this.request(this.pictures, {
       type: "image",
       component,
       source,
-      // Played back only: the picture taken by then.
+      // The picture taken by then.
       at_ns: atNs?.toString(),
       vision,
+      // Live only: one newer than this, waited for.
+      after_ns: afterNs?.toString(),
     });
   }
 

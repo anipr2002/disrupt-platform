@@ -533,8 +533,8 @@ test("a camera beside the plots, finding in the recordings, and an alert", async
   await openBench(page);
   await arrange(page, BENCH_PLOTS);
 
-  // Pictures are kept only while a camera is shown, so it is shown before the
-  // machine moves, and the pointer then picks a moment of what was kept.
+  // Every camera is kept whether shown or not; the pointer picks a moment of what
+  // was kept while the machine moved.
   await page.getByRole("button", { name: "Camera", exact: true }).click();
   const picture = page.getByTestId("camera-panel-picture");
   await expect(picture).toHaveAttribute("data-t-ns", /\d+/, {

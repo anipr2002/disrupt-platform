@@ -706,11 +706,11 @@ test.describe("a camera beside the plots", () => {
     await expect(page.getByTestId("camera-missing")).toHaveCount(0);
     await page.screenshot({ path: "test-results/camera-live.png" });
 
-    // Long before the camera was shown, no picture was taken.
+    // Before the machine was connected to, no picture was taken.
     await pointAt(page, 0.02);
 
     await expect(page.getByTestId("camera-missing")).toHaveText(
-      "No picture cam1 took by then is kept: pictures are kept while a camera is shown.",
+      "No picture cam1 took by then is kept: pictures are kept from connecting, the newest 128 MB.",
     );
     await expect(picture(page)).toHaveAttribute("data-missing", "");
   });

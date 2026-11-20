@@ -7,6 +7,8 @@ import {
   pictureLag,
   rateText,
   sameSources,
+  shownCameras,
+  toggleCamera,
 } from "./camera";
 
 const resource = (api: string): MachineResource => ({
@@ -130,5 +132,41 @@ describe("pictureLag", () => {
 
   it("says how long before a picture taken well before it", () => {
     expect(pictureLag(10n * S, 8n * S - 400_000_000n)).toBe("2.4 s before");
+  });
+});
+
+describe("shownCameras", () => {
+  it("shows the machine's first camera until others are chosen", () => {
+    expect(shownCameras(null, ["cam1", "cam2"])).toEqual(["cam1"]);
+  });
+
+  it("shows those chosen in the machine's order", () => {
+    expect(shownCameras(["cam3", "cam1"], ["cam1", "cam2", "cam3"])).toEqual([
+      "cam1",
+      "cam3",
+    ]);
+  });
+
+  it("leaves out a camera chosen that the machine no longer has", () => {
+    expect(shownCameras(["gone", "cam2"], ["cam1", "cam2"])).toEqual(["cam2"]);
+    expect(shownCameras(["gone"], ["cam1", "cam2"])).toEqual(["cam1"]);
+  });
+
+  it("shows nothing when there are no cameras", () => {
+    expect(shownCameras(["cam1"], [])).toEqual([]);
+  });
+});
+
+describe("toggleCamera", () => {
+  it("adds a camera not shown", () => {
+    expect(toggleCamera(["cam1"], "cam2")).toEqual(["cam1", "cam2"]);
+  });
+
+  it("takes away a camera shown", () => {
+    expect(toggleCamera(["cam1", "cam2"], "cam1")).toEqual(["cam2"]);
+  });
+
+  it("keeps the last camera shown", () => {
+    expect(toggleCamera(["cam1"], "cam1")).toEqual(["cam1"]);
   });
 });

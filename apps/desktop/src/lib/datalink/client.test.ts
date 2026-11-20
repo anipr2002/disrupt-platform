@@ -987,6 +987,26 @@ describe("DataLink.image", () => {
     ]);
   });
 
+  it("asks for a picture newer than the one it has, by its time as a string", async () => {
+    const { link, socket } = await connected();
+    void link.image(
+      "cam1",
+      undefined,
+      undefined,
+      undefined,
+      1763000000123456789n,
+    );
+
+    expect(socket.sent).toEqual([
+      {
+        type: "image",
+        id: 1,
+        component: "cam1",
+        after_ns: "1763000000123456789",
+      },
+    ]);
+  });
+
   it("gives back the picture answering it, told apart from a frame", async () => {
     const { link, socket } = await connected();
     const looking = link.image("cam1");

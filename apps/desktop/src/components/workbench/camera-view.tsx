@@ -18,8 +18,9 @@ import { drawVision, fitLayer } from "./vision-layer";
 const RETRY_MS = 1000;
 
 /**
- * A camera, live. Asks for the next picture as soon as one is drawn, so it runs as
- * fast as the camera answers and never faster than the screen. Stops asking while the
+ * A camera, live. Asks for a picture newer than the one on screen as soon as that one
+ * is drawn, so it runs as fast as the engine takes the camera and never faster than
+ * the screen. Stops asking while the
  * window is hidden, the panel is closed, or it shows something else.
  *
  * Pictures go straight onto a canvas and the line under it is written in place, so a
@@ -69,6 +70,8 @@ export function CameraView({
   useEffect(() => {
     let live = true;
     let waiting: number | undefined;
+    /** When the picture on screen was taken, so the next is a newer one. */
+    let shownNs: bigint | undefined;
     const rate = new PictureRate();
     const again = (ms: number) => {
       if (live) waiting = window.setTimeout(look, ms);
@@ -87,6 +90,7 @@ export function CameraView({
           asked === undefined ? source : undefined,
           undefined,
           asked,
+          shownNs,
         );
       } catch (error) {
         if (!live) return;
@@ -95,6 +99,7 @@ export function CameraView({
         return;
       }
       if (!live) return;
+      shownNs = picture.tNs;
       let bitmap: ImageBitmap;
       try {
         bitmap = await createImageBitmap(

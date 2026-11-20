@@ -100,3 +100,24 @@ export function pictureLag(askedNs: bigint, takenNs: bigint): string | null {
   if (lag < LAG_UNSAID_NS) return null;
   return `${lengthText(lag)} before`;
 }
+
+/**
+ * The cameras shown under the plots: those `chosen` that the machine still has, in
+ * its order, or its first camera while none is. Null until the operator chooses.
+ */
+export function shownCameras(
+  chosen: readonly string[] | null,
+  cameras: readonly string[],
+): string[] {
+  const kept = cameras.filter((camera) => chosen?.includes(camera));
+  return kept.length > 0 ? kept : cameras.slice(0, 1);
+}
+
+/** Shows `camera` too, or stops showing it; the last camera shown stays. */
+export function toggleCamera(
+  shown: readonly string[],
+  camera: string,
+): string[] {
+  if (!shown.includes(camera)) return [...shown, camera];
+  return shown.length === 1 ? [...shown] : shown.filter((c) => c !== camera);
+}
