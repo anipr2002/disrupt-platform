@@ -147,6 +147,7 @@ pub fn run() -> tauri::Result<()> {
             // Programs written for Viam's visualizer draw in the Scene; the port moves
             // with the same variable as the headless engine's, for a second copy.
             let drawings = Arc::new(disrupt_draw::Drawings::default());
+            recordings.watch_drawings(&drawings);
             tauri::async_runtime::spawn(disrupt_draw::run(
                 Arc::clone(&drawings),
                 draw_port(std::env::var("DISRUPT_DRAW_PORT").ok().as_deref()),

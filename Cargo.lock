@@ -1605,6 +1605,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "disrupt-agent",
+ "disrupt-draw",
  "disrupt-engine",
  "disrupt-machine",
  "humantime",
@@ -1613,6 +1614,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 

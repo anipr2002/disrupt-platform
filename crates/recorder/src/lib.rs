@@ -5,8 +5,11 @@
 //! commands and stops the operator sent, the pictures of any camera the operator is
 //! watching, at the rate they are shown, each with what a vision service found in it
 //! when one took it, its point clouds as the machine connection keeps them: thinned,
-//! at most twice a second (see `disrupt_engine::cloud`), and the machine's frame
-//! system, so its scene can be shown as it was. Those recordings take at most a set
+//! at most twice a second (see `disrupt_engine::cloud`), the machine's frame
+//! system, so its scene can be shown as it was, each planned move of an arm with who
+//! asked for it and what became of each run (the `moves` module), and what programs
+//! drew with Viam's visualizer client, each change as it arrived (the `drawn`
+//! module). Those recordings take at most a set
 //! amount of
 //! room; the oldest are deleted to make more. A recording can be kept, which moves it
 //! out of reach of that, and the operator can start and end a recording of their own,
@@ -37,10 +40,12 @@
 
 mod alerts;
 mod cloud;
+mod drawn;
 mod episodes;
 mod find;
 mod format;
 mod library;
+mod moves;
 mod recorder;
 mod repair;
 mod replay;
@@ -53,14 +58,19 @@ use std::thread::JoinHandle;
 use std::time::SystemTime;
 
 use disrupt_agent::{BookedEpisode, Desk, EpisodeBook, EpisodeMark};
+use disrupt_draw::Drawings;
 use disrupt_engine::Engine;
 use disrupt_engine::cloud::Cloud;
-use disrupt_machine::{Command, Connector, FrameSystem, Image, LogEntry, Plan, Seen, State};
+use disrupt_machine::{
+    Command, Connector, FrameSystem, Image, LogEntry, Plan, PlanEvent, Seen, State,
+};
 
 pub use alerts::{ALERT, Alert, MOST_ALERTS, QUIET_NS, Watching};
+pub use drawn::{DrawnAt, DrawnTimeline};
 pub use episodes::{Episode, LONGEST_NOTE, MOST_EPISODES, Mark, OPERATOR, OpenEpisode};
 pub use find::{Found, RecordedSignal, Search, Side, Stretch, Wanted};
 pub use library::Listing;
+pub use moves::{RecordedPlan, RecordedRun};
 pub use replay::{RecordedCloud, RecordedPicture, Replay};
 
 use alerts::Alerts;
@@ -82,6 +92,15 @@ pub trait Machine: Send + Sync + 'static {
     fn frame_system(&self) -> Option<(u64, Arc<FrameSystem>)> {
         None
     }
+    /// What became of the plans made on the machine connected, numbered after `after`,
+    /// oldest first (see `Connector::plan_events`).
+    fn plan_events(&self, _after: u64) -> Vec<PlanEvent> {
+        Vec::new()
+    }
+    /// Plan `plan`, if it is still kept for the machine connected.
+    fn planned(&self, _plan: u64) -> Option<Arc<Plan>> {
+        None
+    }
 }
 
 impl Machine for Connector {
@@ -100,6 +119,14 @@ impl Machine for Connector {
 
     fn frame_system(&self) -> Option<(u64, Arc<FrameSystem>)> {
         Connector::frame_system(self)
+    }
+
+    fn plan_events(&self, after: u64) -> Vec<PlanEvent> {
+        Connector::plan_events(self, after)
+    }
+
+    fn planned(&self, plan: u64) -> Option<Arc<Plan>> {
+        Connector::planned(self, plan)
     }
 }
 
@@ -292,6 +319,7 @@ impl Recordings {
             machine,
             episodes: Arc::clone(&episodes),
             alerts: Arc::clone(&alerts),
+            drawings: None,
         };
         let shared = Arc::clone(&now);
         let thread = std::thread::Builder::new()
@@ -591,6 +619,24 @@ impl Recordings {
             image: image.clone(),
             seen: Some(seen.clone()),
         });
+    }
+
+    /// Records what programs draw in `drawings` from now on, each change as it is made,
+    /// and everything drawn at the start of each recording. Call it once.
+    pub fn watch_drawings(&self, drawings: &Arc<Drawings>) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        // Watched first, so no change falls between the two; one told twice is written
+        // once.
+        let notes = Mutex::new(running.notes.clone());
+        drawings.watch(move |change| {
+            let _ = notes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send(Note::Drawn(change));
+        });
+        self.note(Note::Drawings(Arc::clone(drawings)));
     }
 
     /// Notes a point cloud `camera` took at `t_ns`, as kept to look back at.

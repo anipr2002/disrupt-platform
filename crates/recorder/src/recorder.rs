@@ -13,9 +13,11 @@ use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::{Image, LOG_CAPACITY, Seen};
 
 use crate::alerts::Alerts;
+use crate::drawn::DrawnSoFar;
 use crate::episodes::Episodes;
 use crate::format::CommandMessage;
 use crate::library::{self, AUTO, KEPT};
+use crate::moves::MovesSoFar;
 use crate::writer::{About, FileWriter};
 use crate::{Active, Alert, Machine, RecordError, Wanted};
 
@@ -53,6 +55,10 @@ pub(crate) enum Note {
         camera: String,
         cloud: Arc<Cloud>,
     },
+    /// A change to what programs have drawn.
+    Drawn(disrupt_draw::Change),
+    /// What programs draw, to start each recording from.
+    Drawings(Arc<disrupt_draw::Drawings>),
     /// Start a recording by hand, called `name`. Answers with its file.
     Start {
         name: String,
@@ -95,6 +101,8 @@ pub(crate) struct Context {
     pub(crate) machine: Arc<dyn Machine>,
     pub(crate) episodes: Arc<Episodes>,
     pub(crate) alerts: Arc<Alerts>,
+    /// What programs draw, once the recorder is told.
+    pub(crate) drawings: Option<Arc<disrupt_draw::Drawings>>,
 }
 
 /// One file being written, and how far into each source it has got.
@@ -111,6 +119,10 @@ struct Session {
     flushed_at: Instant,
     /// The revision of the machine's frame system this file has, if any.
     frames: Option<u64>,
+    /// The plans this file has.
+    moves: MovesSoFar,
+    /// The drawings this file has.
+    drawn: DrawnSoFar,
 }
 
 fn now_ns() -> i64 {
@@ -143,7 +155,7 @@ impl Session {
             .filter(|meta| meta.source == machine)
             .filter_map(|meta| Some((meta.id, ctx.engine.appended(meta.id).ok()?)))
             .collect();
-        Ok(Self {
+        let mut session = Self {
             active: Active {
                 file: library::file_of(&ctx.folder, path),
                 name: name.to_owned(),
@@ -156,7 +168,20 @@ impl Session {
             logs_from: started_ns,
             flushed_at: Instant::now(),
             frames: None,
-        })
+            moves: MovesSoFar::from_now(ctx.machine.as_ref()),
+            drawn: DrawnSoFar::default(),
+        };
+        session.start_drawn(ctx, started_ns)?;
+        Ok(session)
+    }
+
+    /// Writes everything drawn now, at `t_ns`, when the recorder has been told what
+    /// programs draw.
+    fn start_drawn(&mut self, ctx: &Context, t_ns: i64) -> Result<(), RecordError> {
+        match &ctx.drawings {
+            Some(drawings) => self.drawn.start(&mut self.writer, t_ns, drawings),
+            None => Ok(()),
+        }
     }
 
     /// A new file at `path` carrying on exactly where this one stops, so nothing is
@@ -174,7 +199,7 @@ impl Session {
                 started_ns,
             },
         )?;
-        let next = Self {
+        let mut next = Self {
             active: Active {
                 file: library::file_of(&ctx.folder, path),
                 name: self.active.name.clone(),
@@ -188,7 +213,10 @@ impl Session {
             flushed_at: Instant::now(),
             // Each file holds the frame system, so it can be played back on its own.
             frames: None,
+            moves: self.moves.carried_on(),
+            drawn: DrawnSoFar::default(),
         };
+        next.start_drawn(ctx, started_ns)?;
         let old = self.close(ctx)?;
         Ok((old, next))
     }
@@ -239,6 +267,9 @@ impl Session {
         if let Some(last) = entries.last() {
             self.logs_from = last.t_ns.saturating_add(1);
         }
+
+        self.moves
+            .catch_up(&mut self.writer, ctx.machine.as_ref())?;
 
         if let Some((revision, system)) = ctx.machine.frame_system()
             && self.frames != Some(revision)
@@ -295,6 +326,7 @@ impl Session {
                 camera,
                 cloud,
             } => self.writer.cloud(camera, *t_ns, cloud),
+            Note::Drawn(change) => self.drawn.change(&mut self.writer, change),
             _ => Ok(()),
         }
     }
@@ -458,6 +490,23 @@ impl Recorder {
                 let connected = self.ctx.machine.address();
                 self.watch(connected.as_deref());
                 let _ = reply.send(set);
+            }
+            Note::Drawings(drawings) => {
+                let now = now_ns();
+                self.ctx.drawings = Some(drawings);
+                for which in [true, false] {
+                    let session = if which {
+                        &mut self.auto
+                    } else {
+                        &mut self.named
+                    };
+                    if let Some(s) = session
+                        && let Err(error) = s.start_drawn(&self.ctx, now)
+                    {
+                        *session = None;
+                        self.fail(&error);
+                    }
+                }
             }
             Note::Finish => {}
             note => {

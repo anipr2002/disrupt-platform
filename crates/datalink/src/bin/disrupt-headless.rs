@@ -187,6 +187,7 @@ async fn engine() -> Result<()> {
         None => MadeMachines::off(),
     };
     let drawings = Arc::new(disrupt_draw::Drawings::default());
+    recordings.watch_drawings(&drawings);
     if let Some(port) = std::env::var_os("DISRUPT_DRAW_PORT") {
         let port: u16 = parse_or("DISRUPT_DRAW_PORT", port.into_string().ok(), 0)?;
         tokio::spawn(disrupt_draw::run(Arc::clone(&drawings), port));

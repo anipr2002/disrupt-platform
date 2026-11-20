@@ -14,6 +14,8 @@
 //! | `/clouds/<camera>` | `foxglove.PointCloud` | one point cloud, as kept to look back at; written by the `cloud` module |
 //! | `/vision/<camera>` | `disrupt.VisionResults` | what a vision service found in the picture of `/cameras/<camera>` with the same log time and sensor |
 //! | `/machine/frames` | `disrupt.FrameSystem` | the machine's frame system, as `disrupt_machine::FrameSystem` writes it, when a file starts and whenever it changes |
+//! | `/motion/plans`, `/motion/runs` | `disrupt.Plan`, `disrupt.PlanRun` | a plan of an arm's move, and what became of a run of it; written by the `moves` module |
+//! | `/drawings/changes`, `/drawings/points/<id>` | `disrupt.DrawingChange`, `foxglove.PointCloud` | a change to what programs drew with Viam's visualizer client, and a drawn thing's points; written by the `drawn` module |
 //!
 //! A metadata record named `disrupt` says which machine was recorded, under what name,
 //! and whether the recording was started by hand.

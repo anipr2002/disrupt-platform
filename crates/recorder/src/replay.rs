@@ -19,10 +19,12 @@ use mcap::sans_io::summary_reader::{SummaryReadEvent, SummaryReader};
 
 use crate::RecordError;
 use crate::cloud::{CLOUDS, CloudMessage};
+use crate::drawn::{DRAWN_POINTS, DrawnTimeline};
 use crate::format::{
     ABOUT, CALLS, CAMERAS, CallMessage, FRAMES, LOG, LogMessage, PictureMessage, SIGNALS,
     SampleMessage, SeenMessage, VISION, from_log_time, log_time,
 };
+use crate::moves::{Moves, RecordedPlan};
 
 /// What the index at the end of a recording says about it.
 pub(crate) struct Index {
@@ -140,6 +142,10 @@ pub struct Replay {
     span: Option<(i64, i64)>,
     /// The last frame system the machine had while it was recorded.
     frames: Option<disrupt_machine::FrameSystem>,
+    /// The plans made while it was recorded, each with what became of it.
+    plans: Vec<RecordedPlan>,
+    /// What programs drew, change by change.
+    drawn: DrawnTimeline,
 }
 
 /// A picture read back from a recording.
@@ -187,7 +193,10 @@ impl Replay {
             let topic = &channel.topic;
             // Pictures, what vision services found in them, and point clouds are read
             // when asked for.
-            if topic.starts_with(CAMERAS) || topic.starts_with(VISION) || topic.starts_with(CLOUDS)
+            if topic.starts_with(CAMERAS)
+                || topic.starts_with(VISION)
+                || topic.starts_with(CLOUDS)
+                || topic.starts_with(DRAWN_POINTS)
             {
                 continue;
             }
@@ -219,6 +228,8 @@ impl Replay {
         let mut calls = Vec::new();
         let mut log = Vec::new();
         let mut frames = None;
+        let mut moves = Moves::default();
+        let mut drawn = DrawnTimeline::default();
         let mut broken = 0_usize;
         read_messages(path, &mut file, reader, |header, data| {
             let t_ns = from_log_time(header.log_time);
@@ -252,7 +263,14 @@ impl Replay {
                     Ok(system) => frames = Some(system),
                     Err(_) => broken += 1,
                 },
-                _ => {}
+                _ => {
+                    let read = moves
+                        .take(topic, t_ns, data)
+                        .or_else(|| drawn.take(topic, t_ns, data));
+                    if read == Some(false) {
+                        broken += 1;
+                    }
+                }
             }
             true
         })?;
@@ -270,7 +288,32 @@ impl Replay {
             machine,
             span,
             frames,
+            plans: moves.finish(),
+            drawn: drawn.finish(),
         })
+    }
+
+    /// The plans made while it was recorded, in the order recorded, each with what
+    /// became of its runs. Only to be looked at: none can be run.
+    pub fn plans(&self) -> &[RecordedPlan] {
+        &self.plans
+    }
+
+    /// What programs drew while it was recorded, to see at any moment.
+    pub fn drawn(&self) -> &DrawnTimeline {
+        &self.drawn
+    }
+
+    /// The points of the thing drawn with id `uuid`, as they were at `at_ns`: the
+    /// newest written for it by then, thinned as recorded. `None` when it had none.
+    ///
+    /// Reads from the file, so it blocks.
+    pub fn drawn_cloud(
+        &self,
+        uuid: &str,
+        at_ns: i64,
+    ) -> Result<Option<RecordedCloud>, RecordError> {
+        self.newest_cloud(format!("{DRAWN_POINTS}{uuid}"), at_ns)
     }
 
     /// The frame system the machine had when its recording ended, to show its scene;
@@ -358,13 +401,25 @@ impl Replay {
     /// Reads from the file, only the part of it that holds that moment, and makes the
     /// cloud ready to thin, so it blocks.
     pub fn cloud(&self, camera: &str, at_ns: i64) -> Result<Option<RecordedCloud>, RecordError> {
+        self.newest_cloud(format!("{CLOUDS}{camera}"), at_ns)
+    }
+
+    /// The newest cloud under `topic` at or before `at_ns`.
+    fn newest_cloud(
+        &self,
+        topic: String,
+        at_ns: i64,
+    ) -> Result<Option<RecordedCloud>, RecordError> {
+        if !self.summary.channels.values().any(|c| c.topic == topic) {
+            return Ok(None);
+        }
         let path = &self.path;
         let mut file = File::open(path).map_err(|e| RecordError::io(path, e))?;
         let reader = IndexedReader::new_with_options(
             &self.summary,
             IndexedReaderOptions::new()
                 .with_order(ReadOrder::ReverseLogTime)
-                .include_topics([format!("{CLOUDS}{camera}")])
+                .include_topics([topic])
                 .ending_at(log_time(at_ns)),
         )
         .map_err(|e| RecordError::mcap(path, e))?;

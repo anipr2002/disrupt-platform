@@ -101,7 +101,9 @@ impl FileWriter {
         Ok((id, 0))
     }
 
-    fn write(
+    /// Writes `message` under `topic` at `t_ns`, adding its channel and schema the
+    /// first time.
+    pub(crate) fn write(
         &mut self,
         topic: &str,
         kind: Kind,
