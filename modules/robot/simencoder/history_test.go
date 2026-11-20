@@ -4,8 +4,8 @@ import "testing"
 
 func TestHistoryShouldGiveEachSpeedAtItsTimeOldestFirst(t *testing.T) {
 	h := NewHistory(4)
-	h.Record(1_000, 10)
-	h.Record(3_000, 20)
+	h.Record(1_000, 10, 0.5)
+	h.Record(3_000, 20, 0.75)
 
 	got := h.Answer()
 
@@ -21,7 +21,7 @@ func TestHistoryShouldGiveEachSpeedAtItsTimeOldestFirst(t *testing.T) {
 func TestHistoryShouldKeepOnlyTheNewestOnceFull(t *testing.T) {
 	h := NewHistory(3)
 	for i := int64(1); i <= 5; i++ {
-		h.Record(i*1_000, float64(i))
+		h.Record(i*1_000, float64(i), 0)
 	}
 
 	got := h.Answer()
@@ -37,5 +37,18 @@ func TestHistoryShouldAnswerWithNothingBeforeAnyStep(t *testing.T) {
 
 	if len(got["dt_ns"].([]interface{})) != 0 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestHistoryShouldGiveHowFarTheMotorHadTurnedAtEachStep(t *testing.T) {
+	h := NewHistory(4)
+	h.Record(1_000, 10, 0.5)
+	h.Record(3_000, 20, 0.75)
+
+	got := h.Answer()
+
+	revolutions := got["revolutions"].([]interface{})
+	if len(revolutions) != 2 || revolutions[0] != 0.5 || revolutions[1] != 0.75 {
+		t.Fatalf("revolutions %v", revolutions)
 	}
 }

@@ -188,7 +188,7 @@ func (e *Encoder) simulate(ctx context.Context) {
 			last = now
 			e.mu.Lock()
 			e.motor.Step(dt, power)
-			e.history.Record(now.UnixNano(), e.motor.Speed())
+			e.history.Record(now.UnixNano(), e.motor.Speed(), e.motor.Revolutions())
 			e.mu.Unlock()
 		}
 	}
@@ -223,8 +223,8 @@ func (e *Encoder) Properties(ctx context.Context, extra map[string]interface{}) 
 
 // DoCommand answers {"state": true} with what the simulation knows and an encoder
 // cannot say: the power reaching the motor, its true speed and how far it has turned.
-// {"history": true} gives its true speed at each step of the last ten seconds, to
-// check a measured speed against (see History).
+// {"history": true} gives its true speed and how far it had turned at each step of
+// the last ten seconds, to check a measured speed against (see History).
 func (e *Encoder) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

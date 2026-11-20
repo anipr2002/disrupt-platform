@@ -142,6 +142,25 @@ pub fn positions(engine: &Engine, t0_ns: i64, t1_ns: i64) -> Vec<disrupt_engine:
 
 /// The simulated motor's true speed over the last ten seconds, from its encoder.
 pub async fn true_speeds(connector: &Connector) -> Vec<Speed> {
+    history(connector, "speed_rpm")
+        .await
+        .into_iter()
+        .map(|(t_ns, value)| Speed { t_ns, value })
+        .collect()
+}
+
+/// How far the simulated motor had truly turned, in revolutions, at each step of its
+/// simulation over the last ten seconds, timed as each step took effect.
+pub async fn true_positions(connector: &Connector) -> Vec<disrupt_engine::Sample> {
+    history(connector, "revolutions")
+        .await
+        .into_iter()
+        .map(|(t_ns, value)| disrupt_engine::Sample { t_ns, value })
+        .collect()
+}
+
+/// One series of the simulated encoder's history, by its name, with each step's time.
+async fn history(connector: &Connector, series: &str) -> Vec<(i64, f64)> {
     let answer = connector
         .do_command("enc1", &serde_json::json!({ "history": true }))
         .await
@@ -151,13 +170,13 @@ pub async fn true_speeds(connector: &Connector) -> Vec<Speed> {
         .and_then(|t| t.parse().ok())
         .expect("a first time");
     let dt = answer["dt_ns"].as_array().expect("times");
-    let rpm = answer["speed_rpm"].as_array().expect("speeds");
+    let values = answer[series].as_array().expect("a series");
     dt.iter()
-        .zip(rpm)
-        .map(|(dt, rpm)| Speed {
+        .zip(values)
+        .map(|(dt, value)| {
             #[expect(clippy::cast_possible_truncation, reason = "whole nanoseconds")]
-            t_ns: t0 + dt.as_f64().expect("a time") as i64,
-            value: rpm.as_f64().expect("a speed"),
+            let t_ns = t0 + dt.as_f64().expect("a time") as i64;
+            (t_ns, value.as_f64().expect("a number"))
         })
         .collect()
 }

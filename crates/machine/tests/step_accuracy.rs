@@ -1,7 +1,7 @@
-//! How closely a step is measured, against the true speed of Disrupt's simulated motor
-//! under a real viam-server. In a file of its own, since cargo runs one test file at a
-//! time and the other tests of tuning, each with a viam-server of its own, starve the
-//! simulation when run beside these.
+//! How closely a step is measured, against the true motion of Disrupt's simulated
+//! motor under a real viam-server. In a file of its own, since cargo runs one test file
+//! at a time and the other tests of tuning, each with a viam-server of its own, starve
+//! the simulation when run beside these.
 
 #![expect(
     clippy::expect_used,
@@ -14,10 +14,10 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use disrupt_engine::Engine;
 use disrupt_engine::step::{self, Measures, Speed};
+use disrupt_engine::{Engine, Sample};
 use disrupt_machine::{Connector, Gains};
-use simulated::{Machine, TUNED, positions, true_speeds, until_sampled};
+use simulated::{Machine, TUNED, positions, true_positions, true_speeds, until_sampled};
 
 /// How far measured `speeds` are from the `truth`, from `from_ns` to `until_ns`, at
 /// each measured speed: the median and the 90th percentile, in revolutions a minute.
@@ -40,16 +40,48 @@ fn following_error(speeds: &[Speed], truth: &[Speed], from_ns: i64, until_ns: i6
 /// Over the whole step, most of which is steady, any window does well.
 const RISING_NS: i64 = 700_000_000;
 
-/// Steps a motor three times and gives how far its measured speed was from its true
-/// speed as it rose in each, as [`following_error`] says.
-async fn following_errors(connector: &Connector) -> Vec<(f64, f64)> {
+/// How many ticks a turn the simulated encoder counts.
+const TICKS: f64 = 1000.0;
+
+/// Where the motor truly was at the time of each reading in `read`, as its encoder
+/// gives it: in whole ticks, where the simulation last put it at or before that time.
+fn truly_at(read: &[Sample], real: &[Sample]) -> Vec<Sample> {
+    read.iter()
+        .filter_map(|reading| {
+            let after = real.partition_point(|r| r.t_ns <= reading.t_ns);
+            let last = real.get(after.checked_sub(1)?)?;
+            Some(Sample {
+                t_ns: reading.t_ns,
+                value: (last.value * TICKS).floor() / TICKS,
+            })
+        })
+        .collect()
+}
+
+/// Steps a motor three times and gives how far its measured speed was from the speed
+/// of its true positions as it rose in each, as [`following_error`] says.
+///
+/// The truth is the motor's true position at the very times the readings were taken,
+/// through the same window, not the simulation's speed. On a busy computer the
+/// simulation's 2 ms loop is starved: its position stands still for up to tens of
+/// milliseconds and then jumps, while its speed changes smoothly, so the positions an
+/// encoder gives do not have that speed, and no measurement of them could. Taken at
+/// the readings' times, the truth shares their stalls and their gaps, and differs only
+/// where a reading's time or value is wrong, which is what this test is for.
+async fn following_errors(connector: &Connector, engine: &Engine) -> Vec<(f64, f64)> {
     let mut errors = Vec::new();
     for _ in 0..3 {
         let run = connector
             .step("motor1", 60.0, Duration::from_secs(2))
             .await
             .expect("the step runs");
-        let truth = true_speeds(connector).await;
+        let real = true_positions(connector).await;
+        let read = positions(
+            engine,
+            run.from_ns - 300_000_000,
+            run.until_ns + 300_000_000,
+        );
+        let truth = step::speeds(&truly_at(&read, &real), step::SAMPLED_WINDOW_NS);
         errors.push(following_error(
             &run.speeds,
             &truth,
@@ -64,17 +96,20 @@ async fn following_errors(connector: &Connector) -> Vec<(f64, f64)> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sampled_step_should_follow_the_motors_true_speed_as_it_rises() {
     let machine = Machine::sampled(TUNED);
-    let connector = machine.run().await;
+    let engine = Arc::new(Engine::new(1));
+    let connector = machine.run_on(Arc::clone(&engine)).await;
     until_sampled(&connector).await;
 
-    let mut errors = following_errors(&connector).await;
+    let mut errors = following_errors(&connector, &engine).await;
 
-    // Measured at load averages of 9 to 12, the 90th percentile was 0.6 to 1.5 rpm
-    // sampled, and 1.5 to 4.9 rpm read by this app. The middle of three steps, since a
-    // busy computer starves the simulation now and then.
+    // At load averages of 24 to 33 on 8 cores, two copies of this test at once, the
+    // middle step's 90th percentile was 0.6 to 1.2 rpm in 16 runs; with the readings'
+    // times put 10 ms late it was 2.8 to 3.3 rpm, and 30 ms late 7.6 to 9.2. The
+    // middle of three steps, since a busy computer starves the sampler too now and
+    // then.
     errors.sort_by(|a, b| a.1.total_cmp(&b.1));
     assert!(
-        errors[1].1 < 3.0,
+        errors[1].1 < 2.0,
         "off by (median, 90th percentile) {errors:?} rpm"
     );
 }
