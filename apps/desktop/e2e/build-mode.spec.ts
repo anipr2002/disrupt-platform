@@ -512,7 +512,8 @@ test("move mode and build mode are never on together", async ({ page }) => {
     /Save or discard build mode's changes first/,
   );
   await page.keyboard.press("e");
-  await moveArm.click();
+  // Clicked anyway, past Playwright's own wait for a control that is not disabled.
+  await moveArm.click({ force: true });
   await expect(scene).not.toHaveAttribute("data-move", /./);
   await expect(page.getByTestId("move-goal")).toHaveCount(0);
   await page.screenshot({
