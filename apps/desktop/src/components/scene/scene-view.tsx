@@ -5,6 +5,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { DataLink, SignalInfo } from "@/lib/datalink/client";
 import {
+  builtSystem,
+  freeName,
+  parentsFor,
+  partOf,
+  placed,
+  removable,
+  reparented,
+  withObstacle,
+  withoutObstacle,
+} from "@/lib/scene/build";
+import {
   type FrameSystem,
   type PlacedScene,
   placeScene,
@@ -20,11 +31,12 @@ import {
   measureRows,
   poseIn,
   type Readout,
+  relativeTo,
   shapeSize,
 } from "@/lib/scene/inspect";
 import { momentKey, type PlotCursor, sceneMoment } from "@/lib/scene/moment";
 import { planPreview, recordedPreview } from "@/lib/scene/plan-preview";
-import { ORIGIN, type Placement } from "@/lib/scene/pose";
+import { compose, NO_TURN, ORIGIN, type Placement } from "@/lib/scene/pose";
 import { POSE_WIDTH, poseRows } from "@/lib/scene/pose-text";
 import {
   NOTHING_PICKED,
@@ -56,11 +68,18 @@ import {
   type TreeNode,
   worldTree,
 } from "@/lib/scene/world-tree";
+import { isSaveKey } from "@/lib/workbench/config";
 import { sentence } from "@/lib/workbench/sentence";
 import { Rolling } from "../trace-panel/stats";
 import type { View } from "../trace-panel/view";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { FLOATING, FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
+import {
+  BuildBar,
+  BuildEditor,
+  BuildReviewView,
+  BuildSaidView,
+} from "./build-panel";
 import { TransformGizmo } from "./gizmo";
 import type { LayerEntry, LayerView, SceneMoment } from "./layer";
 import { SCENE_LAYERS } from "./layers";
@@ -68,6 +87,7 @@ import { PlanShown, PlanStart } from "./plan-panel";
 import { FOV, SceneRenderer } from "./renderer";
 import { TimeStrip } from "./time-strip";
 import { SceneToolbar } from "./toolbar";
+import { useBuildMode } from "./use-build-mode";
 import { WORLD_TREE_ID, WorldTree } from "./world-tree";
 
 interface Props {
@@ -162,6 +182,31 @@ export function SceneView({
   const [treeMotion, setTreeMotion] = useState<PanelMotion>("instant");
   const [mac, setMac] = useState(true);
 
+  // Build mode: frames and obstacles changed here and saved to the configuration.
+  const build = useBuildMode(link, playback, system);
+  /** The obstacle waiting for Delete to be confirmed. */
+  const [confirming, setConfirming] = useState<string | null>(null);
+  /**
+   * The frame system the drawing loop places, with build mode's changes, and a count
+   * that moves whenever it changes, to place the scene again at the same moment.
+   * While a frame is dragged it holds the drag, ahead of React.
+   */
+  const liveRef = useRef<{ system: FrameSystem | null; version: number }>({
+    system: null,
+    version: 0,
+  });
+  const buildOnRef = useRef(false);
+  buildOnRef.current = build.on;
+  const rawSystemRef = useRef(system);
+  rawSystemRef.current = system;
+  useEffect(() => {
+    liveRef.current = {
+      system: build.displayed,
+      version: liveRef.current.version + 1,
+    };
+    dirtyRef.current = true;
+  }, [build.displayed]);
+
   useEffect(() => {
     setMac(/Mac|iPhone|iPad/.test(navigator.userAgent));
     setTreeShown(localStorage.getItem(TREE_KEY) !== "hidden");
@@ -175,9 +220,10 @@ export function SceneView({
   const readoutRef = useRef(readout);
   readoutRef.current = readout;
   const systemRef = useRef(system);
-  systemRef.current = system;
+  systemRef.current = build.displayed;
   const entriesRef = useRef(layerEntries);
   entriesRef.current = layerEntries;
+  const buildRef = build.buildRef;
 
   // The frame system, asked for again whenever the machine's changes.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new revision is what asks again
@@ -206,8 +252,8 @@ export function SceneView({
   // The tree's frames and shapes, from the world outwards; where they are does not
   // change it.
   const structure = useMemo(
-    () => (system ? placeScene(system, () => 0) : null),
-    [system],
+    () => (build.displayed ? placeScene(build.displayed, () => 0) : null),
+    [build.displayed],
   );
   const notDrawn = useMemo(
     () =>
@@ -327,13 +373,15 @@ export function SceneView({
     const on =
       (tool === "translate" || tool === "rotate") &&
       frame?.kind === "frame" &&
-      frame.frame !== WORLD;
+      frame.frame !== WORLD &&
+      (!build.on ||
+        (build.build !== null && partOf(build.build, frame.frame) !== null));
     gizmo.setMode(on ? tool : null);
     gizmo.setSpace(readout === "world" ? "world" : "local");
     gizmo.setSnap(snap ? DEFAULT_SNAP : null);
     if (!on) gizmo.setTarget(null);
     dirtyRef.current = true;
-  }, [tool, readout, snap, picking.selected]);
+  }, [tool, readout, snap, picking.selected, build.on, build.build]);
   // Numbers written in the inspector change with the readout too.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new readout is what asks again
   useEffect(() => {
@@ -343,6 +391,7 @@ export function SceneView({
   // The renderer lives as long as the page, on a canvas of its own: a canvas whose
   // context was let go of can never draw again, so a renderer made after another
   // (as React makes one twice in development) needs a new one.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: build mode's state is read through its ref, which lives as long as the page
   useEffect(() => {
     const holder = canvasHolder.current;
     if (!holder) return;
@@ -366,6 +415,19 @@ export function SceneView({
       writeProposal(proposedRef.current, proposal, readoutRef.current);
       setProposing(proposal !== null);
       dirtyRef.current = true;
+      // In build mode the frame itself follows the drag, ahead of React.
+      const base = buildRef.current;
+      const raw = rawSystemRef.current;
+      if (!buildOnRef.current || !base || !raw) return;
+      const frame = parseId(proposal?.id ?? "");
+      const live =
+        proposal && frame?.kind === "frame"
+          ? placed(base, frame.frame, proposal.inParent)
+          : base;
+      liveRef.current = {
+        system: builtSystem(raw, live),
+        version: liveRef.current.version + 1,
+      };
     });
     renderer.overlay.add(gizmo.object);
     rendererRef.current = renderer;
@@ -396,6 +458,10 @@ export function SceneView({
     let stopped = false;
     let busy = false;
     let shownKey = "";
+    /** The moment last placed, and how its joints were then, to place it again at once. */
+    let shownMoment = "";
+    let lastInput: ((signal: string) => number | null) | null = null;
+    const current = () => liveRef.current.system ?? shown;
     let placedOnce = false;
     let drawn = 0;
     // How long each draw takes, for the benchmark. Opened with `measure=scene`, each
@@ -468,9 +534,17 @@ export function SceneView({
         return;
       }
       const at = located(id);
+      // Build mode places a frame's origin, which for an arm is before its joints.
+      const model = buildOnRef.current
+        ? liveRef.current.system?.frames.find((f) => f.name === frame.frame)
+        : null;
+      const world =
+        at && model?.model
+          ? compose(at.parentWorld ?? ORIGIN, model.offset)
+          : at?.world;
       gizmo.setTarget(
-        at
-          ? { id, world: at.world, parentWorld: at.parentWorld ?? ORIGIN }
+        at && world
+          ? { id, world, parentWorld: at.parentWorld ?? ORIGIN }
           : null,
       );
     };
@@ -548,26 +622,33 @@ export function SceneView({
         }
       }
       const moment = sceneMoment(cursorRef.current, playback);
-      const key = momentKey(moment);
+      const momentNow = momentKey(moment);
+      // Build mode's changes place the scene again at the same moment.
+      const key = `${momentNow}|${liveRef.current.version}`;
       if (!busy && key !== shownKey) {
         shownKey = key;
+        const sameMoment = momentNow === shownMoment;
+        shownMoment = momentNow;
         if (signalIds.length === 0 || moment.tNs === null) {
           place(
-            placeScene(shown, () => null),
+            placeScene(current(), () => null),
             moment,
           );
+        } else if (sameMoment && lastInput) {
+          place(placeScene(current(), lastInput), moment);
         } else {
           busy = true;
           const tNs = moment.tNs;
           link
             .read({ signals: signalIds, t0Ns: tNs, t1Ns: tNs })
             .then((readings) => {
-              if (!stopped)
-                place(placeScene(shown, inputsAt(readings, ids)), moment);
+              lastInput = inputsAt(readings, ids);
+              if (!stopped) place(placeScene(current(), lastInput), moment);
             })
             .catch(() => {
               // Asked again at the next moment; a link that has gone is said elsewhere.
               shownKey = "";
+              shownMoment = "";
             })
             .finally(() => {
               busy = false;
@@ -632,9 +713,23 @@ export function SceneView({
     dirtyRef.current = true;
   }, []);
 
-  const pick = useCallback((id: string | null, add: boolean) => {
-    setPicking((current) => picked(current, id, toolRef.current, add));
-  }, []);
+  const pick = useCallback(
+    (id: string | null, add: boolean) => {
+      // In build mode an obstacle is changed as a whole: its shape picks its frame.
+      const named = parseId(id ?? "");
+      const base = buildRef.current;
+      const whole =
+        buildOnRef.current &&
+        base &&
+        named?.kind === "shape" &&
+        partOf(base, named.frame)?.obstacle
+          ? frameId(named.frame)
+          : id;
+      setConfirming(null);
+      setPicking((current) => picked(current, whole, toolRef.current, add));
+    },
+    [buildRef],
+  );
 
   const toggleHidden = useCallback((id: string) => {
     setHidden((current) => {
@@ -682,8 +777,15 @@ export function SceneView({
     });
   }, []);
 
-  /** Lets go of what is proposed, then what is measured, then what is selected. */
+  /**
+   * Lets go of what is proposed, then what is measured, then what is selected, then
+   * leaves build mode: a step back each time.
+   */
   const letGo = useCallback((): boolean => {
+    if (confirmingRef.current) {
+      setConfirming(null);
+      return true;
+    }
     const gizmo = gizmoRef.current;
     if (gizmo?.proposal) {
       gizmo.clear();
@@ -698,8 +800,81 @@ export function SceneView({
       setPicking(NOTHING_PICKED);
       return true;
     }
+    if (buildOnRef.current) {
+      leaveBuildRef.current();
+      return true;
+    }
     return false;
   }, []);
+  const confirmingRef = useRef(confirming);
+  confirmingRef.current = confirming;
+  const leaveBuildRef = useRef(build.leave);
+  leaveBuildRef.current = build.leave;
+
+  /** Turns build mode on, with the gizmo ready to move what is selected, or off. */
+  const toggleBuild = useCallback(() => {
+    if (buildOnRef.current) {
+      build.leave();
+      setConfirming(null);
+      return;
+    }
+    void build.enter();
+    setTool((now) =>
+      now === "select" || now === "measure" ? "translate" : now,
+    );
+  }, [build.enter, build.leave]);
+
+  /**
+   * Adds an obstacle where the view looks, hung from what is selected (or the world),
+   * selects it, and readies the gizmo to move it.
+   */
+  const addObstacle = useCallback(() => {
+    const base = buildRef.current;
+    const raw = rawSystemRef.current;
+    const orbit = orbitRef.current;
+    if (!buildOnRef.current || !base || !raw) return;
+    const selected = parseId(pickingRef.current.selected ?? "");
+    const parent = selected?.kind === "frame" ? selected.frame : WORLD;
+    const parentAt =
+      parent === WORLD ? ORIGIN : (located(frameId(parent))?.world ?? ORIGIN);
+    const target: Placement = orbit
+      ? {
+          x: orbit.target[0],
+          y: orbit.target[1],
+          z: orbit.target[2],
+          rotation: NO_TURN,
+        }
+      : ORIGIN;
+    const names = (liveRef.current.system ?? raw).frames.map((f) => f.name);
+    const name = freeName(base, names);
+    build.setBuild(
+      withObstacle(base, name, parent, relativeTo(parentAt, target)),
+    );
+    setPicking({ selected: frameId(name), measured: [] });
+    setTool((now) => (now === "rotate" ? now : "translate"));
+  }, [buildRef, build.setBuild, located]);
+
+  /** Asks before taking out the obstacle selected. */
+  const askRemove = useCallback(() => {
+    const base = buildRef.current;
+    const selected = parseId(pickingRef.current.selected ?? "");
+    if (!buildOnRef.current || !base || selected?.kind !== "frame")
+      return false;
+    if (!removable(base, selected.frame)) return false;
+    setConfirming(selected.frame);
+    return true;
+  }, [buildRef]);
+
+  const remove = useCallback(
+    (name: string) => {
+      const base = buildRef.current;
+      if (base) build.setBuild(withoutObstacle(base, name));
+      setConfirming(null);
+      setPicking(NOTHING_PICKED);
+      canvasHolder.current?.focus();
+    },
+    [buildRef, build.setBuild],
+  );
 
   // The page's keys, wherever in it the keyboard is, or with the keyboard nowhere,
   // except where words are typed.
@@ -709,6 +884,13 @@ export function SceneView({
     const target = event.target as HTMLElement;
     const here =
       target === document.body || sectionRef.current?.contains(target);
+    // Saving what build mode changed works from its fields too.
+    if (here && build.count > 0 && isSaveKey(event, mac)) {
+      event.preventDefault();
+      (target as HTMLInputElement).blur?.();
+      void build.save();
+      return;
+    }
     if (
       !here ||
       target.closest("input, textarea, select, [contenteditable=true]")
@@ -744,6 +926,20 @@ export function SceneView({
       case "escape":
         if (!letGo()) return;
         break;
+      case "build":
+        if (playback) return;
+        toggleBuild();
+        break;
+      case "obstacle":
+        if (!build.on) return;
+        addObstacle();
+        break;
+      case "delete":
+        if (!askRemove()) return;
+        break;
+      case "save":
+        // Nothing to save leaves the key to the rest of the app.
+        return;
     }
     event.preventDefault();
   };
@@ -814,7 +1010,16 @@ export function SceneView({
     const start = press.current;
     press.current = null;
     if (start?.gizmo) {
-      gizmoRef.current?.release();
+      const gizmo = gizmoRef.current;
+      gizmo?.release();
+      // In build mode a drag is a change, kept until saved or discarded.
+      const proposal = gizmo?.proposal;
+      const frame = parseId(proposal?.id ?? "");
+      const base = buildRef.current;
+      if (build.on && proposal && base && frame?.kind === "frame") {
+        build.setBuild(placed(base, frame.frame, proposal.inParent));
+        gizmo?.clear();
+      }
       dirtyRef.current = true;
       return;
     }
@@ -869,11 +1074,21 @@ export function SceneView({
     : null;
   const labelled = [
     ...new Set(
-      [picking.selected, ...picking.measured].filter(
-        (id): id is string => id !== null,
-      ),
+      [
+        picking.selected,
+        ...picking.measured,
+        // What build mode changed is named in the view as not saved.
+        ...[...build.unsaved].map(frameId),
+      ].filter((id): id is string => id !== null && nodeMap.has(id)),
     ),
   ];
+  const showBar =
+    (build.on || build.count > 0 || build.said !== null) && !playback;
+  const selectedFrame = parseId(picking.selected ?? "");
+  const editing =
+    build.on && build.build && selectedFrame?.kind === "frame"
+      ? partOf(build.build, selectedFrame.frame)
+      : null;
   const [from, to] = picking.measured;
   const moving =
     (tool === "translate" || tool === "rotate") &&
@@ -901,6 +1116,7 @@ export function SceneView({
             selected={picking.selected}
             measured={picking.measured}
             hidden={hidden}
+            unsaved={build.unsaved}
             onSelect={pick}
             onHide={toggleHidden}
           >
@@ -961,16 +1177,33 @@ export function SceneView({
             aria-hidden
             className="pointer-events-none absolute inset-0 overflow-hidden"
           >
-            {labelled.map((id) => (
-              <span
-                key={id}
-                data-label={id}
-                hidden
-                className="absolute top-0 left-0 ml-2 -mt-5 rounded bg-white/80 px-1 text-xs font-medium text-indigo-700"
-              >
-                {nodeMap.get(id)?.name ?? ""}
-              </span>
-            ))}
+            {labelled.map((id) => {
+              const named = parseId(id);
+              const notSaved =
+                named?.kind === "frame" && build.unsaved.has(named.frame);
+              const chosen =
+                id === picking.selected || picking.measured.includes(id);
+              return (
+                <span
+                  key={id}
+                  data-label={id}
+                  data-unsaved={notSaved || undefined}
+                  hidden
+                  className={clsx(
+                    "absolute top-0 left-0 ml-2 -mt-5 rounded bg-white/80 px-1 text-xs whitespace-nowrap",
+                    chosen ? "font-medium text-indigo-700" : "text-zinc-900",
+                  )}
+                >
+                  {nodeMap.get(id)?.name ?? ""}
+                  {notSaved && (
+                    <span className="font-normal text-zinc-500">
+                      {" "}
+                      · not saved
+                    </span>
+                  )}
+                </span>
+              );
+            })}
           </div>
 
           <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
@@ -987,12 +1220,25 @@ export function SceneView({
               }
               snap={snap}
               onSnap={() => setSnap((on) => !on)}
+              building={build.on}
+              onBuild={playback ? null : toggleBuild}
               treeShown={treeShown}
               onTree={(keyboard) => toggleTree(keyboard ? "instant" : "slide")}
               onFit={fit}
               mac={mac}
             />
           </div>
+
+          {showBar && (
+            <div className="pointer-events-none absolute inset-x-0 top-14 flex justify-center px-3">
+              <BuildBar mode={build} mac={mac} onObstacle={addObstacle} />
+            </div>
+          )}
+          {build.review && (
+            <div className="pointer-events-none absolute top-28 right-[17.5rem] left-3 flex justify-center">
+              <BuildReviewView mode={build} />
+            </div>
+          )}
 
           {system && (
             <PlanStart
@@ -1015,7 +1261,15 @@ export function SceneView({
           )}
 
           {/* What is selected and measured, at the right, out of the machine's way. */}
-          <div className="pointer-events-none absolute top-16 right-3 flex w-64 flex-col items-stretch gap-2 *:pointer-events-auto">
+          <div
+            className={clsx(
+              // Room round the cards for their shadows, which the scrolling would clip.
+              "pointer-events-none absolute right-0 bottom-12 flex w-[17.5rem] flex-col items-stretch gap-2 overflow-y-auto px-3 pt-1 pb-6 *:pointer-events-auto",
+              // Below build mode's bar while it shows, so neither covers the other.
+              showBar ? "top-27" : "top-15",
+            )}
+          >
+            {showBar && <BuildSaidView mode={build} />}
             {selectedNode && (
               <div
                 data-testid="scene-selected"
@@ -1064,7 +1318,62 @@ export function SceneView({
                     </p>
                   </>
                 )}
-                {moving && (
+                {editing && build.build && (
+                  <BuildEditor
+                    key={editing.component}
+                    build={build.build}
+                    part={editing}
+                    parents={
+                      build.displayed
+                        ? parentsFor(build.displayed, editing.component)
+                        : [WORLD]
+                    }
+                    changed={build.unsaved.has(editing.component)}
+                    onChange={build.setBuild}
+                    onParent={(parent) => {
+                      const base = build.buildRef.current;
+                      const self = located(frameId(editing.component));
+                      const frame = build.displayed?.frames.find(
+                        (f) => f.name === editing.component,
+                      );
+                      if (!base || !self) return;
+                      const origin = frame?.model
+                        ? compose(self.parentWorld ?? ORIGIN, frame.offset)
+                        : self.world;
+                      const parentWorld =
+                        parent === WORLD
+                          ? ORIGIN
+                          : (located(frameId(parent))?.world ?? ORIGIN);
+                      build.setBuild(
+                        reparented(
+                          base,
+                          editing.component,
+                          parent,
+                          origin,
+                          parentWorld,
+                        ),
+                      );
+                    }}
+                    removable={removable(build.build, editing.component)}
+                    confirming={confirming === editing.component}
+                    onRemove={() => setConfirming(editing.component)}
+                    onConfirm={() => remove(editing.component)}
+                    onKeep={() => setConfirming(null)}
+                  />
+                )}
+                {build.on &&
+                  selectedFrame?.kind === "frame" &&
+                  !editing &&
+                  selectedFrame.frame !== WORLD && (
+                    <p
+                      data-testid="build-not-here"
+                      className="pt-1 text-xs text-pretty text-zinc-500"
+                    >
+                      Not in this machine's configuration, so build mode cannot
+                      change it.
+                    </p>
+                  )}
+                {moving && !build.on && (
                   <div
                     data-testid="scene-proposed"
                     data-proposed={proposing}

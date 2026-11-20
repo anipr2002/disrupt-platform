@@ -17,6 +17,10 @@ export const TOOL_KEYS: Record<SceneTool, string> = {
   rotate: "R",
 };
 
+/** The key that turns build mode on and off, and the one that adds an obstacle in it. */
+export const BUILD_KEY = "B";
+export const OBSTACLE_KEY = "O";
+
 /** What a key does on the Scene page. */
 export type SceneAction =
   | { kind: "tool"; tool: SceneTool }
@@ -27,6 +31,10 @@ export type SceneAction =
   | { kind: "snap" }
   | { kind: "tree" }
   | { kind: "escape" }
+  | { kind: "build" }
+  | { kind: "obstacle" }
+  | { kind: "delete" }
+  | { kind: "save" }
   | { kind: "look"; along: Along };
 
 /**
@@ -35,7 +43,9 @@ export type SceneAction =
  * L gives numbers in the world or the parent, S snaps the gizmo, 1, 3 and 7 look from
  * the front, the side and above, Escape lets go of what is proposed, measured or
  * selected, in that order, and Command-B (Control-B off a Mac) shows or hides the
- * World tree. Letters held with Command, Control or Alt are the app's.
+ * World tree. B turns build mode on and off, O adds an obstacle in it, Delete or
+ * Backspace takes out the obstacle selected, and Command-S (Control-S) saves what
+ * build mode changed. Other letters held with Command, Control or Alt are the app's.
  */
 export function sceneKey(
   event: {
@@ -50,8 +60,17 @@ export function sceneKey(
   const command = mac ? event.metaKey : event.ctrlKey;
   if (command && !event.altKey && event.key.toLowerCase() === "b")
     return { kind: "tree" };
+  if (
+    command &&
+    !event.altKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "s"
+  )
+    return { kind: "save" };
   if (event.altKey || event.ctrlKey || event.metaKey) return null;
   if (event.key === "Escape") return { kind: "escape" };
+  if (event.key === "Delete" || event.key === "Backspace")
+    return { kind: "delete" };
   if (event.shiftKey) return null;
   switch (event.key.toLowerCase()) {
     case "v":
@@ -72,6 +91,10 @@ export function sceneKey(
       return { kind: "readout" };
     case "s":
       return { kind: "snap" };
+    case "b":
+      return { kind: "build" };
+    case "o":
+      return { kind: "obstacle" };
     case "1":
       return { kind: "look", along: "front" };
     case "3":

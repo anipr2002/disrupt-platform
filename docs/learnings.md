@@ -3278,3 +3278,58 @@ as a frame missed. WebKit times to the whole millisecond. Not the desktop window
   find nothing; the difference is within what the runs vary by.
 - **Playing on from a moment past never catches up with a live machine**: the newest
   sample moves on as fast as the moment does. A recording stops at its end.
+
+## 2026-11-20: build mode, and where an obstacle the operator adds is saved
+
+**Trust level.** viam-server 1.16.0 on an M1 Pro, RDK 1.16's source read beside it
+(`components/generic/obstacle`, `spatialmath/orientation_json.go`,
+`orientationVector.go`, `eulerangles.go`), and Viam's page on configuring workspace
+obstacles (docs.viam.com, read 2026-11-20). The tests are `crates/machine/tests/run.rs`
+and `motion.rs`, `crates/datalink/tests/config_change.rs`, `lib/scene/build.test.ts`,
+`orientation.test.ts` and `e2e/build-mode.spec.ts`.
+
+- **viam-server has an obstacle of its own.** Since 1.12 a `generic` component of
+  model `rdk:builtin:obstacle` takes a `geometries` list (the same shape as a frame's
+  `geometry`) and puts it in the frame system; Viam's docs recommend it for fixed
+  obstacles, and say their 3D scene adds one when an obstacle is added there. It has no
+  method that moves anything. Without a `frame` it is not in the frame system, which
+  viam-server warns of; a `geometry` in its frame is ignored for its `geometries`.
+  `FrameSystemConfig` gives it as a frame with a model of one still link,
+  `geometry_0` (or its label), each shape centred at its own translation, so the Scene
+  drew it with nothing added.
+- **viam-server's planner avoids it with no help.** A 300 × 160 × 40 mm one added to
+  the file across an arm's straight way down turned a 2-step plan into one around it,
+  through the motion service any caller uses; the same slab 3 m higher left the plan
+  at 2 steps, which the test was broken with to see it fail. A world state store's
+  obstacles, by contrast, reach a plan only when the caller passes them in, as this
+  app does (2026-11-20, above), and viam-server 1.16 has no store whose contents a
+  configuration sets. Hence the decision in `plan.md`.
+- **A configuration writes a turn five ways**, each `{"type", "value"}`:
+  `ov_degrees` and `ov_radians` (`x`, `y`, `z`, `th`), `euler_angles` (`roll`, `pitch`,
+  `yaw`, in radians, yaw about z first, then pitch, then roll), `axis_angles` (`x`, `y`,
+  `z`, `th` in radians; an axis of no length is z) and `quaternion` (`w`, `x`, `y`,
+  `z`, read without regard to case, since Go's JSON reader ignores it). Build mode
+  writes a moved frame's turn in the form it had, so a file written in Euler angles
+  stays in Euler angles; a frame with none gets one only once turned, as an orientation
+  vector in degrees.
+- **Near the pole, RDK 1.16 reads an orientation vector differently from this app.**
+  Within its pole radius (1 − |o_z| ≤ 10⁻⁴, about 0.81° from straight up or down) it
+  keeps the direction's longitude and takes it out of theta (`theta ∓ lon`), which
+  the Rust writer of 2026-11-20 already allows for. The readers in `lib/scene/pose.ts`
+  (`fromOrientationVector`) and `crates/machine/src/frames.rs`
+  (`Rotation::from_orientation_vector`) instead take the longitude as zero there, which
+  tips the direction towards +x: 0.2° off for a vector 0.1° from the pole, 1.0° at
+  0.5° and 1.6° at 0.8°. A vector exactly on the pole, the usual camera pointing
+  down, is read right. Build mode reads and writes with its own exact pair
+  (`lib/scene/orientation.ts`); the other two are left for the owner to decide on,
+  since the Scene's frames and recordings depend on them.
+- **Writing one component keeps the rest of the file as it was.** The engine parses
+  the file with `serde_json`'s `preserve_order`, changes only the entries named,
+  and writes it again with the indentation it found and its last line break, so a
+  file written as the app writes one comes back byte for byte and a diff shows only
+  the change. JSON has no comments, so there are none to keep.
+- **A drag places the scene again without asking the engine.** The scene is placed
+  from the joints read at the moment shown; while a frame is dragged the moment does
+  not change, so the joints last read are used again and the drag reaches the screen
+  in the same frame, rather than after a round trip to the engine for every pointer
+  move.

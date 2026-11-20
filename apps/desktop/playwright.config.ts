@@ -1,5 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 import { AGENT_SOCKET } from "./e2e/agent-socket";
+import {
+  BUILD_RECORDINGS_FOLDER,
+  BUILD_VERSIONS_FOLDER,
+} from "./e2e/build-folder";
 import { HOLD_FILE, HOLD_SOCKET } from "./e2e/hold-engine";
 import { CONFIG_VERSIONS_FOLDER, MACHINES_FOLDER } from "./e2e/machines-folder";
 import { MOTION_AGENT_SOCKET } from "./e2e/motion-socket";
@@ -238,6 +242,24 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_DRAW_PORT: "13032",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the build mode tests, which change the configuration
+      // of the machine it runs from a file on 18116, keep that file's versions and
+      // record into folders made fresh for each run (`e2e/build-folder.ts`).
+      // Pages reach it with `?port=4801&token=build`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4801",
+        DISRUPT_TOKEN: "build",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_CONFIG_VERSIONS: BUILD_VERSIONS_FOLDER,
+        DISRUPT_RECORDINGS: BUILD_RECORDINGS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

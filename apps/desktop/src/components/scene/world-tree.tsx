@@ -30,6 +30,8 @@ interface Props {
   measured: readonly string[];
   /** What the person hid, by id; what hangs under it is hidden too. */
   hidden: ReadonlySet<string>;
+  /** Frames build mode changed and has not saved, by name, marked as not saved. */
+  unsaved?: ReadonlySet<string>;
   /** `add` is true with Shift held: measure to it rather than select it. */
   onSelect: (id: string, add: boolean) => void;
   onHide: (id: string) => void;
@@ -48,6 +50,7 @@ export function WorldTree({
   selected,
   measured,
   hidden,
+  unsaved,
   onSelect,
   onHide,
   children,
@@ -215,6 +218,19 @@ export function WorldTree({
                     )}
                   >
                     {row.kind}
+                  </span>
+                )}
+                {row.id.startsWith("f:") && unsaved?.has(row.name) && (
+                  <span
+                    data-testid="tree-unsaved"
+                    title="Not saved"
+                    className="shrink-0 text-xs text-zinc-500"
+                  >
+                    <span
+                      aria-hidden
+                      className="mr-1 inline-block size-1.5 -translate-y-px rounded-full bg-zinc-900"
+                    />
+                    not saved
                   </span>
                 )}
                 {mark >= 0 && (

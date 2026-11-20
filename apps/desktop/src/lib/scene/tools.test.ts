@@ -48,6 +48,31 @@ describe("sceneKey", () => {
   });
 });
 
+describe("sceneKey in build mode", () => {
+  it("should turn build mode on and off with B and add an obstacle with O", () => {
+    expect(sceneKey(key("b"), true)).toEqual({ kind: "build" });
+    expect(sceneKey(key("O"), true)).toEqual({ kind: "obstacle" });
+  });
+
+  it("should take out what is selected with Delete or Backspace", () => {
+    expect(sceneKey(key("Delete"), true)).toEqual({ kind: "delete" });
+    expect(sceneKey(key("Backspace"), false)).toEqual({ kind: "delete" });
+  });
+
+  it("should save with Command-S on a Mac and Control-S elsewhere", () => {
+    expect(sceneKey(key("s", { metaKey: true }), true)).toEqual({
+      kind: "save",
+    });
+    expect(sceneKey(key("s", { ctrlKey: true }), false)).toEqual({
+      kind: "save",
+    });
+    expect(sceneKey(key("s", { ctrlKey: true }), true)).toBeNull();
+    expect(
+      sceneKey(key("s", { metaKey: true, shiftKey: true }), true),
+    ).toBeNull();
+  });
+});
+
 describe("picked", () => {
   it("should select what is clicked and let go of it on empty space", () => {
     const one = picked(NOTHING_PICKED, "f:table", "select", false);

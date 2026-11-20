@@ -3,7 +3,7 @@
 import { clsx } from "clsx";
 import type { Readout } from "@/lib/scene/inspect";
 import type { SceneTool } from "@/lib/scene/tools";
-import { TOOL_KEYS } from "@/lib/scene/tools";
+import { BUILD_KEY, TOOL_KEYS } from "@/lib/scene/tools";
 import { CodeScanerIcon, SquareListIcon } from "../icons/bulk.generated";
 import { FLOATING, FOCUS, PRESS } from "../ui/styles";
 import { WORLD_TREE_ID } from "./world-tree";
@@ -19,6 +19,10 @@ interface Props {
   onReadout: () => void;
   snap: boolean;
   onSnap: () => void;
+  /** Whether build mode is on. */
+  building?: boolean;
+  /** Turns build mode on or off; null where nothing can be changed, as in a recording. */
+  onBuild?: (() => void) | null;
   treeShown: boolean;
   /** `fromKeyboard` when pressed with Enter or Space, so the tree appears at once. */
   onTree: (fromKeyboard: boolean) => void;
@@ -69,6 +73,8 @@ export function SceneToolbar({
   onReadout,
   snap,
   onSnap,
+  building = false,
+  onBuild = null,
   treeShown,
   onTree,
   onFit,
@@ -129,6 +135,22 @@ export function SceneToolbar({
         >
           Snap
         </button>
+      )}
+      {onBuild && (
+        <>
+          <Divider />
+          <button
+            type="button"
+            data-testid="scene-build"
+            aria-pressed={building}
+            aria-keyshortcuts={BUILD_KEY}
+            title={`${building ? "Leave build mode" : "Build: place and shape frames and obstacles, then save them to the configuration"} (${BUILD_KEY})`}
+            onClick={onBuild}
+            className={pill(building)}
+          >
+            Build
+          </button>
+        </>
       )}
       <Divider />
       <button

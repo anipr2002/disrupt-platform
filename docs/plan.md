@@ -246,6 +246,7 @@ The app's areas:
 | After the operator presses Stop, agents may not move anything until the operator allows them again | Owner's decision, 2026-11-19. An agent's next call would otherwise set the arm going again within milliseconds of a Stop. Agents can still look; the operator's own controls are not held |
 | The Scene takes the draw calls of Viam's standalone visualizer, on `localhost:3030` with no key, as Viam's own draw server does | Owner's decision, 2026-11-19. Programs written for Viam's visualizer draw in the Scene unchanged. Any program on this computer can draw there, but a drawing moves nothing and changes no configuration |
 | A planned move avoids every obstacle the Scene shows, including those kept in viam-server's world state stores | Owner's decision, 2026-11-20. A preview that draws an obstacle and then plans straight through it would teach the operator to distrust both |
+| An obstacle the operator adds in the Scene is saved as viam-server's own obstacle component (`rdk:component:generic`, model `rdk:builtin:obstacle`): a frame that places it and a `geometries` attribute that shapes it | 2026-11-20, for the owner to confirm. It is what Viam's own 3D scene adds, so the configuration reads the same in Viam's tools. The obstacle is in the machine's frame system, so viam-server's planner avoids it for every caller (this app, agents, SDK programs) with no help from us, and it has no method that moves anything. A world state store was the other choice; viam-server 1.16 has no store whose contents a configuration sets, and a store's obstacles reach only callers that pass them in |
 | The Scene is a page of its own, not a panel beside the plots, and moves the same place in time as the timeline through a thin strip along its bottom | Owner's decision, 2026-11-20, for a 3D workspace that is quick to use. The strip moves the plots' own view (its end is the moment shown, as with the pointer off the plots), so either page opens on the moment the other left. It shows live or not, the moment to the millisecond and how far behind the newest sample, and a track over everything the engine holds, to scrub, step and play from; nothing else, so the view keeps the page |
 | The built-in assistant in the free app drives the user's installed agent program; our app has no provider sign-in | Owner's decision. People use the subscription they already pay for, and we never hold their credentials |
 | In the paid cloud we host the model and charge for it | Owner's decision |
@@ -369,9 +370,20 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   drawn, visual or collision, so an arm described only by meshes shows no links; nor
   are frames of a remote part, or a gripper's fingers. A gizmo moves and turns a
   selected frame and proposes the pose, in the world and in its parent, but nothing
-  saves it or moves anything to it yet: move mode (dragging an arm to a pose, then
-  planning) and build mode (placing frames and obstacles in the configuration) are not
-  built. Going to the timeline and back keeps the moment but not what the plots had
+  moves anything to it yet: move mode (dragging an arm to a pose, then planning) is not
+  built. Build mode (B) changes the configuration instead: a part's frame moved and
+  turned with the gizmo or typed in exact numbers (its turn in the form the file
+  writes it), hung from another frame, and given a box, ball or capsule; obstacles
+  added in the world or under any frame, and taken out. What is not saved is drawn
+  where it would be and marked in the tree, the view and a bar under the tools;
+  saving (⌘S) writes it all as one change of the file, which can first be shown as a
+  diff, and is kept as a version like any other save; Discard drops it. A file
+  changed elsewhere since build mode read it is not written over: the bar says so,
+  and offers to put the changes on the new file. It works for a machine this app runs
+  from a file and one with Disrupt's access service, as Configure does; a recording
+  played back has no build mode. Only a component's own frame is changed: a remote
+  part's frames, a frame's second shape, a shape's turn and meshes are not, and
+  there are no handles to drag a shape's size. Going to the timeline and back keeps the moment but not what the plots had
   open, such as a measurement. Frames' axes are red, green and blue for x, y and z, the
   one place those colours appear on something that is not data.
 - Connect shows code for Viam's Python and Go SDKs that reaches the machine straight,
@@ -631,8 +643,10 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   or failed; played back, the Scene shows the newest plan made by the moment under the
   cursor, called a recorded plan, with what had become of it by then, and offers
   nothing to run. A plan made before a recording started is in it only if it was run
-  during it. Not built: constraints, obstacles the person adds, moving a gripper
-  rather than the arm's end, and dragging the arm to a pose (move mode). The
+  during it. Obstacles the person adds in the Scene's build mode are parts of
+  the machine with a shape, so plans avoid them like any other. Not built:
+  constraints, moving a gripper rather than the arm's end, and dragging the arm to a
+  pose (move mode). The
   arm pose on Control still goes to the arm's own `MoveToPosition`, unplanned. Plans
   around an obstacle differ from one request to the next, and planning took tens of
   milliseconds, a few hundred around an obstacle, at loads near 100 on 8 cores. Nothing
