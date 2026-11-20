@@ -208,7 +208,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run fifteen engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run sixteen engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
