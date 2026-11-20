@@ -664,7 +664,7 @@ pub(crate) mod tests {
     #[test]
     fn calibrate_should_recover_the_camera_from_rendered_pictures_of_the_board() {
         let board = Board::new(9, 6, 25.0).unwrap();
-        let lens = crate::synthetic::Lens::new(TRUE_CAMERA, TRUE_LENS, 3);
+        let lens = crate::synthetic::Lens::new(TRUE_CAMERA, TRUE_LENS);
         let pictures: Vec<Vec<[f64; 2]>> = poses(&board)
             .iter()
             .map(|pose| {

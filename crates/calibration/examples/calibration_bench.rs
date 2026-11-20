@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tp1: 0.0011,
             tp2: -0.0007,
         };
-        let lens = Lens::new(truth, lens_truth, 3);
+        let lens = Lens::new(truth, lens_truth);
         let poses = poses(&board, fx / 612.5);
         let pictures: Vec<Vec<u8>> = poses.iter().map(|p| lens.picture(&board, p)).collect();
 

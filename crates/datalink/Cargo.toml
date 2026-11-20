@@ -7,11 +7,14 @@ publish.workspace = true
 
 [dependencies]
 disrupt-agent.workspace = true
+disrupt-calibration.workspace = true
 disrupt-draw.workspace = true
 disrupt-engine.workspace = true
 disrupt-machine.workspace = true
 disrupt-recorder.workspace = true
 futures-util.workspace = true
+# The version disrupt-calibration uses, to carry its poses.
+nalgebra = "0.35"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

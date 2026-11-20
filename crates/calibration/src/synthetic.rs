@@ -1,8 +1,12 @@
 //! Pictures of a checkerboard through a known lens, for tests and benchmarks.
 //!
-//! Every pixel is the average of `samples` × `samples` rays through it, each traced
-//! back through the lens to the board's plane, so edges are blurred by area as a real
-//! sensor blurs them and corners can be found to a fraction of a pixel. The board is
+//! Every pixel is the average of 13 rays through it, each traced back through the
+//! lens to the board's plane, so edges are blurred by area as a real sensor blurs them
+//! and corners can be found to a fraction of a pixel. The rays lie on a Fibonacci
+//! lattice, each in a column and a row of its own and spread evenly in every direction:
+//! a regular grid of rays places an edge square to the picture's axes only to a third
+//! of a pixel, which showed as corners 0.35 px out on a board facing the camera, and a
+//! lattice of nine lines up with some slanted edges. The board is
 //! printed on a sheet one square wider all round, on a grey background. Disrupt's
 //! simulated camera (`disrupt:sim:boardcamera` in `modules/robot`) draws the same
 //! pictures in Go.
@@ -22,35 +26,27 @@ const BACKGROUND: f64 = 90.0;
 pub struct Lens {
     intrinsics: Intrinsics,
     distortion: Distortion,
-    samples: u32,
     rays: Vec<Vector2<f64>>,
 }
 
 impl Lens {
-    /// A camera with this lens, averaging `samples` × `samples` rays a pixel.
+    /// A camera with this lens.
     #[must_use]
-    pub fn new(intrinsics: Intrinsics, distortion: Distortion, samples: u32) -> Self {
-        let samples = samples.max(1);
+    pub fn new(intrinsics: Intrinsics, distortion: Distortion) -> Self {
         let (w, h) = (intrinsics.width_px, intrinsics.height_px);
-        let mut rays = Vec::with_capacity((w * h * samples * samples) as usize);
-        let step = 1.0 / f64::from(samples);
+        let mut rays = Vec::with_capacity((w * h * RAYS) as usize);
+        let offsets = lattice();
         for v in 0..h {
             for u in 0..w {
-                for sv in 0..samples {
-                    for su in 0..samples {
-                        let pixel = Vector2::new(
-                            f64::from(u) - 0.5 + (f64::from(su) + 0.5) * step,
-                            f64::from(v) - 0.5 + (f64::from(sv) + 0.5) * step,
-                        );
-                        rays.push(intrinsics.ray(&distortion, pixel));
-                    }
+                for &(du, dv) in &offsets {
+                    let pixel = Vector2::new(f64::from(u) - 0.5 + du, f64::from(v) - 0.5 + dv);
+                    rays.push(intrinsics.ray(&distortion, pixel));
                 }
             }
         }
         Self {
             intrinsics,
             distortion,
-            samples,
             rays,
         }
     }
@@ -61,7 +57,7 @@ impl Lens {
         let r = board_in_camera.rotation.to_rotation_matrix();
         let r = r.matrix();
         let t = board_in_camera.translation.vector;
-        let per_pixel = (self.samples * self.samples) as usize;
+        let per_pixel = RAYS as usize;
         let (w, h) = (self.intrinsics.width_px, self.intrinsics.height_px);
         let mut pixels = Vec::with_capacity((w * h) as usize);
         for samples in self.rays.chunks(per_pixel) {
@@ -87,6 +83,24 @@ impl Lens {
             })
             .collect()
     }
+}
+
+/// How many rays a pixel averages, and how far each steps the row: two Fibonacci
+/// numbers, which spread the rays evenly. Disrupt's board camera uses the same.
+const RAYS: u32 = 13;
+const STEP: u32 = 8;
+
+/// Where in a pixel its rays go, from its top left corner.
+fn lattice() -> Vec<(f64, f64)> {
+    (0..RAYS)
+        .map(|k| {
+            let row = (k * STEP) % RAYS;
+            (
+                (f64::from(k) + 0.5) / f64::from(RAYS),
+                (f64::from(row) + 0.5) / f64::from(RAYS),
+            )
+        })
+        .collect()
 }
 
 /// The grey a ray sees: where it meets the board's plane, which square or the paper
@@ -164,7 +178,6 @@ mod tests {
                 ppy: 60.0,
             },
             Distortion::default(),
-            2,
         )
     }
 

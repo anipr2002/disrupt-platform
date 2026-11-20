@@ -89,6 +89,10 @@
 //! | `{"type":"shell_resize","id":37,"shell":1,"cols":120,"rows":40}` | text: `{"type":"shell_resized","id":37}` |
 //! | `{"type":"shell_read","id":38,"shell":1}` | text: `{"type":"shell_output","id":38,"data":"…","ended":null}`, once the shell has written something |
 //! | `{"type":"shell_close","id":39,"shell":1}` | text: `{"type":"shell_closed","id":39}` |
+//! | `{"type":"board","id":71,"camera":"cam1","board":{"columns":9,"rows":6,"square_mm":25}}` | text: `{"type":"board","id":71,"t_ns":"…","width_px","height_px","corners":[[u,v]…],"found_ms"}`, a checkerboard's corners in the camera's newest picture, or null; see `calibration.rs` |
+//! | `{"type":"calibrate","id":72,"board":{…},"width_px":640,"height_px":480,"pictures":[[[u,v]…]…]}` | text: `{"type":"calibration","id":72,"intrinsics","distortion","spread","error_px","pictures","solve_ms"}`, the camera's lens from those corners; see `calibration.rs` |
+//! | `{"type":"place_camera","id":73,"board":{…},"intrinsics":{…},"distortion":{…},"sightings":[…]}` | text: `{"type":"camera_placed","id":73,"camera_in_parent","error_px","pictures","solve_ms"}`, where the camera is from pictures of the board at a known place; see `calibration.rs` |
+//! | `{"type":"camera_lens","id":74,"camera":"cam1"}` | text: `{"type":"camera_lens","id":74,"intrinsics","distortion","distortion_model"}`, what the camera says of its lens |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
@@ -375,6 +379,7 @@
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
+mod calibration;
 mod cloud;
 mod drawn;
 mod motion;

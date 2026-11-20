@@ -95,6 +95,7 @@ mod connector;
 mod frames;
 mod health;
 mod kinematics;
+mod lens;
 mod local;
 mod made;
 mod motion;
@@ -132,6 +133,7 @@ pub use health::{
     Change, Health, HealthChange, MOST_CHANGES, ModuleHealth, ModuleState, PartHealth, PartState,
     Subject,
 };
+pub use lens::{CameraLens, LensDistortion, LensIntrinsics};
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use motion::{Goal, MOST_PLANS, Plan, START_TOLERANCE, Touch};

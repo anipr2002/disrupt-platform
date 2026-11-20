@@ -1598,11 +1598,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "disrupt-agent",
+ "disrupt-calibration",
  "disrupt-draw",
  "disrupt-engine",
  "disrupt-machine",
  "disrupt-recorder",
  "futures-util",
+ "nalgebra 0.35.0",
  "serde",
  "serde_json",
  "tempfile",

@@ -1020,6 +1020,17 @@ impl Connector {
         }
     }
 
+    /// What the camera called `camera` reports of its lens: the intrinsics and
+    /// distortion its configuration holds, which calibrating it writes.
+    pub fn camera_lens(
+        &self,
+        camera: &str,
+    ) -> impl Future<Output = Result<crate::CameraLens, MachineError>> + Send + 'static {
+        let current = self.camera(camera);
+        let camera = camera.to_owned();
+        async move { current?.client.camera_lens(&camera).await }
+    }
+
     /// The newest picture `camera` took at or before `at_ns` that is still kept, from
     /// the sensor called `source` when it has one, else its first. Pictures are kept as
     /// they are taken, by each camera's loop and by [`Connector::images`], up to

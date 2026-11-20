@@ -235,6 +235,37 @@ pub(crate) enum Request {
         /// A JSON object, carried to the component's `DoCommand` as it is.
         command: serde_json::Value,
     },
+    /// Where a checkerboard's corners are in a camera's newest picture; see `calibration.rs`.
+    Board {
+        id: u32,
+        camera: String,
+        board: crate::calibration::WireBoard,
+        /// A picture newer than this, as a decimal string, is waited for.
+        #[serde(default)]
+        after_ns: Option<String>,
+    },
+    /// A camera's lens, from the corners found in its pictures of a board.
+    Calibrate {
+        id: u32,
+        board: crate::calibration::WireBoard,
+        width_px: u32,
+        height_px: u32,
+        pictures: Vec<Vec<[f64; 2]>>,
+    },
+    /// Where a camera is, from pictures of a board at a known place.
+    PlaceCamera {
+        id: u32,
+        board: crate::calibration::WireBoard,
+        intrinsics: crate::calibration::WireIntrinsics,
+        #[serde(default)]
+        distortion: crate::calibration::WireDistortion,
+        sightings: Vec<crate::calibration::WireSighting>,
+    },
+    /// What a camera says of its lens.
+    CameraLens {
+        id: u32,
+        camera: String,
+    },
     Image {
         id: u32,
         /// The camera's name in the machine's configuration.
@@ -552,6 +583,12 @@ impl Request {
             Self::Control { .. }
                 | Self::DoCommand { .. }
                 | Self::Image { .. }
+                // Waits for a picture, then finds the board in it.
+                | Self::Board { .. }
+                // Solve for a camera, which takes milliseconds to tens of them.
+                | Self::Calibrate { .. }
+                | Self::PlaceCamera { .. }
+                | Self::CameraLens { .. }
                 // Asks the camera, and thins what it gives.
                 | Self::Cloud { .. }
                 // Asks each camera whether it gives clouds.
@@ -1767,6 +1804,10 @@ fn error(id: Option<u32>, message: impl Into<String>) -> Reply {
     })
 }
 
+/// Why a recording played back cannot be calibrated from.
+const CALIBRATE_LIVE: &str =
+    "a camera is calibrated with its machine connected, not from a recording played back";
+
 /// Reads one request, or says why it cannot be read.
 pub(crate) fn parse(request_json: &str) -> Result<Request, Reply> {
     serde_json::from_str::<Request>(request_json)
@@ -2356,6 +2397,40 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             View::Recording(replay) => {
                 replayed_picture(Arc::clone(replay), id, component, source, at_ns).await
             }
+        },
+
+        Request::Board {
+            id,
+            camera,
+            board,
+            after_ns,
+        } => match view {
+            View::Live(_) => {
+                let Ok(after_ns) = after_ns.as_deref().map(str::parse::<i64>).transpose() else {
+                    return error(Some(id), "after_ns must be an integer in a string");
+                };
+                let picture = connector.next_picture(&camera, None, after_ns, None).await;
+                crate::calibration::board(id, board, picture).await
+            }
+            View::Recording(_) => error(Some(id), CALIBRATE_LIVE),
+        },
+        Request::Calibrate {
+            id,
+            board,
+            width_px,
+            height_px,
+            pictures,
+        } => crate::calibration::calibrate(id, board, width_px, height_px, pictures).await,
+        Request::PlaceCamera {
+            id,
+            board,
+            intrinsics,
+            distortion,
+            sightings,
+        } => crate::calibration::place(id, board, intrinsics, distortion, sightings).await,
+        Request::CameraLens { id, camera } => match view {
+            View::Live(_) => crate::calibration::lens(id, connector, &camera).await,
+            View::Recording(_) => error(Some(id), CALIBRATE_LIVE),
         },
 
         Request::Vision { id, camera } => match view {
