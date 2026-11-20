@@ -153,6 +153,14 @@ export function CalibrationPanel({
   const [placed, setPlaced] = useState<CameraPlacement | null>(null);
   const [placeProblem, setPlaceProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState<Saving>({ kind: "idle" });
+  /** Where saving is reviewed and answered, brought into sight as either happens. */
+  const saveSection = useRef<HTMLElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new step of saving is what brings it into sight
+  useEffect(() => {
+    if (saving.kind !== "idle" && saving.kind !== "saving") {
+      saveSection.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [saving.kind]);
 
   const canvas = useRef<HTMLCanvasElement>(null);
   const found = useRef<HTMLParagraphElement>(null);
@@ -822,7 +830,7 @@ export function CalibrationPanel({
         )}
       </Section>
 
-      <section className="flex flex-col gap-2">
+      <section ref={saveSection} className="flex flex-col gap-2">
         {saving.kind === "reviewing" ? (
           <>
             <h3 className="text-xs text-zinc-500">

@@ -399,6 +399,7 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
   await expect(page.getByTestId("calibration-failed")).toContainText(
     "changed elsewhere",
   );
+  await expect(page.getByTestId("calibration-rebase")).toBeInViewport();
   await page.screenshot({ path: "test-results/calibration-elsewhere.png" });
   // Put on the new file, it is shown again and saved, keeping the other change.
   await page.getByTestId("calibration-rebase").click();
@@ -502,6 +503,18 @@ test("takes turns with build mode and move mode, keeping its pictures", async ({
     "data-count",
     "1",
   );
+  // Once the panel has slid fully open.
+  await expect
+    .poll(async () => (await panel(page).boundingBox())?.x ?? 0)
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const box = await page
+        .locator('[data-panel="calibration"]')
+        .boundingBox();
+      return box?.width ?? 0;
+    })
+    .toBeGreaterThan(400);
   await page.screenshot({ path: "test-results/calibration-modes.png" });
 
   // Build mode puts it away too; with a change not saved, Calibrate waits.
@@ -510,7 +523,9 @@ test("takes turns with build mode and move mode, keeping its pictures", async ({
   await page.keyboard.press("b");
   await pressed("scene-build");
   await expect(panel(page)).toBeHidden();
-  const z = page.getByTestId("build-editor").getByLabel("z", { exact: true });
+  const z = page
+    .getByTestId("build-editor")
+    .getByLabel("Position z", { exact: true });
   await z.fill("-40");
   await z.press("Enter");
   await expect(page.getByTestId("build-unsaved")).toBeVisible();
