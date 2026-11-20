@@ -2958,3 +2958,84 @@ that measure now wait for the panel to finish opening, through the browser's own
 list of running transitions (`getAnimations`), before reading anything off the plots.
 Any test that reads positions on the plots just after opening or shutting a side
 panel must do the same.
+  like reported obstacles, and a recording keeps none.
+
+## 2026-11-20: video on the timeline: every camera taken on its own
+
+Measured with viam-server 1.16.0 on an M1 Pro, with Disrupt's clock camera
+(`disrupt:sim:clockcamera`, in `modules/robot`), whose pictures show the moment they
+were taken as a code read back off the screen, so latency is from the camera's own
+capture time to the frame the picture is on, not from anything the app reports. The
+computer was busy throughout (load average stated with each table), with two other
+agents building and testing.
+
+- **Pictures were taken only while someone looked, and timed when they arrived.**
+  Before this, the UI asked for each live picture and the engine called `GetImages`
+  then; nothing asked for a camera nobody showed, so a recording made with the camera
+  hidden held no pictures at all (0.1 MB a minute, signals only), and looking back at
+  a moment from before the camera was opened showed nothing. Each picture was timed
+  halfway between asking and hearing back: against the clock camera holding its answer
+  150 ms after taking the picture, the old engine put the picture 151 ms after the
+  moment it shows (`video.spec.ts`, run against the engine as it was).
+- **viam-server's cameras say when they took a picture.** `GetImages` answers with
+  `response_metadata.captured_at`, and viam-server 1.16's own cameras fill it: the
+  webcam and every source behind its video-source wrapper with the time it read the
+  frame, `image_file` with the time it read the file. It is by the machine's clock, so
+  it is put on this computer's with the sampler's offset when the module runs there,
+  and otherwise taken as it is; a time later than the answer arrived, or more than five
+  seconds before asking, is taken to mean the clocks differ and the midpoint is used.
+  A vision service's `CaptureAllFromCamera` gives no such time, so a picture taken
+  through one is still timed when it was asked for.
+- **Not viam-server's video stream.** Its stream service needs WebRTC, which the app
+  does not use (2026-11-13), and a stream could not be recorded picture by picture with
+  the camera's own times without decoding it. Asking for one picture after another
+  stays: the fake camera answers `GetImages` in 13.5 ms at 1280 × 720 (2026-11-18).
+- **What was built.** Each camera has a loop in the machine connection that takes it
+  ten times a second while nothing shows it, and as fast as it answers, up to thirty,
+  for a second after a renderer last asked for it live. A renderer asks with the time
+  of the picture it has (`after_ns`) and is answered as soon as there is a newer one,
+  so it never queues requests and skips pictures it cannot draw in time. Every picture
+  kept is numbered, and the data link hands each to the recorder, so the recorder
+  module itself did not change.
+- **Base64 in the recording costs nothing on disk.** A 1280 × 720 JPEG of 201,570
+  bytes is 268,842 bytes as Foxglove's `CompressedImage` in JSON, and 201,281 after
+  zstd at level 3, as MCAP's chunks are compressed. So recordings keep the format
+  Foxglove reads, with the JPEG as the camera sent it.
+- **Measured** with `pnpm --filter @disrupt/desktop bench:video`: the production build
+  and a release engine, a 1280 × 720 clock camera answering at once, WebKit at
+  1600 × 1000 CSS pixels and two device pixels to one, ten seconds a phase and a minute
+  a recording. Before is the app at `1320440` (load average 27 to 33), after is this
+  work (load average 31 to 39):
+
+  | | Before | After |
+  |---|---|---|
+  | Pictures a second reaching the screen, live | 32.9 | 28.6 |
+  | Capture to screen, p50 / p95 | 29 / 39 ms | 22 / 31 ms |
+  | Plots' frame gap p50 / p95, camera hidden | 17 / 18 ms | 17 / 18 ms |
+  | Plots' frame gap p50 / p95, camera live | 17 / 20 ms | 17 / 19 ms |
+  | Plots' work per frame p50 / p95, either way | 1 / 1 ms | 1 / 1 ms |
+  | Pictures a second, pointer sweeping the plots | 55.9 | 54.3 |
+  | Pictures a second, sweeping a recording played back | 29.6 | 24.2 |
+  | Recording a minute, camera shown | 7.3 MB | 5.1 MB |
+  | Recording a minute, camera hidden | 0.1 MB (no pictures) | 2.2 MB |
+
+  Live is capped at thirty a second now, and the loop asks one picture at a time, so
+  on the busy computer it gave a little under thirty, against 33 before, when each
+  picture was asked for as the last was drawn. Latency fell because the picture is
+  already taken when the renderer asks. The plots' frames did not change; WebKit's
+  clock gives the work only to the millisecond. Sweeping a recording was slower; each
+  look reads the five-second chunk around the moment, and this was not looked into
+  further.
+- **What a recording costs, and the default.** The clock camera's pictures are flat
+  grey blocks, about 3.7 kB each at 1280 × 720, far smaller than a real camera's:
+  viam-server's fake camera gives about 22 kB, and the photograph above 202 kB. At ten
+  a second a camera nobody shows therefore costs 13 MB a minute for the fake camera
+  and about 120 MB a minute for a detailed 720p scene, so the 10 GB kept for
+  recordings made on their own holds from about thirteen hours down to under ninety
+  minutes of one such camera. Ten a second was chosen as enough to see what happened
+  at a moment to a tenth of a second, at a third of a shown camera's cost on disk and
+  on the robot's computer, which encodes every picture asked for. Keeping the JPEGs
+  the camera sends rather than encoding video was chosen because a video encoder
+  (H.264 through VideoToolbox on macOS, and something else on Linux) and a decoder
+  in the window, which may use no WebAssembly, is a large dependency; it would cut
+  the size several times over and is the owner's call.

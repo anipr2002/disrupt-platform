@@ -457,14 +457,23 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   the signal has stayed back for a second, so chatter around the value is one episode
   and the episode appears a second late. One signal against one value, as with
   finding; at most 50 alerts; agents cannot set them, though they see the episodes.
-- A camera is shown under the plots at the moment under the pointer, even while they
-  follow live data; with the pointer off the plots it is live while they follow live
-  data, and otherwise at the right-hand edge. Pictures come from a recording played
-  back or from the last 64 MB of pictures kept in memory. Pictures are taken, kept and
-  recorded only while a camera is shown, here or on Control, at the rate it answers:
-  a camera nobody was watching has nothing to show for that time. One camera at a
-  time; a picture is at most as close to the moment as the camera's rate allows, and
-  says how much earlier it was taken when that is half a second or more.
+- Every camera of the machine connected is taken on its own, shown or not: ten
+  pictures a second while nothing shows it, and as fast as it answers, up to thirty,
+  while it is shown live on Control or under the plots. Each picture is timed when the
+  camera says it took it, put on this computer's clock with the sampler's offset when
+  the module runs there and otherwise taken as it is, so a machine whose clock is off
+  by less than five seconds and has no sampler gives pictures off by that much. Every
+  picture is kept, the newest 128 MB shared fairly between cameras, and recorded as the
+  camera encoded it, JPEG for every camera tried, with no video codec: for a 1280 × 720
+  camera nobody shows, from 13 MB a minute (viam-server's fake camera) to about 120 MB
+  for a detailed scene, and up to three times that while shown (see `learnings.md`). Under the plots, any number of cameras are shown side by side at the
+  moment under the pointer, even while the plots follow live data; with the pointer off
+  the plots they are live while the plots follow live data, and otherwise at the
+  right-hand edge. A picture is at most as close to the moment as the rate it was kept
+  at allows, a tenth of a second for a camera nobody showed, and says how much earlier
+  it was taken when that is half a second or more. Pictures are taken by asking for
+  one after another, not through viam-server's video stream, which needs WebRTC; how
+  that does over a real network to a robot's computer is not measured.
 - A camera's point cloud is taken only when something asks for one, at the rate the
   camera answers, and a view is sent at most as many points as it can show, never more
   than a million: one real point, with its own colour, from each voxel of the finest
@@ -636,7 +645,7 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   found in it, as boxes with a label and confidence and as labels for the whole
   picture, drawn over that picture, and kept, recorded and played back with it. The
   camera then goes at the service's pace, about 15 pictures a second for a colour
-  detector on 720p. One service at a time per camera, chosen or turned off by the
+  detector on 720p, and while nothing shows it, it is taken without the service. One service at a time per camera, chosen or turned off by the
   operator; a service sees only the camera's first sensor; a service whose
   configuration names no camera is not offered on any, though agents can name it.
   Agents' `image` takes a `vision` service and gets what it found, under the rule for
