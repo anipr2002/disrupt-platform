@@ -170,6 +170,25 @@ describe("the ghost arm", () => {
     expect(path[PATH_SAMPLES]).toEqual(steps[1]);
   });
 
+  it("draws the path of the part a plan puts at its goal, not the arm's end", () => {
+    const ghost = ghostSystem(
+      system,
+      "arm1",
+      parentWorld(system, "arm1", live),
+    );
+    const forGripper = plan(twoSteps.steps, {
+      goal: { ...twoSteps.goal, part: "gripper1" },
+    });
+    const { steps } = toolPath(ghost, "arm1", forGripper);
+    const last = placeScene(
+      ghost,
+      ghostInput(ghost, "arm1", twoSteps.steps[1] ?? []),
+    ).frames.find((f) => f.name === "gripper1")?.world;
+    expect(steps[1]?.[0]).toBeCloseTo(last?.x ?? Number.NaN, 9);
+    expect(steps[1]?.[1]).toBeCloseTo(last?.y ?? Number.NaN, 9);
+    expect(steps[1]?.[2]).toBeCloseTo(last?.z ?? Number.NaN, 9);
+  });
+
   it("follows the arc the joints sweep, not a straight line", () => {
     const ghost = ghostSystem(
       system,

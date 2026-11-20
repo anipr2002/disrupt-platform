@@ -31,6 +31,16 @@ describe("sceneKey", () => {
     expect(sceneKey(key("Escape"), true)).toEqual({ kind: "escape" });
   });
 
+  it("should move the selected arm with E, and plan or run with Enter", () => {
+    expect(sceneKey(key("e"), true)).toEqual({ kind: "move" });
+    expect(sceneKey(key("E"), false)).toEqual({ kind: "move" });
+    expect(sceneKey(key("Enter"), true)).toEqual({ kind: "enter" });
+    // Held with another key, they are someone else's.
+    expect(sceneKey(key("Enter", { shiftKey: true }), true)).toBeNull();
+    expect(sceneKey(key("Enter", { metaKey: true }), true)).toBeNull();
+    expect(sceneKey(key("e", { ctrlKey: true }), false)).toBeNull();
+  });
+
   it("should show or hide the tree with Command-B on a Mac and Control-B elsewhere", () => {
     expect(sceneKey(key("b", { metaKey: true }), true)).toEqual({
       kind: "tree",

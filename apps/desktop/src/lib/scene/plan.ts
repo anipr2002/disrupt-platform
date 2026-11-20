@@ -29,6 +29,11 @@ import { fixed } from "./pose-text";
 export interface Goal {
   /** `world`, another part's frame, or null for the arm's own base. */
   frame: string | null;
+  /**
+   * A part mounted on the arm, such as its gripper, put at the pose instead of the
+   * arm's end; null or absent for the end. Absent from older engines' plans.
+   */
+  part?: string | null;
   pose: {
     x: number;
     y: number;
@@ -229,19 +234,21 @@ export const PATH_SAMPLES = 20;
 
 /**
  * The path the arm's end takes along the plan, in the world, sampled between steps as
- * the arm moves; and where the end is at each step.
+ * the arm moves; and where the end is at each step. For a plan that puts a part
+ * mounted on the arm at its goal, the path is that part's.
  */
 export function toolPath(
   ghost: FrameSystem,
   component: string,
   plan: Plan,
 ): { path: Vector[]; steps: Vector[] } {
+  const traced = plan.goal.part ?? component;
   const endAt = (position: number): Vector | null => {
     const placed = placeScene(
       ghost,
       ghostInput(ghost, component, jointsAt(plan, position)),
     );
-    const end = placed.frames.find((f) => f.name === component)?.world;
+    const end = placed.frames.find((f) => f.name === traced)?.world;
     return end ? [end.x, end.y, end.z] : null;
   };
   const path: Vector[] = [];

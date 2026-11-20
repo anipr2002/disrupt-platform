@@ -21,6 +21,9 @@ export const TOOL_KEYS: Record<SceneTool, string> = {
 export const BUILD_KEY = "B";
 export const OBSTACLE_KEY = "O";
 
+/** The key that moves the selected arm (move mode), as its tooltip says it. */
+export const MOVE_KEY = "E";
+
 /** What a key does on the Scene page. */
 export type SceneAction =
   | { kind: "tool"; tool: SceneTool }
@@ -35,6 +38,8 @@ export type SceneAction =
   | { kind: "obstacle" }
   | { kind: "delete" }
   | { kind: "save" }
+  | { kind: "move" }
+  | { kind: "enter" }
   | { kind: "look"; along: Along };
 
 /**
@@ -45,7 +50,8 @@ export type SceneAction =
  * selected, in that order, and Command-B (Control-B off a Mac) shows or hides the
  * World tree. B turns build mode on and off, O adds an obstacle in it, Delete or
  * Backspace takes out the obstacle selected, and Command-S (Control-S) saves what
- * build mode changed. Other letters held with Command, Control or Alt are the app's.
+ * build mode changed. E moves the selected arm (move mode) and Enter plans its goal or
+ * runs the plan. Other letters held with Command, Control or Alt are the app's.
  */
 export function sceneKey(
   event: {
@@ -71,6 +77,7 @@ export function sceneKey(
   if (event.key === "Escape") return { kind: "escape" };
   if (event.key === "Delete" || event.key === "Backspace")
     return { kind: "delete" };
+  if (event.key === "Enter") return event.shiftKey ? null : { kind: "enter" };
   if (event.shiftKey) return null;
   switch (event.key.toLowerCase()) {
     case "v":
@@ -95,6 +102,8 @@ export function sceneKey(
       return { kind: "build" };
     case "o":
       return { kind: "obstacle" };
+    case "e":
+      return { kind: "move" };
     case "1":
       return { kind: "look", along: "front" };
     case "3":
