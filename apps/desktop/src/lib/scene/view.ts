@@ -235,3 +235,59 @@ export function applyKey(orbit: Orbit, key: ViewKey, home: Orbit): Orbit {
       return home;
   }
 }
+
+/**
+ * The view that shows all of `bounds` as `fitOrbit` does, but from where the eye
+ * looks now, so going to something selected does not swing the view round.
+ */
+export function fitFrom(
+  orbit: Orbit,
+  bounds: Bounds | null,
+  aspect = 1,
+  fov = 40,
+): Orbit {
+  const fitted = fitOrbit(bounds, aspect, fov);
+  return { ...fitted, azimuth: orbit.azimuth, elevation: orbit.elevation };
+}
+
+/** A box `reach` millimetres each way round the point `at`. */
+export function boundsAround(at: Vector, reach: number): Bounds {
+  return {
+    min: [at[0] - reach, at[1] - reach, at[2] - reach],
+    max: [at[0] + reach, at[1] + reach, at[2] + reach],
+  };
+}
+
+/**
+ * Where the world's x, y and z axes point on screen for `orbit`, each as right and up
+ * of a unit length seen straight on, for the small axes in the view's corner.
+ */
+export function screenAxes(orbit: Orbit): Array<[number, number]> {
+  const az = (orbit.azimuth * Math.PI) / 180;
+  const el = (orbit.elevation * Math.PI) / 180;
+  const right: Vector = [-Math.sin(az), Math.cos(az), 0];
+  const up: Vector = [
+    -Math.sin(el) * Math.cos(az),
+    -Math.sin(el) * Math.sin(az),
+    Math.cos(el),
+  ];
+  return [0, 1, 2].map((axis) => [right[axis], up[axis]]);
+}
+
+/** Where to look from to see along an axis: from the front, from the side, from above. */
+export type Along = "front" | "side" | "top";
+
+/**
+ * `orbit` turned to look from the front (from −y towards +y, x to the right), from
+ * the side (from +x), or from above, keeping what it looks at and how far away.
+ */
+export function lookFrom(orbit: Orbit, along: Along): Orbit {
+  switch (along) {
+    case "front":
+      return { ...orbit, azimuth: -90, elevation: 0 };
+    case "side":
+      return { ...orbit, azimuth: 0, elevation: 0 };
+    case "top":
+      return { ...orbit, azimuth: -90, elevation: STEEPEST };
+  }
+}

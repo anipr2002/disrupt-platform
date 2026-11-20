@@ -3,14 +3,18 @@ import scene from "./fixtures/scene-machine.frames.json";
 import { type FrameSystem, placeScene } from "./frame-system";
 import {
   applyKey,
+  boundsAround,
   boundsOf,
   eyeOf,
   FURTHEST,
+  fitFrom,
   fitOrbit,
+  lookFrom,
   NEAREST,
   type Orbit,
   PAN_STEP,
   panned,
+  screenAxes,
   TURN_STEP,
   turned,
   viewKey,
@@ -177,5 +181,41 @@ describe("boundsOf", () => {
     if (!ball) throw new Error("no ball");
     const bounds = boundsOf({ frames: [], geometries: [ball], unplaced: [] });
     expect(bounds?.max[2]).toBeCloseTo(ball.world.z + 50, 6);
+  });
+});
+
+describe("fitFrom", () => {
+  it("should fit the box but keep where the eye looks from", () => {
+    const from = { ...orbit, azimuth: 30, elevation: 10 };
+    const box = boundsAround([100, 200, 300], 50);
+    const fitted = fitFrom(from, box);
+    expect(fitted.target).toEqual([100, 200, 300]);
+    expect(fitted.azimuth).toBe(30);
+    expect(fitted.elevation).toBe(10);
+    expect(fitted.distance).toBe(fitOrbit(box).distance);
+  });
+});
+
+describe("screenAxes", () => {
+  it("should show x to the right and z up when looking from the front", () => {
+    const [x, y, z] = screenAxes(lookFrom(orbit, "front"));
+    expect(x[0]).toBeCloseTo(1, 9);
+    expect(x[1]).toBeCloseTo(0, 9);
+    expect(y[0]).toBeCloseTo(0, 9);
+    expect(z[1]).toBeCloseTo(1, 9);
+  });
+
+  it("should show y up when looking from above", () => {
+    const [, y] = screenAxes(lookFrom(orbit, "top"));
+    expect(y[1]).toBeGreaterThan(0.99);
+  });
+});
+
+describe("lookFrom", () => {
+  it("should keep the target and distance, and look from the side along x", () => {
+    const side = lookFrom({ ...orbit, target: [1, 2, 3] }, "side");
+    expect(side).toMatchObject({ target: [1, 2, 3], azimuth: 0, elevation: 0 });
+    const [ex] = eyeOf(side);
+    expect(ex).toBeCloseTo(1 + orbit.distance, 9);
   });
 });
