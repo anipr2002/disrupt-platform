@@ -270,6 +270,7 @@ impl Session {
 
         self.moves
             .catch_up(&mut self.writer, ctx.machine.as_ref())?;
+        self.drawn.flush(&mut self.writer, now_ns())?;
 
         if let Some((revision, system)) = ctx.machine.frame_system()
             && self.frames != Some(revision)
@@ -294,6 +295,8 @@ impl Session {
     /// Writes the calls still under way, as they stand, and closes the file without
     /// reading anything newer.
     fn close(mut self, ctx: &Context) -> Result<PathBuf, RecordError> {
+        // Points held back go in, at their own times, so the file ends with them.
+        self.drawn.flush(&mut self.writer, i64::MAX)?;
         let (calls, _) = ctx
             .desk
             .calls(self.active.started_ns, now_ns(), JOURNAL_CAPACITY);

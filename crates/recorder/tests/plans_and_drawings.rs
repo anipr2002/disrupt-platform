@@ -388,6 +388,8 @@ fn a_drawn_cloud_should_be_played_back_with_the_points_it_had_then() {
     rig.connect();
     rig.draw("AddEntity", &dots("dots", 1, 0.0, &line(3)));
     let small = moment();
+    // Past the half second after which new points are written at once.
+    std::thread::sleep(Duration::from_millis(600));
     rig.draw("AddEntity", &dots("dots", 1, 0.0, &line(7)));
     let large = moment();
     // Moved, with the same points: none are written again, and the newest still hold.
@@ -407,6 +409,28 @@ fn a_drawn_cloud_should_be_played_back_with_the_points_it_had_then() {
         [small, large, moved].map(count),
         [Some(3), Some(7), Some(7)]
     );
+}
+
+#[test]
+fn points_redrawn_within_half_a_second_should_be_kept_only_as_the_newest_of_them() {
+    let rig = rig();
+    rig.connect();
+    rig.draw("AddEntity", &dots("dots", 1, 0.0, &line(3)));
+    rig.draw("AddEntity", &dots("dots", 1, 0.0, &line(5)));
+    let between = moment();
+    rig.draw("AddEntity", &dots("dots", 1, 0.0, &line(7)));
+    let after = moment();
+
+    rig.disconnect();
+
+    let replay = rig.only_recording();
+    let count = |t| {
+        replay
+            .drawn_cloud(&uuid(1), t)
+            .expect("readable")
+            .map(|c| c.cloud.len())
+    };
+    assert_eq!([between, after].map(count), [Some(3), Some(7)]);
 }
 
 #[test]
