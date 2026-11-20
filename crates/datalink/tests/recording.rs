@@ -165,6 +165,11 @@ async fn recorded_asking(
             .is_some_and(|s| s.iter().any(|s| s["name"] == "motor1/position"))
     })
     .await;
+    // What is noted before the recorder has started this machine's file is not in it.
+    until(&mut live, r#"{"type":"recording","id":3}"#, |r| {
+        r["auto"]["file"].is_string()
+    })
+    .await;
     let picture = send(&mut live, r#"{"type":"image","id":3,"component":"cam1"}"#).await;
     assert!(matches!(picture, Message::Binary(_)), "{picture:?}");
     for ask in asks {
