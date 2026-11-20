@@ -1,0 +1,528 @@
+/**
+ * How fast the Scene is with a large machine: frame time, pick time and time to the
+ * first frame.
+ *
+ * Starts a viam-server of its own with a fake UR5e arm and gripper, three fake cameras
+ * whose clouds are 921,600 points each, and 120 more parts with a frame and a box,
+ * nested twelve chains deep, so the machine has more than 125 frames. A program draws
+ * 40 boxes and a cloud of 200,000 points. While the arm is told to move 20 times a
+ * second, it records, through the production build:
+ *
+ * - **first frame**: from the click on Scene in the sidebar to the first frame the
+ *   scene draws, three times, the first with three.js not yet fetched;
+ * - **live**: the gaps between the browser's frames while the arm moves and the
+ *   clouds arrive, and the scene's own work per frame (the CPU's part);
+ * - **turning**: the same while the view is dragged round without a pause;
+ * - **GPU**: opened with `measure=scene`, each draw waits for the GPU, so the scene's
+ *   time per frame is the whole cost of drawing it;
+ * - **pick**: from releasing the pointer over a part to the animation frame in which
+ *   it is shown as selected, clicking one part after another.
+ *
+ * Settings are in `playwright.scene-bench.config.ts`. Results are printed as a table
+ * and saved under `bench-results/`.
+ */
+
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { loadavg, tmpdir } from "node:os";
+import path from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import * as THREE from "three";
+import { dots, draw, marker } from "../e2e/draw-calls";
+import { Rolling } from "../src/components/trace-panel/stats";
+import { DataLink } from "../src/lib/datalink/client";
+import { eyeOf } from "../src/lib/scene/view";
+
+const ENGINE = { url: "ws://127.0.0.1:4799", token: "scene-bench" };
+const PAGE = "/?port=4799&token=scene-bench";
+const PORT = 18114;
+const ADDRESS = `localhost:${PORT}`;
+const DRAW_PORT = 13034;
+const FRAMES = Number(process.env.BENCH_FRAMES ?? 120);
+const CAMERAS = Number(process.env.BENCH_CAMERAS ?? 3);
+const DRAWN = Number(process.env.BENCH_DRAWN ?? 40);
+const DRAWN_POINTS = Number(process.env.BENCH_DRAWN_POINTS ?? 200_000);
+const ARM_HZ = Number(process.env.BENCH_ARM_HZ ?? 20);
+const PHASE_MS = Number(process.env.BENCH_PHASE_S ?? 10) * 1000;
+/** A frame later than this, in milliseconds, missed a 60 Hz display's next refresh. */
+const LATE_MS = 25;
+/** How many chains the extra parts hang in. */
+const CHAINS = 12;
+/** The scene's field of view, top to bottom, in degrees (`FOV` in the renderer). */
+const FOV = 40;
+
+let viamServer: ChildProcess | null = null;
+let moving = false;
+
+function listening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
+async function engine<T>(ask: (link: DataLink) => Promise<T>): Promise<T> {
+  const link = await DataLink.connect(ENGINE);
+  try {
+    return await ask(link);
+  } finally {
+    link.close();
+  }
+}
+
+/** The benchmark's machine: an arm on the world, cameras around it, chains of parts. */
+function machineConfig() {
+  const components: unknown[] = [
+    {
+      name: "arm1",
+      api: "rdk:component:arm",
+      model: "rdk:builtin:fake",
+      attributes: { "arm-model": "ur5e" },
+      frame: { parent: "world", translation: { x: 0, y: 0, z: 0 } },
+    },
+    {
+      name: "gripper1",
+      api: "rdk:component:gripper",
+      model: "rdk:builtin:fake",
+      frame: {
+        parent: "arm1",
+        translation: { x: 0, y: 0, z: 50 },
+        geometry: { type: "capsule", r: 20, l: 100 },
+      },
+    },
+  ];
+  for (let c = 0; c < CAMERAS; c++) {
+    const turn = (c / CAMERAS) * 2 * Math.PI;
+    components.push({
+      name: `cam${c + 1}`,
+      api: "rdk:component:camera",
+      model: "rdk:builtin:fake",
+      frame: {
+        parent: "world",
+        translation: {
+          x: Math.round(900 * Math.cos(turn)),
+          y: Math.round(900 * Math.sin(turn)),
+          z: 1200,
+        },
+        orientation: {
+          type: "ov_degrees",
+          value: { x: 0, y: 0, z: -1, th: 0 },
+        },
+        geometry: { type: "box", x: 60, y: 40, z: 30 },
+      },
+    });
+  }
+  const perChain = Math.ceil(FRAMES / CHAINS);
+  for (let i = 0; i < FRAMES; i++) {
+    const chain = i % CHAINS;
+    const link = Math.floor(i / CHAINS);
+    const turn = (chain / CHAINS) * 2 * Math.PI;
+    components.push({
+      name: `part${chain}-${link}`,
+      api: "rdk:component:generic",
+      model: "rdk:builtin:fake",
+      frame: {
+        parent: link === 0 ? "world" : `part${chain}-${link - 1}`,
+        translation:
+          link === 0
+            ? {
+                x: Math.round(1400 * Math.cos(turn)),
+                y: Math.round(1400 * Math.sin(turn)),
+                z: 0,
+              }
+            : { x: 0, y: 0, z: Math.round(800 / perChain) },
+        orientation: {
+          type: "ov_degrees",
+          value: { x: 0, y: 0, z: 1, th: 10 },
+        },
+        geometry: { type: "box", x: 50, y: 50, z: 30 },
+      },
+    });
+  }
+  return { network: { bind_address: ADDRESS }, components };
+}
+
+test.beforeAll(async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "disrupt-bench-scene-"));
+  const configFile = path.join(dir, "viam.json");
+  writeFileSync(configFile, JSON.stringify(machineConfig()));
+  viamServer = spawn(
+    process.env.VIAM_SERVER ?? "viam-server",
+    ["-config", configFile],
+    { stdio: "ignore" },
+  );
+  await expect.poll(() => listening(PORT), { timeout: 120_000 }).toBe(true);
+});
+
+test.afterAll(async () => {
+  moving = false;
+  await engine(async (link) => {
+    await link.clearDrawings();
+    await link.disconnectMachine();
+  }).catch(() => undefined);
+  viamServer?.kill("SIGTERM");
+});
+
+/** Tells the arm to move, `ARM_HZ` times a second, until `moving` is false. */
+async function keepArmMoving() {
+  const link = await DataLink.connect(ENGINE);
+  moving = true;
+  const started = performance.now();
+  try {
+    while (moving) {
+      const t = (performance.now() - started) / 1000;
+      const swing = 30 * Math.sin(t * 1.5);
+      await link
+        .control("arm1", {
+          do: "arm_joints",
+          positions: [swing, -70 + swing / 2, 80, -100, -90, swing],
+        })
+        .catch(() => undefined);
+      await new Promise((done) => setTimeout(done, 1000 / ARM_HZ));
+    }
+  } finally {
+    link.close();
+  }
+}
+
+const sceneLink = (page: Page) =>
+  page
+    .getByRole("navigation", { name: "Places" })
+    .getByRole("link", { name: "Scene", exact: true });
+
+/** The time from the next click on Scene to the first frame the scene draws. */
+async function timeToFirstFrame(page: Page): Promise<number> {
+  await page.goto(`${PAGE}#/timeline`);
+  await expect(sceneLink(page)).toBeVisible({ timeout: 60_000 });
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__firstFrame = new Promise<number>((resolve) => {
+      const onClick = (event: Event) => {
+        const link = (event.target as Element).closest('a[href$="#/scene"]');
+        if (!link) return;
+        document.removeEventListener("click", onClick, true);
+        const t0 = performance.now();
+        const check = () => {
+          const view = document.querySelector<HTMLElement>(
+            '[data-testid="scene-view"]',
+          );
+          if (view && Number(view.dataset.drawn ?? 0) >= 1) {
+            resolve(performance.now() - t0);
+            return;
+          }
+          requestAnimationFrame(check);
+        };
+        check();
+      };
+      document.addEventListener("click", onClick, true);
+    });
+  });
+  await sceneLink(page).click();
+  return page.evaluate(
+    () => (window as unknown as Record<string, Promise<number>>).__firstFrame,
+  );
+}
+
+interface Gaps {
+  p50: number;
+  p95: number;
+  p99: number;
+  late: number;
+}
+
+/** Records the gaps between the browser's frames for `ms`, while `during` runs. */
+async function frameGaps(
+  page: Page,
+  ms: number,
+  during?: () => Promise<void>,
+): Promise<Gaps> {
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const record = { gaps: [] as number[], on: true };
+    w.__gaps = record;
+    let last = performance.now();
+    const loop = (now: number) => {
+      record.gaps.push(now - last);
+      last = now;
+      if (record.on) requestAnimationFrame(loop);
+    };
+    requestAnimationFrame((now) => {
+      last = now;
+      requestAnimationFrame(loop);
+    });
+  });
+  const done = new Promise((resolve) => setTimeout(resolve, ms));
+  if (during) await Promise.all([done, during()]);
+  else await done;
+  const gaps = await page.evaluate(() => {
+    const record = (window as unknown as Record<string, unknown>).__gaps as {
+      gaps: number[];
+      on: boolean;
+    };
+    record.on = false;
+    return record.gaps;
+  });
+  const rolling = new Rolling(gaps.length);
+  for (const gap of gaps) rolling.add(gap);
+  return {
+    p50: rolling.percentile(50) ?? Number.NaN,
+    p95: rolling.percentile(95) ?? Number.NaN,
+    p99: rolling.percentile(99) ?? Number.NaN,
+    late: (100 * gaps.filter((gap) => gap > LATE_MS).length) / gaps.length,
+  };
+}
+
+/** What the scene says of its own drawing, from the attributes it keeps on its view. */
+async function sceneSays(page: Page) {
+  return page.getByTestId("scene-view").evaluate((view: HTMLElement) => ({
+    drawn: Number(view.dataset.drawn ?? 0),
+    drawP50: Number(view.dataset.drawP50 ?? Number.NaN),
+    drawP95: Number(view.dataset.drawP95 ?? Number.NaN),
+    drawCalls: Number(view.dataset.drawCalls ?? Number.NaN),
+  }));
+}
+
+/** Drags the view round in small steps until `ms` have passed. */
+async function turnTheView(page: Page, ms: number) {
+  const box = await page.getByTestId("scene-view").boundingBox();
+  if (!box) throw new Error("no scene");
+  const y = box.y + box.height / 2;
+  let x = box.x + box.width / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  const started = Date.now();
+  let step = 6;
+  while (Date.now() - started < ms) {
+    x += step;
+    if (x > box.x + box.width * 0.8 || x < box.x + box.width * 0.2)
+      step = -step;
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(8);
+  }
+  await page.mouse.up();
+}
+
+/** Where the part at the root of `chain` is in the world, from the machine's configuration. */
+function partAt(chain: number, link: number): [number, number, number] {
+  const turn = (chain / CHAINS) * 2 * Math.PI;
+  const perChain = Math.ceil(FRAMES / CHAINS);
+  return [
+    Math.round(1400 * Math.cos(turn)),
+    Math.round(1400 * Math.sin(turn)),
+    link * Math.round(800 / perChain),
+  ];
+}
+
+/**
+ * Clicks one part after another, each a different one, by where the view's camera
+ * puts them on screen, and gives the time from each release to the animation frame in
+ * which the part picked is shown as selected.
+ */
+async function pickTimes(
+  page: Page,
+): Promise<{ times: number[]; missed: number }> {
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const record = { times: [] as number[], missed: 0 };
+    w.__picks = record;
+    const selected = () =>
+      document.querySelector('[data-testid="scene-selected-name"]')
+        ?.textContent ?? "";
+    window.addEventListener(
+      "pointerup",
+      () => {
+        const t0 = performance.now();
+        const before = selected();
+        const check = () => {
+          const now = performance.now();
+          if (selected() !== before) {
+            record.times.push(now - t0);
+            return;
+          }
+          if (now - t0 > 500) {
+            record.missed += 1;
+            return;
+          }
+          requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      },
+      true,
+    );
+  });
+  const view = page.getByTestId("scene-view");
+  const box = await view.boundingBox();
+  if (!box) throw new Error("no scene");
+  const [azimuth, elevation, distance, tx, ty, tz] = (
+    (await view.getAttribute("data-orbit")) ?? ""
+  )
+    .split(" ")
+    .map(Number);
+  const camera = new THREE.PerspectiveCamera(
+    FOV,
+    box.width / box.height,
+    1,
+    1e6,
+  );
+  camera.up.set(0, 0, 1);
+  const [ex, ey, ez] = eyeOf({
+    azimuth,
+    elevation,
+    distance,
+    target: [tx, ty, tz],
+  });
+  camera.position.set(ex, ey, ez);
+  camera.lookAt(tx, ty, tz);
+  camera.updateMatrixWorld();
+  for (let i = 0; i < 24; i++) {
+    const chain = (i * 5) % CHAINS;
+    const at = new THREE.Vector3(...partAt(chain, 1 + (i % 3))).project(camera);
+    const x = ((at.x + 1) / 2) * box.width;
+    const y = ((1 - at.y) / 2) * box.height;
+    if (x < 2 || y < 2 || x > box.width - 2 || y > box.height - 2) continue;
+    await view.click({ position: { x, y } });
+    await page.waitForTimeout(200);
+  }
+  await page.waitForTimeout(600);
+  return page.evaluate(
+    () =>
+      (window as unknown as Record<string, unknown>).__picks as {
+        times: number[];
+        missed: number;
+      },
+  );
+}
+
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const round = (n: number) => Math.round(n * 10) / 10;
+
+test("the Scene with 125 frames, a moving arm, three clouds and drawings", async ({
+  page,
+}) => {
+  test.setTimeout(900_000);
+  const load = [loadavg()[0]];
+  await engine(async (link) => {
+    await link.connectMachine(ADDRESS);
+    await expect
+      .poll(
+        async () => {
+          const status = await link.machine();
+          return status.state === "connected"
+            ? (status.frames?.frames ?? 0)
+            : 0;
+        },
+        { timeout: 120_000 },
+      )
+      .toBeGreaterThan(FRAMES);
+    await link.clearDrawings();
+    for (let i = 0; i < DRAWN; i++) {
+      const turn = (i / DRAWN) * 2 * Math.PI;
+      await draw(
+        DRAW_PORT,
+        "AddEntity",
+        marker(`drawn ${i}`, 10 + i, {
+          x: 600 * Math.cos(turn),
+          y: 600 * Math.sin(turn),
+          z: 50,
+          box: [60, 60, 60],
+        }),
+      );
+    }
+    await draw(DRAW_PORT, "AddEntity", dots("sheet", 250, DRAWN_POINTS, 2000));
+  });
+  const mover = keepArmMoving();
+
+  const firstFrame: number[] = [];
+  for (let run = 0; run < 3; run++)
+    firstFrame.push(await timeToFirstFrame(page));
+
+  // Long enough for every camera's cloud and the drawn cloud to arrive.
+  await pause(4000);
+  const before = await sceneSays(page);
+  const live = await frameGaps(page, PHASE_MS);
+  const after = await sceneSays(page);
+  load.push(loadavg()[0]);
+  const turning = await frameGaps(page, PHASE_MS / 2, () =>
+    turnTheView(page, PHASE_MS / 2),
+  );
+  const turned = await sceneSays(page);
+  const picks = await pickTimes(page);
+  load.push(loadavg()[0]);
+
+  await page.goto(`${PAGE}&measure=scene#/scene`);
+  await expect(page.getByTestId("scene-view")).toHaveAttribute(
+    "data-drawn",
+    /\d/,
+    { timeout: 60_000 },
+  );
+  await pause(4000);
+  await frameGaps(page, PHASE_MS);
+  const gpu = await sceneSays(page);
+  load.push(loadavg()[0]);
+  moving = false;
+  await mover;
+
+  const pickRolling = new Rolling(Math.max(1, picks.times.length));
+  for (const time of picks.times) pickRolling.add(time);
+  const results = {
+    firstFrameMs: firstFrame.map(round),
+    live: {
+      gapP50: round(live.p50),
+      gapP95: round(live.p95),
+      gapP99: round(live.p99),
+      latePercent: round(live.late),
+      drawsPerSecond: round(((after.drawn - before.drawn) * 1000) / PHASE_MS),
+      cpuDrawP50: after.drawP50,
+      cpuDrawP95: after.drawP95,
+      drawCalls: after.drawCalls,
+    },
+    turning: {
+      gapP50: round(turning.p50),
+      gapP95: round(turning.p95),
+      gapP99: round(turning.p99),
+      latePercent: round(turning.late),
+      cpuDrawP50: turned.drawP50,
+      cpuDrawP95: turned.drawP95,
+    },
+    gpu: {
+      drawP50: gpu.drawP50,
+      drawP95: gpu.drawP95,
+      drawCalls: gpu.drawCalls,
+    },
+    pick: {
+      shown: picks.times.length,
+      missed: picks.missed,
+      p50: round(pickRolling.percentile(50) ?? Number.NaN),
+      p95: round(pickRolling.percentile(95) ?? Number.NaN),
+      max: round(Math.max(...picks.times)),
+    },
+    loadAverage: load.map(round),
+  };
+  console.log(JSON.stringify(results, null, 2));
+  mkdirSync("bench-results", { recursive: true });
+  const file = `bench-results/scene-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+  writeFileSync(
+    file,
+    JSON.stringify(
+      {
+        workload: {
+          frames: FRAMES,
+          cameras: CAMERAS,
+          drawn: DRAWN,
+          drawnPoints: DRAWN_POINTS,
+          armHz: ARM_HZ,
+          phaseMs: PHASE_MS,
+        },
+        results,
+      },
+      null,
+      2,
+    ),
+  );
+  console.log(`Saved ${file}`);
+});
