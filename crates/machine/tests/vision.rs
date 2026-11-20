@@ -218,3 +218,47 @@ async fn look_should_say_nothing_is_connected() {
 
     assert_eq!(look, Some(MachineError::NotConnected));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_shown_through_a_service_should_come_with_what_it_found() {
+    let machine = FakeMachine::start_with_services(SERVICES, &components());
+    let connector = connected(&machine).await;
+    let plain = connector
+        .next_picture("shapes", None, None, None)
+        .await
+        .expect("a picture");
+
+    let picture = connector
+        .next_picture("shapes", None, Some(plain.t_ns), Some("red-finder"))
+        .await
+        .expect("a picture through the service");
+
+    let seen = picture.seen.expect("what the service found");
+    assert_eq!(seen.service, "red-finder");
+    assert_eq!(
+        seen.detections
+            .iter()
+            .map(|d| d.label.as_str())
+            .collect::<Vec<_>>(),
+        ["red square"]
+    );
+    assert_eq!(plain.seen, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn next_picture_should_refuse_a_service_that_is_not_there() {
+    let machine = FakeMachine::start_with_services(SERVICES, &components());
+    let connector = connected(&machine).await;
+
+    let error = connector
+        .next_picture("shapes", None, None, Some("nobody"))
+        .await
+        .err();
+
+    assert_eq!(
+        error,
+        Some(MachineError::InvalidCommand {
+            reason: "nobody is not on the machine".to_owned()
+        })
+    );
+}

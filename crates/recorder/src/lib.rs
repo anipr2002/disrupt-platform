@@ -2,8 +2,8 @@
 //!
 //! While a machine is connected, everything read from it is written to a file on its
 //! own: its signals, its log, what agents asked to do and what came of it, the
-//! commands and stops the operator sent, the pictures of any camera the operator is
-//! watching, at the rate they are shown, each with what a vision service found in it
+//! commands and stops the operator sent, the pictures of every camera, at the rate the
+//! machine connection kept them, each with what a vision service found in it
 //! when one took it, its point clouds as the machine connection keeps them: thinned,
 //! at most twice a second (see `disrupt_engine::cloud`), the machine's frame
 //! system, so its scene can be shown as it was, each planned move of an arm with who

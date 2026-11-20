@@ -20,7 +20,7 @@ use std::future::Future;
 
 use crate::MachineError;
 use crate::client::{Client, Image};
-use crate::connector::{Connector, Snapshot};
+use crate::connector::{Connector, Current, Resource, Snapshot};
 use crate::proto::viam::service::vision::v1 as vision;
 
 /// The kind of resource a vision service is.
@@ -246,68 +246,87 @@ impl Connector {
     /// the service takes it first and then looks at it.
     ///
     /// When the service fails, the picture is taken from the camera without it, and
-    /// [`Seen::problem`] says why.
+    /// [`Seen::problem`] says why; it is kept with that.
     pub fn look(
         &self,
         camera: &str,
         service: &str,
     ) -> impl Future<Output = Result<Look, MachineError>> + Send + 'static {
-        let checked = self.current().and_then(|current| {
-            let api_of = |name: &str| {
-                current
-                    .resources
-                    .iter()
-                    .find(|r| r.name == name)
-                    .map(|r| r.api.clone())
-            };
-            match (api_of(camera), api_of(service)) {
-                (Some(api), _) if api != CAMERA => Err(MachineError::InvalidCommand {
-                    reason: format!("{camera} is a {api}, which has no pictures"),
-                }),
-                (None, _) => Err(MachineError::InvalidCommand {
-                    reason: format!("{camera} is not on the machine"),
-                }),
-                (_, Some(api)) if api != VISION => Err(MachineError::InvalidCommand {
-                    reason: format!("{service} is a {api}, not a vision service"),
-                }),
-                (_, None) => Err(MachineError::InvalidCommand {
-                    reason: format!("{service} is not on the machine"),
-                }),
-                _ => Ok(current),
-            }
-        });
-        // Not sent unless awaited: the camera is asked by itself only to learn its
-        // sensors, or when the service fails.
-        let sensors_learnt = self.images(camera, None);
-        let without = self.images(camera, None);
+        let checked = self
+            .current()
+            .and_then(|current| check_look(&current.resources, camera, service).map(|()| current));
         let camera = camera.to_owned();
         let service = service.to_owned();
-        async move {
-            let current = checked?;
-            let sensors = match current.sensors(&camera) {
-                Some(sensors) => sensors,
-                None => {
-                    // The service's picture does not say which sensor took it.
-                    let learnt = sensors_learnt.await?;
-                    learnt.images.into_iter().map(|i| i.source).collect()
-                }
-            };
-            let asked = now_ns();
-            let captured = current.client.capture_all(&service, &camera).await;
-            let seen = seen_or_why(captured, &service, without, |mut image, seen| {
-                image.source = sensors.first().cloned().unwrap_or_default();
-                current.keep_seen(&camera, asked, &image, &seen);
-                Look {
-                    snapshot: Snapshot {
-                        t_ns: asked,
-                        images: vec![image],
-                    },
-                    seen,
-                }
-            });
-            seen.await
-        }
+        async move { look_now(&checked?, &camera, &service).await }
     }
+}
+
+/// Whether `camera` is a camera and `service` a vision service among `resources`.
+pub(crate) fn check_look(
+    resources: &[Resource],
+    camera: &str,
+    service: &str,
+) -> Result<(), MachineError> {
+    let api_of = |name: &str| {
+        resources
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| r.api.as_str())
+    };
+    match (api_of(camera), api_of(service)) {
+        (Some(api), _) if api != CAMERA => Err(MachineError::InvalidCommand {
+            reason: format!("{camera} is a {api}, which has no pictures"),
+        }),
+        (None, _) => Err(MachineError::InvalidCommand {
+            reason: format!("{camera} is not on the machine"),
+        }),
+        (_, Some(api)) if api != VISION => Err(MachineError::InvalidCommand {
+            reason: format!("{service} is a {api}, not a vision service"),
+        }),
+        (_, None) => Err(MachineError::InvalidCommand {
+            reason: format!("{service} is not on the machine"),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Has `service` take `camera`'s picture and say what it found, and keeps both, as
+/// [`Connector::look`] does once it has checked what it was given.
+pub(crate) async fn look_now(
+    current: &Current,
+    camera: &str,
+    service: &str,
+) -> Result<Look, MachineError> {
+    let sensors = match current.sensors(camera) {
+        Some(sensors) => sensors,
+        // The service's picture does not say which sensor took it.
+        None => current
+            .take(camera, None)
+            .await?
+            .images
+            .into_iter()
+            .map(|i| i.source)
+            .collect(),
+    };
+    let asked = now_ns();
+    let captured = current.client.capture_all(service, camera).await;
+    let without = current.ask(camera, None);
+    let look = seen_or_why(captured, service, without, |mut image, seen| {
+        image.source = sensors.first().cloned().unwrap_or_default();
+        Look {
+            snapshot: Snapshot {
+                t_ns: asked,
+                images: vec![image],
+            },
+            seen,
+        }
+    })
+    .await?;
+    // Kept once, with what was found or why nothing was, which is what is shown.
+    if let Some(image) = look.snapshot.images.first() {
+        current.keep_seen(camera, look.snapshot.t_ns, image, &look.seen);
+    }
+    Ok(look)
 }
 
 /// What a look gives: the service's picture and results when it answered, else the

@@ -1,20 +1,23 @@
 //! The pictures the machine's cameras took recently, kept in memory.
 //!
-//! A picture is taken only when something asks for one: the operator watching a camera
-//! on Control or beside the plots, or an agent looking. Each is kept here as it
-//! arrives, so a paused timeline can show what a camera saw a few seconds ago without
-//! waiting for the recording being written to be finished. The oldest go first once
-//! the pictures take more than a set amount of memory, and a new machine starts with
-//! none. A picture a vision service took is kept with what it found in it.
+//! Every camera is taken on its own while connected (see the `capture` module), and
+//! an agent may take one too. Each picture is kept here as it arrives, so a paused
+//! timeline can show what a camera saw a few seconds ago without waiting for the
+//! recording being written to be finished, and so the recorder can write every one.
+//! Once the pictures take more than a set amount of memory, the camera holding the
+//! most gives up its oldest, so a large or fast camera does not push out the others.
+//! A new machine starts with none. A picture a vision service took is kept with what
+//! it found in it.
 
 use std::collections::{HashMap, VecDeque};
 
 use crate::client::Image;
 use crate::vision::Seen;
 
-/// How much memory the pictures kept may take: about a minute of a 640 × 480 camera
-/// shown at thirty pictures a second.
-pub const PICTURE_MEMORY: usize = 64 * 1024 * 1024;
+/// How much memory the pictures kept may take, shared fairly between the cameras:
+/// about four minutes of one 1280 × 720 camera at ten pictures a second, or two of a
+/// camera shown at thirty.
+pub const PICTURE_MEMORY: usize = 128 * 1024 * 1024;
 
 /// A picture kept, as given back.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,22 +32,64 @@ pub struct KeptPicture {
     pub seen: Option<Seen>,
 }
 
+/// One answer from a camera as it was kept, with every picture in it: what is written
+/// into a recording.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TakenPictures {
+    /// Its place in the order pictures were kept, counted across every camera and
+    /// every connection, so a reader can carry on from the last one it had.
+    pub seq: u64,
+    /// The camera that took it.
+    pub camera: String,
+    /// When it was taken, in nanoseconds since 1970 by this computer's clock.
+    pub t_ns: i64,
+    /// One picture from each sensor the camera answered with.
+    pub images: Vec<Image>,
+    /// What a vision service found in its one picture, when one took it.
+    pub seen: Option<Seen>,
+}
+
 /// One answer from a camera: a picture from each sensor asked for, or one picture a
 /// vision service took, with what it found.
 struct Taken {
+    seq: u64,
     t_ns: i64,
-    camera: String,
     images: Vec<Image>,
     sources: Vec<String>,
     seen: Option<Seen>,
     bytes: usize,
 }
 
-/// The pictures kept, oldest first.
+impl Taken {
+    /// The picture from the sensor called `source` when this answer has one, else its
+    /// first.
+    fn kept(&self, source: Option<&str>) -> Option<KeptPicture> {
+        let image = source
+            .and_then(|wanted| self.images.iter().find(|i| i.source == wanted))
+            .or_else(|| self.images.first())?;
+        Some(KeptPicture {
+            t_ns: self.t_ns,
+            image: image.clone(),
+            sources: self.sources.clone(),
+            seen: self.seen.clone(),
+        })
+    }
+}
+
+/// One camera's pictures, oldest first.
+#[derive(Default)]
+struct Shelf {
+    taken: VecDeque<Taken>,
+    bytes: usize,
+}
+
+/// The pictures kept, by camera.
 pub(crate) struct PictureBook {
     limit: usize,
     bytes: usize,
-    taken: VecDeque<Taken>,
+    shelves: HashMap<String, Shelf>,
+    /// The `seq` the next picture kept gets. Never goes back, even when cleared.
+    next_seq: u64,
     /// Each camera's sensors, in its order, as it last answered with all of them. A
     /// vision service answers with one picture and does not say which sensor took it.
     sensors: HashMap<String, Vec<String>>,
@@ -62,7 +107,8 @@ impl PictureBook {
         Self {
             limit,
             bytes: 0,
-            taken: VecDeque::new(),
+            shelves: HashMap::new(),
+            next_seq: 1,
             sensors: HashMap::new(),
         }
     }
@@ -115,55 +161,110 @@ impl PictureBook {
         if images.is_empty() || bytes > self.limit {
             return;
         }
-        while self.bytes + bytes > self.limit {
-            let Some(oldest) = self.taken.pop_front() else {
-                break;
-            };
-            self.bytes -= oldest.bytes;
-        }
+        while self.bytes + bytes > self.limit && self.give_up_oldest(camera, bytes) {}
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let shelf = self.shelves.entry(camera.to_owned()).or_default();
         // Answers to requests made at once may arrive out of order; kept in time order.
-        let at = self
-            .taken
-            .iter()
-            .rposition(|t| t.t_ns <= t_ns)
-            .map_or(0, |i| i + 1);
-        self.taken.insert(
+        let at = shelf.taken.partition_point(|t| t.t_ns <= t_ns);
+        shelf.taken.insert(
             at,
             Taken {
+                seq,
                 t_ns,
-                camera: camera.to_owned(),
                 images: images.to_vec(),
                 sources,
                 seen,
                 bytes,
             },
         );
+        shelf.bytes += bytes;
         self.bytes += bytes;
+    }
+
+    /// Lets the oldest picture of the camera holding the most go, counting `incoming`
+    /// bytes about to be kept for `camera`. False when there is nothing left to let go.
+    fn give_up_oldest(&mut self, camera: &str, incoming: usize) -> bool {
+        let fullest = self
+            .shelves
+            .iter()
+            .filter(|(_, shelf)| !shelf.taken.is_empty())
+            .max_by_key(|(name, shelf)| {
+                shelf.bytes + if name.as_str() == camera { incoming } else { 0 }
+            })
+            .map(|(name, _)| name.clone());
+        let Some(shelf) = fullest.and_then(|name| self.shelves.get_mut(&name)) else {
+            return false;
+        };
+        let Some(oldest) = shelf.taken.pop_front() else {
+            return false;
+        };
+        shelf.bytes -= oldest.bytes;
+        self.bytes -= oldest.bytes;
+        true
     }
 
     /// The newest picture `camera` took at or before `at_ns`, from the sensor called
     /// `source` when that answer has one, else its first. `None` when no picture that
     /// old is kept.
     pub(crate) fn at(&self, camera: &str, source: Option<&str>, at_ns: i64) -> Option<KeptPicture> {
-        let taken = self
+        let taken = &self.shelves.get(camera)?.taken;
+        let after = taken.partition_point(|t| t.t_ns <= at_ns);
+        taken.get(after.checked_sub(1)?)?.kept(source)
+    }
+
+    /// The newest picture `camera` took after `after_ns`, or at all when that is
+    /// `None`, through the vision service `through`, or by the camera itself when that
+    /// is `None`; from the sensor called `source` as [`PictureBook::at`] chooses it.
+    pub(crate) fn newest_after(
+        &self,
+        camera: &str,
+        source: Option<&str>,
+        after_ns: Option<i64>,
+        through: Option<&str>,
+    ) -> Option<KeptPicture> {
+        self.shelves
+            .get(camera)?
             .taken
             .iter()
             .rev()
-            .find(|t| t.camera == camera && t.t_ns <= at_ns)?;
-        let image = source
-            .and_then(|wanted| taken.images.iter().find(|i| i.source == wanted))
-            .or_else(|| taken.images.first())?;
-        Some(KeptPicture {
-            t_ns: taken.t_ns,
-            image: image.clone(),
-            sources: taken.sources.clone(),
-            seen: taken.seen.clone(),
-        })
+            .take_while(|t| after_ns.is_none_or(|after| t.t_ns > after))
+            .find(|t| t.seen.as_ref().map(|seen| seen.service.as_str()) == through)?
+            .kept(source)
     }
 
-    /// Forgets every picture, as a new machine is connected to.
+    /// Every answer kept after the one numbered `seq`, in the order they were kept.
+    pub(crate) fn after(&self, seq: u64) -> Vec<TakenPictures> {
+        let mut found: Vec<TakenPictures> = self
+            .shelves
+            .iter()
+            .flat_map(|(camera, shelf)| {
+                shelf
+                    .taken
+                    .iter()
+                    .filter(|t| t.seq > seq)
+                    .map(|t| TakenPictures {
+                        seq: t.seq,
+                        camera: camera.clone(),
+                        t_ns: t.t_ns,
+                        images: t.images.clone(),
+                        seen: t.seen.clone(),
+                    })
+            })
+            .collect();
+        found.sort_by_key(|t| t.seq);
+        found
+    }
+
+    /// The number of the newest answer kept so far, on any connection; 0 before any.
+    pub(crate) fn last_seq(&self) -> u64 {
+        self.next_seq - 1
+    }
+
+    /// Forgets every picture, as a new machine is connected to. Their numbers are not
+    /// given out again.
     pub(crate) fn clear(&mut self) {
-        self.taken.clear();
+        self.shelves.clear();
         self.sensors.clear();
         self.bytes = 0;
     }
@@ -319,6 +420,92 @@ mod tests {
 
         assert_eq!(book.sensors("cam1"), None);
         assert_eq!(book.at("cam1", None, 250).expect("kept").sources, [""]);
+    }
+
+    #[test]
+    fn the_camera_holding_the_most_should_give_up_its_oldest_first() {
+        let mut book = PictureBook::with_limit(39);
+        book.add("small", 100, &[image("", 5)]);
+        book.add("big", 110, &[image("", 10)]);
+        book.add("big", 120, &[image("", 10)]);
+        book.add("big", 130, &[image("", 10)]);
+
+        book.add("small", 140, &[image("", 5)]);
+
+        assert_eq!(at(&book, "small", None, 100), Some(100));
+        assert_eq!(at(&book, "big", None, 115), None);
+        assert_eq!(at(&book, "big", None, 125), Some(120));
+    }
+
+    #[test]
+    fn newest_after_should_give_only_a_picture_newer_than_asked() {
+        let mut book = PictureBook::default();
+        book.add("cam1", 100, &[image("", 1)]);
+        book.add("cam1", 200, &[image("", 1)]);
+
+        let newest = |after| book.newest_after("cam1", None, after, None).map(|p| p.t_ns);
+
+        assert_eq!(
+            (newest(None), newest(Some(150)), newest(Some(200))),
+            (Some(200), Some(200), None)
+        );
+        assert_eq!(book.newest_after("cam2", None, None, None), None);
+    }
+
+    #[test]
+    fn newest_after_should_give_only_a_picture_taken_the_way_asked() {
+        let mut book = PictureBook::default();
+        book.add_seen("cam1", 100, &image("", 1), &seen("finder"));
+        book.add("cam1", 200, &[image("", 1)]);
+        book.add_seen("cam1", 300, &image("", 1), &seen("other"));
+
+        let newest = |after, through| {
+            book.newest_after("cam1", None, after, through)
+                .map(|p| p.t_ns)
+        };
+
+        assert_eq!(
+            (
+                newest(None, None),
+                newest(None, Some("finder")),
+                newest(Some(150), Some("finder")),
+                newest(Some(150), Some("other"))
+            ),
+            (Some(200), Some(100), None, Some(300))
+        );
+    }
+
+    #[test]
+    fn after_should_give_every_answer_kept_since_in_the_order_kept() {
+        let mut book = PictureBook::default();
+        book.add("cam1", 300, &[image("a", 1), image("b", 1)]);
+        let first = book.last_seq();
+        book.add("cam2", 100, &[image("", 1)]);
+        book.add("cam1", 200, &[image("a", 1)]);
+
+        let since: Vec<(String, i64, usize)> = book
+            .after(first)
+            .into_iter()
+            .map(|t| (t.camera, t.t_ns, t.images.len()))
+            .collect();
+
+        assert_eq!(
+            since,
+            [("cam2".to_owned(), 100, 1), ("cam1".to_owned(), 200, 1)]
+        );
+        assert_eq!(book.after(book.last_seq()), []);
+    }
+
+    #[test]
+    fn a_picture_kept_after_clearing_should_get_a_new_number() {
+        let mut book = PictureBook::default();
+        book.add("cam1", 100, &[image("", 1)]);
+        let before = book.last_seq();
+
+        book.clear();
+        book.add("cam1", 50, &[image("", 1)]);
+
+        assert_eq!(book.after(before).len(), 1);
     }
 
     #[test]

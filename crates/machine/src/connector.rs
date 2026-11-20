@@ -13,13 +13,14 @@ use tokio::time::MissedTickBehavior;
 
 use crate::MachineError;
 use crate::access::{self, Access};
+use crate::capture::{self, Watches};
 use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
 use crate::frames::{self, FrameSystem, FramesSeen};
 use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::motion::Plans;
-use crate::pictures::{KeptPicture, PictureBook};
+use crate::pictures::{KeptPicture, PictureBook, TakenPictures};
 use crate::sample::{self, Clock, Sampling};
 use crate::shell::{SHELL, Shell, TermSize};
 use crate::teleop::{self, Stopped, TeleopEnded};
@@ -210,6 +211,9 @@ struct Inner {
     /// Counts the frame systems read that differed from the one before, on any
     /// connection, so a renderer can tell a new one from one it has.
     frames_revision: u64,
+    /// What to add to a time by the machine's clock to put it on this computer's, as
+    /// the machine's sampler measured it; `None` while no sampler runs there.
+    machine_offset_ns: Option<i64>,
 }
 
 struct Shared {
@@ -229,6 +233,8 @@ struct Shared {
     pictures: Mutex<PictureBook>,
     /// The point clouds kept, apart for the same reason.
     clouds: Mutex<Clouds>,
+    /// Which cameras are shown live, and how each camera's loop is doing.
+    watches: Watches,
     /// Counts the stops asked for, so a command can tell whether one came after it
     /// was sent.
     stops: tokio::sync::watch::Sender<Stops>,
@@ -324,11 +330,13 @@ impl Connector {
                     sampled: HashSet::new(),
                     frames: None,
                     frames_revision: 0,
+                    machine_offset_ns: None,
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
                 pictures: Mutex::new(PictureBook::default()),
                 clouds: Mutex::new(Clouds::default()),
+                watches: Watches::default(),
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
                 plans: Plans::default(),
             }),
@@ -373,6 +381,8 @@ impl Connector {
             inner.generation += 1;
             inner.health.clear();
             inner.frames = None;
+            inner.machine_offset_ns = None;
+            self.shared.watches.clear();
             // A new machine's cameras are not the last one's, whatever their names.
             self.shared
                 .pictures
@@ -872,52 +882,99 @@ impl Connector {
 
     /// The newest pictures from the camera called `component`: one from each of its
     /// sensors, or only from the sensor called `source` when one is named and the
-    /// camera honours that. Not placed among stops, since looking moves nothing.
+    /// camera honours that, taken now rather than by the camera's loop. Not placed
+    /// among stops, since looking moves nothing.
     pub fn images(
         &self,
         component: &str,
         source: Option<&str>,
     ) -> impl Future<Output = Result<Snapshot, MachineError>> + Send + 'static {
-        let found = component_in(&self.shared.lock(), component).and_then(|(client, api)| {
-            if api == CAMERA {
-                Ok(client)
-            } else {
-                Err(MachineError::InvalidCommand {
-                    reason: format!("{component} is a {api}, which has no pictures"),
-                })
-            }
-        });
+        let found = self.camera(component);
         let component = component.to_owned();
         let source = source.map(str::to_owned);
+        async move { found?.take(&component, source.as_deref()).await }
+    }
+
+    /// The machine connected now, when `camera` is a camera on it.
+    fn camera(&self, camera: &str) -> Result<Current, MachineError> {
+        let inner = self.shared.lock();
+        let (client, api) = component_in(&inner, camera)?;
+        if api != CAMERA {
+            return Err(MachineError::InvalidCommand {
+                reason: format!("{camera} is a {api}, which has no pictures"),
+            });
+        }
+        Ok(Current {
+            client,
+            resources: inner.status.resources.clone(),
+            shared: Arc::clone(&self.shared),
+            generation: inner.generation,
+        })
+    }
+
+    /// The newest picture the camera called `camera` took after `after_ns`, or its
+    /// newest at all when that is `None`, from the sensor called `source` when it has
+    /// one, else its first: what a renderer showing the camera live asks for, giving
+    /// the time of the picture it has. Waits for the camera's loop to take one, up to
+    /// [`crate::LIVE_PATIENCE`]; fails at once when the loop's last try did.
+    ///
+    /// Asking says the camera is shown, so for a second its loop goes as fast as it
+    /// answers, up to [`crate::SHOWN_PER_SECOND`], and through the vision service
+    /// `through` when one is named, each picture then coming with what it found. Only
+    /// a picture taken that way is given: through that service, or by the camera
+    /// itself when none is named.
+    pub fn next_picture(
+        &self,
+        camera: &str,
+        source: Option<&str>,
+        after_ns: Option<i64>,
+        through: Option<&str>,
+    ) -> impl Future<Output = Result<KeptPicture, MachineError>> + Send + 'static {
+        let checked = self.camera(camera).and_then(|current| match through {
+            Some(service) => crate::vision::check_look(&current.resources, camera, service),
+            None => Ok(()),
+        });
+        if checked.is_ok() {
+            self.shared.watches.show(camera, through);
+        }
+        let mut events = self.shared.watches.events();
         let shared = Arc::clone(&self.shared);
-        let generation = shared.lock().generation;
+        let camera = camera.to_owned();
+        let source = source.map(str::to_owned);
+        let through = through.map(str::to_owned);
         async move {
-            let client = found?;
-            let asked = now_ns();
-            let images = client.images(&component, source.as_deref()).await?;
-            let answered = now_ns();
-            if images.is_empty() {
-                return Err(MachineError::Protocol {
-                    what: format!("{component} sent no pictures"),
-                });
-            }
-            let t_ns = asked + (answered - asked) / 2;
-            // Kept for looking back, unless the machine changed while it was taken.
-            if shared.lock().generation == generation {
-                shared
+            checked?;
+            let deadline = tokio::time::Instant::now() + capture::LIVE_PATIENCE;
+            loop {
+                events.borrow_and_update();
+                let newest = shared
                     .pictures
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .add(&component, t_ns, &images);
+                    .newest_after(&camera, source.as_deref(), after_ns, through.as_deref());
+                if let Some(picture) = newest {
+                    return Ok(picture);
+                }
+                if let Some(problem) = shared.watches.problem(&camera) {
+                    return Err(problem);
+                }
+                match tokio::time::timeout_at(deadline, events.changed()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return Err(MachineError::NotConnected),
+                    Err(_) => {
+                        return Err(MachineError::TimedOut {
+                            what: format!("waiting for a picture from {camera}"),
+                        });
+                    }
+                }
             }
-            Ok(Snapshot { t_ns, images })
         }
     }
 
     /// The newest picture `camera` took at or before `at_ns` that is still kept, from
     /// the sensor called `source` when it has one, else its first. Pictures are kept as
-    /// they are taken, by [`Connector::images`], up to [`crate::PICTURE_MEMORY`], and
-    /// forgotten when another machine is connected to.
+    /// they are taken, by each camera's loop and by [`Connector::images`], up to
+    /// [`crate::PICTURE_MEMORY`], and forgotten when another machine is connected to.
     pub fn picture_at(
         &self,
         camera: &str,
@@ -929,6 +986,30 @@ impl Connector {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .at(camera, source, at_ns)
+    }
+
+    /// Every answer from a camera kept after the one numbered `seq`, in the order they
+    /// were kept, for writing into a recording. Start from [`Connector::last_picture`].
+    pub fn pictures_after(&self, seq: u64) -> Vec<TakenPictures> {
+        self.shared
+            .pictures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .after(seq)
+    }
+
+    /// The number of the newest answer from a camera kept so far; 0 before any.
+    pub fn last_picture(&self) -> u64 {
+        self.shared
+            .pictures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_seq()
+    }
+
+    /// Changes whenever a picture is kept, or a camera fails or recovers.
+    pub fn picture_events(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.shared.watches.events()
     }
 
     /// Opens a shell on the machine through its shell service called `service`, in a
@@ -998,6 +1079,7 @@ impl Connector {
 /// The machine connected now, for calls made in other parts of this crate, which
 /// cannot reach the connector's own state: its client, what is on it, and the
 /// pictures kept of it.
+#[derive(Clone)]
 pub(crate) struct Current {
     pub(crate) client: Client,
     pub(crate) resources: Vec<Resource>,
@@ -1020,16 +1102,57 @@ impl Connector {
 }
 
 impl Current {
+    /// Asks `camera` for its newest pictures, from the sensor called `source` when one
+    /// is named, times them and keeps them.
+    pub(crate) async fn take(
+        &self,
+        camera: &str,
+        source: Option<&str>,
+    ) -> Result<Snapshot, MachineError> {
+        let snapshot = self.ask(camera, source).await?;
+        self.keep(|book| book.add(camera, snapshot.t_ns, &snapshot.images));
+        Ok(snapshot)
+    }
+
+    /// As [`Current::take`], without keeping them.
+    pub(crate) async fn ask(
+        &self,
+        camera: &str,
+        source: Option<&str>,
+    ) -> Result<Snapshot, MachineError> {
+        let asked = now_ns();
+        let (images, captured) = self.client.images_at(camera, source).await?;
+        let answered = now_ns();
+        if images.is_empty() {
+            return Err(MachineError::Protocol {
+                what: format!("{camera} sent no pictures"),
+            });
+        }
+        let offset = self.shared.lock().machine_offset_ns.unwrap_or(0);
+        let t_ns = capture::taken_at(asked, answered, captured, offset);
+        Ok(Snapshot { t_ns, images })
+    }
+
     /// Keeps a picture a vision service took, with what it found, as
-    /// [`Connector::images`] keeps a camera's own, unless the machine changed since.
+    /// [`Current::take`] keeps a camera's own.
     pub(crate) fn keep_seen(&self, camera: &str, t_ns: i64, image: &Image, seen: &crate::Seen) {
-        if self.shared.lock().generation == self.generation {
-            self.shared
+        self.keep(|book| book.add_seen(camera, t_ns, image, seen));
+    }
+
+    /// Changes the pictures kept, unless the machine changed since, and wakes whatever
+    /// waits for one.
+    fn keep(&self, change: impl FnOnce(&mut PictureBook)) {
+        if self.shared.lock().generation != self.generation {
+            return;
+        }
+        change(
+            &mut self
+                .shared
                 .pictures
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .add_seen(camera, t_ns, image, seen);
-        }
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.shared.watches.bump();
     }
 
     /// `camera`'s sensors, as it last answered with all of them.
@@ -1040,6 +1163,11 @@ impl Current {
             .unwrap_or_else(PoisonError::into_inner)
             .sensors(camera)
             .map(<[String]>::to_vec)
+    }
+
+    /// Which cameras are shown, and how each camera's loop is doing.
+    pub(crate) fn watches(&self) -> &Watches {
+        &self.shared.watches
     }
 }
 
@@ -1262,7 +1390,17 @@ async fn connected(
             if reading.contains_key(resource) {
                 continue;
             }
-            if let Some(kind) = Kind::of(resource) {
+            if resource.api == CAMERA {
+                let current = Current {
+                    client: client.clone(),
+                    resources: Vec::new(),
+                    shared: Arc::clone(shared),
+                    generation,
+                };
+                let handle =
+                    readers.spawn(capture::capture_forever(current, resource.name.clone()));
+                reading.insert(resource.clone(), handle);
+            } else if let Some(kind) = Kind::of(resource) {
                 let handle = readers.spawn(read_forever(
                     Arc::clone(shared),
                     generation,
@@ -1518,6 +1656,7 @@ async fn serve_sampler(
         failures = 0;
         clock.observe(sent_ns, now_ns(), batch.now_ns);
         let offset = clock.offset_ns().unwrap_or(0);
+        shared.update(generation, |inner| inner.machine_offset_ns = Some(offset));
         next = batch.next;
         // viam-server builds it afresh when its configuration changes, and what it
         // reads may change with it. It then numbers from the start again; and if it

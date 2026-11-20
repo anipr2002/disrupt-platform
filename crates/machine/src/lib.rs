@@ -83,6 +83,7 @@
 //! on the network this computer is on. TLS is used when the machine offers it.
 
 mod access;
+mod capture;
 mod client;
 mod collide;
 mod command;
@@ -109,6 +110,7 @@ mod vision;
 mod watch;
 
 pub use access::Access;
+pub use capture::{KEPT_PER_SECOND, LIVE_PATIENCE, SHOWN_PER_SECOND};
 pub use client::{ApiKey, Client, Image, ResourceName};
 pub use command::{Command, Outcome, Pose, can_move};
 pub use connector::{
@@ -127,7 +129,7 @@ pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use motion::{Goal, MOST_PLANS, Plan, START_TOLERANCE, Touch};
 pub use obstacles::Obstacle;
-pub use pictures::{KeptPicture, PICTURE_MEMORY};
+pub use pictures::{KeptPicture, PICTURE_MEMORY, TakenPictures};
 pub use plan_log::{MOST_PLAN_EVENTS, OPERATOR, PlanEvent, PlanHappened, PlanRun, RunState};
 pub use point_cloud::{PCD, decode_pcd};
 pub use reach::{ANSWER_WITHIN, answers};

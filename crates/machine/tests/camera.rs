@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use disrupt_engine::Engine;
-use disrupt_machine::{Client, Connector, MachineError, State};
+use disrupt_machine::{
+    Client, Connector, KEPT_PER_SECOND, LIVE_PATIENCE, MachineError, SHOWN_PER_SECOND, State,
+};
 use support::{COMPONENTS, FakeMachine, eventually};
 
 const SOON: Duration = Duration::from_secs(10);
@@ -116,7 +118,6 @@ async fn a_picture_taken_should_be_kept_to_look_back_at() {
         (kept.t_ns, &kept.image, kept.sources.len()),
         (snapshot.t_ns, &snapshot.images[0], snapshot.images.len())
     );
-    assert_eq!(connector.picture_at("cam1", None, snapshot.t_ns - 1), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -128,4 +129,158 @@ async fn pictures_kept_should_be_forgotten_when_another_connection_starts() {
     connector.connect(&machine.address, None);
 
     assert_eq!(connector.picture_at("cam1", None, snapshot.t_ns), None);
+}
+
+/// How many answers `camera` gave that were kept from `t0_ns` to `t1_ns`.
+fn kept_between(connector: &Connector, camera: &str, t0_ns: i64, t1_ns: i64) -> usize {
+    connector
+        .pictures_after(0)
+        .iter()
+        .filter(|t| t.camera == camera && (t0_ns..t1_ns).contains(&t.t_ns))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_camera_should_be_taken_on_its_own_while_connected() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let connector = connected(&machine).await;
+    // Room for the first picture, which waits on the camera starting up.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let from = now_ns();
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let kept = kept_between(&connector, "cam1", from, now_ns());
+    // Ten a second for two seconds, give or take a busy computer.
+    let expected = (2.0 * KEPT_PER_SECOND) as usize;
+    assert!(
+        (expected * 6 / 10..=expected + 2).contains(&kept),
+        "kept {kept} in 2 s"
+    );
+    assert!(connector.picture_at("cam1", None, now_ns()).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_shown_should_be_taken_faster() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let connector = connected(&machine).await;
+    let mut after = connector
+        .next_picture("cam1", None, None, None)
+        .await
+        .expect("a first picture")
+        .t_ns;
+    let from = now_ns();
+    let mut shown = 0;
+
+    while now_ns() - from < 2_000_000_000 {
+        after = connector
+            .next_picture("cam1", None, Some(after), None)
+            .await
+            .expect("the next picture")
+            .t_ns;
+        shown += 1;
+    }
+
+    let kept = kept_between(&connector, "cam1", from, now_ns());
+    // Faster than a camera nobody shows, by half again at least, and never faster
+    // than allowed.
+    assert!(
+        f64::from(u32::try_from(kept).expect("fits")) >= 1.5 * 2.0 * KEPT_PER_SECOND,
+        "kept {kept} in 2 s while shown"
+    );
+    assert!(
+        f64::from(u32::try_from(kept).expect("fits")) <= 2.0 * SHOWN_PER_SECOND + 2.0,
+        "kept {kept} in 2 s while shown"
+    );
+    assert!(shown >= kept.saturating_sub(2), "shown {shown} of {kept}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn next_picture_should_give_only_a_picture_newer_than_the_one_given() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let connector = connected(&machine).await;
+    let first = connector
+        .next_picture("cam1", None, None, None)
+        .await
+        .expect("a picture");
+
+    let next = connector
+        .next_picture("cam1", None, Some(first.t_ns), None)
+        .await
+        .expect("a newer picture");
+
+    assert!(next.t_ns > first.t_ns);
+    assert!(next.image.bytes.starts_with(&JPEG));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn next_picture_should_refuse_a_component_that_is_not_a_camera() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let connector = connected(&machine).await;
+
+    let error = connector
+        .next_picture("motor1", None, None, None)
+        .await
+        .err();
+
+    assert_eq!(
+        error,
+        Some(MachineError::InvalidCommand {
+            reason: "motor1 is a rdk:component:motor, which has no pictures".to_owned()
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn next_picture_should_say_why_a_camera_stopped_answering() {
+    let mut machine = FakeMachine::start(COMPONENTS);
+    let connector = connected(&machine).await;
+    connector
+        .next_picture("cam1", None, None, None)
+        .await
+        .expect("a picture");
+    let newest = now_ns() + 1_000_000_000;
+
+    machine.kill();
+    let asked = std::time::Instant::now();
+    let error = connector
+        .next_picture("cam1", None, Some(newest), None)
+        .await
+        .err();
+
+    assert!(error.is_some(), "a picture from a machine that is gone");
+    assert!(asked.elapsed() <= LIVE_PATIENCE + Duration::from_secs(1));
+}
+
+/// Disrupt's clock camera, holding each answer back 200 ms after it takes the picture.
+const SLOW_CAMERA: &str = r#"[
+    { "name": "clockcam", "api": "rdk:component:camera", "model": "disrupt:sim:clockcamera",
+      "attributes": { "width": 96, "height": 64, "latency_ms": 200 } }
+]"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_should_be_timed_when_the_camera_took_it_not_when_it_arrived() {
+    let machine = FakeMachine::start_with_module(SLOW_CAMERA);
+    let connector = connected(&machine).await;
+    // A module's parts are added once it has started.
+    assert!(
+        eventually(SOON, || connector
+            .status()
+            .resources
+            .iter()
+            .any(|r| r.name == "clockcam"))
+        .await
+    );
+    let before = now_ns();
+
+    let snapshot = connector.images("clockcam", None).await.expect("answers");
+    let arrived = now_ns();
+
+    // Halfway between asking and hearing back would be about 100 ms before it arrived.
+    assert!(
+        arrived - snapshot.t_ns >= 200_000_000,
+        "timed {} ms before it arrived",
+        (arrived - snapshot.t_ns) / 1_000_000
+    );
+    assert!(snapshot.t_ns >= before);
 }

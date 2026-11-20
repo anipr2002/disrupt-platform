@@ -245,6 +245,48 @@ async fn a_recording_should_show_the_picture_the_operator_was_shown() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_recording_should_hold_what_a_camera_saw_though_nobody_showed_it() {
+    let machine = support::FakeMachine::start(support::MOVERS);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let port = start_server(folder.path()).await;
+    let mut live = open(port, "").await;
+    exchange(
+        &mut live,
+        &format!(
+            r#"{{"type":"connect","id":1,"address":"{}"}}"#,
+            machine.address
+        ),
+    )
+    .await;
+    until(&mut live, r#"{"type":"machine","id":2}"#, |r| {
+        r["state"] == "connected"
+    })
+    .await;
+    // No picture is asked for: the camera is taken on its own.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let recording = exchange(&mut live, r#"{"type":"recording","id":4}"#).await;
+    let file = recording["auto"]["file"]
+        .as_str()
+        .expect("a recording is going")
+        .to_owned();
+    exchange(&mut live, r#"{"type":"disconnect","id":5}"#).await;
+    until(&mut live, r#"{"type":"recording","id":6}"#, |r| {
+        r["auto"].is_null()
+    })
+    .await;
+    let mut played = open(port, &format!("&recording={}", encoded(&file))).await;
+
+    let cameras = exchange(&mut played, r#"{"type":"cameras","id":8}"#).await;
+    let reply = send(&mut played, r#"{"type":"image","id":9,"component":"cam1"}"#).await;
+
+    assert_eq!(cameras["cameras"], serde_json::json!(["cam1"]), "{cameras}");
+    let Message::Binary(bytes) = reply else {
+        panic!("expected a picture, got {reply:?}");
+    };
+    assert_eq!(&bytes[0..4], b"DPC1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_recording_should_name_the_cameras_it_has_pictures_of() {
     let machine = support::FakeMachine::start(support::MOVERS);
     let folder = tempfile::tempdir().expect("temporary folder");

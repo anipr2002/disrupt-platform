@@ -91,20 +91,14 @@ impl<'a> From<&'a Seen> for Vision<'a> {
 }
 
 /// The names of the sensors that took `images`.
+#[cfg(test)]
 pub(crate) fn sources_of(images: &[Image]) -> Vec<&str> {
     images.iter().map(|image| image.source.as_str()).collect()
 }
 
-/// The picture from the sensor called `wanted`, or the camera's first when it did not
-/// answer with that one. `None` only when there are no pictures at all.
-pub(crate) fn choose<'a>(images: &'a [Image], wanted: Option<&str>) -> Option<&'a Image> {
-    wanted
-        .and_then(|wanted| images.iter().find(|image| image.source == wanted))
-        .or_else(|| images.first())
-}
-
 /// One picture message, answering request `id`. `sources` names every sensor the
 /// camera answered with, `image`'s among them.
+#[cfg(test)]
 pub(crate) fn encode_picture(id: u32, t_ns: i64, image: &Image, sources: Vec<&str>) -> Vec<u8> {
     encode_seen_picture(id, t_ns, image, sources, None)
 }
@@ -150,32 +144,6 @@ mod tests {
             mime: "image/jpeg".to_owned(),
             bytes: bytes.to_vec(),
         }
-    }
-
-    #[test]
-    fn choose_should_take_the_sensor_asked_for() {
-        let images = [image("color", b"c"), image("depth", b"d")];
-
-        assert_eq!(choose(&images, Some("depth")), Some(&images[1]));
-    }
-
-    #[test]
-    fn choose_should_take_the_first_when_none_is_asked_for() {
-        let images = [image("color", b"c"), image("depth", b"d")];
-
-        assert_eq!(choose(&images, None), Some(&images[0]));
-    }
-
-    #[test]
-    fn choose_should_take_the_first_when_the_one_asked_for_is_missing() {
-        let images = [image("color", b"c")];
-
-        assert_eq!(choose(&images, Some("depth")), Some(&images[0]));
-    }
-
-    #[test]
-    fn choose_should_find_nothing_in_no_pictures() {
-        assert_eq!(choose(&[], None), None);
     }
 
     #[test]

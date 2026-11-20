@@ -1,12 +1,10 @@
-//! Answers about a machine's vision services: which are for a camera, and a picture
-//! taken through one, with what it found.
+//! Answers about a machine's vision services: which are for a camera.
 
-use disrupt_machine::{Look, MachineError, VisionService};
+use disrupt_machine::{MachineError, VisionService};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::picture::encode_seen_picture;
-use crate::protocol::{Link, Reply};
+use crate::protocol::Reply;
 
 /// A vision service, as a `vision` reply lists it.
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -49,38 +47,6 @@ pub(crate) fn services_reply(
 /// The `vision` reply of a recording played back, whose cameras cannot be asked.
 pub(crate) fn no_services(id: u32) -> Reply {
     Reply::Text(json!({ "type": "vision", "id": id, "services": [] }).to_string())
-}
-
-/// A picture a vision service took, with what it found, noted for the recording
-/// because the operator is being shown it.
-pub(crate) fn seen_shown(
-    link: &Link,
-    id: u32,
-    camera: &str,
-    look: Result<Look, MachineError>,
-) -> Reply {
-    let look = match look {
-        Ok(look) => look,
-        Err(e) => return error(id, e),
-    };
-    let Some(image) = look.snapshot.images.first() else {
-        return error(id, "the camera sent no pictures");
-    };
-    link.recordings
-        .seen_picture(camera, look.snapshot.t_ns, image, &look.seen);
-    let sources = look
-        .snapshot
-        .images
-        .iter()
-        .map(|i| i.source.as_str())
-        .collect();
-    Reply::Binary(encode_seen_picture(
-        id,
-        look.snapshot.t_ns,
-        image,
-        sources,
-        Some(&look.seen),
-    ))
 }
 
 #[cfg(test)]

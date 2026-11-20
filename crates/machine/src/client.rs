@@ -478,6 +478,16 @@ impl Client {
         name: &str,
         source: Option<&str>,
     ) -> Result<Vec<Image>, MachineError> {
+        Ok(self.images_at(name, source).await?.0)
+    }
+
+    /// As [`Client::images`], with when the camera says it took them, in nanoseconds
+    /// since 1970 by the machine's clock, when it says.
+    pub async fn images_at(
+        &self,
+        name: &str,
+        source: Option<&str>,
+    ) -> Result<(Vec<Image>, Option<i64>), MachineError> {
         let reply: camera::v1::GetImagesResponse = self
             .call(
                 "/viam.component.camera.v1.CameraService/GetImages",
@@ -488,7 +498,15 @@ impl Client {
                 },
             )
             .await?;
-        Ok(reply
+        let captured_ns = reply
+            .response_metadata
+            .and_then(|meta| meta.captured_at)
+            .and_then(|t| {
+                t.seconds
+                    .checked_mul(1_000_000_000)?
+                    .checked_add(i64::from(t.nanos))
+            });
+        let images = reply
             .images
             .into_iter()
             .map(|image| Image {
@@ -496,7 +514,8 @@ impl Client {
                 mime: image.mime_type,
                 bytes: image.image,
             })
-            .collect())
+            .collect();
+        Ok((images, captured_ns))
     }
 
     /// Sends `request`, a JSON object, to the `DoCommand` of the resource `name` of kind

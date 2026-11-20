@@ -1,8 +1,9 @@
 //! A camera's point clouds through the connector: taken when asked for, made ready
 //! to thin off the async threads, and kept for looking back.
 //!
-//! A cloud is taken only when something asks for one, as a picture is: the operator
-//! looking at it, or an agent. Each is decoded and put in Z order on a blocking thread,
+//! A cloud is taken only when something asks for one, unlike a picture, which each
+//! camera's loop takes on its own: the operator looking at it, or an agent. A cloud
+//! can be a hundred times larger than a picture. Each is decoded and put in Z order on a blocking thread,
 //! since a camera's cloud can hold a million points. One every
 //! [`KEEP_EVERY_NS`](disrupt_engine::cloud::KEEP_EVERY_NS) a camera is also kept,
 //! thinned to [`KEPT_POINTS`], within [`CLOUD_MEMORY`](disrupt_engine::cloud::CLOUD_MEMORY),

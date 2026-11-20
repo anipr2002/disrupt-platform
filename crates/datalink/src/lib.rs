@@ -181,9 +181,17 @@
 //! Commands run in the machine connection's session, so viam-server stops what they
 //! started if the app goes quiet. See `disrupt_machine::Command`.
 //!
-//! `image` asks a camera for its newest picture and is answered out of order, like
+//! Every camera of the machine connected is taken on its own, whether or not anything
+//! shows it: `disrupt_machine::KEPT_PER_SECOND` times a second, and while a renderer
+//! shows it live, as fast as it answers up to `disrupt_machine::SHOWN_PER_SECOND`. Each
+//! picture is timed when the camera says it took it (see `disrupt_machine::Connector::
+//! next_picture`), kept in memory, and written into the recordings.
+//!
+//! `image` gives a camera's newest picture and is answered out of order, like
 //! `control`, so a slow camera never holds up a frame. A renderer showing a camera live
-//! asks again when each picture arrives. The reply is a binary message, told apart
+//! gives `"after_ns":"…"`, the time of the picture it has, and is answered as soon as
+//! the camera has a newer one, then asks again; that request is also what says the
+//! camera is shown. The reply is a binary message, told apart
 //! from a frame by its first four bytes, `DPC1`: the request's id, when the picture was
 //! taken, a JSON header `{"source","mime","sources"}` and the picture as the camera
 //! encoded it, usually JPEG. `sources` names every sensor the camera answered with,
@@ -193,9 +201,10 @@
 //! A vision service (`rdk:service:vision`) finds things in a camera's pictures. An
 //! `image` naming one with `vision` has the service take the picture and say what it
 //! found in it, in one call, so the boxes and labels in the header belong to exactly
-//! that picture. The service sees the camera's first sensor, so `source` is not used
-//! with it. When the service fails, the camera's own picture is sent, and the header's
-//! `vision` says why in `problem`. Such a picture is kept, recorded and played back
+//! that picture. While a camera is shown through a service, every picture of it is
+//! taken through the service. The service sees the camera's first sensor, so `source`
+//! is not used with it. When the service fails, the camera's own picture is sent, and
+//! the header's `vision` says why in `problem`. Such a picture is kept, recorded and played back
 //! with what was found in it. `vision` lists the services whose configuration names
 //! the camera, which any of them may still be asked about. See
 //! `disrupt_machine::Connector::look`.
@@ -203,8 +212,7 @@
 //! Every picture taken is kept in memory for a while, up to
 //! `disrupt_machine::PICTURE_MEMORY` and only of the machine connected now, so `image`
 //! with `"at_ns":"…"` gives the newest one taken by then instead of asking the camera,
-//! which is how a paused timeline shows what a camera saw. Pictures are taken only
-//! while something asks for them, so a camera nobody was watching has none kept.
+//! which is how a paused timeline shows what a camera saw, shown or not.
 //! `cameras` names the machine's cameras, or a recording's.
 //!
 //! `cloud` asks a camera for its point cloud and is answered out of order, like
@@ -364,6 +372,7 @@ mod picture;
 mod protocol;
 mod scene;
 mod shells;
+mod video;
 mod vision;
 
 use std::net::SocketAddr;
@@ -385,6 +394,12 @@ use protocol::{Reply, View};
 /// Returns only if the listener itself fails. A failure on one connection is logged
 /// and ends that connection alone.
 pub async fn serve(link: Arc<Link>, listener: TcpListener, token: Arc<str>) -> std::io::Result<()> {
+    // Ends when serving does.
+    let recording = tokio::spawn(video::record_pictures(
+        Arc::clone(&link.connector),
+        Arc::clone(&link.recordings),
+    ));
+    let _recording = AbortOnDrop(recording);
     loop {
         let (stream, peer) = listener.accept().await?;
         let link = Arc::clone(&link);
@@ -394,6 +409,15 @@ pub async fn serve(link: Arc<Link>, listener: TcpListener, token: Arc<str>) -> s
                 tracing::debug!(%peer, %error, "connection ended");
             }
         });
+    }
+}
+
+/// Ends a task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

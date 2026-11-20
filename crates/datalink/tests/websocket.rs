@@ -498,7 +498,8 @@ async fn image_at_a_moment_past_should_give_the_picture_kept_from_then() {
         &mut socket,
         &format!(
             r#"{{"type":"image","id":11,"component":"cam1","at_ns":"{}"}}"#,
-            taken - 1
+            // Before the machine was connected to.
+            taken - 60_000_000_000
         ),
     )
     .await;
@@ -506,7 +507,7 @@ async fn image_at_a_moment_past_should_give_the_picture_kept_from_then() {
     assert_eq!(looked_back, (10, taken));
     assert_eq!(
         before["message"],
-        "no picture cam1 took by then is kept: pictures are kept while a camera is shown",
+        "no picture cam1 took by then is kept: pictures are kept from connecting, the newest 128 MB",
         "{before}"
     );
 }

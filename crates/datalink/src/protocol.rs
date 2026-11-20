@@ -7,9 +7,9 @@ use disrupt_agent::{Call, Desk, Group, Rule};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
     ANSWER_WITHIN, ApiKey, Change, Command, ConfigVersion, Connector, Gains, Goal, Health,
-    HealthChange, KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine, MadeMachines,
-    ModuleState, Outcome, PartState, Parts, Pose, Snapshot, State, Status, StepRun, Subject,
-    TermSize,
+    HealthChange, KeptPicture, KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine,
+    MadeMachines, ModuleState, Outcome, PICTURE_MEMORY, PartState, Parts, Pose, State, Status,
+    StepRun, Subject, TermSize,
 };
 use disrupt_recorder::{
     Active, Episode, Found, Listing, OpenEpisode, RecordedSignal, Recordings, Replay, Search, Side,
@@ -18,7 +18,7 @@ use disrupt_recorder::{
 use serde::{Deserialize, Serialize};
 
 use crate::cloud;
-use crate::picture::{choose, encode_picture, encode_seen_picture, sources_of};
+use crate::picture::encode_seen_picture;
 use crate::shells::{MOST_SHELLS, Shells};
 
 /// Everything the data link answers from.
@@ -238,6 +238,10 @@ pub(crate) enum Request {
         /// is not used with it.
         #[serde(default)]
         vision: Option<String>,
+        /// Live only: the time of the picture the renderer has, as a decimal string.
+        /// The reply is the camera's newest picture taken after it, waited for.
+        #[serde(default)]
+        after_ns: Option<String>,
     },
     /// The vision services whose own camera is `camera`.
     Vision {
@@ -1762,25 +1766,7 @@ pub(crate) fn start(
             let running = link.connector.do_command(&component, &command);
             Box::pin(async move { command_result(id, running.await) })
         }
-        // A picture of a moment past is looked up in `answer`; this one is taken now.
-        (
-            View::Live(_),
-            Request::Image {
-                id,
-                component,
-                at_ns: None,
-                vision: Some(service),
-                ..
-            },
-        ) => {
-            let looking = link.connector.look(&component, &service);
-            let link = Arc::clone(link);
-            Box::pin(async move { crate::vision::seen_shown(&link, id, &component, looking.await) })
-        }
-        (View::Live(_), Request::Vision { id, camera }) => {
-            let asking = link.connector.vision_services();
-            Box::pin(async move { crate::vision::services_reply(id, &camera, asking.await) })
-        }
+        // A picture of a moment past is looked up in `answer`; this one is waited for.
         (
             View::Live(_),
             Request::Image {
@@ -1788,12 +1774,29 @@ pub(crate) fn start(
                 component,
                 source,
                 at_ns: None,
-                vision: None,
+                vision,
+                after_ns,
             },
         ) => {
-            let looking = link.connector.images(&component, source.as_deref());
-            let link = Arc::clone(link);
-            Box::pin(async move { shown(&link, id, &component, source.as_deref(), looking.await) })
+            let after_ns = match after_ns.as_deref().map(str::parse::<i64>).transpose() {
+                Ok(after_ns) => after_ns,
+                Err(_) => {
+                    return Box::pin(async move {
+                        error(Some(id), "after_ns must be an integer in a string")
+                    });
+                }
+            };
+            let waiting = link.connector.next_picture(
+                &component,
+                source.as_deref(),
+                after_ns,
+                vision.as_deref(),
+            );
+            Box::pin(async move { live_picture(id, waiting.await) })
+        }
+        (View::Live(_), Request::Vision { id, camera }) => {
+            let asking = link.connector.vision_services();
+            Box::pin(async move { crate::vision::services_reply(id, &camera, asking.await) })
         }
         (
             View::Live(_),
@@ -1893,21 +1896,18 @@ fn refused(view: &View, request: &Request) -> Option<Reply> {
     }
 }
 
-/// The picture asked for, from what the camera answered with, noted for the recording
-/// because the operator is being shown it.
-fn shown(
-    link: &Link,
-    id: u32,
-    camera: &str,
-    wanted: Option<&str>,
-    snapshot: Result<Snapshot, MachineError>,
-) -> Reply {
-    if let Ok(snapshot) = &snapshot
-        && let Some(image) = choose(&snapshot.images, wanted)
-    {
-        link.recordings.picture(camera, snapshot.t_ns, image);
+/// A camera's newest picture, as its loop took it.
+fn live_picture(id: u32, picture: Result<KeptPicture, MachineError>) -> Reply {
+    match picture {
+        Ok(kept) => Reply::Binary(encode_seen_picture(
+            id,
+            kept.t_ns,
+            &kept.image,
+            kept.sources.iter().map(String::as_str).collect(),
+            kept.seen.as_ref(),
+        )),
+        Err(e) => error(Some(id), e.to_string()),
     }
-    picture(id, wanted, snapshot)
 }
 
 /// The kind of resource a camera is.
@@ -1936,7 +1936,8 @@ fn kept_picture(
         None => error(
             Some(id),
             format!(
-                "no picture {camera} took by then is kept: pictures are kept while a camera is shown"
+                "no picture {camera} took by then is kept: pictures are kept from connecting, the newest {} MB",
+                PICTURE_MEMORY / (1024 * 1024)
             ),
         ),
     }
@@ -2074,22 +2075,6 @@ fn agents_reply(id: u32, agents: &Agents) -> Reply {
 fn command_result(id: u32, result: Result<serde_json::Value, MachineError>) -> Reply {
     match result {
         Ok(result) => text(&TextReply::CommandResult { id, result }),
-        Err(e) => error(Some(id), e.to_string()),
-    }
-}
-
-/// The picture asked for, from what the camera answered with.
-fn picture(id: u32, wanted: Option<&str>, snapshot: Result<Snapshot, MachineError>) -> Reply {
-    match snapshot {
-        Ok(snapshot) => match choose(&snapshot.images, wanted) {
-            Some(image) => Reply::Binary(encode_picture(
-                id,
-                snapshot.t_ns,
-                image,
-                sources_of(&snapshot.images),
-            )),
-            None => error(Some(id), "the camera sent no pictures"),
-        },
         Err(e) => error(Some(id), e.to_string()),
     }
 }
@@ -2292,17 +2277,27 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             source,
             at_ns,
             vision,
+            after_ns,
         } => match view {
-            View::Live(_) => match (at_ns, vision) {
-                (None, Some(service)) => {
-                    let look = connector.look(&component, &service).await;
-                    crate::vision::seen_shown(link, id, &component, look)
+            View::Live(_) => match at_ns {
+                None => {
+                    let Ok(after_ns) = after_ns.as_deref().map(str::parse::<i64>).transpose()
+                    else {
+                        return error(Some(id), "after_ns must be an integer in a string");
+                    };
+                    live_picture(
+                        id,
+                        connector
+                            .next_picture(
+                                &component,
+                                source.as_deref(),
+                                after_ns,
+                                vision.as_deref(),
+                            )
+                            .await,
+                    )
                 }
-                (None, None) => {
-                    let snapshot = connector.images(&component, source.as_deref()).await;
-                    shown(link, id, &component, source.as_deref(), snapshot)
-                }
-                (Some(raw), _) => kept_picture(connector, id, &component, source.as_deref(), &raw),
+                Some(raw) => kept_picture(connector, id, &component, source.as_deref(), &raw),
             },
             View::Recording(replay) => {
                 replayed_picture(Arc::clone(replay), id, component, source, at_ns).await
@@ -3878,50 +3873,6 @@ mod tests {
         let request = parse(r#"{"type":"image","id":1,"component":"cam1","source":"color"}"#);
 
         assert!(request.is_ok_and(|r| r.runs_long()));
-    }
-
-    #[test]
-    fn picture_should_send_the_sensor_asked_for() {
-        let image = |source: &str, bytes: &[u8]| disrupt_machine::Image {
-            source: source.to_owned(),
-            mime: "image/png".to_owned(),
-            bytes: bytes.to_vec(),
-        };
-        let snapshot = Snapshot {
-            t_ns: 5,
-            images: vec![image("color", b"c"), image("depth", b"d")],
-        };
-
-        let reply = picture(4, Some("depth"), Ok(snapshot.clone()));
-
-        assert_eq!(
-            reply,
-            Reply::Binary(encode_picture(
-                4,
-                5,
-                &snapshot.images[1],
-                sources_of(&snapshot.images)
-            ))
-        );
-    }
-
-    #[test]
-    fn picture_should_report_a_camera_that_sent_nothing() {
-        let reply = picture(
-            4,
-            None,
-            Ok(Snapshot {
-                t_ns: 5,
-                images: Vec::new(),
-            }),
-        );
-
-        assert_eq!(
-            reply,
-            Reply::Text(
-                r#"{"type":"error","id":4,"message":"the camera sent no pictures"}"#.to_owned()
-            )
-        );
     }
 
     #[test]
