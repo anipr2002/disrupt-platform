@@ -1,0 +1,85 @@
+{
+  "network": { "bind_address": "localhost:18111" },
+  "services": [
+    {
+      "name": "world",
+      "api": "rdk:service:world_state_store",
+      "model": "rdk:builtin:fake"
+    }
+  ],
+  "components": [
+    {
+      "name": "table",
+      "api": "rdk:component:generic",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 400, "y": 0, "z": -20 },
+        "orientation": {
+          "type": "euler_angles",
+          "value": { "roll": 0, "pitch": 0, "yaw": 0.3 }
+        },
+        "geometry": {
+          "type": "box",
+          "x": 800,
+          "y": 600,
+          "z": 40,
+          "label": "table top"
+        }
+      }
+    },
+    {
+      "name": "arm1",
+      "api": "rdk:component:arm",
+      "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" },
+      "frame": {
+        "parent": "table",
+        "translation": { "x": -300, "y": 100, "z": 20 },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": { "x": 0, "y": 0, "z": 1, "th": 90 }
+        }
+      }
+    },
+    {
+      "name": "gripper1",
+      "api": "rdk:component:gripper",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "arm1",
+        "translation": { "x": 0, "y": 0, "z": 50 },
+        "geometry": { "type": "capsule", "r": 20, "l": 100 }
+      }
+    },
+    {
+      "name": "cam1",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 500, "y": -300, "z": 800 },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": { "x": 0, "y": 0, "z": -1, "th": 0 }
+        },
+        "geometry": { "type": "box", "x": 60, "y": 40, "z": 30 }
+      }
+    },
+    {
+      "name": "ball",
+      "api": "rdk:component:sensor",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "table",
+        "translation": { "x": 100, "y": 100, "z": 70 },
+        "geometry": { "type": "sphere", "r": 50 }
+      }
+    },
+    {
+      "name": "motor1",
+      "api": "rdk:component:motor",
+      "model": "rdk:builtin:fake"
+    }
+  ]
+}

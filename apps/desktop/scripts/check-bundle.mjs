@@ -59,7 +59,7 @@ if (shipped.size === 0) {
 if (withThree.length > 0) {
   console.error(
     `three.js is in the main screen's scripts (${withThree.join(", ")}). ` +
-      "Load the scene with next/dynamic, as scene-panel.tsx does.",
+      "Load the scene with next/dynamic, as scene-page.tsx does.",
   );
   process.exit(1);
 }

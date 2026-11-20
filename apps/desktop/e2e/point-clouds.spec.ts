@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { frameCount, traceView } from "./helpers";
+import { frameCount, sceneTrack } from "./helpers";
 
 /**
  * A camera's point cloud in the Scene, against a real viam-server
@@ -88,7 +88,7 @@ async function yellowPixels(page: Page) {
   }, png.toString("base64"));
 }
 
-test("draws a camera's cloud where its frame is, thinned to the view's pixels", async ({
+test("draws a camera's cloud where its frame is, thinned to what the view can show", async ({
   page,
 }) => {
   await openScene(page);
@@ -98,8 +98,9 @@ test("draws a camera's cloud where its frame is, thinned to the view's pixels", 
   await expect(cam1).toContainText(/\d\d:\d\d:\d\d\.\d{3}/);
   const view = await page.getByTestId("scene-view").boundingBox();
   if (!view) throw new Error("no scene");
-  // Two cameras share the view's pixels; the engine sends more than half of a share.
-  const share = Math.floor((view.width * view.height) / 2);
+  // Two cameras share the view, a point for every 2 × 2 pixels; the engine sends more
+  // than half of a share.
+  const share = Math.floor((view.width * view.height) / 4 / 2);
   const shown = await shownOf(page, "cam1");
   expect(shown).toBeLessThanOrEqual(Math.min(share, WHOLE));
   expect(shown).toBeGreaterThan(Math.min(share, WHOLE) / 2);
@@ -132,7 +133,7 @@ test("says a camera with no frame cannot be placed", async ({ page }) => {
   );
 });
 
-test("shows the cloud kept at the moment under the pointer, as it was kept", async ({
+test("shows the cloud kept at a moment past, as it was kept", async ({
   page,
 }) => {
   await openScene(page);
@@ -141,16 +142,11 @@ test("shows the cloud kept at the moment under the pointer, as it was kept", asy
   });
   // Clouds are kept twice a second; three seconds keeps several.
   await page.waitForTimeout(3000);
-  await traceView(page).focus();
-  await page.keyboard.press("ArrowLeft");
-  const plots = await traceView(page).boundingBox();
-  if (!plots) throw new Error("no plots");
   const moment = page.getByTestId("scene-moment");
 
-  await page.mouse.move(
-    plots.x + plots.width * 0.9,
-    plots.y + plots.height / 2,
-  );
+  // A second back along the strip of time.
+  await sceneTrack(page).focus();
+  await page.keyboard.press("Shift+ArrowLeft");
   await expect(moment).toHaveAttribute("data-live", "false");
 
   const cam1 = line(page, "cam1");

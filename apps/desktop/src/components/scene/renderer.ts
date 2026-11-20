@@ -1,10 +1,12 @@
 /**
- * Draws a placed scene with three.js on WebGL2: a light grid on the ground, each frame
- * as small axes, each shape in grey, what is selected in indigo. It only draws. Where
- * things are comes from `placeScene`, where the eye is from `view.ts`, and what is
- * selected from the page.
+ * Draws a placed scene with three.js on WebGL2: a light grid on the ground, every
+ * frame's axes, each shape in grey, what is selected in indigo, the line of a
+ * measurement and the transform gizmo. It only draws and picks. Where things are comes
+ * from `placeScene`, where the eye is from `view.ts`, and what is selected, hidden or
+ * measured from the page, by the ids of the World tree (`lib/scene/world-tree.ts`).
  *
  * Drawing happens only when asked, so a scene that is not changing costs nothing.
+ * Every frame's axes are one buffer drawn at once, whatever the number of frames.
  */
 
 import * as THREE from "three";
@@ -13,8 +15,10 @@ import type {
   PlacedScene,
   Shape,
 } from "@/lib/scene/frame-system";
-import type { Vector } from "@/lib/scene/pose";
+import type { Ray } from "@/lib/scene/gizmo";
+import { rotate, type Vector } from "@/lib/scene/pose";
 import { type Bounds, eyeOf, type Orbit } from "@/lib/scene/view";
+import { frameId, geometryIds, layerId } from "@/lib/scene/world-tree";
 import { placementMatrix } from "./layer";
 
 /** Shapes in light grey; selected ones in indigo. Colour is kept for meaning. */
@@ -24,6 +28,8 @@ const SELECTED = 0x818cf8; // indigo-400
 const SELECTED_EDGE = 0x4f46e5; // indigo-600
 const GRID = 0xe4e4e7; // zinc-200
 const GRID_AXES = 0xd4d4d8; // zinc-300
+/** A measurement is drawn in indigo, as what is selected is. */
+const MEASURE = 0x4f46e5; // indigo-600
 /** x, y and z, in the colours every robotics tool gives them, a little muted. */
 export const AXIS_COLOURS = [0xef4444, 0x16a34a, 0x3b82f6];
 
@@ -34,16 +40,23 @@ export const FOV = 40;
 const GRID_STEP = 100;
 
 /** Reused every frame rather than made anew, as the drawing loop runs 60 times a second. */
-const SCALE = new THREE.Vector3();
-const HANDLE_SCALE = new THREE.Vector3(0.35, 0.35, 0.35);
 const POINT = new THREE.Vector3();
 const POINTER = new THREE.Vector2();
+const BOX = new THREE.Box3();
+const PART = new THREE.Box3();
 
 interface Drawn {
-  key: string;
+  /** The id the World tree knows it by: its frame's for a frame's own shape. */
+  id: string;
+  frame: string;
   mesh: THREE.Mesh;
   edges: THREE.LineSegments | null;
-  frame: string;
+}
+
+/** Something a layer drew, by the id the World tree knows it by. */
+export interface PickableEntry {
+  id: string;
+  object: THREE.Object3D;
 }
 
 export class SceneRenderer {
@@ -51,15 +64,16 @@ export class SceneRenderer {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(FOV, 1, 1, 500_000);
   private readonly shapes = new THREE.Group();
-  private readonly axes = new THREE.Group();
   /** Invisible balls at each frame's origin, so a frame with no shape can be picked. */
   private readonly handles = new THREE.Group();
   /** The groups layers draw into. */
   readonly layers = new THREE.Group();
+  /** What the page adds on top of the scene, such as the gizmo. */
+  readonly overlay = new THREE.Group();
   private grid: THREE.GridHelper | null = null;
+  private gridShown = true;
   private gridSize = 0;
   private readonly drawn = new Map<string, Drawn>();
-  private readonly frameAxes = new Map<string, THREE.LineSegments>();
   private readonly handleOf = new Map<string, THREE.Mesh>();
   // Faces are pushed a little back in depth, so a box's edges, which lie exactly on
   // its faces, are drawn over them instead of flickering in and out.
@@ -89,25 +103,85 @@ export class SceneRenderer {
     visible: false,
   });
   private readonly handleGeometry = new THREE.SphereGeometry(1, 8, 6);
-  /** Every frame's axes are the same lines, placed and sized by their matrix. */
-  private readonly axesGeometry = makeAxes();
+  /** Every frame's axes, written into one buffer each time the scene is placed. */
+  private readonly axes: THREE.LineSegments;
+  private axesPositions = new Float32Array(0);
   private readonly axesMaterial = new THREE.LineBasicMaterial({
     vertexColors: true,
   });
+  /** The line between two things measured, and a dot at each end. */
+  private readonly measureLine: THREE.Line;
+  private readonly measureEnds: THREE.Points;
+  /** A box drawn round a layer's thing while it is selected. */
+  private readonly entryBox = new THREE.Box3Helper(
+    new THREE.Box3(),
+    new THREE.Color(SELECTED_EDGE),
+  );
   private readonly raycaster = new THREE.Raycaster();
   private selected = new Set<string>();
+  private hidden: (id: string) => boolean = () => false;
+  private entries: PickableEntry[] = [];
+  /** A layer's thing selected, to draw a box round. */
+  private selectedEntry: THREE.Object3D | null = null;
   private axisLength = 60;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
+    const ratio = Math.min(window.devicePixelRatio, 2);
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      // Two device pixels to a CSS pixel already smooth an edge; multisampling on top
+      // of that costs the GPU a great deal more for a whole page of scene, with
+      // millions of points, and is kept for coarser screens.
+      antialias: ratio < 2,
       powerPreference: "high-performance",
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(ratio);
     this.renderer.setClearColor(0xffffff, 1);
     this.camera.up.set(0, 0, 1);
-    this.scene.add(this.shapes, this.axes, this.handles, this.layers);
+
+    const axesGeometry = new THREE.BufferGeometry();
+    axesGeometry.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array(0), 3),
+    );
+    this.axes = new THREE.LineSegments(axesGeometry, this.axesMaterial);
+    // Rewritten whenever the scene moves; working out its bounds to cull it is not
+    // worth it.
+    this.axes.frustumCulled = false;
+
+    const measured = new THREE.BufferGeometry();
+    measured.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array(6), 3),
+    );
+    const onTop = { color: MEASURE, depthTest: false, transparent: true };
+    this.measureLine = new THREE.Line(
+      measured,
+      new THREE.LineBasicMaterial(onTop),
+    );
+    this.measureEnds = new THREE.Points(
+      measured,
+      new THREE.PointsMaterial({ ...onTop, size: 7, sizeAttenuation: false }),
+    );
+    for (const part of [this.measureLine, this.measureEnds, this.entryBox]) {
+      part.visible = false;
+      part.frustumCulled = false;
+      part.renderOrder = 10;
+    }
+    (this.entryBox.material as THREE.Material).depthTest = false;
+    (this.entryBox.material as THREE.Material).transparent = true;
+    this.overlay.renderOrder = 20;
+
+    this.scene.add(
+      this.shapes,
+      this.axes,
+      this.handles,
+      this.layers,
+      this.measureLine,
+      this.measureEnds,
+      this.entryBox,
+      this.overlay,
+    );
     // Soft light from above and a little from the front, so shapes read as shapes
     // without shadows or shine.
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0xe4e4e7, 2.2));
@@ -139,6 +213,17 @@ export class SceneRenderer {
     return this.camera.aspect;
   }
 
+  /** Where the eye is, in the world. */
+  get eye(): Vector {
+    const p = this.camera.position;
+    return [p.x, p.y, p.z];
+  }
+
+  /** The height of the view, in CSS pixels. */
+  get height(): number {
+    return this.canvas.clientHeight;
+  }
+
   /** Sizes the grid and the frames' axes to the scene within `bounds`. */
   fit(bounds: Bounds | null): void {
     const extent = bounds
@@ -166,6 +251,7 @@ export class SceneRenderer {
       const lines = this.grid.material as THREE.Material;
       lines.depthWrite = false;
       this.grid.renderOrder = -1;
+      this.grid.visible = this.gridShown;
       this.scene.add(this.grid);
       this.gridSize = size;
     }
@@ -179,20 +265,31 @@ export class SceneRenderer {
     this.axisLength = Math.min(Math.max(radius * 0.08, 30), 250);
   }
 
+  /** Shows or hides the grid on the ground. */
+  setGrid(shown: boolean): void {
+    this.gridShown = shown;
+    if (this.grid) this.grid.visible = shown;
+  }
+
+  /** Shows or hides every frame's axes. */
+  setAxes(shown: boolean): void {
+    this.axes.visible = shown;
+  }
+
   /** Puts every frame and shape where `placed` says, adding and removing as needed. */
   setScene(placed: PlacedScene): void {
     const seen = new Set<string>();
-    const counts = new Map<string, number>();
-    for (const geometry of placed.geometries) {
-      const base = `${geometry.frame}|${geometry.link ?? ""}`;
-      const index = counts.get(base) ?? 0;
-      counts.set(base, index + 1);
-      const key = `${base}|${index}|${shapeKey(geometry.shape)}`;
+    const ids = geometryIds(placed.geometries);
+    placed.geometries.forEach((geometry, i) => {
+      // The id says which shape; its kind makes a reshaped one a new mesh.
+      const key = `${ids[i]}|${shapeKey(geometry.shape)}`;
       seen.add(key);
       let drawn = this.drawn.get(key);
       if (!drawn) {
-        const made = this.make(key, geometry);
-        if (!made) continue;
+        // A frame's own shape is listed and picked as the frame itself.
+        const id = geometry.link === null ? frameId(geometry.frame) : ids[i];
+        const made = this.make(key, id, geometry);
+        if (!made) return;
         drawn = made;
       }
       placementMatrix(geometry.world, drawn.mesh.matrix);
@@ -201,7 +298,7 @@ export class SceneRenderer {
         drawn.edges.matrix.copy(drawn.mesh.matrix);
         drawn.edges.matrixWorldNeedsUpdate = true;
       }
-    }
+    });
     for (const [key, drawn] of this.drawn) {
       if (seen.has(key)) continue;
       this.shapes.remove(drawn.mesh);
@@ -213,48 +310,121 @@ export class SceneRenderer {
       this.drawn.delete(key);
     }
 
-    const frames = new Set(placed.frames.map((f) => f.name));
+    // Every frame's axes, written into the one buffer: three lines from its origin.
+    const needed = placed.frames.length * 18;
+    if (this.axesPositions.length !== needed) {
+      this.axesPositions = new Float32Array(needed);
+      const colours = new Float32Array(needed);
+      for (let f = 0; f < placed.frames.length; f++) {
+        AXIS_COLOURS.forEach((hex, axis) => {
+          const colour = new THREE.Color(hex);
+          for (const end of [0, 1]) {
+            colours.set(
+              [colour.r, colour.g, colour.b],
+              f * 18 + (axis * 2 + end) * 3,
+            );
+          }
+        });
+      }
+      const geometry = this.axes.geometry;
+      geometry.setAttribute(
+        "position",
+        new THREE.BufferAttribute(this.axesPositions, 3).setUsage(
+          THREE.DynamicDrawUsage,
+        ),
+      );
+      geometry.setAttribute("color", new THREE.BufferAttribute(colours, 3));
+    }
+    let written = 0;
+    const frames = new Set<string>();
     for (const frame of placed.frames) {
-      let axes = this.frameAxes.get(frame.name);
-      if (!axes) {
-        axes = new THREE.LineSegments(this.axesGeometry, this.axesMaterial);
-        axes.matrixAutoUpdate = false;
-        this.axes.add(axes);
-        this.frameAxes.set(frame.name, axes);
-        const handle = new THREE.Mesh(this.handleGeometry, this.handleMaterial);
+      frames.add(frame.name);
+      const w = frame.world;
+      if (!this.hidden(frameId(frame.name))) {
+        for (let axis = 0; axis < 3; axis++) {
+          const unit: Vector = [
+            axis === 0 ? 1 : 0,
+            axis === 1 ? 1 : 0,
+            axis === 2 ? 1 : 0,
+          ];
+          const [dx, dy, dz] = rotate(w.rotation, unit);
+          this.axesPositions.set(
+            [
+              w.x,
+              w.y,
+              w.z,
+              w.x + dx * this.axisLength,
+              w.y + dy * this.axisLength,
+              w.z + dz * this.axisLength,
+            ],
+            written * 18 + axis * 6,
+          );
+        }
+        // Colours were written in frame order, and every frame's are the same.
+        written += 1;
+      }
+      let handle = this.handleOf.get(frame.name);
+      if (!handle) {
+        handle = new THREE.Mesh(this.handleGeometry, this.handleMaterial);
         handle.matrixAutoUpdate = false;
-        handle.userData.frame = frame.name;
+        handle.userData.id = frameId(frame.name);
         this.handles.add(handle);
         this.handleOf.set(frame.name, handle);
       }
-      placementMatrix(frame.world, axes.matrix);
-      axes.matrix.scale(
-        SCALE.set(this.axisLength, this.axisLength, this.axisLength),
-      );
-      axes.matrixWorldNeedsUpdate = true;
-      const handle = this.handleOf.get(frame.name);
-      if (handle) {
-        handle.matrix.copy(axes.matrix).scale(HANDLE_SCALE);
-        handle.matrixWorldNeedsUpdate = true;
-      }
+      placementMatrix(w, handle.matrix);
+      const size = this.axisLength * 0.35;
+      handle.matrix.scale(POINT.set(size, size, size));
+      handle.matrixWorldNeedsUpdate = true;
     }
-    for (const [name, axes] of this.frameAxes) {
+    const position = this.axes.geometry.getAttribute(
+      "position",
+    ) as THREE.BufferAttribute;
+    position.needsUpdate = true;
+    this.axes.geometry.setDrawRange(0, written * 6);
+    for (const [name, handle] of this.handleOf) {
       if (frames.has(name)) continue;
-      this.axes.remove(axes);
-      this.frameAxes.delete(name);
-      const handle = this.handleOf.get(name);
-      if (handle) {
-        this.handles.remove(handle);
-        this.handleOf.delete(name);
-      }
+      this.handles.remove(handle);
+      this.handleOf.delete(name);
     }
-    this.paintSelection();
+    this.paint();
   }
 
-  /** Shows the frames called `names` as selected. */
-  setSelected(names: readonly string[]): void {
-    this.selected = new Set(names);
-    this.paintSelection();
+  /** Shows what has these ids as selected: a frame with its shapes, or one shape. */
+  setSelected(ids: readonly string[]): void {
+    this.selected = new Set(ids);
+    this.paint();
+  }
+
+  /** Hides from the view whatever `hidden` says of its id. */
+  setHidden(hidden: (id: string) => boolean): void {
+    this.hidden = hidden;
+    this.paint();
+  }
+
+  /**
+   * What layers drew, by id, to pick, hide and show selected. A layer's thing selected
+   * gets a box drawn round it.
+   */
+  setEntries(entries: PickableEntry[]): void {
+    this.entries = entries;
+    this.selectedEntry =
+      entries.find((entry) => this.selected.has(entry.id))?.object ?? null;
+  }
+
+  /** Draws the line of a measurement between `a` and `b`, or takes it away. */
+  setMeasure(a: Vector | null, b: Vector | null): void {
+    const shown = a !== null && b !== null;
+    this.measureLine.visible = shown;
+    this.measureEnds.visible = a !== null;
+    const position = this.measureLine.geometry.getAttribute(
+      "position",
+    ) as THREE.BufferAttribute;
+    const from = a ?? [0, 0, 0];
+    const to = b ?? from;
+    position.setXYZ(0, from[0], from[1], from[2]);
+    position.setXYZ(1, to[0], to[1], to[2]);
+    position.needsUpdate = true;
+    this.measureEnds.geometry.setDrawRange(0, shown ? 2 : 1);
   }
 
   /** Puts the eye where `orbit` says. */
@@ -266,12 +436,13 @@ export class SceneRenderer {
     this.camera.near = Math.max(orbit.distance / 1000, 0.5);
     this.camera.far = orbit.distance * 100 + this.gridSize * 4;
     this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
   }
 
   /** Draws the scene now, and gives how long the CPU took, in milliseconds. */
   render(): number {
     const started = performance.now();
-    this.renderer.render(this.scene, this.camera);
+    this.draw();
     return performance.now() - started;
   }
 
@@ -281,13 +452,36 @@ export class SceneRenderer {
    */
   renderTimed(): number {
     const started = performance.now();
-    this.renderer.render(this.scene, this.camera);
+    this.draw();
     const gl = this.renderer.getContext();
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     return performance.now() - started;
   }
 
-  /** The frame under the point `x`, `y` in CSS pixels from the canvas's corner, if any. */
+  /**
+   * The ray from the eye through the point `x`, `y` in CSS pixels from the canvas's
+   * corner, in the world.
+   */
+  rayAt(x: number, y: number): Ray {
+    const width = this.canvas.clientWidth || 1;
+    const height = this.canvas.clientHeight || 1;
+    this.raycaster.setFromCamera(
+      POINTER.set((x / width) * 2 - 1, -(y / height) * 2 + 1),
+      this.camera,
+    );
+    const { origin, direction } = this.raycaster.ray;
+    return {
+      origin: [origin.x, origin.y, origin.z],
+      direction: [direction.x, direction.y, direction.z],
+    };
+  }
+
+  /**
+   * The id of what is under the point `x`, `y` in CSS pixels from the canvas's corner:
+   * a shape, a frame's origin, or a solid thing a layer drew. Points and lines are not
+   * picked here: a cloud of millions would take longer than a frame to search; they
+   * are picked in the World tree.
+   */
   pick(x: number, y: number): string | null {
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
@@ -296,13 +490,34 @@ export class SceneRenderer {
       POINTER.set((x / width) * 2 - 1, -(y / height) * 2 + 1),
       this.camera,
     );
-    const hits = this.raycaster.intersectObjects(
-      [...this.shapes.children, ...this.handles.children],
-      false,
-    );
+    const candidates: THREE.Object3D[] = [];
+    const idOf = new Map<THREE.Object3D, string>();
+    for (const drawn of this.drawn.values()) {
+      if (drawn.mesh.visible) {
+        candidates.push(drawn.mesh);
+        idOf.set(drawn.mesh, drawn.id);
+      }
+    }
+    for (const handle of this.handles.children) {
+      const id = handle.userData.id;
+      if (typeof id === "string" && !this.hidden(id)) {
+        candidates.push(handle);
+        idOf.set(handle, id);
+      }
+    }
+    for (const entry of this.entries) {
+      if (this.hidden(entry.id) || !shownInScene(entry.object)) continue;
+      entry.object.traverseVisible((part) => {
+        if (part instanceof THREE.Mesh) {
+          candidates.push(part);
+          idOf.set(part, entry.id);
+        }
+      });
+    }
+    const hits = this.raycaster.intersectObjects(candidates, false);
     for (const hit of hits) {
-      const frame = hit.object.userData.frame;
-      if (typeof frame === "string") return frame;
+      const id = idOf.get(hit.object);
+      if (id !== undefined) return id;
     }
     return null;
   }
@@ -330,8 +545,10 @@ export class SceneRenderer {
       drawn.mesh.geometry.dispose();
       drawn.edges?.geometry.dispose();
     }
-    this.axesGeometry.dispose();
+    this.axes.geometry.dispose();
     this.handleGeometry.dispose();
+    this.measureLine.geometry.dispose();
+    this.entryBox.geometry.dispose();
     if (this.grid) {
       this.grid.geometry.dispose();
       (this.grid.material as THREE.Material).dispose();
@@ -343,6 +560,9 @@ export class SceneRenderer {
       this.selectedEdgeMaterial,
       this.handleMaterial,
       this.axesMaterial,
+      this.measureLine.material as THREE.Material,
+      this.measureEnds.material as THREE.Material,
+      this.entryBox.material as THREE.Material,
     ]) {
       material.dispose();
     }
@@ -350,12 +570,66 @@ export class SceneRenderer {
     this.renderer.forceContextLoss();
   }
 
-  private make(key: string, geometry: PlacedGeometry): Drawn | null {
+  /**
+   * Draws, with every hidden thing of a layer's left out for this frame only: layers
+   * set their things' `visible` as they like, and the next frame they are as they
+   * left them.
+   */
+  private draw(): void {
+    const putBack: THREE.Object3D[] = [];
+    for (const entry of this.entries) {
+      if (entry.object.visible && this.hidden(entry.id)) {
+        entry.object.visible = false;
+        putBack.push(entry.object);
+      }
+    }
+    for (const group of this.layers.children) {
+      if (group.visible && this.hidden(layerId(group.name))) {
+        group.visible = false;
+        putBack.push(group);
+      }
+    }
+    this.boxSelectedEntry();
+    this.renderer.render(this.scene, this.camera);
+    for (const object of putBack) object.visible = true;
+  }
+
+  /** Fits the box round a layer's selected thing to where it is now. */
+  private boxSelectedEntry(): void {
+    const object = this.selectedEntry;
+    let shown = false;
+    if (object && shownInScene(object)) {
+      object.updateWorldMatrix(true, true);
+      BOX.makeEmpty();
+      object.traverseVisible((part) => {
+        // A cloud's bounds would take a pass over all its points; it is not boxed.
+        if (
+          !(part instanceof THREE.Mesh || part instanceof THREE.Line) ||
+          part instanceof THREE.Points
+        )
+          return;
+        const geometry = part.geometry as THREE.BufferGeometry;
+        if (!geometry.boundingBox) geometry.computeBoundingBox();
+        if (!geometry.boundingBox) return;
+        BOX.union(
+          PART.copy(geometry.boundingBox).applyMatrix4(part.matrixWorld),
+        );
+      });
+      shown = !BOX.isEmpty();
+      if (shown) this.entryBox.box.copy(BOX).expandByScalar(4);
+    }
+    this.entryBox.visible = shown;
+  }
+
+  private make(
+    key: string,
+    id: string,
+    geometry: PlacedGeometry,
+  ): Drawn | null {
     const shape = shapeGeometry(geometry.shape);
     if (!shape) return null;
     const mesh = new THREE.Mesh(shape, this.shapeMaterial);
     mesh.matrixAutoUpdate = false;
-    mesh.userData.frame = geometry.frame;
     this.shapes.add(mesh);
     // Boxes get their edges drawn, so a flat face reads against white; round shapes
     // read by their shading alone.
@@ -368,22 +642,39 @@ export class SceneRenderer {
       edges.matrixAutoUpdate = false;
       this.shapes.add(edges);
     }
-    const drawn = { key, mesh, edges, frame: geometry.frame };
+    const drawn = { id, frame: geometry.frame, mesh, edges };
     this.drawn.set(key, drawn);
     return drawn;
   }
 
-  private paintSelection(): void {
+  /** Colours and hides each shape for what is selected and hidden now. */
+  private paint(): void {
     for (const drawn of this.drawn.values()) {
-      const on = this.selected.has(drawn.frame);
+      const on =
+        this.selected.has(drawn.id) || this.selected.has(frameId(drawn.frame));
+      const shown = !this.hidden(drawn.id);
+      drawn.mesh.visible = shown;
       drawn.mesh.material = on ? this.selectedMaterial : this.shapeMaterial;
       if (drawn.edges) {
+        drawn.edges.visible = shown;
         drawn.edges.material = on
           ? this.selectedEdgeMaterial
           : this.edgeMaterial;
       }
     }
+    this.selectedEntry =
+      this.entries.find((entry) => this.selected.has(entry.id))?.object ?? null;
   }
+}
+
+/** Whether `object` and everything it hangs in are shown. */
+function shownInScene(object: THREE.Object3D): boolean {
+  let at: THREE.Object3D | null = object;
+  while (at) {
+    if (!at.visible) return false;
+    at = at.parent;
+  }
+  return true;
 }
 
 /** What makes two shapes drawable by the same geometry. */
@@ -425,22 +716,4 @@ export function shapeGeometry(shape: Shape): THREE.BufferGeometry | null {
     default:
       return null;
   }
-}
-
-/** Three short lines from the origin along x, y and z, one unit long, to be scaled. */
-function makeAxes(): THREE.BufferGeometry {
-  const positions = new Float32Array([
-    0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1,
-  ]);
-  const colours = new Float32Array(18);
-  AXIS_COLOURS.forEach((hex, axis) => {
-    const colour = new THREE.Color(hex);
-    for (const end of [0, 1]) {
-      colours.set([colour.r, colour.g, colour.b], (axis * 2 + end) * 3);
-    }
-  });
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute("color", new THREE.BufferAttribute(colours, 3));
-  return geometry;
 }

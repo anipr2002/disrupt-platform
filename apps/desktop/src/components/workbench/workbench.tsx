@@ -2,7 +2,11 @@
 
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { TracePanel } from "@/components/trace-panel/trace-panel";
+import {
+  DEFAULT_SPAN_NS,
+  TracePanel,
+} from "@/components/trace-panel/trace-panel";
+import type { View } from "@/components/trace-panel/view";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import type { PlotCursor } from "@/lib/scene/moment";
 import { useDrawnSomething } from "@/lib/scene/use-drawn";
@@ -69,7 +73,7 @@ import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
 import { SquareListIcon } from "../icons/bulk.generated";
-import { ScenePanel } from "../scene/scene-panel";
+import { ScenePage } from "../scene/scene-page";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, PILL_BUTTON } from "../ui/styles";
 import { AgentRequests } from "./agent-requests";
@@ -93,14 +97,13 @@ import { StopButton } from "./stop-button";
 import { TuningPanel } from "./tuning-panel";
 
 /**
- * The machine's pages drawn beside its plots, which they share; the rest take the
- * whole width.
+ * The machine's pages drawn beside its plots, which they share; the rest, the Scene
+ * among them, take the whole width.
  */
 const BESIDE_PLOTS = new Set<MachinePage>([
   "timeline",
   "control",
   "tuning",
-  "scene",
   "configure",
 ]);
 
@@ -111,9 +114,9 @@ const LIST_KEY = "disrupt.signal-list.v1";
  * The whole window: the sidebar down the left, and beside it the place it leads to.
  * The app opens on its machines. Most of a machine's pages share one set of plots and
  * differ in what sits beside them: the signal list on the timeline, the controls on
- * Control, a motor's loop on Tuning, the configuration file on Configure. Logs and
- * Connect take the whole width. Stop and the command palette stay in the same corner
- * on every page.
+ * Control, a motor's loop on Tuning, the configuration file on Configure. Scene, Logs
+ * and Connect take the whole width; Scene shares the plots' place in time. Stop and
+ * the command palette stay in the same corner on every page.
  */
 export function Workbench() {
   const [engine, fail] = useEngine();
@@ -259,6 +262,15 @@ export function Workbench() {
     return live ? signalsFrom(machine.signals, source) : null;
   }, [played, replay, live, machine.signals, source]);
   const shownLink = played ? (replay?.link ?? null) : (live?.link ?? null);
+  // Where the plots look in time, shared with the Scene's strip of time, so going
+  // between the two keeps the moment. A fresh one per machine and per recording, as
+  // the plots are: a place in time on one means nothing on another.
+  const timeKey = played ? `played:${played.file}` : source;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new machine or recording is what starts again
+  const viewRef = useMemo<React.RefObject<View>>(
+    () => ({ current: { spanNs: DEFAULT_SPAN_NS, endNs: null } }),
+    [timeKey],
+  );
   const [layout, changeLayout] = useLayout(source, signals);
   // A recording opened from a search shows the signal searched, whatever was plotted.
   const arranged = layout !== null;
@@ -654,6 +666,7 @@ export function Workbench() {
                   goTo={played ? goTo : null}
                   cameras={cameras}
                   cursorRef={cursorRef}
+                  viewRef={viewRef}
                 />
               </>
             ) : played ? (
@@ -677,24 +690,6 @@ export function Workbench() {
             ) : (
               <div className="flex-1" />
             )}
-            <SidePanel
-              name="scene"
-              open={page === "scene"}
-              motion="instant"
-              side="right"
-              width="w-[50vw]"
-            >
-              {/* Mounted only while shown, so three.js is fetched only for it. */}
-              {page === "scene" && framed && shownLink && (
-                <ScenePanel
-                  link={shownLink}
-                  signals={signals ?? []}
-                  cursorRef={cursorRef}
-                  playback={played !== null}
-                  revision={frames?.revision ?? null}
-                />
-              )}
-            </SidePanel>
             <SidePanel
               name="config"
               open={page === "configure"}
@@ -754,6 +749,19 @@ export function Workbench() {
               )}
             </SidePanel>
           </div>
+        )}
+        {/* Mounted only while shown, so three.js is fetched only for it. */}
+        {live && page === "scene" && framed && shownLink && (
+          <ScenePage
+            // A fresh scene per machine and per recording.
+            key={timeKey}
+            link={shownLink}
+            signals={signals ?? []}
+            cursorRef={cursorRef}
+            viewRef={viewRef}
+            playback={played !== null}
+            revision={frames?.revision ?? null}
+          />
         )}
         {live && page === "logs" && shownLink && (
           <LogsPage

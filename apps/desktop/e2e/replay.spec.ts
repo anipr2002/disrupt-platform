@@ -1,7 +1,7 @@
-import { request as httpRequest } from "node:http";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { traceView } from "./helpers";
+import { dots, marker, removal, draw as sendDraw } from "./draw-calls";
+import { sceneAt } from "./helpers";
 import { McpAgent } from "./mcp-agent";
 import { REPLAY_DRAW_PORT, REPLAY_SOCKET } from "./replay-engine";
 
@@ -39,93 +39,9 @@ test.afterAll(async () => {
   });
 });
 
-// Draw calls, written out as protobuf as Viam's client sends them.
-
-function varint(n: number): number[] {
-  const out: number[] = [];
-  let rest = n;
-  while (rest >= 0x80) {
-    out.push((rest & 0x7f) | 0x80);
-    rest = Math.floor(rest / 128);
-  }
-  out.push(rest);
-  return out;
-}
-
-/** Field `field` holding `bytes`, length-delimited. */
-function field(number: number, bytes: Uint8Array | number[]): number[] {
-  return [(number << 3) | 2, ...varint(bytes.length), ...bytes];
-}
-
-const text = (words: string) => new TextEncoder().encode(words);
-
-/** `PoseInFrame { reference_frame: "world", pose: Pose { x } }`. */
-function atX(x: number): number[] {
-  const pose = new Uint8Array(9);
-  pose[0] = 0x09;
-  new DataView(pose.buffer).setFloat64(1, x, true);
-  return [...field(1, text("world")), ...field(2, pose)];
-}
-
-/** `AddEntityRequest` of a frame called `name`, with id `[id; 16]`, at `x` mm. */
-function marker(name: string, id: number, x: number): Uint8Array {
-  const transform = [
-    ...field(1, text(name)),
-    ...field(2, atX(x)),
-    ...field(4, new Array(16).fill(id)),
-  ];
-  return new Uint8Array(field(1, transform));
-}
-
-/** `AddEntityRequest` of a drawing called `name`, with id `[id; 16]`, of `count` points. */
-function dots(name: string, id: number, count: number): Uint8Array {
-  const positions = new Uint8Array(count * 12);
-  const view = new DataView(positions.buffer);
-  for (let i = 0; i < count; i++) {
-    view.setFloat32(i * 12, 300 + i * 50, true);
-    view.setFloat32(i * 12 + 4, 300, true);
-    view.setFloat32(i * 12 + 8, 100, true);
-  }
-  const drawing = [
-    ...field(1, text(name)),
-    ...field(3, field(5, field(1, positions))),
-    ...field(4, new Array(16).fill(id)),
-  ];
-  return new Uint8Array(field(2, drawing));
-}
-
-/** `RemoveEntityRequest { uuid: [id; 16] }`. */
-const removal = (id: number) =>
-  new Uint8Array(field(1, new Array(16).fill(id)));
-
-/** Sends a draw call as a program on this computer does, and checks it was taken. */
-function draw(method: string, body: Uint8Array): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const call = httpRequest(
-      {
-        host: "127.0.0.1",
-        port: REPLAY_DRAW_PORT,
-        method: "POST",
-        path: `/draw.v1.DrawService/${method}`,
-        headers: {
-          Host: `localhost:${REPLAY_DRAW_PORT}`,
-          "Content-Type": "application/proto",
-          "Content-Length": body.length,
-        },
-      },
-      (answer) => {
-        answer.resume();
-        answer.on("end", () =>
-          answer.statusCode === 200
-            ? resolve()
-            : reject(new Error(`${method} answered ${answer.statusCode}`)),
-        );
-      },
-    );
-    call.on("error", reject);
-    call.end(body);
-  });
-}
+/** Sends a draw call to this engine's port, as a program on this computer does. */
+const draw = (method: string, body: Uint8Array) =>
+  sendDraw(REPLAY_DRAW_PORT, method, body);
 
 /** The arm's end now, as numbers an agent or the operator would type. */
 async function endNow(): Promise<Record<string, number>> {
@@ -166,21 +82,8 @@ const scenePage = (page: Page) =>
     .getByRole("navigation", { name: "Places" })
     .getByRole("link", { name: "Scene", exact: true });
 
-/** Puts the plots' pointer on the moment `tNs`, which the Scene then shows. */
-async function pointAt(page: Page, tNs: bigint) {
-  const moment = page.getByTestId("scene-moment");
-  const view = await traceView(page).boundingBox();
-  if (!view) throw new Error("no plots");
-  const timeAt = async (x: number) => {
-    await page.mouse.move(view.x + x, view.y + view.height / 2);
-    await expect(moment).not.toHaveAttribute("data-t-ns", "");
-    return BigInt((await moment.getAttribute("data-t-ns")) ?? "0");
-  };
-  const left = await timeAt(2);
-  const right = await timeAt(view.width - 2);
-  const x = 2 + (Number(tNs - left) / Number(right - left)) * (view.width - 4);
-  await page.mouse.move(view.x + x, view.y + view.height / 2);
-}
+/** Scrubs the Scene's strip of time to the moment `tNs`. */
+const pointAt = sceneAt;
 
 test("plays back the plans and drawings as they stood at each moment", async ({
   page,

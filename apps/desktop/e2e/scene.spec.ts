@@ -2,7 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
 import viam from "../src/lib/scene/fixtures/scene-machine.poses.json";
 import { fixed } from "../src/lib/scene/pose-text";
-import { frameCount, traceView } from "./helpers";
+import { frameCount, sceneAt, sceneTrack, traceView, treeRow } from "./helpers";
 
 /**
  * The Scene page, against a real viam-server with a fake UR5e arm on a table, a
@@ -71,10 +71,14 @@ async function openScene(page: Page) {
   // three.js is fetched the first time the page is shown, and a dev server builds it
   // on that first request, which takes a while on a busy computer.
   await expect(scene(page)).toBeVisible({ timeout: 30_000 });
-  await expect(
-    frames(page).getByRole("button", { name: "gripper1" }),
-  ).toBeVisible();
+  await expect(treeRow(page, "gripper1")).toBeVisible();
 }
+
+/** The names of the frames the World tree lists, in order. */
+const frameNames = (page: Page) =>
+  frames(page)
+    .locator('[role="treeitem"][data-id^="f:"]')
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("aria-label")));
 
 /** Expects the selected frame's position to be viam-server's `pose`, to a hundredth of a millimetre. */
 async function expectPosition(
@@ -91,14 +95,9 @@ test("lists every part with a frame, from the world outwards", async ({
 }) => {
   await openScene(page);
 
-  await expect(frames(page).getByRole("button")).toHaveText([
-    "world",
-    "cam1",
-    "table",
-    "arm1",
-    "ball",
-    "gripper1",
-  ]);
+  await expect
+    .poll(() => frameNames(page))
+    .toEqual(["world", "cam1", "table", "arm1", "gripper1", "ball"]);
   await expect(page.getByTestId("scene-canvas")).toBeVisible();
   await page.screenshot({ path: "test-results/scene-page.png" });
 });
@@ -109,7 +108,7 @@ test("shows a selected frame's exact pose, as viam-server gives it", async ({
   await openScene(page);
   await moveArm(bent.joints);
 
-  await frames(page).getByRole("button", { name: "gripper1" }).click();
+  await treeRow(page, "gripper1").click();
 
   await expect(page.getByTestId("scene-selected-name")).toHaveText("gripper1");
   await expectPosition(page, bent.poses.gripper1);
@@ -155,13 +154,13 @@ test("draws the obstacles a world state store reports, while live", async ({
 test("measures the distance between two frames", async ({ page }) => {
   await openScene(page);
 
-  await frames(page).getByRole("button", { name: "table" }).click();
-  await frames(page)
-    .getByRole("button", { name: "ball" })
-    .click({ modifiers: ["Shift"] });
+  await treeRow(page, "table").click();
+  await treeRow(page, "ball").click({ modifiers: ["Shift"] });
 
   // The ball sits 100, 100 and 70 mm from the table's origin.
-  await expect(page.getByTestId("scene-distance-row")).toContainText("to ball");
+  await expect(page.getByTestId("scene-distance-row")).toContainText(
+    "table to ball",
+  );
   await expect(page.getByTestId("scene-distance")).toHaveText(
     fixed(Math.hypot(100, 100, 70), 2),
   );
@@ -200,43 +199,57 @@ test("turns, moves and resets the view from the keyboard, at once", async ({
   await expect.poll(orbit).toEqual([azimuth, elevation, distance, ...target]);
 });
 
-test("follows the moment under the plots' pointer", async ({ page }) => {
+test("shares the timeline's moment, and scrubs through the machine's history", async ({
+  page,
+}) => {
   await openScene(page);
-  await frames(page).getByRole("button", { name: "gripper1" }).click();
+  await treeRow(page, "gripper1").click();
   await expectPosition(page, atZero.poses.gripper1);
   const moment = page.getByTestId("scene-moment");
-  // Long enough at zero to point at, then bent.
+  // Long enough at zero to go back to, then bent.
   await page.waitForTimeout(2000);
   const movedNs = BigInt(Date.now()) * 1_000_000n;
   await moveArm(bent.joints);
 
   // Live, the scene shows the arm as it is now.
   await expect(moment).toHaveAttribute("data-live", "true");
+  await expect(page.getByTestId("scene-time-live")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
   await expectPosition(page, bent.poses.gripper1);
 
-  // Paused a second back, then the pointer put on the plots a second before the move.
-  await page.waitForTimeout(1500);
-  await traceView(page).focus();
-  await page.keyboard.press("ArrowLeft");
-  const view = await traceView(page).boundingBox();
-  if (!view) throw new Error("no plots");
-  const timeAt = async (x: number) => {
-    await page.mouse.move(view.x + x, view.y + view.height / 2);
-    await expect(moment).toHaveAttribute("data-live", "false");
-    return BigInt((await moment.getAttribute("data-t-ns")) ?? "0");
-  };
-  const left = await timeAt(2);
-  const right = await timeAt(view.width - 2);
-  const target = movedNs - 1_000_000_000n;
-  const x =
-    2 + (Number(target - left) / Number(right - left)) * (view.width - 4);
-  await page.mouse.move(view.x + x, view.y + view.height / 2);
-
+  // Scrubbed to a second before the move, the arm as it was then, and how far back.
+  await sceneAt(page, movedNs - 1_000_000_000n);
   await expectPosition(page, atZero.poses.gripper1);
-  await page.screenshot({ path: "test-results/scene-follows-pointer.png" });
+  await expect(page.getByTestId("scene-behind")).toHaveText(/^−\d+\.\d\d s$/);
+  await page.screenshot({ path: "test-results/scene-scrubbed.png" });
+  const scrubbed = await moment.getAttribute("data-t-ns");
 
-  // Off the plots, the paused scene shows their right-hand edge, after the move.
-  await page.mouse.move(view.x - 40, view.y - 40);
+  // The timeline opens on the same moment, paused there, and so does the Scene again.
+  await page
+    .getByRole("navigation", { name: "Places" })
+    .getByRole("link", { name: "Timeline" })
+    .click();
+  await expect(traceView(page)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Live" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await scenePage(page).click();
+  await expect(moment).toHaveAttribute("data-t-ns", scrubbed ?? "");
+  await treeRow(page, "gripper1").click();
+  await expectPosition(page, atZero.poses.gripper1);
+
+  // A tenth of a second on from the keyboard, then back to live with End.
+  await sceneTrack(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(moment).toHaveAttribute(
+    "data-t-ns",
+    String(BigInt(scrubbed ?? "0") + 100_000_000n),
+  );
+  await page.keyboard.press("End");
+  await expect(moment).toHaveAttribute("data-live", "true");
   await expectPosition(page, bent.poses.gripper1);
 });
 
@@ -263,7 +276,7 @@ test("plays the scene back from a recording, as it was", async ({ page }) => {
   await expect(page.getByTestId("playback")).toContainText("Playing back");
   await expect(scenePage(page)).toBeVisible();
   await scenePage(page).click();
-  await frames(page).getByRole("button", { name: "gripper1" }).click();
+  await treeRow(page, "gripper1").click();
 
   // At the recording's end, the arm as it was then.
   await expect(page.getByTestId("scene-moment")).toHaveAttribute(
@@ -273,10 +286,9 @@ test("plays the scene back from a recording, as it was", async ({ page }) => {
   await expectPosition(page, bent.poses.gripper1);
   await page.screenshot({ path: "test-results/scene-playback.png" });
 
-  // Near its start, as it was before it moved.
-  const view = await traceView(page).boundingBox();
-  if (!view) throw new Error("no plots");
-  await page.mouse.move(view.x + view.width * 0.05, view.y + view.height / 2);
+  // At its start, as it was before it moved.
+  await sceneTrack(page).focus();
+  await page.keyboard.press("Home");
   await expectPosition(page, atZero.poses.gripper1);
 });
 

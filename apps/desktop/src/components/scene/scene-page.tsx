@@ -3,25 +3,32 @@
 import dynamic from "next/dynamic";
 import type { DataLink, SignalInfo } from "@/lib/datalink/client";
 import type { PlotCursor } from "@/lib/scene/moment";
+import type { View } from "../trace-panel/view";
 
 /** three.js is fetched the first time the scene is shown, so no other page carries it. */
 const SceneView = dynamic(
   () => import("./scene-view").then((scene) => scene.SceneView),
   {
     ssr: false,
-    loading: () => <div className="h-full border-l border-zinc-100" />,
+    loading: () => <div className="flex-1" />,
   },
 );
 
 interface Props {
   link: DataLink;
   signals: readonly SignalInfo[];
+  /** The moment the scene shows, written by its strip of time. */
   cursorRef: React.RefObject<PlotCursor | null>;
+  /** The view in time the timeline's plots share. */
+  viewRef: React.RefObject<View>;
   playback: boolean;
   revision: number | null;
 }
 
-/** The Scene page beside the plots: the machine in 3D at the moment they show. */
-export function ScenePanel(props: Props) {
+/**
+ * The Scene page: the machine in 3D, a page of its own beside the sidebar, at the
+ * moment the timeline's cursor is on.
+ */
+export function ScenePage(props: Props) {
   return <SceneView {...props} />;
 }

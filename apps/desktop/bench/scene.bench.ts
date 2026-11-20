@@ -323,12 +323,20 @@ function partAt(chain: number, link: number): [number, number, number] {
  * puts them on screen, and gives the time from each release to the animation frame in
  * which the part picked is shown as selected.
  */
-async function pickTimes(
-  page: Page,
-): Promise<{ times: number[]; missed: number }> {
+async function pickTimes(page: Page): Promise<{
+  times: number[];
+  commits: number[];
+  missed: number;
+  raycasts: number[];
+}> {
+  const raycasts: number[] = [];
   await page.evaluate(() => {
     const w = window as unknown as Record<string, unknown>;
-    const record = { times: [] as number[], missed: 0 };
+    const record = {
+      times: [] as number[],
+      commits: [] as number[],
+      missed: 0,
+    };
     w.__picks = record;
     const selected = () =>
       document.querySelector('[data-testid="scene-selected-name"]')
@@ -338,6 +346,19 @@ async function pickTimes(
       () => {
         const t0 = performance.now();
         const before = selected();
+        // When the page itself changed, before any frame is drawn: what the page's
+        // own work costs, apart from waiting for the next frame.
+        const observer = new MutationObserver(() => {
+          if (selected() === before) return;
+          record.commits.push(performance.now() - t0);
+          observer.disconnect();
+        });
+        observer.observe(document.body, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        });
+        setTimeout(() => observer.disconnect(), 500);
         const check = () => {
           const now = performance.now();
           if (selected() !== before) {
@@ -387,17 +408,27 @@ async function pickTimes(
     if (x < 2 || y < 2 || x > box.width - 2 || y > box.height - 2) continue;
     await view.click({ position: { x, y } });
     await page.waitForTimeout(200);
+    // The raycast alone, where the page says it (the Scene page does; the panel
+    // before it did not).
+    const ms = Number((await view.getAttribute("data-pick-ms")) ?? Number.NaN);
+    if (!Number.isNaN(ms)) raycasts.push(ms);
   }
   await page.waitForTimeout(600);
-  return page.evaluate(
+  const picks = await page.evaluate(
     () =>
       (window as unknown as Record<string, unknown>).__picks as {
         times: number[];
+        commits: number[];
         missed: number;
       },
   );
+  return { ...picks, raycasts };
 }
 
+const median = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? Number.NaN;
+};
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const round = (n: number) => Math.round(n * 10) / 10;
 
@@ -500,6 +531,10 @@ test("the Scene with 125 frames, a moving arm, three clouds and drawings", async
       p50: round(pickRolling.percentile(50) ?? Number.NaN),
       p95: round(pickRolling.percentile(95) ?? Number.NaN),
       max: round(Math.max(...picks.times)),
+      shownInPageP50: round(median(picks.commits)),
+      shownInPageMax: round(Math.max(...picks.commits)),
+      raycastMax:
+        picks.raycasts.length > 0 ? Math.max(...picks.raycasts) : null,
     },
     loadAverage: load.map(round),
   };

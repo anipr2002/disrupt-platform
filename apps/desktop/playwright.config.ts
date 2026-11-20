@@ -227,6 +227,32 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
+      // An engine of its own for the Scene page's tests, which select, hide, measure
+      // and propose poses on the machine they connect to, and take draw calls on
+      // 13032, never the visualizer's 3030.
+      // Pages reach it with `?port=4796&token=scene-page`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4796",
+        DISRUPT_TOKEN: "scene-page",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_DRAW_PORT: "13032",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // The scene tests' machine again, on a port of its own for the Scene page's
+      // tests: a fake UR5e on a table, a gripper, a camera, a ball and a fake world
+      // state store.
+      command: "viam-server -config e2e/fixtures/scene-page-machine.json",
+      port: 18111,
+      timeout: 60_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
       // An engine of its own for the point cloud tests, whose cameras' clouds it
       // keeps and records into a folder made fresh for each run.
       // Pages reach it with `?port=4787&token=points`.

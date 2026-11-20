@@ -52,7 +52,7 @@ export function PlanStart({
   const [planning, setPlanning] = useState(false);
   if (playback || arms.length === 0) return null;
   return (
-    <div className="absolute top-10 left-4 flex w-[20rem] max-w-[calc(100%-2rem)] flex-col items-start">
+    <div className="absolute top-3 left-3 flex w-[20rem] max-w-[calc(100%-2rem)] flex-col items-start">
       {planning ? (
         <GoalForm
           link={link}

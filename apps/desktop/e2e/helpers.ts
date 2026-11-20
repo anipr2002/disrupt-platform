@@ -183,3 +183,40 @@ export async function gridShare(page: Page, x: number) {
     { base64: png.toString("base64"), across: (x - box.x) / box.width },
   );
 }
+
+/** The Scene's strip of time, whose track runs over everything the engine holds. */
+export const sceneTrack = (page: Page) => page.getByTestId("scene-track");
+
+/**
+ * Scrubs the Scene's strip of time to the moment `tNs`, by clicking its track where
+ * that moment lies, and waits for the scene to show a moment past.
+ */
+export async function sceneAt(page: Page, tNs: bigint) {
+  const track = sceneTrack(page);
+  await expect(track).toHaveAttribute("data-newest-ns", /\d/);
+  const oldest = BigInt((await track.getAttribute("data-oldest-ns")) ?? "0");
+  const newest = BigInt((await track.getAttribute("data-newest-ns")) ?? "0");
+  const box = await track.boundingBox();
+  if (!box) throw new Error("no strip of time");
+  const fraction = Number(tNs - oldest) / Number(newest - oldest);
+  await track.click({
+    position: {
+      x: Math.min(Math.max(fraction, 0), 1) * box.width,
+      y: box.height / 2,
+    },
+  });
+  await expect(page.getByTestId("scene-moment")).toHaveAttribute(
+    "data-live",
+    "false",
+  );
+}
+
+/** The row of the Scene's World tree called `name`. */
+export const treeRow = (page: Page, name: string) =>
+  page.getByTestId("scene-frames").getByRole("treeitem", { name, exact: true });
+
+/** The row of the Scene's World tree for the frame called `name`. */
+export const frameRow = (page: Page, name: string) =>
+  page
+    .getByTestId("scene-frames")
+    .locator(`[role="treeitem"][data-id="f:${name}"]`);

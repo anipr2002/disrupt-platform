@@ -26,6 +26,7 @@ import {
   toolPath,
 } from "@/lib/scene/plan";
 import { planPreview, recordedPreview } from "@/lib/scene/plan-preview";
+import type { Placement } from "@/lib/scene/pose";
 import {
   planAt,
   type RecordedPlan,
@@ -50,7 +51,7 @@ interface Drawn {
 export const plannedMotion: SceneLayer = {
   id: "planned-motion",
   title: "Planned motion",
-  attach({ group, link, playback, redraw, note }) {
+  attach({ group, link, playback, redraw, note, list }) {
     const ghostMaterial = new THREE.MeshStandardMaterial({
       color: GHOST,
       transparent: true,
@@ -93,6 +94,8 @@ export const plannedMotion: SceneLayer = {
     let path: THREE.Line | null = null;
     let steps: THREE.Points | null = null;
     const touched: THREE.LineSegments[] = [];
+    /** Where the arm's end is at the point shown along the plan, for the inspector. */
+    let endAt: Placement | null = null;
 
     const clear = () => {
       for (const drawn of shapes.splice(0)) {
@@ -113,6 +116,8 @@ export const plannedMotion: SceneLayer = {
       }
       ghost = null;
       plan = null;
+      endAt = null;
+      if (drawnFor) list([]);
       drawnFor = "";
       posedAt = Number.NaN;
       delete note.dataset.plan;
@@ -175,6 +180,15 @@ export const plannedMotion: SceneLayer = {
         }
       }
       note.dataset.plan = String(shown.plan);
+      list([
+        {
+          id: "plan",
+          name: `Plan ${shown.plan}`,
+          kind: "plan",
+          object: group,
+          world: () => endAt,
+        },
+      ]);
     };
 
     /** Moves the ghost to where the plan has the arm at the point chosen. */
@@ -197,6 +211,9 @@ export const plannedMotion: SceneLayer = {
           drawn.mesh.matrixWorldNeedsUpdate = true;
           drawn.edges.matrixWorldNeedsUpdate = true;
         });
+      endAt =
+        placedGhost.frames.find((frame) => frame.name === plan?.component)
+          ?.world ?? null;
       note.dataset.at = String(at);
       return true;
     };

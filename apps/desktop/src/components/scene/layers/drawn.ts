@@ -26,6 +26,7 @@ import {
   clearedLine,
   coloursEach,
   type DrawnEntity,
+  drawnKind,
   drawnList,
   firstColour,
   isDrawn,
@@ -369,7 +370,15 @@ export const drawn: SceneLayer = {
   id: "drawn",
   title: "Drawn by programs",
   attach(context: LayerContext) {
-    const { group, link, playback, redraw, say, note } = context;
+    const {
+      group,
+      link,
+      playback,
+      redraw,
+      say,
+      note,
+      list: listEntries,
+    } = context;
     let entities: DrawnEntity[] = [];
     let revision: number | undefined;
     let scene: PlacedScene | null = null;
@@ -383,6 +392,9 @@ export const drawn: SceneLayer = {
     let closed = false;
     let placed = new Map<string, PlacedDrawn>();
     const built = new Map<string, Built>();
+    /** Each thing built, held in one group so the World tree can hide it whole. */
+    const holders = new Map<string, THREE.Group>();
+    let listedThings = "";
     /** How many of each cloud's points are shown now. */
     const shown = new Map<string, number>();
 
@@ -396,9 +408,9 @@ export const drawn: SceneLayer = {
     const forget = (uuid: string) => {
       const was = built.get(uuid);
       if (!was) return;
-      for (const object of [was.solid, was.framed]) {
-        if (object) group.remove(object);
-      }
+      const holder = holders.get(uuid);
+      if (holder) group.remove(holder);
+      holders.delete(uuid);
       was.dispose();
       built.delete(uuid);
       shown.delete(uuid);
@@ -416,12 +428,44 @@ export const drawn: SceneLayer = {
         if (built.get(entity.uuid)?.revision === entity.revision) continue;
         forget(entity.uuid);
         const made = build(entity);
+        const holder = new THREE.Group();
         for (const object of [made.solid, made.framed]) {
-          if (object) group.add(object);
+          if (object) holder.add(object);
         }
+        group.add(holder);
+        holders.set(entity.uuid, holder);
         built.set(entity.uuid, made);
       }
       for (const uuid of [...built.keys()]) if (!now.has(uuid)) forget(uuid);
+      listBuilt();
+    };
+
+    /** Puts each thing drawn in the World tree, when what is drawn changed. */
+    const listBuilt = () => {
+      const entries = entities.flatMap((entity) => {
+        const holder = holders.get(entity.uuid);
+        if (!holder) return [];
+        const uuid = entity.uuid;
+        return [
+          {
+            id: uuid,
+            name: entity.name || "unnamed",
+            kind: drawnKind(entity),
+            object: holder,
+            parent: entity.parent,
+            shape: solidShape(entity.shape),
+            world: () =>
+              live || playback ? (placed.get(uuid)?.shape ?? null) : null,
+          },
+        ];
+      });
+      // A thing built again under the same id is drawn by a new object.
+      const key = entries
+        .map((e) => `${e.id}=${e.name}=${e.kind}=${built.get(e.id)?.revision}`)
+        .join("\n");
+      if (key === listedThings) return;
+      listedThings = key;
+      listEntries(entries);
     };
 
     /** Moves each thing to where it is in the scene shown, and fetches points. */
@@ -613,6 +657,7 @@ export const drawn: SceneLayer = {
         for (const uuid of [...built.keys()]) forget(uuid);
         list.remove();
         say(null);
+        listEntries([]);
       },
     };
   },

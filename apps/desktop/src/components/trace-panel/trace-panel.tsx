@@ -69,7 +69,7 @@ const SPANS = [
   { label: "5 min", ns: 300e9 },
 ];
 
-const DEFAULT_SPAN_NS = 10e9;
+export const DEFAULT_SPAN_NS = 10e9;
 
 /** Widest plot we ask the engine for; the engine's own limit is 16384. */
 const MAX_BUCKETS = 8192;
@@ -221,6 +221,12 @@ interface Props {
    * pointer, every frame, for a view beside them that follows them, such as the scene.
    */
   cursorRef?: React.RefObject<PlotCursor | null>;
+  /**
+   * Where the plots look in time, kept outside them so another page, such as the
+   * Scene's strip of time, can move the same view, and the plots open where it left
+   * it. Without one the plots keep their own.
+   */
+  viewRef?: React.RefObject<View>;
 }
 
 /**
@@ -246,13 +252,17 @@ export function TracePanel({
   goTo = null,
   cameras = [],
   cursorRef,
+  viewRef: sharedView,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
   const axisRef = useRef<HTMLDivElement>(null);
   const hudRef = useRef<HTMLElement>(null);
   const spanRef = useRef<HTMLSpanElement>(null);
-  const viewRef = useRef<View>({ spanNs: DEFAULT_SPAN_NS, endNs: null });
+  // Opens where the shared view was left, and writes every change back to it.
+  const viewRef = useRef<View>(
+    sharedView?.current ?? { spanNs: DEFAULT_SPAN_NS, endNs: null },
+  );
   /** What the last frame showed; gestures move the view relative to it. */
   const shownRef = useRef<Shown | null>(null);
   /** The page elements of each plot, by plot id, for the loop to measure and label. */
@@ -328,18 +338,22 @@ export function TracePanel({
   const idByNameRef = useRef(idByName);
   idByNameRef.current = idByName;
 
-  const setView = useCallback((view: View) => {
-    viewRef.current = view;
-    // Setting state to the value it already has does not re-render, so this is cheap
-    // to call for every wheel event.
-    setFollowing(view.endNs === null);
-    setPresetNs(SPANS.some((s) => s.ns === view.spanNs) ? view.spanNs : null);
-    const readout = spanRef.current;
-    if (readout) {
-      readout.textContent = formatSpan(view.spanNs);
-      readout.dataset.spanNs = String(view.spanNs);
-    }
-  }, []);
+  const setView = useCallback(
+    (view: View) => {
+      viewRef.current = view;
+      if (sharedView) sharedView.current = view;
+      // Setting state to the value it already has does not re-render, so this is cheap
+      // to call for every wheel event.
+      setFollowing(view.endNs === null);
+      setPresetNs(SPANS.some((s) => s.ns === view.spanNs) ? view.spanNs : null);
+      const readout = spanRef.current;
+      if (readout) {
+        readout.textContent = formatSpan(view.spanNs);
+        readout.dataset.spanNs = String(view.spanNs);
+      }
+    },
+    [sharedView],
+  );
 
   const act = useCallback(
     (gesture: Gesture) => {

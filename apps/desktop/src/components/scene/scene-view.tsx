@@ -10,36 +10,74 @@ import {
   placeScene,
   WORLD,
 } from "@/lib/scene/frame-system";
+import { DEFAULT_SNAP, type Proposal } from "@/lib/scene/gizmo";
 import { inputIds, inputsAt } from "@/lib/scene/inputs";
+import {
+  type EntryInfo,
+  type Located,
+  locate,
+  measure,
+  measureRows,
+  poseIn,
+  type Readout,
+  shapeSize,
+} from "@/lib/scene/inspect";
 import { momentKey, type PlotCursor, sceneMoment } from "@/lib/scene/moment";
 import { planPreview, recordedPreview } from "@/lib/scene/plan-preview";
-import { distance } from "@/lib/scene/pose";
-import { distanceText, POSE_WIDTH, poseRows } from "@/lib/scene/pose-text";
+import { ORIGIN, type Placement } from "@/lib/scene/pose";
+import { POSE_WIDTH, poseRows } from "@/lib/scene/pose-text";
+import {
+  NOTHING_PICKED,
+  type Picking,
+  picked,
+  type SceneTool,
+  sceneKey,
+} from "@/lib/scene/tools";
 import {
   applyKey,
+  boundsAround,
   boundsOf,
+  fitFrom,
   fitOrbit,
+  lookFrom,
   type Orbit,
   panned,
+  screenAxes,
   turned,
   viewKey,
   zoomed,
 } from "@/lib/scene/view";
+import {
+  entryId,
+  frameId,
+  isHidden,
+  type ListedLayer,
+  parseId,
+  type TreeNode,
+  worldTree,
+} from "@/lib/scene/world-tree";
 import { sentence } from "@/lib/workbench/sentence";
-import { clockTime } from "../trace-panel/axis";
 import { Rolling } from "../trace-panel/stats";
-import { FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
-import type { LayerView, SceneMoment } from "./layer";
+import type { View } from "../trace-panel/view";
+import { type PanelMotion, SidePanel } from "../ui/side-panel";
+import { FLOATING, FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
+import { TransformGizmo } from "./gizmo";
+import type { LayerEntry, LayerView, SceneMoment } from "./layer";
 import { SCENE_LAYERS } from "./layers";
 import { PlanShown, PlanStart } from "./plan-panel";
 import { FOV, SceneRenderer } from "./renderer";
+import { TimeStrip } from "./time-strip";
+import { SceneToolbar } from "./toolbar";
+import { WORLD_TREE_ID, WorldTree } from "./world-tree";
 
 interface Props {
   link: DataLink;
   /** The signals of the machine or recording shown, to find the joints' among. */
   signals: readonly SignalInfo[];
-  /** Where the plots beside are in time, kept up by their drawing loop. */
+  /** Where the scene is in time, written by the strip under it. */
   cursorRef: React.RefObject<PlotCursor | null>;
+  /** The view in time the timeline's plots share, which the strip moves. */
+  viewRef: React.RefObject<View>;
   /** Whether `link` plays back a recording. */
   playback: boolean;
   /** Changes when the machine's frame system does, to ask for it again. */
@@ -53,55 +91,93 @@ const NO_FRAMES: FrameSystem = { frames: [] };
 const TURN_PER_PIXEL = 0.4;
 /** How far the pointer must move before a press becomes a drag rather than a pick. */
 const DRAG_THRESHOLD = 4;
-const MILLISECOND = 1e6;
+/** How close, at least, going to something selected brings the eye: 15 cm round it. */
+const FIT_REACH = 150;
+/** Where the choice to hide the World tree is kept between runs. */
+const TREE_KEY = "disrupt.scene-tree.v1";
+/** Most signals the strip asks about to learn how far back the engine holds. */
+const STRIP_SIGNALS = 64;
 
-const utcOffsetNs = () => -new Date().getTimezoneOffset() * 60e9;
+/** The rows of a pose, by name, with their units. */
+const POSE_NAMES = poseRows(ORIGIN).map(({ name, unit }) => ({ name, unit }));
 
 /**
- * The machine in 3D: each part where it is at the moment the plots beside show,
- * moving as they move. A part is picked from the list or on the canvas to read its
- * exact pose; a second, picked with Shift, gives the distance between the two.
+ * The Scene page: the machine in 3D at the moment the timeline's cursor is on, with the
+ * World tree down the left, the tools floating over the top of the view, what is
+ * selected in a quiet card at the right, and a strip of time along the bottom.
  *
  * Like the plots, live data never enters React state. Where things are lives in the
- * renderer and in refs, and the numbers under a picked part are written straight
- * into the page by the drawing loop.
+ * renderer and in refs, and the numbers in the inspector, the measurement and the
+ * gizmo's proposal are written straight into the page by the drawing loop. React holds
+ * what changes at a person's pace: the tree, what is selected, the tool.
  */
 export function SceneView({
   link,
   signals,
   cursorRef,
+  viewRef,
   playback,
   revision,
 }: Props) {
   /** Holds the canvas and takes the pointer and the keys that move the view. */
-  const viewRef = useRef<HTMLDivElement>(null);
+  const canvasHolder = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<SceneRenderer | null>(null);
+  const gizmoRef = useRef<TransformGizmo | null>(null);
   const orbitRef = useRef<Orbit | null>(null);
   const homeRef = useRef<Orbit | null>(null);
   const placedRef = useRef<PlacedScene | null>(null);
   const dirtyRef = useRef(true);
   const momentRef = useRef<HTMLSpanElement>(null);
-  const liveRef = useRef<HTMLSpanElement>(null);
   const poseRef = useRef<HTMLDListElement>(null);
-  const distanceRef = useRef<HTMLSpanElement>(null);
+  const proposedRef = useRef<HTMLDListElement>(null);
   const unknownRef = useRef<HTMLParagraphElement>(null);
+  const measureRef = useRef<HTMLDListElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
-  /** Each layer's line of the panel, by the layer's id. */
+  const triadRef = useRef<HTMLDivElement>(null);
+  /** Each layer's place at the bottom right, by the layer's id. */
   const notesRef = useRef(new Map<string, HTMLElement>());
 
   const [system, setSystem] = useState<FrameSystem | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   /** Why the scene cannot be drawn in this window, when it cannot. */
   const [drawProblem, setDrawProblem] = useState<string | null>(null);
-  /** What each layer says under the list of frames, by layer. */
+  /** What each layer says under the tree, by layer. */
   const [layerLines, setLayerLines] = useState<Record<string, string | null>>(
     {},
   );
+  /** What each layer lists in the tree, by layer. */
+  const [layerEntries, setLayerEntries] = useState<
+    Record<string, readonly LayerEntry[]>
+  >({});
   const [asked, setAsked] = useState(false);
-  /** Up to two frames: the one whose pose is shown, and one to measure to. */
-  const [selected, setSelected] = useState<string[]>([]);
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
+  const [picking, setPicking] = useState<Picking>(NOTHING_PICKED);
+  const [tool, setTool] = useState<SceneTool>("select");
+  const [axes, setAxes] = useState(true);
+  const [grid, setGrid] = useState(true);
+  const [readout, setReadout] = useState<Readout>("world");
+  const [snap, setSnap] = useState(false);
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const [proposing, setProposing] = useState(false);
+  const [treeShown, setTreeShown] = useState(true);
+  const [treeMotion, setTreeMotion] = useState<PanelMotion>("instant");
+  const [mac, setMac] = useState(true);
+
+  useEffect(() => {
+    setMac(/Mac|iPhone|iPad/.test(navigator.userAgent));
+    setTreeShown(localStorage.getItem(TREE_KEY) !== "hidden");
+  }, []);
+
+  // What the loop reads, always the latest, without starting it again.
+  const pickingRef = useRef(picking);
+  pickingRef.current = picking;
+  const toolRef = useRef(tool);
+  toolRef.current = tool;
+  const readoutRef = useRef(readout);
+  readoutRef.current = readout;
+  const systemRef = useRef(system);
+  systemRef.current = system;
+  const entriesRef = useRef(layerEntries);
+  entriesRef.current = layerEntries;
 
   // The frame system, asked for again whenever the machine's changes.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new revision is what asks again
@@ -127,7 +203,8 @@ export function SceneView({
     };
   }, [link, revision]);
 
-  // The list of frames, from the world outwards; where they are does not change it.
+  // The tree's frames and shapes, from the world outwards; where they are does not
+  // change it.
   const structure = useMemo(
     () => (system ? placeScene(system, () => 0) : null),
     [system],
@@ -147,37 +224,132 @@ export function SceneView({
         : [],
     [structure],
   );
+  const listed = useMemo<ListedLayer[]>(
+    () =>
+      SCENE_LAYERS.map((layer) => ({
+        id: layer.id,
+        title: layer.title,
+        entries: layerEntries[layer.id] ?? [],
+      })),
+    [layerEntries],
+  );
+  const nodes = useMemo(
+    () => worldTree(structure, listed),
+    [structure, listed],
+  );
+  const nodeMap = useMemo(
+    () => new Map<string, TreeNode>(nodes.map((n) => [n.id, n])),
+    [nodes],
+  );
   const ids = useMemo(
     () => (system ? inputIds(system, signals) : new Map<string, number>()),
     [system, signals],
   );
+  // The joints first, so the strip's moment is theirs; then enough others to learn
+  // how far back the engine holds.
+  const stripIds = useMemo(() => {
+    const joints = [...ids.values()];
+    const others = signals
+      .map((signal) => signal.id)
+      .filter((id) => !joints.includes(id));
+    return [...joints, ...others].slice(0, STRIP_SIGNALS);
+  }, [ids, signals]);
 
-  // A selected frame that is no longer in the frame system is let go of.
+  /** What a layer said of the thing it shows under `id`, for the inspector. */
+  const entryInfo = useCallback(
+    (layer: string, id: string): EntryInfo | null =>
+      entriesRef.current[layer]?.find((entry) => entry.id === id) ?? null,
+    [],
+  );
+
+  /** Where the thing with the tree's `id` is now. */
+  const located = useCallback(
+    (id: string | null | undefined): Located | null => {
+      const placed = placedRef.current;
+      if (!id || !placed) return null;
+      return locate(id, systemRef.current, placed, entryInfo);
+    },
+    [entryInfo],
+  );
+
+  // Something selected or measured that has gone from the tree is let go of.
   useEffect(() => {
-    if (!structure) return;
-    const names = new Set(structure.frames.map((f) => f.name));
-    setSelected((current) => {
-      const kept = current.filter((name) => name === WORLD || names.has(name));
-      return kept.length === current.length ? current : kept;
+    setPicking((current) => {
+      const selected =
+        current.selected && nodeMap.has(current.selected)
+          ? current.selected
+          : null;
+      const measured = current.measured.filter((id) => nodeMap.has(id));
+      return selected === current.selected &&
+        measured.length === current.measured.length
+        ? current
+        : { selected, measured };
     });
-  }, [structure]);
+  }, [nodeMap]);
 
-  // What is selected changed: drawn, and its numbers written, at the next frame.
+  // The renderer is told what is selected, hidden and listed at once, and draws it at
+  // its next frame.
   useEffect(() => {
-    rendererRef.current?.setSelected(selected);
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.setSelected(
+      [picking.selected, ...picking.measured].filter(
+        (id): id is string => id !== null,
+      ),
+    );
     dirtyRef.current = true;
-  }, [selected]);
+  }, [picking]);
+  useEffect(() => {
+    rendererRef.current?.setHidden((id) => isHidden(id, nodeMap, hidden));
+    dirtyRef.current = true;
+  }, [hidden, nodeMap]);
+  useEffect(() => {
+    rendererRef.current?.setEntries(
+      Object.entries(layerEntries).flatMap(([layer, entries]) =>
+        entries.map((entry) => ({
+          id: entryId(layer, entry.id),
+          object: entry.object,
+        })),
+      ),
+    );
+    dirtyRef.current = true;
+  }, [layerEntries]);
+  useEffect(() => {
+    rendererRef.current?.setAxes(axes);
+    rendererRef.current?.setGrid(grid);
+    dirtyRef.current = true;
+  }, [axes, grid]);
+  // The gizmo moves or turns the selected frame, the world's own axes aside.
+  useEffect(() => {
+    const gizmo = gizmoRef.current;
+    if (!gizmo) return;
+    const frame = parseId(picking.selected ?? "");
+    const on =
+      (tool === "translate" || tool === "rotate") &&
+      frame?.kind === "frame" &&
+      frame.frame !== WORLD;
+    gizmo.setMode(on ? tool : null);
+    gizmo.setSpace(readout === "world" ? "world" : "local");
+    gizmo.setSnap(snap ? DEFAULT_SNAP : null);
+    if (!on) gizmo.setTarget(null);
+    dirtyRef.current = true;
+  }, [tool, readout, snap, picking.selected]);
+  // Numbers written in the inspector change with the readout too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new readout is what asks again
+  useEffect(() => {
+    dirtyRef.current = true;
+  }, [readout]);
 
-  // The renderer lives as long as the panel, on a canvas of its own: a canvas whose
+  // The renderer lives as long as the page, on a canvas of its own: a canvas whose
   // context was let go of can never draw again, so a renderer made after another
   // (as React makes one twice in development) needs a new one.
   useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
+    const holder = canvasHolder.current;
+    if (!holder) return;
     const canvas = document.createElement("canvas");
     canvas.className = "block size-full";
     canvas.dataset.testid = "scene-canvas";
-    view.append(canvas);
+    holder.append(canvas);
     let renderer: SceneRenderer;
     try {
       renderer = new SceneRenderer(canvas);
@@ -190,22 +362,37 @@ export function SceneView({
       );
       return;
     }
-    renderer.setSelected(selectedRef.current);
+    const gizmo = new TransformGizmo((proposal) => {
+      writeProposal(proposedRef.current, proposal, readoutRef.current);
+      setProposing(proposal !== null);
+      dirtyRef.current = true;
+    });
+    renderer.overlay.add(gizmo.object);
     rendererRef.current = renderer;
+    gizmoRef.current = gizmo;
     dirtyRef.current = true;
     return () => {
       rendererRef.current = null;
+      gizmoRef.current = null;
+      gizmo.dispose();
       renderer.dispose();
       canvas.remove();
     };
   }, []);
 
-  // The drawing loop: follows the plots' moment, places the scene there, draws. A live
-  // machine with no frames still has a scene: what programs draw in it.
+  // The drawing loop: follows the cursor's moment, places the scene there, draws. A
+  // live machine with no frames still has a scene: what programs draw in it.
   useEffect(() => {
     const renderer = rendererRef.current;
+    const gizmo = gizmoRef.current;
     const shown = system ?? (asked && !playback ? NO_FRAMES : null);
-    if (!renderer || !shown) return;
+    if (!renderer || !gizmo || !shown) return;
+    // The page's settings, as React last had them.
+    renderer.setSelected(
+      [pickingRef.current.selected, ...pickingRef.current.measured].filter(
+        (id): id is string => id !== null,
+      ),
+    );
     let stopped = false;
     let busy = false;
     let shownKey = "";
@@ -221,6 +408,7 @@ export function SceneView({
       const group = new THREE.Group();
       group.name = layer.id;
       renderer.layers.add(group);
+      let listedNow: readonly LayerEntry[] = [];
       return layer.attach({
         group,
         link,
@@ -236,8 +424,14 @@ export function SceneView({
           ),
         note: notesRef.current.get(layer.id) ?? document.createElement("p"),
         pixels: () => {
-          const view = viewRef.current;
+          const view = canvasHolder.current;
           return view ? view.clientWidth * view.clientHeight : 0;
+        },
+        list: (entries) => {
+          // The same things again change nothing, so a layer may call this freely.
+          if (sameEntries(entries, listedNow)) return;
+          listedNow = entries;
+          setLayerEntries((current) => ({ ...current, [layer.id]: entries }));
         },
       });
     });
@@ -256,76 +450,85 @@ export function SceneView({
       }
       renderer.setScene(placed);
       for (const layer of layers) layer.show(moment, placed);
-      writeMoment(moment);
-      writeSelection();
+      const moments = momentRef.current;
+      if (moments) {
+        // The exact moment shown, for reading back where the scene is in time.
+        moments.dataset.tNs = moment.tNs === null ? "" : String(moment.tNs);
+        moments.dataset.live = String(moment.live);
+      }
       dirtyRef.current = true;
     };
 
-    const writeMoment = (moment: SceneMoment) => {
-      if (liveRef.current) liveRef.current.hidden = !moment.live;
-      if (momentRef.current) {
-        // The exact moment, for reading back where the scene is in time.
-        momentRef.current.dataset.tNs =
-          moment.tNs === null ? "" : String(moment.tNs);
-        momentRef.current.dataset.live = String(moment.live);
-        momentRef.current.textContent =
-          moment.live || moment.tNs === null
-            ? ""
-            : clockTime(moment.tNs, MILLISECOND, utcOffsetNs());
+    /** The gizmo follows the frame it is on, wherever it is at the moment shown. */
+    const aimGizmo = () => {
+      const id = pickingRef.current.selected;
+      const frame = parseId(id ?? "");
+      if (!id || frame?.kind !== "frame" || frame.frame === WORLD) {
+        gizmo.setTarget(null);
+        return;
       }
+      const at = located(id);
+      gizmo.setTarget(
+        at
+          ? { id, world: at.world, parentWorld: at.parentWorld ?? ORIGIN }
+          : null,
+      );
     };
 
-    /** The numbers under the selected frames, written in place. */
-    const writeSelection = () => {
-      const placed = placedRef.current;
-      if (!placed) return;
-      const [first, second] = selectedRef.current;
-      const at = (name: string | undefined) =>
-        name === WORLD
-          ? {
-              name: WORLD,
-              unknown: false,
-              world: { x: 0, y: 0, z: 0, rotation: { w: 1, x: 0, y: 0, z: 0 } },
-            }
-          : placed.frames.find((f) => f.name === name);
-      const a = at(first);
+    /** The numbers in the inspector and the measurement, written in place. */
+    const writeNumbers = () => {
+      const readoutNow = readoutRef.current;
+      const selected = located(pickingRef.current.selected);
       const pose = poseRef.current;
-      if (pose && a) {
-        for (const row of poseRows(a.world)) {
-          const cell = pose.querySelector<HTMLElement>(
-            `[data-value="${row.name}"]`,
-          );
-          if (cell && cell.textContent !== row.value)
-            cell.textContent = row.value;
-        }
+      if (pose && selected) {
+        writeRows(
+          pose,
+          poseRows(poseIn(readoutNow, selected.world, selected.parentWorld)),
+        );
       }
-      if (unknownRef.current) {
-        unknownRef.current.hidden = !(a && "unknown" in a && a.unknown);
-      }
-      const b = at(second);
-      if (distanceRef.current) {
-        distanceRef.current.textContent =
-          a && b ? distanceText(distance(a.world, b.world)) : "";
-      }
+      if (unknownRef.current) unknownRef.current.hidden = !selected?.unknown;
+      writeProposal(proposedRef.current, gizmo.proposal, readoutNow);
+      const [a, b] = pickingRef.current.measured.map(located);
+      const box = measureRef.current;
+      if (box && a && b)
+        writeRows(box, measureRows(measure(a.world, b.world, readoutNow)));
+      renderer.setMeasure(
+        a ? [a.world.x, a.world.y, a.world.z] : null,
+        a && b ? [b.world.x, b.world.y, b.world.z] : null,
+      );
     };
 
+    /** Names beside what is selected and measured, in the view. */
     const writeLabels = () => {
       const box = labelsRef.current;
-      const placed = placedRef.current;
-      if (!box || !placed) return;
-      for (const label of box.querySelectorAll<HTMLElement>("[data-frame]")) {
-        const name = label.dataset.frame ?? "";
-        const frame =
-          name === WORLD
-            ? { world: { x: 0, y: 0, z: 0 } }
-            : placed.frames.find((f) => f.name === name);
-        const at = frame
-          ? renderer.project([frame.world.x, frame.world.y, frame.world.z])
+      if (!box) return;
+      for (const label of box.querySelectorAll<HTMLElement>("[data-label]")) {
+        const at = located(label.dataset.label);
+        const point = at
+          ? renderer.project([at.world.x, at.world.y, at.world.z])
           : null;
-        label.hidden = at === null;
-        if (at)
-          label.style.transform = `translate(${Math.round(at.x)}px, ${Math.round(at.y)}px)`;
+        label.hidden = point === null;
+        if (point)
+          label.style.transform = `translate(${Math.round(point.x)}px, ${Math.round(point.y)}px)`;
       }
+    };
+
+    /** The small axes in the corner, turned as the view is. */
+    const writeTriad = (orbit: Orbit) => {
+      const triad = triadRef.current;
+      if (!triad) return;
+      screenAxes(orbit).forEach(([right, up], axis) => {
+        const line = triad.querySelector<SVGLineElement>(
+          `line[data-axis="${axis}"]`,
+        );
+        line?.setAttribute("x2", (28 + right * 18).toFixed(1));
+        line?.setAttribute("y2", (28 - up * 18).toFixed(1));
+        const letter = triad.querySelector<HTMLElement>(
+          `button[data-axis="${axis}"]`,
+        );
+        if (letter)
+          letter.style.transform = `translate(${(28 + right * 25).toFixed(1)}px, ${(28 - up * 25).toFixed(1)}px)`;
+      });
     };
 
     const tick = () => {
@@ -375,12 +578,15 @@ export function SceneView({
       if (dirtyRef.current && orbit && placedRef.current) {
         dirtyRef.current = false;
         renderer.setOrbit(orbit);
+        aimGizmo();
+        gizmo.place(renderer.eye, renderer.height);
+        writeNumbers();
         drawMs.add(measuring ? renderer.renderTimed() : renderer.render());
         writeLabels();
-        writeSelection();
+        writeTriad(orbit);
         // Counted where tests and benchmarks can read it.
         drawn += 1;
-        const view = viewRef.current;
+        const view = canvasHolder.current;
         if (view) {
           view.dataset.drawn = String(drawn);
           // Where the eye is, for tests: turn, tilt and distance, then what it looks at.
@@ -392,6 +598,16 @@ export function SceneView({
           ]
             .map((n) => n.toFixed(3))
             .join(" ");
+          // Where the gizmo and its handles are on screen, for tests to grab.
+          const handles = gizmo.handlePoints((at) => renderer.project(at));
+          const round = (p: { x: number; y: number } | null) =>
+            p ? [Math.round(p.x), Math.round(p.y)] : null;
+          view.dataset.gizmo = handles
+            ? JSON.stringify({
+                at: round(handles.at),
+                handles: handles.handles.map(round),
+              })
+            : "";
           if (drawn % 30 === 0) {
             view.dataset.drawP50 = String(drawMs.percentile(50));
             view.dataset.drawP95 = String(drawMs.percentile(95));
@@ -407,7 +623,7 @@ export function SceneView({
       for (const layer of layers) layer.dispose();
       renderer.layers.clear();
     };
-  }, [system, asked, ids, link, playback, cursorRef]);
+  }, [system, asked, ids, link, playback, cursorRef, located]);
 
   const moveView = useCallback((change: (orbit: Orbit) => Orbit) => {
     const orbit = orbitRef.current;
@@ -416,33 +632,171 @@ export function SceneView({
     dirtyRef.current = true;
   }, []);
 
-  const select = useCallback((name: string, add: boolean) => {
-    setSelected((current) => {
-      if (add && current.length > 0 && current[0] !== name)
-        return [current[0], name];
-      return current.length === 1 && current[0] === name ? [] : [name];
+  const pick = useCallback((id: string | null, add: boolean) => {
+    setPicking((current) => picked(current, id, toolRef.current, add));
+  }, []);
+
+  const toggleHidden = useCallback((id: string) => {
+    setHidden((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
   }, []);
 
-  // Pointer: drag to turn, Shift-drag or the other buttons to move, wheel to come closer.
+  /** Brings what is selected into view from where the eye is, or everything. */
+  const fit = useCallback(() => {
+    const renderer = rendererRef.current;
+    const selected = located(pickingRef.current.selected);
+    if (selected && pickingRef.current.selected !== frameId(WORLD)) {
+      const reach = Math.max(
+        FIT_REACH,
+        selected.shape ? sizeOf(selected.shape) : 0,
+      );
+      moveView((orbit) =>
+        fitFrom(
+          orbit,
+          boundsAround(
+            [selected.world.x, selected.world.y, selected.world.z],
+            reach,
+          ),
+          renderer?.aspect ?? 1,
+          FOV,
+        ),
+      );
+      return;
+    }
+    const home = homeRef.current;
+    if (home) moveView(() => home);
+  }, [located, moveView]);
+
+  const toggleTree = useCallback((motion: PanelMotion) => {
+    setTreeMotion(motion);
+    // Focus inside a tree about to vanish would be lost; the view takes it.
+    if (document.activeElement?.closest(`#${WORLD_TREE_ID}`))
+      canvasHolder.current?.focus();
+    setTreeShown((shown) => {
+      localStorage.setItem(TREE_KEY, shown ? "hidden" : "shown");
+      return !shown;
+    });
+  }, []);
+
+  /** Lets go of what is proposed, then what is measured, then what is selected. */
+  const letGo = useCallback((): boolean => {
+    const gizmo = gizmoRef.current;
+    if (gizmo?.proposal) {
+      gizmo.clear();
+      return true;
+    }
+    const now = pickingRef.current;
+    if (now.measured.length > 0) {
+      setPicking({ ...now, measured: [] });
+      return true;
+    }
+    if (now.selected) {
+      setPicking(NOTHING_PICKED);
+      return true;
+    }
+    return false;
+  }, []);
+
+  // The page's keys, wherever in it the keyboard is, or with the keyboard nowhere,
+  // except where words are typed.
+  const sectionRef = useRef<HTMLElement>(null);
+  const onPageKey = (event: KeyboardEvent) => {
+    if (event.defaultPrevented) return;
+    const target = event.target as HTMLElement;
+    const here =
+      target === document.body || sectionRef.current?.contains(target);
+    if (
+      !here ||
+      target.closest("input, textarea, select, [contenteditable=true]")
+    )
+      return;
+    const action = sceneKey(event, mac);
+    if (!action) return;
+    switch (action.kind) {
+      case "tool":
+        setTool(action.tool);
+        break;
+      case "fit":
+        fit();
+        break;
+      case "axes":
+        setAxes((on) => !on);
+        break;
+      case "grid":
+        setGrid((on) => !on);
+        break;
+      case "readout":
+        setReadout((now) => (now === "world" ? "parent" : "world"));
+        break;
+      case "snap":
+        setSnap((on) => !on);
+        break;
+      case "tree":
+        toggleTree("instant");
+        break;
+      case "look":
+        moveView((orbit) => lookFrom(orbit, action.along));
+        break;
+      case "escape":
+        if (!letGo()) return;
+        break;
+    }
+    event.preventDefault();
+  };
+  const onPageKeyRef = useRef(onPageKey);
+  onPageKeyRef.current = onPageKey;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => onPageKeyRef.current(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Pointer: drag to turn, Shift-drag or the other buttons to move, wheel to come
+  // closer; a drag on one of the gizmo's handles moves or turns the frame instead.
   const press = useRef<{
     x: number;
     y: number;
     moved: boolean;
     pan: boolean;
+    gizmo: boolean;
   } | null>(null);
+  const rayFrom = (event: React.PointerEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    return rendererRef.current?.rayAt(
+      event.clientX - box.left,
+      event.clientY - box.top,
+    );
+  };
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
+    const ray = event.button === 0 ? rayFrom(event) : undefined;
+    const grabbed = ray ? (gizmoRef.current?.press(ray) ?? false) : false;
     press.current = {
       x: event.clientX,
       y: event.clientY,
       moved: false,
       pan: event.shiftKey || event.button !== 0,
+      gizmo: grabbed,
     };
+    if (grabbed) dirtyRef.current = true;
   };
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const start = press.current;
-    if (!start) return;
+    if (!start) {
+      const ray = rayFrom(event);
+      if (ray && gizmoRef.current?.hover(ray)) dirtyRef.current = true;
+      return;
+    }
+    if (start.gizmo) {
+      const ray = rayFrom(event);
+      if (ray && gizmoRef.current?.move(ray)) dirtyRef.current = true;
+      start.moved = true;
+      return;
+    }
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
     if (!start.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
@@ -459,14 +813,22 @@ export function SceneView({
   const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     const start = press.current;
     press.current = null;
+    if (start?.gizmo) {
+      gizmoRef.current?.release();
+      dirtyRef.current = true;
+      return;
+    }
     if (!start || start.moved) return;
     const box = event.currentTarget.getBoundingClientRect();
-    const picked = rendererRef.current?.pick(
-      event.clientX - box.left,
-      event.clientY - box.top,
-    );
-    if (picked) select(picked, event.shiftKey);
-    else if (!event.shiftKey) setSelected([]);
+    const began = performance.now();
+    const id =
+      rendererRef.current?.pick(
+        event.clientX - box.left,
+        event.clientY - box.top,
+      ) ?? null;
+    // How long the pick took, for the benchmark.
+    event.currentTarget.dataset.pickMs = (performance.now() - began).toFixed(2);
+    pick(id, event.shiftKey);
   };
   const onWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     // A pinch arrives as a wheel with Control held, and moves further per event.
@@ -475,19 +837,14 @@ export function SceneView({
   };
   // The page must not scroll under the wheel; React's own listener is passive.
   useEffect(() => {
-    const view = viewRef.current;
+    const view = canvasHolder.current;
     if (!view) return;
     const stop = (event: WheelEvent) => event.preventDefault();
     view.addEventListener("wheel", stop, { passive: false });
     return () => view.removeEventListener("wheel", stop);
   }, []);
 
-  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape" && selected.length > 0) {
-      event.preventDefault();
-      setSelected([]);
-      return;
-    }
+  const onViewKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     const key = viewKey(event);
     const home = homeRef.current;
     if (!key || !home) return;
@@ -495,255 +852,479 @@ export function SceneView({
     moveView((orbit) => applyKey(orbit, key, home));
   };
 
-  const resetView = () => {
-    const home = homeRef.current;
-    if (home) moveView(() => home);
-  };
-
-  const [first, second] = selected;
-  const parentOf = (name: string | undefined) =>
-    structure?.frames.find((f) => f.name === name)?.parent ?? null;
+  const selectedNode = picking.selected ? nodeMap.get(picking.selected) : null;
+  const selectedParent = selectedNode?.parent
+    ? (nodeMap.get(selectedNode.parent)?.name ?? null)
+    : null;
+  const selectedShape = picking.selected
+    ? shapeOf(picking.selected, structure, layerEntries)
+    : null;
+  const labelled = [
+    ...new Set(
+      [picking.selected, ...picking.measured].filter(
+        (id): id is string => id !== null,
+      ),
+    ),
+  ];
+  const [from, to] = picking.measured;
+  const moving =
+    (tool === "translate" || tool === "rotate") &&
+    selectedNode?.id.startsWith("f:") &&
+    selectedNode.name !== WORLD;
 
   return (
     <section
       aria-label="Scene"
       data-testid="scene"
-      className="flex h-full min-w-0 border-l border-zinc-100 text-[13px]"
+      data-tool={tool}
+      ref={sectionRef}
+      className="flex min-h-0 flex-1 flex-col text-[13px]"
     >
-      <nav
-        aria-label="Frames"
-        className="flex w-44 shrink-0 flex-col gap-0.5 overflow-y-auto px-3 py-3"
-      >
-        <h2 className="px-2 pb-1 text-xs text-zinc-500">Frames</h2>
-        <ul data-testid="scene-frames" className="flex flex-col gap-0.5">
-          {[{ name: WORLD, depth: 0 }, ...(structure?.frames ?? [])].map(
-            (frame) => {
-              const on = selected.includes(frame.name);
-              return (
-                <li key={frame.name}>
-                  <button
-                    type="button"
-                    data-frame={frame.name}
-                    aria-pressed={on}
-                    onClick={(event) => select(frame.name, event.shiftKey)}
-                    onKeyDown={onKeyDown}
-                    title={
-                      frame.name === first
-                        ? "Shift-click another frame to measure to it"
-                        : undefined
-                    }
-                    style={{ paddingLeft: `${0.5 + frame.depth * 0.75}rem` }}
-                    className={clsx(
-                      "flex h-7 w-full items-center truncate rounded-md pr-2 text-left",
-                      on
-                        ? "bg-indigo-50 text-indigo-700"
-                        : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900",
-                      FOCUS,
-                    )}
-                  >
-                    {frame.name}
-                  </button>
-                </li>
-              );
-            },
-          )}
-        </ul>
-        {notDrawn.length > 0 && (
-          <p className="mt-2 px-2 text-xs text-pretty text-zinc-500">
-            Meshes are not drawn: {notDrawn.join(", ")}.
-          </p>
-        )}
-        {SCENE_LAYERS.map(
-          (layer) =>
-            layerLines[layer.id] && (
-              <p
-                key={layer.id}
-                data-testid="scene-layer-line"
-                className="mt-2 px-2 text-xs text-pretty text-zinc-500"
-              >
-                {layerLines[layer.id]}
-              </p>
-            ),
-        )}
-      </nav>
-
-      <div className="relative min-w-0 flex-1">
-        <div
-          ref={viewRef}
-          data-testid="scene-view"
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable so the keys can turn and move the view
-          tabIndex={0}
-          role="img"
-          aria-label="The machine in 3D. Arrows turn the view, Shift and arrows move it, plus and minus come closer and go further, 0 shows everything."
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={() => {
-            press.current = null;
-          }}
-          onWheel={onWheel}
-          onKeyDown={onKeyDown}
-          onContextMenu={(event) => event.preventDefault()}
-          className={clsx("absolute inset-0 touch-none rounded-sm", FOCUS)}
-        />
-
-        {/* Names of the selected frames, beside them in the scene. */}
-        <div
-          ref={labelsRef}
-          aria-hidden
-          className="pointer-events-none absolute inset-0 overflow-hidden"
+      <div className="flex min-h-0 flex-1">
+        <SidePanel
+          name="world"
+          open={treeShown}
+          motion={treeMotion}
+          side="left"
+          width="w-64"
         >
-          {selected.map((name) => (
-            <span
-              key={name}
-              data-frame={name}
-              hidden
-              className="absolute top-0 left-0 ml-2 -mt-5 rounded bg-white/80 px-1 text-xs font-medium text-indigo-700"
-            >
-              {name}
-            </span>
-          ))}
-        </div>
-
-        <div className="absolute top-3 left-4 flex items-baseline gap-2">
-          <span
-            ref={liveRef}
-            hidden
-            className="flex items-center gap-1.5 text-indigo-600"
+          <WorldTree
+            nodes={nodes}
+            selected={picking.selected}
+            measured={picking.measured}
+            hidden={hidden}
+            onSelect={pick}
+            onHide={toggleHidden}
           >
-            <span aria-hidden className="size-1.5 rounded-full bg-indigo-500" />
-            Live
-          </span>
-          <span
-            ref={momentRef}
-            data-testid="scene-moment"
-            className={`text-zinc-900 ${NUMBER}`}
-          />
-        </div>
-
-        {system && (
-          <PlanStart
-            link={link}
-            system={system}
-            placedRef={placedRef}
-            playback={playback}
-          />
-        )}
-
-        {/* What each layer shows, written by the layer itself. */}
-        <div
-          data-testid="scene-notes"
-          className="pointer-events-none absolute right-4 bottom-3 flex flex-col items-end gap-1 text-zinc-500"
-        >
-          {SCENE_LAYERS.map((layer) => (
-            <p
-              key={layer.id}
-              data-layer={layer.id}
-              ref={(note) => {
-                if (note) notesRef.current.set(layer.id, note);
-                else notesRef.current.delete(layer.id);
-              }}
-              className="flex flex-col items-end gap-1 empty:hidden"
-            />
-          ))}
-        </div>
-
-        {/* Placed by a wrapper: the pill's own style positions it relative. */}
-        <div className="absolute top-2 right-3">
-          <button
-            type="button"
-            onClick={resetView}
-            title="Show everything (0)"
-            className={`px-2.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
-          >
-            Reset view
-          </button>
-        </div>
-
-        {(drawProblem || problem || (asked && !system && playback)) && (
-          <p
-            data-testid="scene-problem"
-            className="absolute inset-x-4 top-12 text-zinc-500"
-          >
-            {drawProblem ??
-              problem ??
-              "This recording keeps no frame system, so it has no scene."}
-          </p>
-        )}
-
-        {/* The frame picked and the plan shown, kept low so the machine stays in sight. */}
-        <div className="pointer-events-none absolute bottom-3 left-4 flex max-w-[calc(100%-2rem)] flex-col items-start gap-2 *:pointer-events-auto">
-          {first && (
-            <div
-              data-testid="scene-selected"
-              className="flex flex-col gap-1 rounded-lg bg-white/90 px-3 py-2 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.04)]"
-            >
-              <p className="flex items-baseline gap-2">
-                <span
-                  data-testid="scene-selected-name"
-                  className="font-semibold tracking-tighter text-zinc-900"
-                >
-                  {first}
-                </span>
-                {parentOf(first) && (
-                  <span className="text-zinc-500">on {parentOf(first)}</span>
-                )}
-              </p>
-              <dl
-                ref={poseRef}
-                data-testid="scene-pose"
-                className="grid grid-cols-[auto_auto_auto] gap-x-2"
-              >
-                {POSE_NAMES.map(({ name, unit }) => (
-                  <div key={name} className="contents">
-                    <dt className="text-zinc-500">{name}</dt>
-                    <dd
-                      data-value={name}
-                      className={`text-right text-zinc-900 ${NUMBER}`}
-                      style={{ minWidth: `${POSE_WIDTH}ch` }}
-                    />
-                    <dd className="text-zinc-500">{unit}</dd>
-                  </div>
-                ))}
-              </dl>
-              <p
-                ref={unknownRef}
-                hidden
-                className="max-w-56 text-xs text-pretty text-zinc-500"
-              >
-                Where its joints were then is not known, so they are shown at
-                zero.
-              </p>
-              {second && (
-                <p
-                  data-testid="scene-distance-row"
-                  className="flex items-baseline gap-2 pt-1"
-                >
-                  <span className="text-zinc-500">to {second}</span>
-                  <span
-                    ref={distanceRef}
-                    data-testid="scene-distance"
-                    className={`text-zinc-900 ${NUMBER}`}
-                  />
-                  <span className="text-zinc-500">mm</span>
+            <div className="flex flex-col gap-1.5 px-4 pt-1 pb-3">
+              {notDrawn.length > 0 && (
+                <p className="text-xs text-pretty text-zinc-500">
+                  Meshes are not drawn: {notDrawn.join(", ")}.
                 </p>
               )}
+              {SCENE_LAYERS.map(
+                (layer) =>
+                  layerLines[layer.id] && (
+                    <p
+                      key={layer.id}
+                      data-testid="scene-layer-line"
+                      className="text-xs text-pretty text-zinc-500"
+                    >
+                      {layerLines[layer.id]}
+                    </p>
+                  ),
+              )}
             </div>
-          )}
-          <PlanShown
-            link={link}
-            store={playback ? recordedPreview : planPreview}
+          </WorldTree>
+        </SidePanel>
+
+        <div className="relative min-w-0 flex-1">
+          <div
+            ref={canvasHolder}
+            data-testid="scene-view"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable so the keys can turn and move the view
+            tabIndex={0}
+            role="img"
+            aria-label="The machine in 3D. Arrows turn the view, Shift and arrows move it, plus and minus come closer and go further, 0 shows everything."
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={() => {
+              press.current = null;
+              gizmoRef.current?.release();
+            }}
+            onPointerLeave={() => {
+              if (!press.current && gizmoRef.current?.hover(null))
+                dirtyRef.current = true;
+            }}
+            onWheel={onWheel}
+            onKeyDown={onViewKeyDown}
+            onContextMenu={(event) => event.preventDefault()}
+            className={clsx(
+              "absolute inset-0 touch-none rounded-sm",
+              tool === "measure" ? "cursor-crosshair" : "cursor-default",
+              FOCUS,
+            )}
           />
+
+          {/* Names of what is selected and measured, beside them in the scene. */}
+          <div
+            ref={labelsRef}
+            aria-hidden
+            className="pointer-events-none absolute inset-0 overflow-hidden"
+          >
+            {labelled.map((id) => (
+              <span
+                key={id}
+                data-label={id}
+                hidden
+                className="absolute top-0 left-0 ml-2 -mt-5 rounded bg-white/80 px-1 text-xs font-medium text-indigo-700"
+              >
+                {nodeMap.get(id)?.name ?? ""}
+              </span>
+            ))}
+          </div>
+
+          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
+            <SceneToolbar
+              tool={tool}
+              onTool={setTool}
+              axes={axes}
+              onAxes={() => setAxes((on) => !on)}
+              grid={grid}
+              onGrid={() => setGrid((on) => !on)}
+              readout={readout}
+              onReadout={() =>
+                setReadout((now) => (now === "world" ? "parent" : "world"))
+              }
+              snap={snap}
+              onSnap={() => setSnap((on) => !on)}
+              treeShown={treeShown}
+              onTree={(keyboard) => toggleTree(keyboard ? "instant" : "slide")}
+              onFit={fit}
+              mac={mac}
+            />
+          </div>
+
+          {system && (
+            <PlanStart
+              link={link}
+              system={system}
+              placedRef={placedRef}
+              playback={playback}
+            />
+          )}
+
+          {(drawProblem || problem || (asked && !system && playback)) && (
+            <p
+              data-testid="scene-problem"
+              className="absolute inset-x-4 top-16 text-zinc-500"
+            >
+              {drawProblem ??
+                problem ??
+                "This recording keeps no frame system, so it has no scene."}
+            </p>
+          )}
+
+          {/* What is selected and measured, at the right, out of the machine's way. */}
+          <div className="pointer-events-none absolute top-16 right-3 flex w-64 flex-col items-stretch gap-2 *:pointer-events-auto">
+            {selectedNode && (
+              <div
+                data-testid="scene-selected"
+                className={`flex flex-col gap-1.5 rounded-2xl bg-white/95 px-3 py-2.5 ${FLOATING}`}
+              >
+                <p className="flex items-baseline gap-2">
+                  <span
+                    data-testid="scene-selected-name"
+                    className="truncate font-semibold tracking-tighter text-zinc-900"
+                  >
+                    {selectedNode.name}
+                  </span>
+                  <span className="text-zinc-500">{selectedNode.kind}</span>
+                </p>
+                {selectedParent && (
+                  <p
+                    data-testid="scene-selected-parent"
+                    className="text-zinc-500"
+                  >
+                    on <span className="text-zinc-900">{selectedParent}</span>
+                  </p>
+                )}
+                {selectedShape && (
+                  <p
+                    data-testid="scene-selected-shape"
+                    className="text-zinc-500"
+                  >
+                    {selectedShape}
+                  </p>
+                )}
+                {!selectedNode.id.startsWith("l:") && (
+                  <>
+                    <p className="pt-1 text-xs text-zinc-500">
+                      {readout === "world" || !selectedParent
+                        ? "In the world"
+                        : `In ${selectedParent}`}
+                    </p>
+                    <PoseList ref={poseRef} testId="scene-pose" />
+                    <p
+                      ref={unknownRef}
+                      hidden
+                      className="text-xs text-pretty text-zinc-500"
+                    >
+                      Where its joints were then is not known, so they are shown
+                      at zero.
+                    </p>
+                  </>
+                )}
+                {moving && (
+                  <div
+                    data-testid="scene-proposed"
+                    data-proposed={proposing}
+                    className="flex flex-col gap-1 pt-1"
+                  >
+                    <p className="flex items-baseline gap-2 text-xs text-zinc-500">
+                      {proposing
+                        ? readout === "world" || !selectedParent
+                          ? "Proposed, in the world"
+                          : `Proposed, in ${selectedParent}`
+                        : `Drag a handle to propose a pose.`}
+                      {proposing && (
+                        <button
+                          type="button"
+                          onClick={() => gizmoRef.current?.clear()}
+                          title="Let go of the pose proposed (Escape)"
+                          className={`ml-auto px-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </p>
+                    <div hidden={!proposing}>
+                      <PoseList
+                        ref={proposedRef}
+                        testId="scene-proposed-pose"
+                      />
+                      <p className="pt-1 text-xs text-pretty text-zinc-500">
+                        Nothing is saved or moved.
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {from && (
+              <div
+                data-testid="scene-distance-row"
+                className={`flex flex-col gap-1 rounded-2xl bg-white/95 px-3 py-2.5 ${FLOATING}`}
+              >
+                <p className="flex items-baseline gap-1.5">
+                  <span className="truncate text-zinc-900">
+                    {nodeMap.get(from)?.name}
+                  </span>{" "}
+                  <span className="text-zinc-500">to</span>{" "}
+                  <span className="truncate text-zinc-900">
+                    {to ? nodeMap.get(to)?.name : "…"}
+                  </span>
+                </p>
+                {to ? (
+                  <dl
+                    ref={measureRef}
+                    data-testid="scene-measure"
+                    className="grid grid-cols-[auto_1fr_auto] gap-x-2"
+                  >
+                    {MEASURE_NAMES.map((name) => (
+                      <div key={name} className="contents">
+                        <dt className="text-zinc-500">{name}</dt>
+                        <dd
+                          data-value={name}
+                          data-testid={
+                            name === "distance" ? "scene-distance" : undefined
+                          }
+                          className={`text-right text-zinc-900 ${NUMBER}`}
+                          style={{ minWidth: `${POSE_WIDTH}ch` }}
+                        />
+                        <dd className="text-zinc-500">mm</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : (
+                  <p className="text-xs text-zinc-500">
+                    Pick a second frame or shape to measure to.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* The world's axes as seen now; each letter looks along its axis. */}
+          <div
+            ref={triadRef}
+            className="absolute bottom-3 left-3 size-14 select-none"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 56 56"
+              className="absolute inset-0"
+            >
+              {AXIS_HEX.map((colour, axis) => (
+                <line
+                  key={colour}
+                  data-axis={axis}
+                  x1="28"
+                  y1="28"
+                  x2="28"
+                  y2="28"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  stroke={colour}
+                />
+              ))}
+            </svg>
+            {LOOKS.map(({ name, along, label }, axis) => (
+              <button
+                key={name}
+                type="button"
+                data-axis={axis}
+                aria-label={label}
+                title={label}
+                onClick={() => moveView((orbit) => lookFrom(orbit, along))}
+                className="absolute top-0 left-0 -mt-2 -ml-2 grid size-4 place-items-center rounded-full text-[10px] text-zinc-500 after:absolute after:-inset-1.5 after:rounded-full hover:bg-zinc-100 hover:text-zinc-900"
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+
+          {/* The plan shown, kept low so the machine stays in sight. */}
+          <div className="pointer-events-none absolute bottom-3 left-20 flex max-w-[calc(100%-6rem)] flex-col items-start gap-2 *:pointer-events-auto">
+            <PlanShown
+              link={link}
+              store={playback ? recordedPreview : planPreview}
+            />
+          </div>
+
+          {/* What each layer shows, written by the layer itself. */}
+          <div
+            data-testid="scene-notes"
+            className="pointer-events-none absolute right-3 bottom-3 flex flex-col items-end gap-1 text-zinc-500"
+          >
+            {SCENE_LAYERS.map((layer) => (
+              <p
+                key={layer.id}
+                data-layer={layer.id}
+                ref={(note) => {
+                  if (note) notesRef.current.set(layer.id, note);
+                  else notesRef.current.delete(layer.id);
+                }}
+                className="flex flex-col items-end gap-1 empty:hidden"
+              />
+            ))}
+          </div>
         </div>
       </div>
+
+      <TimeStrip
+        link={link}
+        signalIds={stripIds}
+        viewRef={viewRef}
+        cursorRef={cursorRef}
+        momentRef={momentRef}
+        playback={playback}
+      />
     </section>
   );
 }
 
-/** The rows of a pose, by name, with their units. */
-const POSE_NAMES = poseRows({
-  x: 0,
-  y: 0,
-  z: 0,
-  rotation: { w: 1, x: 0, y: 0, z: 0 },
-}).map(({ name, unit }) => ({ name, unit }));
+const MEASURE_NAMES = ["distance", "Δx", "Δy", "Δz"];
+
+/** The small axes' colours, as `AXIS_COLOURS` in the renderer. */
+const AXIS_HEX = ["#ef4444", "#16a34a", "#3b82f6"];
+
+/** Each of the small axes' letters, and where it looks from. */
+const LOOKS = [
+  { name: "x", along: "side", label: "Look from the side, along x (3)" },
+  { name: "y", along: "front", label: "Look from the front, along y (1)" },
+  { name: "z", along: "top", label: "Look from above, down z (7)" },
+] as const;
+
+/** Whether two lists name the same things, drawn by the same objects. */
+function sameEntries(
+  a: readonly LayerEntry[],
+  b: readonly LayerEntry[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (entry, i) =>
+        entry.id === b[i].id &&
+        entry.name === b[i].name &&
+        entry.kind === b[i].kind &&
+        entry.object === b[i].object,
+    )
+  );
+}
+
+/** A pose's seven rows, their numbers written in place by the drawing loop. */
+function PoseList({
+  ref,
+  testId,
+}: {
+  ref: React.Ref<HTMLDListElement>;
+  testId: string;
+}) {
+  return (
+    <dl
+      ref={ref}
+      data-testid={testId}
+      className="grid grid-cols-[auto_1fr_auto] gap-x-2"
+    >
+      {POSE_NAMES.map(({ name, unit }) => (
+        <div key={name} className="contents">
+          <dt className="text-zinc-500">{name}</dt>
+          <dd
+            data-value={name}
+            className={`text-right text-zinc-900 ${NUMBER}`}
+            style={{ minWidth: `${POSE_WIDTH}ch` }}
+          />
+          <dd className="w-6 text-zinc-500">{unit}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** Writes each row's value into the cell for it, only where it changed. */
+function writeRows(
+  list: HTMLElement,
+  rows: ReadonlyArray<{ name: string; value: string }>,
+) {
+  for (const row of rows) {
+    const cell = list.querySelector<HTMLElement>(`[data-value="${row.name}"]`);
+    if (cell && cell.textContent !== row.value) cell.textContent = row.value;
+  }
+}
+
+/** Writes the pose the gizmo proposes, in the frame the readout asks for. */
+function writeProposal(
+  list: HTMLElement | null,
+  proposal: Proposal | null,
+  readout: Readout,
+) {
+  if (!list || !proposal) return;
+  const pose: Placement =
+    readout === "world" ? proposal.world : proposal.inParent;
+  writeRows(list, poseRows(pose));
+}
+
+/** How far a shape reaches from its centre, to fit the view round it. */
+function sizeOf(shape: NonNullable<Located["shape"]>): number {
+  switch (shape.kind) {
+    case "box":
+      return Math.hypot(shape.x, shape.y, shape.z);
+    case "sphere":
+      return shape.radius * 2;
+    case "capsule":
+      return Math.max(shape.length, shape.radius * 2);
+    default:
+      return 0;
+  }
+}
+
+/** The size of what `id` names, in words, if it has a shape. */
+function shapeOf(
+  id: string,
+  structure: PlacedScene | null,
+  entries: Record<string, readonly LayerEntry[]>,
+): string | null {
+  const named = parseId(id);
+  if (!named) return null;
+  if (named.kind === "entry") {
+    const shape = entries[named.layer]?.find(
+      (e) => e.id === named.entry,
+    )?.shape;
+    return shape ? `${shape.kind}, ${shapeSize(shape)}` : null;
+  }
+  if (!structure) return null;
+  const at = locate(id, null, structure, () => null);
+  return at?.shape ? `${at.shape.kind}, ${shapeSize(at.shape)}` : null;
+}

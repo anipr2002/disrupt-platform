@@ -65,6 +65,7 @@ class CameraCloud {
   /** sRGB bytes of colour by height, before they become linear. */
   private heights = new Uint8Array(0);
   private retry: ReturnType<typeof setTimeout> | null = null;
+  private pacing: ReturnType<typeof setTimeout> | null = null;
 
   constructor(readonly camera: string) {
     // A cloud moves with its camera and changes with every arrival; its bounds are
@@ -179,6 +180,15 @@ class CameraCloud {
     this.line.replaceChildren(text(`${message}.`));
   }
 
+  /** Asks again after `ms`, once; a wait already set stands. */
+  soon(ms: number, again: () => void): void {
+    if (this.pacing !== null) return;
+    this.pacing = setTimeout(() => {
+      this.pacing = null;
+      again();
+    }, ms);
+  }
+
   later(again: () => void): void {
     if (this.retry === null) {
       this.retry = setTimeout(() => {
@@ -190,6 +200,7 @@ class CameraCloud {
 
   dispose(): void {
     if (this.retry !== null) clearTimeout(this.retry);
+    if (this.pacing !== null) clearTimeout(this.pacing);
     this.geometry.dispose();
     this.material.dispose();
     this.line.remove();
@@ -215,8 +226,16 @@ export const pointClouds: SceneLayer = {
     const budget = () => cloudBudget(context.pixels(), cameras.length);
 
     const ask = (cloud: CameraCloud, moment: SceneMoment) => {
-      const asked = cloud.asking.next(moment);
-      if (!asked) return;
+      const asked = cloud.asking.next(moment, performance.now());
+      if (!asked) {
+        // Too soon for another live cloud: asked again once it is time.
+        const wait = moment.live ? cloud.asking.waitMs(performance.now()) : 0;
+        if (wait > 0)
+          cloud.soon(wait, () => {
+            if (shown && !disposed) ask(cloud, shown.moment);
+          });
+        return;
+      }
       const points = budget();
       context.link
         .cloud(cloud.camera, points, asked.atNs ?? undefined)
@@ -270,6 +289,19 @@ export const pointClouds: SceneLayer = {
           context.group.add(cloud.points);
           context.note.append(cloud.line);
         }
+        context.list(
+          cameras.map((cloud) => ({
+            id: cloud.camera,
+            name: cloud.camera,
+            kind: "cloud",
+            object: cloud.points,
+            parent: cloud.camera,
+            world: () =>
+              shown
+                ? (frameAt(shown.scene, cloud.camera)?.world ?? null)
+                : null,
+          })),
+        );
         showAll();
       })
       .catch(() => {
@@ -288,6 +320,7 @@ export const pointClouds: SceneLayer = {
           cloud.dispose();
         }
         cameras = [];
+        context.list([]);
       },
     };
   },
