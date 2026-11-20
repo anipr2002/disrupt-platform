@@ -4,21 +4,22 @@ import {
   cloudBudget,
   cloudLine,
   colourByHeight,
+  LIVE_EVERY_MS,
   linearColours,
   MOST_POINTS,
 } from "./clouds";
 
 describe("cloudBudget", () => {
-  it("gives one camera a point for each pixel of the view", () => {
-    expect(cloudBudget(800 * 600, 1)).toBe(480_000);
+  it("gives one camera a point for every 2 × 2 pixels of the view", () => {
+    expect(cloudBudget(800 * 600, 1)).toBe(120_000);
   });
 
   it("shares the pixels between the cameras shown", () => {
-    expect(cloudBudget(800 * 600, 3)).toBe(160_000);
+    expect(cloudBudget(800 * 600, 3)).toBe(40_000);
   });
 
   it("never asks for more than the engine sends any view", () => {
-    expect(cloudBudget(4000 * 3000, 1)).toBe(MOST_POINTS);
+    expect(cloudBudget(8000 * 6000, 1)).toBe(MOST_POINTS);
   });
 
   it("asks for at least one point from a view not laid out yet", () => {
@@ -128,13 +129,31 @@ describe("CloudAsking", () => {
     expect(asking.next(live)).toBeNull();
   });
 
-  it("asks again as soon as a live cloud arrives", () => {
+  it("asks again once a live cloud arrives and a tenth of a second has passed", () => {
     const asking = new CloudAsking();
-    asking.next(live);
+    asking.next(live, 1000);
 
     asking.arrived();
 
-    expect(asking.next(live)).toEqual({ atNs: null });
+    expect(asking.next(live, 1000 + LIVE_EVERY_MS)).toEqual({ atNs: null });
+  });
+
+  it("asks for a live cloud no more than ten times a second", () => {
+    const asking = new CloudAsking();
+    asking.next(live, 1000);
+    asking.arrived();
+
+    expect(asking.next(live, 1040)).toBeNull();
+    expect(asking.waitMs(1040)).toBe(LIVE_EVERY_MS - 40);
+    expect(asking.next(live, 1100)).toEqual({ atNs: null });
+  });
+
+  it("asks for a moment past at once, however soon after a live cloud", () => {
+    const asking = new CloudAsking();
+    asking.next(live, 1000);
+    asking.arrived();
+
+    expect(asking.next({ tNs: 70n, live: false }, 1001)).toEqual({ atNs: 70n });
   });
 
   it("asks for the cloud at the moment shown while it is not live", () => {

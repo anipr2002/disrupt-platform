@@ -15,12 +15,20 @@ const MILLISECOND = 1e6;
 export const MOST_POINTS = 1_000_000;
 
 /**
+ * How many pixels of the view each point of a cloud has: a point is drawn two pixels
+ * wide, so one for every 2 × 2 pixels already fills the view. Each byte of a cloud
+ * costs the page as it arrives, whether drawn or not; a point a pixel cost the Scene's
+ * page a quarter of its frames with three cameras (see `learnings.md`, 2026-11-20).
+ */
+export const PIXELS_PER_POINT = 4;
+
+/**
  * The points each camera's cloud may have in a view `pixels` across in all, shared
- * between `cameras`: never more than the view has pixels, so the engine thins the
- * rest away before it crosses the link.
+ * between `cameras`: one for every `PIXELS_PER_POINT` pixels of the view, so the
+ * engine thins the rest away before it crosses the link.
  */
 export function cloudBudget(pixels: number, cameras: number): number {
-  const each = Math.floor(pixels / Math.max(cameras, 1));
+  const each = Math.floor(pixels / PIXELS_PER_POINT / Math.max(cameras, 1));
   return Math.min(Math.max(each, 1), MOST_POINTS);
 }
 
@@ -115,10 +123,18 @@ export interface Ask {
 }
 
 /**
+ * Live, a camera's cloud is asked for at most once in this many milliseconds: ten
+ * times a second. A fake camera answers 27 times a second, and three of them sent the
+ * Scene's page some 23 million points a second to copy and upload, which cost a third
+ * of its frames (see `learnings.md`, 2026-11-20).
+ */
+export const LIVE_EVERY_MS = 100;
+
+/**
  * When to ask for a camera's cloud. One request is in flight at a time; while the
- * scene is live a new cloud is asked for as each arrives, so clouds come as fast as
- * the camera gives them and never queue; otherwise the cloud at the moment shown, and
- * only the latest moment that came while a request was in flight.
+ * scene is live a new cloud is asked for as each arrives, but not sooner than
+ * `LIVE_EVERY_MS` after the last, so clouds never queue; otherwise the cloud at the
+ * moment shown, and only the latest moment that came while a request was in flight.
  */
 export class CloudAsking {
   /** The moment shown while a request was in flight, to ask for once it is answered. */
@@ -126,8 +142,15 @@ export class CloudAsking {
   private asking = false;
   /** The moment of the last cloud asked for while not live, not to ask for twice. */
   private askedNs: bigint | null = null;
+  /** When the last live cloud was asked for, in milliseconds of `now`. */
+  private liveAt = Number.NEGATIVE_INFINITY;
 
-  next(moment: Moment): Ask | null {
+  /** How long until a live cloud may be asked for, at `now`; 0 when it may be now. */
+  waitMs(now: number): number {
+    return Math.max(0, this.liveAt + LIVE_EVERY_MS - now);
+  }
+
+  next(moment: Moment, now = performance.now()): Ask | null {
     if (this.asking) {
       this.wanted = moment;
       return null;
@@ -135,6 +158,8 @@ export class CloudAsking {
     this.wanted = null;
     if (moment.live) {
       this.askedNs = null;
+      if (this.waitMs(now) > 0) return null;
+      this.liveAt = now;
       this.asking = true;
       return { atNs: null };
     }
