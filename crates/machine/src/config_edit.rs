@@ -438,6 +438,35 @@ mod tests {
     }
 
     #[test]
+    fn with_attributes_should_replace_an_object_attribute_whole() {
+        // A calibration sets a camera's intrinsics as one object; a key the old one
+        // had and the new one does not must not survive in it.
+        let mut first = Map::new();
+        first.insert(
+            "intrinsic_parameters".to_owned(),
+            json!({ "fx": 500, "fy": 500, "skew": 0.1 }),
+        );
+        let once = with_attributes(CONFIG, "cam1", first).expect("changes");
+        let mut second = Map::new();
+        second.insert(
+            "intrinsic_parameters".to_owned(),
+            json!({ "fx": 604.27, "fy": 602.13 }),
+        );
+
+        let twice = with_attributes(&once, "cam1", second).expect("changes");
+        let value: Value = serde_json::from_str(&twice).expect("JSON");
+
+        assert_eq!(
+            value["components"][1]["attributes"]["intrinsic_parameters"],
+            json!({ "fx": 604.27, "fy": 602.13 })
+        );
+        assert_eq!(
+            value["components"][0],
+            serde_json::from_str::<Value>(CONFIG).expect("JSON")["components"][0]
+        );
+    }
+
+    #[test]
     fn with_attributes_should_take_away_an_attribute_set_to_null() {
         let mut set = Map::new();
         set.insert("speed".to_owned(), Value::Null);

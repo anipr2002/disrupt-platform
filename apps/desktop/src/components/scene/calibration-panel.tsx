@@ -18,13 +18,14 @@ import type {
   CameraPlacement,
   Pixel,
 } from "@/lib/datalink/calibration";
-import type { DataLink } from "@/lib/datalink/client";
+import type { ConfigChange, DataLink } from "@/lib/datalink/client";
 import {
   AT_ORIGIN,
   agreementWords,
   apartPx,
   boardInParent,
   boardProblem,
+  calibrationChanges,
   DEFAULT_BOARD,
   FEWEST_PICTURES,
   looksTheSameTurned,
@@ -32,17 +33,12 @@ import {
   pixelsText,
   placeFromFields,
   predictedCorners,
-  withCalibration,
   withSpread,
 } from "@/lib/scene/calibration";
 import { axesInPicture, NO_DISTORTION } from "@/lib/scene/camera-lens";
 import type { PlacedScene } from "@/lib/scene/frame-system";
-import {
-  compose,
-  ORIGIN,
-  orientationVector,
-  type Placement,
-} from "@/lib/scene/pose";
+import { type Orientation, orientationAs } from "@/lib/scene/orientation";
+import { compose, ORIGIN, type Placement } from "@/lib/scene/pose";
 import { fixed } from "@/lib/scene/pose-text";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import { errorSentence } from "@/lib/workbench/sentence";
@@ -95,10 +91,18 @@ interface PlacedTaken extends Taken {
 
 type Saving =
   | { kind: "idle" }
-  | { kind: "reviewing"; before: string; after: string }
+  /** What saving would change, worked out against `base`, the file as read. */
+  | {
+      kind: "reviewing";
+      base: string;
+      changes: ConfigChange[];
+      before: string;
+      after: string;
+    }
   | { kind: "saving" }
   | { kind: "saved" }
-  | { kind: "failed"; words: string };
+  /** `elsewhere` when the file changed since it was read, so nothing was saved. */
+  | { kind: "failed"; words: string; elsewhere: boolean };
 
 /**
  * Calibrating the camera called `camera`, beside the Scene: its picture live, with the
@@ -110,12 +114,18 @@ export function CalibrationPanel({
   link,
   camera,
   placedRef,
+  active = true,
   onClose,
 }: {
   link: DataLink;
   camera: string;
   /** The scene as it stands now, for where the camera and the board's frame are. */
   placedRef: React.RefObject<PlacedScene | null>;
+  /**
+   * False while the panel is put away for build or move mode: it keeps its pictures
+   * and numbers, but stops looking at the camera.
+   */
+  active?: boolean;
   onClose: () => void;
 }) {
   const [board, setBoard] = useState<Board>(DEFAULT_BOARD);
@@ -217,6 +227,7 @@ export function CalibrationPanel({
   // The picture, live, with the board as found and as the camera puts it. Live data:
   // drawn straight into the canvas and the lines under it, never through React.
   useEffect(() => {
+    if (!active) return;
     let live = true;
     let after: bigint | undefined;
     const run = async () => {
@@ -354,7 +365,7 @@ export function CalibrationPanel({
     return () => {
       live = false;
     };
-  }, [link, camera, placedRef]);
+  }, [link, camera, placedRef, active]);
 
   // The lens, solved again whenever the pictures change: it takes milliseconds.
   useEffect(() => {
@@ -477,35 +488,53 @@ export function CalibrationPanel({
     }
   };
 
+  /**
+   * Works out what saving would change in the file as it is now, through the engine's
+   * `change_config`, which writes nothing yet: the diff to look at before saving. Run
+   * again after a change made elsewhere, it puts this calibration on the new file.
+   */
   const review = async () => {
     try {
       const { text } = await link.config();
-      const scene = cameraFrame();
-      const changed = withCalibration(text, camera, {
+      const changes = calibrationChanges(text, camera, {
         intrinsics: solved?.intrinsics,
         distortion: solved?.distortion,
-        frame:
-          placed && scene
-            ? { parent: scene.parent, placement: placed.cameraInParent }
-            : undefined,
+        placement: placed?.cameraInParent,
       });
-      if ("problem" in changed) {
-        setSaving({ kind: "failed", words: `${changed.problem}.` });
+      if ("problem" in changes) {
+        setSaving({
+          kind: "failed",
+          words: `${changes.problem}.`,
+          elsewhere: false,
+        });
         return;
       }
-      setSaving({ kind: "reviewing", before: text, after: changed.text });
+      const { before, after } = await link.changeConfig(changes, {
+        base: text,
+      });
+      setSaving({ kind: "reviewing", base: text, changes, before, after });
     } catch (error) {
-      setSaving({ kind: "failed", words: errorSentence(error) });
+      setSaving({
+        kind: "failed",
+        words: errorSentence(error),
+        elsewhere: false,
+      });
     }
   };
 
-  const save = async (text: string) => {
+  /** Saves what was reviewed, refused if the file has changed since it was read. */
+  const save = async (base: string, changes: ConfigChange[]) => {
     setSaving({ kind: "saving" });
     try {
-      await link.saveConfig(text);
+      await link.changeConfig(changes, { base, save: true });
       setSaving({ kind: "saved" });
     } catch (error) {
-      setSaving({ kind: "failed", words: errorSentence(error) });
+      const words = errorSentence(error);
+      setSaving({
+        kind: "failed",
+        words,
+        elsewhere: /changed elsewhere/i.test(words),
+      });
     }
   };
 
@@ -522,8 +551,9 @@ export function CalibrationPanel({
       .filter((name) => name !== "world" && name !== camera),
   ];
   const now = lens?.intrinsics ?? null;
+  // Written as viam-server would read it back, near the pole too.
   const placedOv = placed
-    ? orientationVector(placed.cameraInParent.rotation)
+    ? ovOf(orientationAs("ov_degrees", placed.cameraInParent.rotation))
     : null;
 
   return (
@@ -594,7 +624,7 @@ export function CalibrationPanel({
         />
         <span>mm squares</span>
         {boardWords && (
-          <p className="w-full text-pretty text-red-600">{boardWords}.</p>
+          <p className="w-full text-pretty text-zinc-900">{boardWords}.</p>
         )}
       </section>
 
@@ -637,7 +667,7 @@ export function CalibrationPanel({
           )}
         </div>
         {solveProblem && (
-          <p className="text-pretty text-red-600">{solveProblem}</p>
+          <p className="text-pretty text-zinc-900">{solveProblem}</p>
         )}
         {solved && (
           <LensTable
@@ -697,7 +727,7 @@ export function CalibrationPanel({
           ))}
         </div>
         {typeof boardPlace === "string" && (
-          <p className="text-pretty text-red-600">{boardPlace}.</p>
+          <p className="text-pretty text-zinc-900">{boardPlace}.</p>
         )}
         {turnedBoard ? (
           <p className="text-pretty text-zinc-500">
@@ -741,7 +771,7 @@ export function CalibrationPanel({
           </div>
         )}
         {placeProblem && (
-          <p className="text-pretty text-red-600">{placeProblem}</p>
+          <p className="text-pretty text-zinc-900">{placeProblem}</p>
         )}
         {placed && placedOv && (
           <div data-testid="calibration-placed" className="flex flex-col gap-1">
@@ -810,7 +840,7 @@ export function CalibrationPanel({
               <button
                 type="button"
                 data-testid="calibration-save"
-                onClick={() => void save(saving.after)}
+                onClick={() => void save(saving.base, saving.changes)}
                 className={PRIMARY}
               >
                 Save to the configuration
@@ -845,7 +875,24 @@ export function CalibrationPanel({
           </p>
         )}
         {saving.kind === "failed" && (
-          <p className="text-pretty text-red-600">{saving.words}</p>
+          <div
+            data-testid="calibration-failed"
+            data-elsewhere={saving.elsewhere}
+            className="flex flex-col items-start gap-1"
+          >
+            <p className="text-pretty text-zinc-900">{saving.words}</p>
+            {saving.elsewhere && (
+              <button
+                type="button"
+                data-testid="calibration-rebase"
+                onClick={() => void review()}
+                title="Read the file again and put this calibration on it, to review and save"
+                className={`${PILL_BUTTON} -ml-2.5 px-2.5 font-medium text-indigo-600 hover:bg-indigo-50`}
+              >
+                Put my calibration on the new file
+              </button>
+            )}
+          </div>
         )}
       </section>
     </aside>
@@ -1068,6 +1115,14 @@ function PictureErrors({
     </ul>
   );
 }
+
+/** An orientation vector's numbers, by the names the panel gives them. */
+const ovOf = (o: Orientation) => ({
+  oX: o.value.x ?? 0,
+  oY: o.value.y ?? 0,
+  oZ: o.value.z ?? 0,
+  theta: o.value.th ?? 0,
+});
 
 /** How many places a number is written to. */
 const placesIn = (written: string) => written.split(".")[1]?.length ?? 0;

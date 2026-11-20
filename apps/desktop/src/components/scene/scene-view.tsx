@@ -251,8 +251,15 @@ export function SceneView({
     };
     dirtyRef.current = true;
   }, [build.displayed]);
-  /** The camera being calibrated in the panel at the right, if any. */
+  /**
+   * The camera last calibrated in the panel at the right, and whether the panel is
+   * open. Put away (by Close, Escape, build mode or move mode) it stays in the page with
+   * its pictures, until another camera is calibrated.
+   */
   const [calibrating, setCalibrating] = useState<string | null>(null);
+  const [calibrationOpen, setCalibrationOpen] = useState(false);
+  const calibrationOpenRef = useRef(false);
+  calibrationOpenRef.current = calibrationOpen;
   const cameraNames = useCameraNames(link, playback);
 
   useEffect(() => {
@@ -977,6 +984,7 @@ export function SceneView({
     if (buildCountRef.current > 0) return false;
     // One mode at a time: moving an arm leaves build mode, which has nothing unsaved.
     if (buildOnRef.current) build.leave();
+    setCalibrationOpen(false);
     if (!moveTargetOf(systemRef.current, pickingRef.current.selected)) {
       const arms = armsOf(systemRef.current);
       if (arms.length !== 1 || !arms[0]) return false;
@@ -1094,6 +1102,10 @@ export function SceneView({
       leaveBuildRef.current();
       return true;
     }
+    if (calibrationOpenRef.current) {
+      setCalibrationOpen(false);
+      return true;
+    }
     return false;
   }, [planner, dropGoal]);
   const confirmingRef = useRef(confirming);
@@ -1110,11 +1122,28 @@ export function SceneView({
     }
     // One mode at a time: building leaves move mode, and drops its goal.
     setArmMode(false);
+    setCalibrationOpen(false);
     void build.enter();
     setTool((now) =>
       now === "select" || now === "measure" ? "translate" : now,
     );
   }, [build.enter, build.leave]);
+
+  /**
+   * Calibrates `camera` in the panel at the right. One mode at a time: it leaves move
+   * mode and build mode, and waits while build mode has changes not saved, which are
+   * frames the machine does not have yet.
+   */
+  const openCalibration = useCallback(
+    (camera: string) => {
+      if (buildCountRef.current > 0) return;
+      if (buildOnRef.current) build.leave();
+      setArmMode(false);
+      setCalibrating(camera);
+      setCalibrationOpen(true);
+    },
+    [build.leave],
+  );
 
   /**
    * Adds an obstacle where the view looks, hung from what is selected (or the world),
@@ -1632,12 +1661,18 @@ export function SceneView({
                   </p>
                 )}
                 {cameraNames.includes(selectedNode.name) &&
-                  calibrating !== selectedNode.name && (
+                  !(calibrationOpen && calibrating === selectedNode.name) && (
                     <button
                       type="button"
                       data-testid="scene-calibrate"
-                      onClick={() => setCalibrating(selectedNode.name)}
-                      className={`-ml-3 self-start px-3 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
+                      disabled={build.count > 0}
+                      onClick={() => openCalibration(selectedNode.name)}
+                      title={
+                        build.count > 0
+                          ? "Save or discard build mode's changes first"
+                          : undefined
+                      }
+                      className={`-ml-3 self-start px-3 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:pointer-events-none disabled:opacity-40 ${PILL_BUTTON}`}
                     >
                       Calibrate
                     </button>
@@ -1875,7 +1910,7 @@ export function SceneView({
 
         <SidePanel
           name="calibration"
-          open={calibrating !== null}
+          open={calibrationOpen}
           motion="slide"
           side="right"
           width="w-[26rem]"
@@ -1886,7 +1921,8 @@ export function SceneView({
               link={link}
               camera={calibrating}
               placedRef={placedRef}
-              onClose={() => setCalibrating(null)}
+              active={calibrationOpen}
+              onClose={() => setCalibrationOpen(false)}
             />
           )}
         </SidePanel>

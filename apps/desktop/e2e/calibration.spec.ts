@@ -111,6 +111,14 @@ function writeMachine() {
             },
           },
           {
+            // For move mode, which the calibration panel takes turns with.
+            name: "arm1",
+            api: "rdk:component:arm",
+            model: "rdk:builtin:fake",
+            attributes: { "arm-model": "ur5e" },
+            frame: { parent: "world", translation: { x: 500, y: 300, z: 0 } },
+          },
+          {
             name: "table",
             api: "rdk:component:generic",
             model: "rdk:builtin:fake",
@@ -365,6 +373,28 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
     { timeout: 30_000 },
   );
   await page.screenshot({ path: "test-results/calibration-diff.png" });
+
+  // Someone changes the file meanwhile: nothing is saved over it, and the panel says so.
+  const meanwhile = JSON.parse(readFileSync(configFile, "utf8"));
+  meanwhile.components.find(
+    (c: { name: string }) => c.name === "table",
+  ).frame.translation.x = 15;
+  writeFileSync(configFile, `${JSON.stringify(meanwhile, null, 2)}\n`);
+  await page.getByTestId("calibration-save").click();
+  await expect(page.getByTestId("calibration-failed")).toHaveAttribute(
+    "data-elsewhere",
+    "true",
+  );
+  await expect(page.getByTestId("calibration-failed")).toContainText(
+    "changed elsewhere",
+  );
+  await page.screenshot({ path: "test-results/calibration-elsewhere.png" });
+  // Put on the new file, it is shown again and saved, keeping the other change.
+  await page.getByTestId("calibration-rebase").click();
+  await expect(page.getByTestId("calibration-diff")).toContainText(
+    "intrinsic_parameters",
+    { timeout: 30_000 },
+  );
   await page.getByTestId("calibration-save").click();
   await expect(page.getByTestId("calibration-saved")).toBeVisible();
 
@@ -378,6 +408,10 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
   expect(cam.frame.parent).toBe("world");
   expect(Math.abs(cam.frame.translation.z - ABOVE)).toBeLessThan(3);
   expect(cam.frame.orientation.type).toBe("ov_degrees");
+  expect(
+    saved.components.find((c: { name: string }) => c.name === "table").frame
+      .translation.x,
+  ).toBe(15);
   await expect
     .poll(
       () =>
@@ -415,4 +449,67 @@ test("calibrates the lens from pictures of the board, places the camera, and sav
     )
     .toBeCloseTo(cam.frame.translation.z, 1);
   await page.screenshot({ path: "test-results/calibration-saved.png" });
+});
+
+test("takes turns with build mode and move mode, keeping its pictures", async ({
+  page,
+}) => {
+  await openScene(page);
+  const pressed = (name: string) =>
+    expect(page.getByTestId(name)).toHaveAttribute("aria-pressed", "true");
+  const notPressed = (name: string) =>
+    expect(page.getByTestId(name)).toHaveAttribute("aria-pressed", "false");
+
+  // Calibrate leaves build mode.
+  await frameRow(page, CAMERA).click();
+  await page.getByTestId("scene-frames").focus();
+  await page.keyboard.press("b");
+  await pressed("scene-build");
+  await page.getByTestId("scene-calibrate").click();
+  await expect(panel(page)).toBeVisible();
+  await notPressed("scene-build");
+  await expect(found(page)).toHaveAttribute("data-found", "54", {
+    timeout: 30_000,
+  });
+  await page.getByTestId("calibration-take").click({ force: true });
+  await expect(page.getByTestId("calibration-count")).toHaveAttribute(
+    "data-count",
+    "1",
+  );
+
+  // Move mode puts the panel away, and Calibrate brings it back as it was.
+  await page.getByTestId("scene-view").focus();
+  await page.keyboard.press("e");
+  await pressed("scene-move-arm");
+  await expect(panel(page)).toBeHidden();
+  await page.keyboard.press("e");
+  await notPressed("scene-move-arm");
+  await frameRow(page, CAMERA).click();
+  await page.getByTestId("scene-calibrate").click();
+  await expect(panel(page)).toBeVisible();
+  await expect(page.getByTestId("calibration-count")).toHaveAttribute(
+    "data-count",
+    "1",
+  );
+  await page.screenshot({ path: "test-results/calibration-modes.png" });
+
+  // Build mode puts it away too; with a change not saved, Calibrate waits.
+  await treeRow(page, "table").click();
+  await page.getByTestId("scene-frames").focus();
+  await page.keyboard.press("b");
+  await pressed("scene-build");
+  await expect(panel(page)).toBeHidden();
+  const z = page.getByTestId("build-editor").getByLabel("z", { exact: true });
+  await z.fill("-40");
+  await z.press("Enter");
+  await expect(page.getByTestId("build-unsaved")).toBeVisible();
+  await frameRow(page, CAMERA).click();
+  await expect(page.getByTestId("scene-calibrate")).toBeDisabled();
+  await expect(page.getByTestId("scene-calibrate")).toHaveAttribute(
+    "title",
+    "Save or discard build mode's changes first",
+  );
+  await page.screenshot({ path: "test-results/calibration-build-waits.png" });
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(page.getByTestId("scene-calibrate")).toBeEnabled();
 });

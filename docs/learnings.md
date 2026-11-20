@@ -3425,7 +3425,10 @@ the M1 Pro at load average 27 to 30, seven rounds each, medians.
   the board at a place the person types, in any frame the Scene has, so a fixed
   camera looking at a board on the table and a camera on an arm looking at one are
   the same sum. Saving writes the lens and the frame through the configuration file,
-  so it is a version like any other edit, after showing the diff. Proper hand-eye
+  so it is a version like any other edit, after showing the diff. Since build mode
+  landed, that goes through its `change_config`: the lens as two attributes set whole,
+  the frame through build mode's own rules, and the save refused when the file changed
+  since it was read. Proper hand-eye
   calibration, where the board's place is not known, is not built.
 - **Libraries.** Corners: `calib-targets-chessboard` (MIT or Apache-2.0, pure Rust,
   58 crates with its own nalgebra 0.35 and `image`), which finds ChESS corners and

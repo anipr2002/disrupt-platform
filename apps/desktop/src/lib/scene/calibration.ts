@@ -5,9 +5,9 @@
  *
  * A calibration is written where Viam reads it: the camera's
  * `attributes.intrinsic_parameters` and `attributes.distortion_parameters`, and its
- * `frame`'s translation and orientation (as `ov_degrees`), keeping its parent. Saving
- * goes through the configuration file like every other change, so it is a version
- * that can be compared and put back.
+ * `frame`'s translation and orientation, keeping its parent. Saving goes through the
+ * engine's `change_config`, as build mode's does, so it is a version that can be
+ * compared and put back, and never written over a change made since it was read.
  */
 
 import type {
@@ -17,17 +17,11 @@ import type {
   Intrinsics,
   Pixel,
 } from "../datalink/calibration";
-import { configProblem } from "../workbench/config";
+import type { ConfigChange } from "../datalink/client";
+import { changesOf, partOf, placed, readBuild } from "./build";
 import { inCamera, project } from "./camera-lens";
-import {
-  compose,
-  fromOrientationVector,
-  invert,
-  type OrientationVector,
-  orientationVector,
-  type Placement,
-  rotate,
-} from "./pose";
+import { rotationOf } from "./orientation";
+import { compose, invert, type Placement, rotate } from "./pose";
 
 /**
  * The board offered first: OpenCV's classic 9 × 6 inner corners, an odd and an even
@@ -108,7 +102,11 @@ export function placeFromFields(fields: PlaceFields): Placement | string {
     x,
     y,
     z,
-    rotation: fromOrientationVector({ oX, oY, oZ, theta }),
+    // Read as viam-server reads it, near the pole too (see `orientation.ts`).
+    rotation: rotationOf({
+      type: "ov_degrees",
+      value: { x: oX, y: oY, z: oZ, th: theta },
+    }),
   };
 }
 
@@ -116,12 +114,9 @@ export function placeFromFields(fields: PlaceFields): Placement | string {
 export interface CalibrationChange {
   intrinsics?: Intrinsics;
   distortion?: Distortion;
-  /** Where the camera is in the frame `parent`. */
-  frame?: { parent: string; placement: Placement };
+  /** Where the camera is in its frame's parent, which stays as configured. */
+  placement?: Placement;
 }
-
-type Config = Record<string, unknown>;
-type Changed = { text: string } | { problem: string };
 
 /**
  * How many places each number is written to: a hundredth of a micrometre or of a
@@ -132,47 +127,24 @@ const round = (value: number, places: number) =>
 const significant = (value: number, digits: number) =>
   value === 0 ? 0 : Number.parseFloat(value.toPrecision(digits));
 
-/** An orientation vector as Viam's configuration writes one. */
-function ovDegrees(ov: OrientationVector) {
-  return {
-    type: "ov_degrees",
-    value: {
-      x: round(ov.oX, 6),
-      y: round(ov.oY, 6),
-      z: round(ov.oZ, 6),
-      th: round(ov.theta, 4),
-    },
-  };
-}
-
 /**
- * `text`, a machine's configuration, with the camera called `camera` given what
- * `change` holds. Everything else, its other attributes and its frame's parent and
- * geometry among them, stays as written.
+ * The changes saving `change` to the camera called `camera` makes to `text`, the
+ * configuration as read, for the engine's `change_config`, which keeps everything
+ * else as written and refuses them if the file has changed since. The lens is set as
+ * two attributes, each whole. The frame goes through build mode's own rules
+ * (`build.ts`), so it keeps its parent, shape and any field not named, and its turn is
+ * written in the form the file already uses.
  */
-export function withCalibration(
+export function calibrationChanges(
   text: string,
   camera: string,
   change: CalibrationChange,
-): Changed {
-  const problem = configProblem(text);
-  if (problem) return { problem: `Fix the file first: ${problem}` };
-  const config = JSON.parse(text) as Config;
-  const components = Array.isArray(config.components) ? config.components : [];
-  const at = components.findIndex(
-    (c) =>
-      typeof c === "object" &&
-      c !== null &&
-      (c as { name?: unknown }).name === camera,
-  );
-  if (at < 0) {
-    return { problem: `${camera} is not in this file, so it cannot be saved` };
-  }
-  const component = { ...(components[at] as Config) };
-  const attributes = { ...((component.attributes as Config) ?? {}) };
+): ConfigChange[] | { problem: string } {
+  const changes: ConfigChange[] = [];
+  const set: Record<string, unknown> = {};
   if (change.intrinsics) {
     const i = change.intrinsics;
-    attributes.intrinsic_parameters = {
+    set.intrinsic_parameters = {
       width_px: i.width_px,
       height_px: i.height_px,
       fx: round(i.fx, 3),
@@ -183,7 +155,7 @@ export function withCalibration(
   }
   if (change.distortion) {
     const d = change.distortion;
-    attributes.distortion_parameters = {
+    set.distortion_parameters = {
       rk1: significant(d.rk1, 6),
       rk2: significant(d.rk2, 6),
       rk3: significant(d.rk3, 6),
@@ -191,43 +163,21 @@ export function withCalibration(
       tp2: significant(d.tp2, 6),
     };
   }
-  component.attributes = attributes;
-  if (change.frame) {
-    const p = change.frame.placement;
-    component.frame = {
-      ...((component.frame as Config) ?? {}),
-      parent: change.frame.parent,
-      translation: { x: round(p.x, 2), y: round(p.y, 2), z: round(p.z, 2) },
-      orientation: ovDegrees(orientationVector(p.rotation)),
-    };
+  if (Object.keys(set).length > 0) {
+    changes.push({ kind: "attributes", component: camera, set });
   }
-  const written = [...components];
-  written[at] = component;
-  return { text: write({ ...config, components: written }, text) };
-}
-
-/** `config` written back the way `text` was: the same indentation and last line break. */
-function write(config: Config, text: string): string {
-  const indent = /\n([ \t]+)"/.exec(text)?.[1] ?? "  ";
-  const written = JSON.stringify(config, null, indent);
-  return text.endsWith("\n") ? `${written}\n` : written;
-}
-
-/** The camera's frame's parent in `text`, or null when it has no frame there. */
-export function frameParentOf(text: string, camera: string): string | null {
-  try {
-    const config = JSON.parse(text) as Config;
-    const components = Array.isArray(config.components)
-      ? config.components
-      : [];
-    const component = components.find(
-      (c) => (c as { name?: unknown })?.name === camera,
-    ) as { frame?: { parent?: unknown } } | undefined;
-    const parent = component?.frame?.parent;
-    return typeof parent === "string" ? parent : null;
-  } catch {
-    return null;
+  if (change.placement) {
+    const read = readBuild(text);
+    if ("problem" in read) return { problem: read.problem };
+    if (!partOf(read, camera)) {
+      return {
+        problem: `${camera} has no frame in this file, so where it is cannot be saved`,
+      };
+    }
+    changes.push(...changesOf(placed(read, camera, change.placement)));
   }
+  if (changes.length === 0) return { problem: "Nothing is found yet to save" };
+  return changes;
 }
 
 /** A distance in pixels as the panel writes it: to a hundredth, with its unit. */

@@ -5,14 +5,14 @@ import {
   apartPx,
   boardInParent,
   boardProblem,
+  calibrationChanges,
   DEFAULT_BOARD,
-  frameParentOf,
   looksTheSameTurned,
   placeFromFields,
   predictedCorners,
-  withCalibration,
   withSpread,
 } from "./calibration";
+import { rotationOf } from "./orientation";
 import { aboutAxis, compose, ORIGIN, orientationVector } from "./pose";
 
 const CONFIG = `{
@@ -90,7 +90,7 @@ describe("placeFromFields", () => {
   });
 });
 
-describe("withCalibration", () => {
+describe("calibrationChanges", () => {
   const intrinsics = {
     width_px: 640,
     height_px: 480,
@@ -107,66 +107,77 @@ describe("withCalibration", () => {
     tp2: -0.0006,
   };
 
-  it("should write the lens where Viam reads it and keep the other attributes", () => {
-    const changed = withCalibration(CONFIG, "cam", { intrinsics, distortion });
-    if ("problem" in changed) throw new Error(changed.problem);
-    const cam = JSON.parse(changed.text).components[0];
-    expect(cam.attributes.lens).toEqual({ fx: 600 });
-    expect(cam.attributes.intrinsic_parameters).toEqual({
-      width_px: 640,
-      height_px: 480,
-      fx: 604.123,
-      fy: 601.5,
-      ppx: 324.2,
-      ppy: 236.9,
-    });
-    expect(cam.attributes.distortion_parameters).toEqual({
-      rk1: -0.180123,
-      rk2: 0.05,
-      rk3: 0,
-      tp1: 0.000912346,
-      tp2: -0.0006,
-    });
-    expect(cam.frame.translation).toEqual({ x: 0, y: 0, z: 0 });
+  it("should set the lens as two attributes, each whole, written to what it can tell", () => {
+    expect(
+      calibrationChanges(CONFIG, "cam", { intrinsics, distortion }),
+    ).toEqual([
+      {
+        kind: "attributes",
+        component: "cam",
+        set: {
+          intrinsic_parameters: {
+            width_px: 640,
+            height_px: 480,
+            fx: 604.123,
+            fy: 601.5,
+            ppx: 324.2,
+            ppy: 236.9,
+          },
+          distortion_parameters: {
+            rk1: -0.180123,
+            rk2: 0.05,
+            rk3: 0,
+            tp1: 0.000912346,
+            tp2: -0.0006,
+          },
+        },
+      },
+    ]);
   });
 
-  it("should move the frame within its parent and keep its shape", () => {
+  it("should move the frame within its parent and keep its shape, as build mode does", () => {
     const placement = compose(
       { ...ORIGIN, x: 12.3456, y: -7, z: 900.004 },
       { ...ORIGIN, rotation: aboutAxis([0, 1, 0], 180) },
     );
-    const changed = withCalibration(CONFIG, "cam", {
-      frame: { parent: "arm", placement },
-    });
-    if ("problem" in changed) throw new Error(changed.problem);
-    const frame = JSON.parse(changed.text).components[0].frame;
+    const changes = calibrationChanges(CONFIG, "cam", { placement });
+    if ("problem" in changes) throw new Error(changes.problem);
+    expect(changes).toHaveLength(1);
+    const [change] = changes;
+    if (change.kind !== "frame" || !change.frame) throw new Error("a frame");
+    const frame = change.frame as {
+      parent: string;
+      translation: { x: number; y: number; z: number };
+      orientation: { type: string; value: Record<string, number> };
+      geometry: unknown;
+    };
     expect(frame.parent).toBe("arm");
-    expect(frame.translation).toEqual({ x: 12.35, y: -7, z: 900 });
+    expect(frame.translation.x).toBeCloseTo(12.3456, 6);
+    expect(frame.translation.z).toBeCloseTo(900.004, 6);
     expect(frame.orientation.type).toBe("ov_degrees");
-    expect(frame.orientation.value.z).toBeCloseTo(-1, 6);
+    // Read back as viam-server reads it, it is the turn found.
+    const back = rotationOf(frame.orientation);
+    expect(
+      Math.abs(
+        back.w * placement.rotation.w +
+          back.x * placement.rotation.x +
+          back.y * placement.rotation.y +
+          back.z * placement.rotation.z,
+      ),
+    ).toBeCloseTo(1, 9);
     expect(frame.geometry).toEqual({ type: "box", x: 30, y: 30, z: 30 });
   });
 
-  it("should keep the file's indentation and last line break", () => {
-    const changed = withCalibration(CONFIG, "cam", { intrinsics });
-    if ("problem" in changed) throw new Error(changed.problem);
-    expect(changed.text).toMatch(/^\{\n {4}"components"/);
-    expect(changed.text.endsWith("}\n")).toBe(true);
-  });
-
-  it("should refuse a camera the file does not have, and a file that is not JSON", () => {
-    expect(withCalibration(CONFIG, "nope", { intrinsics })).toEqual({
-      problem: "nope is not in this file, so it cannot be saved",
+  it("should refuse a place for a camera with no frame in the file, and nothing at all", () => {
+    expect(calibrationChanges(CONFIG, "arm", { placement: ORIGIN })).toEqual({
+      problem: "arm has no frame in this file, so where it is cannot be saved",
     });
-    expect("problem" in withCalibration("{", "cam", { intrinsics })).toBe(true);
-  });
-});
-
-describe("frameParentOf", () => {
-  it("should name the frame the camera hangs from", () => {
-    expect(frameParentOf(CONFIG, "cam")).toBe("arm");
-    expect(frameParentOf(CONFIG, "arm")).toBeNull();
-    expect(frameParentOf("{", "cam")).toBeNull();
+    expect(calibrationChanges(CONFIG, "cam", {})).toEqual({
+      problem: "Nothing is found yet to save",
+    });
+    expect(
+      "problem" in calibrationChanges("{", "cam", { placement: ORIGIN }),
+    ).toBe(true);
   });
 });
 

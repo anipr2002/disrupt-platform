@@ -728,9 +728,14 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   Brown–Conrady `distortion_parameters`) from pictures of the board, solved again as
   each is taken, each number with its spread; and finds where it is in its parent from
   pictures of the board at a known place in any frame of the Scene, which covers a
-  fixed camera and one on an arm. Saving writes both through the configuration file
-  after showing the diff, so the frame keeps its parent and the camera's view moves
-  once viam-server applies it. A board must show every corner to be used; one whose
+  fixed camera and one on an arm. Saving writes both through the same change to the
+  configuration file that build mode saves with, after showing the diff, so the frame
+  keeps its parent, shape and the form of its turn, a file changed since it was read is
+  never written over (the panel says so and offers to put the calibration on the new
+  file), and the camera's view moves once viam-server applies it. Calibrating, build
+  mode and move mode are one at a time: Calibrate leaves the other two, and waits while
+  build mode has changes not saved; either mode puts the panel away with its pictures
+  kept. A board must show every corner to be used; one whose
   two counts are both odd or both even (such as Viam's printed 8 × 6) can find a lens
   but not place a camera, which the panel says. rk3 is held at zero unless the
   pictures pin it down. Not built: hand-eye calibration where the board's place is not
