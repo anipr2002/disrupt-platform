@@ -104,9 +104,11 @@ describe("machinePages", () => {
         configurable: true,
         reachable: true,
         framed: true,
+        dashboards: true,
       }),
     ).toEqual([
       "timeline",
+      "dashboards",
       "control",
       "tuning",
       "scene",
@@ -123,6 +125,14 @@ describe("machinePages", () => {
       "logs",
       "connect",
     ]);
+  });
+
+  it("offers dashboards only for a machine with an address to keep them by", () => {
+    expect(machinePages(able({ dashboards: true }))).toEqual([
+      "timeline",
+      "dashboards",
+    ]);
+    expect(machinePages(NOTHING)).not.toContain("dashboards");
   });
 });
 

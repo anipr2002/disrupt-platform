@@ -11,6 +11,7 @@ import {
   AiSquareSparkleIcon,
   BarChartIcon,
   BoxIcon,
+  CategoryIcon,
   ClipboardIcon,
   Filter2Icon,
   GamingControllerIcon,
@@ -24,6 +25,7 @@ import { FOCUS, NUMBER } from "../ui/styles";
 const ICONS: Record<Route, ComponentType<{ className?: string }>> = {
   machines: Home2Icon,
   timeline: BarChartIcon,
+  dashboards: CategoryIcon,
   control: GamingControllerIcon,
   tuning: Filter2Icon,
   scene: BoxIcon,

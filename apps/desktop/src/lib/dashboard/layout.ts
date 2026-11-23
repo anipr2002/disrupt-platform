@@ -614,7 +614,9 @@ export function zoneRect(rect: Rect, zone: Zone): Rect {
 
 /**
  * The panel a key moving `way` from `from` goes to: of those whose rect lies that way,
- * the nearest, counting a sideways offset twice so the one straight across wins.
+ * the one whose facing edge is nearest; of those equally near, the one sharing most of
+ * the side it is reached across; then the one least far to the side; then the first
+ * in reading order.
  */
 export function neighbour(
   rects: ReadonlyMap<string, Rect>,
@@ -623,38 +625,41 @@ export function neighbour(
 ): string | null {
   const here = rects.get(from);
   if (!here) return null;
-  const centre = (r: Rect) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
-  const c = centre(here);
+  const across = way === "left" || way === "right";
   let best: string | null = null;
-  let bestScore = Number.POSITIVE_INFINITY;
+  let bestScore: [number, number, number] | null = null;
   for (const [id, rect] of rects) {
     if (id === from) continue;
-    const ahead =
+    const gap =
       way === "left"
-        ? rect.x + rect.width <= here.x + 1
+        ? here.x - (rect.x + rect.width)
         : way === "right"
-          ? rect.x >= here.x + here.width - 1
+          ? rect.x - (here.x + here.width)
           : way === "up"
-            ? rect.y + rect.height <= here.y + 1
-            : rect.y >= here.y + here.height - 1;
-    if (!ahead) continue;
-    const o = centre(rect);
-    const along = way === "left" || way === "right" ? o.x - c.x : o.y - c.y;
-    // Overlapping along the other axis counts as straight across.
-    const overlap =
-      way === "left" || way === "right"
-        ? Math.min(rect.y + rect.height, here.y + here.height) -
-          Math.max(rect.y, here.y)
-        : Math.min(rect.x + rect.width, here.x + here.width) -
-          Math.max(rect.x, here.x);
-    const sideways =
-      overlap > 0
-        ? 0
-        : way === "left" || way === "right"
-          ? Math.abs(o.y - c.y)
-          : Math.abs(o.x - c.x);
-    const score = Math.abs(along) + sideways * 2;
-    if (score < bestScore) {
+            ? here.y - (rect.y + rect.height)
+            : rect.y - (here.y + here.height);
+    if (gap < -1) continue;
+    const overlap = across
+      ? Math.min(rect.y + rect.height, here.y + here.height) -
+        Math.max(rect.y, here.y)
+      : Math.min(rect.x + rect.width, here.x + here.width) -
+        Math.max(rect.x, here.x);
+    const sideways = across
+      ? Math.abs(rect.y + rect.height / 2 - (here.y + here.height / 2))
+      : Math.abs(rect.x + rect.width / 2 - (here.x + here.width / 2));
+    // Within a few pixels counts as equal, so the first in reading order wins a tie.
+    const score: [number, number, number] = [
+      Math.round(Math.max(gap, 0) / 4),
+      -Math.round(Math.max(overlap, 0) / 4),
+      Math.round(sideways / 4),
+    ];
+    if (
+      !bestScore ||
+      score[0] < bestScore[0] ||
+      (score[0] === bestScore[0] &&
+        (score[1] < bestScore[1] ||
+          (score[1] === bestScore[1] && score[2] < bestScore[2])))
+    ) {
       bestScore = score;
       best = id;
     }

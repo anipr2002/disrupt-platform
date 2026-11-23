@@ -13,6 +13,11 @@ interface Props {
   /** Kept up to date by the plots' drawing loop. */
   windowRef: React.RefObject<ShownWindow | null>;
   onError: (message: string) => void;
+  /**
+   * Whether it fills the room it is given, as a dashboard's panel, whose tab names it,
+   * rather than sitting under the plots with a title of its own.
+   */
+  fill?: boolean;
 }
 
 /** How many entries are listed, the newest of the stretch on screen. */
@@ -32,7 +37,7 @@ interface Shown {
  * what was logged is read straight down from the moment it happened. A strip marks
  * where each entry falls, errors in red. Pressing an entry shows all of it.
  */
-export function LogPanel({ link, windowRef, onError }: Props) {
+export function LogPanel({ link, windowRef, onError, fill = false }: Props) {
   const [shown, setShown] = useState<Shown | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const list = useRef<HTMLOListElement>(null);
@@ -87,7 +92,10 @@ export function LogPanel({ link, windowRef, onError }: Props) {
     <section
       aria-label="Log"
       data-testid="log-panel"
-      className="flex h-56 shrink-0 flex-col border-t border-zinc-100"
+      className={clsx(
+        "flex flex-col",
+        fill ? "size-full min-h-0" : "h-56 shrink-0 border-t border-zinc-100",
+      )}
     >
       <div
         data-testid="log-marks"
@@ -107,8 +115,18 @@ export function LogPanel({ link, windowRef, onError }: Props) {
           />
         ))}
       </div>
-      <header className="flex items-baseline gap-2 px-6 pt-1 pb-1.5">
-        <h2 className="text-[13px] font-semibold tracking-tighter text-zinc-900">
+      <header
+        className={clsx(
+          "flex items-baseline gap-2 pt-1 pb-1.5",
+          fill ? "px-3" : "px-6",
+        )}
+      >
+        <h2
+          className={clsx(
+            "text-[13px] font-semibold tracking-tighter text-zinc-900",
+            fill && "sr-only",
+          )}
+        >
           Log
         </h2>
         <span data-testid="log-count" className="text-xs text-zinc-400">

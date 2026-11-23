@@ -377,6 +377,30 @@ describe("neighbour", () => {
     expect(neighbour(rects, "a", "right")).toBe("b");
   });
 
+  it("should go to the one sharing most of its side when several are equally near", () => {
+    // s | k        s: 0–120 high, p: 121–200; k: 0–99, c: 100–200
+    // p | c
+    const uneven = new Map<string, Rect>([
+      ["s", { x: 0, y: 0, width: 100, height: 120 }],
+      ["p", { x: 0, y: 121, width: 100, height: 79 }],
+      ["k", { x: 101, y: 0, width: 100, height: 99 }],
+      ["c", { x: 101, y: 100, width: 100, height: 100 }],
+    ]);
+
+    expect(neighbour(uneven, "c", "left")).toBe("p");
+    expect(neighbour(uneven, "k", "left")).toBe("s");
+  });
+
+  it("should go to the nearer of two columns that way", () => {
+    const columns = new Map<string, Rect>([
+      ["a", { x: 0, y: 0, width: 100, height: 100 }],
+      ["b", { x: 101, y: 50, width: 100, height: 100 }],
+      ["c", { x: 202, y: 0, width: 100, height: 100 }],
+    ]);
+
+    expect(neighbour(columns, "a", "right")).toBe("b");
+  });
+
   it("should go nowhere at the edge", () => {
     expect(neighbour(rects, "a", "left")).toBeNull();
     expect(neighbour(rects, "a", "up")).toBeNull();

@@ -34,7 +34,28 @@ export type Command =
   /** Begins an episode now, or ends the one begun. */
   | { kind: "begin-episode" }
   | { kind: "end-episode" }
-  | { kind: "stop" };
+  | { kind: "stop" }
+  /** Something done on the dashboard shown. */
+  | { kind: "dashboard"; does: DashboardCommand };
+
+/** What the palette does on the Dashboards page. */
+export type DashboardCommand =
+  | { kind: "add-panel" }
+  | { kind: "new" }
+  | { kind: "show"; id: string }
+  | { kind: "maximise" }
+  | { kind: "close-panel" };
+
+/** What the palette knows of the Dashboards page while it is shown. */
+export interface DashboardsShown {
+  /** Every dashboard of the machine, in order. */
+  dashboards: readonly { id: string; name: string }[];
+  shown: string | null;
+  /** The title of the panel the keyboard is in, if any. */
+  focused: string | null;
+  /** Whether that panel fills the page. */
+  maximised: boolean;
+}
 
 /** The kinds of item, in the order they are listed before anything is typed. */
 export type Group =
@@ -56,6 +77,8 @@ export const GROUP_TITLES: Record<Group, string> = {
 const PLACE_KEYWORDS: Record<Route, string> = {
   machines: "home connect add switch address",
   timeline: "plots signals traces log",
+  dashboards: "dashboard workspace panels tiles layout teleop operator",
+
   control: "controls drive move components",
   tuning: "pid gains control loop step auto-tune motor",
   scene: "3d frames poses arm obstacles geometry kinematics",
@@ -115,6 +138,8 @@ export interface PaletteState {
    * machine open, or a recording being played back.
    */
   shell: "shown" | "hidden" | null;
+  /** The Dashboards page, while it is shown. */
+  dashboards?: DashboardsShown | null;
   mac: boolean;
 }
 
@@ -166,6 +191,57 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
 
   if (layout)
     items.push(action("add-plot", "Add a plot", { kind: "add-plot" }));
+  const board = state.dashboards;
+  if (board) {
+    const does = (d: DashboardCommand): Command => ({
+      kind: "dashboard",
+      does: d,
+    });
+    items.push(
+      action("dashboard-add-panel", "Add panel…", does({ kind: "add-panel" }), {
+        keywords: "dashboard scene plot camera control log readings tile split",
+      }),
+    );
+    if (board.focused) {
+      items.push(
+        action(
+          "dashboard-maximise",
+          board.maximised ? "Restore panel" : "Maximise panel",
+          does({ kind: "maximise" }),
+          {
+            subject: board.focused,
+            shortcut: mac ? "⇧⌘↩" : "Ctrl+Shift+Enter",
+            keywords: "zoom fill full screen dashboard",
+          },
+        ),
+        action(
+          "dashboard-close-panel",
+          "Close panel",
+          does({ kind: "close-panel" }),
+          {
+            subject: board.focused,
+            keywords: "remove dashboard",
+          },
+        ),
+      );
+    }
+    items.push(
+      action("dashboard-new", "New dashboard", does({ kind: "new" }), {
+        keywords: "make create workspace",
+      }),
+    );
+    for (const dashboard of board.dashboards) {
+      if (dashboard.id === board.shown) continue;
+      items.push(
+        action(
+          `dashboard-show:${dashboard.id}`,
+          "Show dashboard",
+          does({ kind: "show", id: dashboard.id }),
+          { subject: dashboard.name, keywords: "switch dashboards" },
+        ),
+      );
+    }
+  }
   if (state.here === "timeline") {
     items.push(
       action(
@@ -452,6 +528,8 @@ export interface Handlers {
   stop: () => void;
   /** A fresh id for a plot. */
   newId: () => string;
+  /** Does something on the dashboard shown. */
+  dashboard?: (does: DashboardCommand) => void;
 }
 
 export function runCommand(command: Command, on: Handlers): void {
@@ -504,6 +582,9 @@ export function runCommand(command: Command, on: Handlers): void {
     }
     case "stop":
       on.stop();
+      break;
+    case "dashboard":
+      on.dashboard?.(command.does);
       break;
   }
 }

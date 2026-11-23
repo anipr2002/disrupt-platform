@@ -7,6 +7,7 @@
 /** The pages of the open machine, in the order the sidebar lists them. */
 export const MACHINE_PAGES = [
   "timeline",
+  "dashboards",
   "control",
   "tuning",
   "scene",
@@ -29,6 +30,7 @@ export const HOME: Route = "machines";
 export const ROUTE_TITLES: Record<Route, string> = {
   machines: "Machines",
   timeline: "Timeline",
+  dashboards: "Dashboards",
   control: "Control",
   tuning: "Tuning",
   scene: "Scene",

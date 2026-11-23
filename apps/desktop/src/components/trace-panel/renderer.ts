@@ -32,12 +32,13 @@ in vec2 aCorner;          // which corner of the quad: x and y are each -1 or 1
 in vec4 aStroke;          // (x0, value0, x1, value1); x is a fraction of the plot width
 uniform vec2 uValue;      // (centre of the value range, 1 / half the range)
 uniform vec2 uLane;       // (lane centre in clip space, lane half-height in clip space)
+uniform vec2 uColumns;    // (lane's left edge, lane's width), in device pixels
 uniform vec2 uViewport;   // canvas size in device pixels
 uniform float uHalfWidth; // half the stroke width in device pixels
 
 vec2 toPixels(vec2 point) {
   float y = uLane.x + (point.y - uValue.x) * uValue.y * uLane.y;
-  return vec2(point.x, y * 0.5 + 0.5) * uViewport;
+  return vec2(uColumns.x + point.x * uColumns.y, (y * 0.5 + 0.5) * uViewport.y);
 }
 
 void main() {
@@ -89,6 +90,16 @@ export interface LaneScene {
   series: { signalId: number; color: readonly [number, number, number] }[];
   /** How many value-axis ticks there is room for. */
   maxTicks: number;
+  /**
+   * Columns of the canvas the plot covers, in device pixels from the left, when it does
+   * not span the whole width, as plots side by side on a dashboard do.
+   */
+  left?: number;
+  cols?: number;
+  /** The plot's own frame, when plots of different widths each ask for their own. */
+  frame?: Frame | null;
+  /** The plot's own time ticks, as fractions of its width. */
+  timeTicks?: readonly number[];
 }
 
 /** What was drawn for one plot, for whoever labels its value axis. */
@@ -132,6 +143,7 @@ export class TraceRenderer {
   private readonly uValue: WebGLUniformLocation | null;
   private readonly uLane: WebGLUniformLocation | null;
   private readonly uViewport: WebGLUniformLocation | null;
+  private readonly uColumns: WebGLUniformLocation | null;
   private readonly uHalfWidth: WebGLUniformLocation | null;
   private readonly uColor: WebGLUniformLocation | null;
 
@@ -161,6 +173,7 @@ export class TraceRenderer {
     this.uValue = gl.getUniformLocation(program, "uValue");
     this.uLane = gl.getUniformLocation(program, "uLane");
     this.uViewport = gl.getUniformLocation(program, "uViewport");
+    this.uColumns = gl.getUniformLocation(program, "uColumns");
     this.uHalfWidth = gl.getUniformLocation(program, "uHalfWidth");
     this.uColor = gl.getUniformLocation(program, "uColor");
 
@@ -228,9 +241,13 @@ export class TraceRenderer {
     // Each plot clips its own drawing, so nothing spills into its neighbours.
     gl.enable(gl.SCISSOR_TEST);
 
-    const byId = new Map<number, FrameSeries>();
-    for (const series of frame?.series ?? []) byId.set(series.signalId, series);
-    const plotWidth = this.canvas.clientWidth;
+    const seriesOf = (shown: Frame | null | undefined) => {
+      const byId = new Map<number, FrameSeries>();
+      for (const series of shown?.series ?? [])
+        byId.set(series.signalId, series);
+      return byId;
+    };
+    const shared = seriesOf(frame);
     const stats: DrawStats = {
       vertices: 0,
       drawCalls: 0,
@@ -260,6 +277,13 @@ export class TraceRenderer {
       const visible = clip(lane, height);
       if (!visible) continue;
 
+      const left = lane.left ?? 0;
+      const cols = lane.cols ?? width;
+      if (cols <= 0) continue;
+      const byId = lane.frame === undefined ? shared : seriesOf(lane.frame);
+      const plotWidth = cols / ratio;
+      gl.uniform2f(this.uColumns, left, cols);
+
       // First pass: build every signal's strokes, which also finds the range in view.
       this.extent.reset();
       lane.series.forEach((entry, i) => {
@@ -284,14 +308,15 @@ export class TraceRenderer {
       stats.lanes.push({ key: lane.key, lo: range.lo, hi: range.hi, ticks });
 
       // Scissor rows count from the bottom of the canvas; ours count from the top.
-      gl.scissor(0, height - visible.top - visible.rows, width, visible.rows);
+      gl.scissor(left, height - visible.top - visible.rows, cols, visible.rows);
       const centre = 1 - ((lane.top + lane.rows / 2) / height) * 2;
       const halfHeight = lane.rows / height;
 
       // Time ticks run the full height of the plot: with this range, a value of -1
       // is its bottom edge and 1 its top.
-      this.grid.reset(timeTicks.length);
-      for (const x of timeTicks) this.grid.add(x, -1, x, 1);
+      const ticksX = lane.timeTicks ?? timeTicks;
+      this.grid.reset(ticksX.length);
+      for (const x of ticksX) this.grid.add(x, -1, x, 1);
       gl.uniform2f(this.uValue, 0, 1);
       gl.uniform2f(this.uLane, centre, halfHeight);
       paint(this.grid, GRID_COLOR, GRID_WIDTH);

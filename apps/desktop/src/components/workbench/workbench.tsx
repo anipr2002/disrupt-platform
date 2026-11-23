@@ -15,6 +15,8 @@ import { useRecordedFrames } from "@/lib/scene/use-recorded-frames";
 import { holdShown } from "@/lib/workbench/agents";
 import { isCamera } from "@/lib/workbench/camera";
 import {
+  type DashboardCommand,
+  type DashboardsShown,
   type PaletteItem,
   type PaletteState,
   runCommand,
@@ -73,6 +75,7 @@ import { useMachine } from "@/lib/workbench/use-machine";
 import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
+import { DashboardsPage } from "../dashboard/dashboards-page";
 import { SquareListIcon } from "../icons/bulk.generated";
 import { ScenePage } from "../scene/scene-page";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
@@ -215,9 +218,31 @@ export function Workbench() {
     ? recordedFrames > 0
     : status?.state === "connected" &&
       ((frames !== null && frames.frames > 0) || drawnSomething);
+  // Dashboards are kept by the address of the machine they are of: the one connected,
+  // or the one a recording played back was made of.
+  const dashboardMachine = played
+    ? played.machine
+    : status && status.state !== "idle"
+      ? status.address
+      : null;
+  const dashboards = dashboardMachine !== null;
   const abilities = useMemo(
-    () => ({ drivable, tunable, logged, configurable, reachable, framed }),
-    [drivable, tunable, logged, configurable, reachable, framed],
+    () => ({
+      drivable,
+      tunable,
+      logged,
+      configurable,
+      reachable,
+      framed,
+      dashboards,
+    }),
+    [drivable, tunable, logged, configurable, reachable, framed, dashboards],
+  );
+  // What the Dashboards page offers the palette while it is shown, and its commands.
+  const [dashboardsShown, setDashboardsShown] =
+    useState<DashboardsShown | null>(null);
+  const dashboardCommands = useRef<((does: DashboardCommand) => void) | null>(
+    null,
   );
   // Where the plots are in time, for the scene, which follows them.
   const cursorRef = useRef<PlotCursor | null>(null);
@@ -457,6 +482,7 @@ export function Workbench() {
       episode: paletteEpisode,
       canMake,
       shell: shellOffered ? (shellShown ? "shown" : "hidden") : null,
+      dashboards: page === "dashboards" ? dashboardsShown : null,
       mac,
     }),
     [
@@ -474,6 +500,7 @@ export function Workbench() {
       canMake,
       shellOffered,
       shellShown,
+      dashboardsShown,
       mac,
     ],
   );
@@ -503,6 +530,7 @@ export function Workbench() {
       toggleShell,
       stop: () => stopButton.current?.stop(),
       newId: () => crypto.randomUUID(),
+      dashboard: (does) => dashboardCommands.current?.(does),
     });
 
   const effectiveListMotion =
@@ -773,6 +801,33 @@ export function Workbench() {
             }
           />
         )}
+        {live &&
+          page === "dashboards" &&
+          shownLink &&
+          dashboardMachine &&
+          (!played || replay) && (
+            <DashboardsPage
+              // A fresh page per machine and per recording.
+              key={timeKey}
+              link={shownLink}
+              storeLink={live.link}
+              machine={dashboardMachine}
+              status={played ? null : status}
+              signals={signals ?? []}
+              playback={played !== null}
+              framed={framed}
+              revision={played ? null : (frames?.revision ?? null)}
+              cameras={cameras}
+              logged={logged}
+              stops={stops}
+              cursorRef={cursorRef}
+              viewRef={viewRef}
+              onError={played ? setPlayProblem : fail}
+              mac={mac}
+              onShown={setDashboardsShown}
+              commandsRef={dashboardCommands}
+            />
+          )}
         {live && page === "logs" && shownLink && (
           <LogsPage
             // A fresh search per machine and per recording.

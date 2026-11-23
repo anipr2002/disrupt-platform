@@ -113,17 +113,23 @@ export function CameraPanel({
  * past, since each picture is kept and recorded with its results. Live, the pictures
  * are taken through the service whose configuration names the camera.
  */
-function CameraTile({
+export function CameraTile({
   link,
   camera,
   named,
   windowRef,
   pointerRef,
   playback,
+  fill = false,
 }: Omit<Props, "cameras"> & {
   camera: string;
   /** Whether to say which camera this is: the machine has several. */
   named: boolean;
+  /**
+   * Whether the picture fills the room it is given, with its line under it, as in a
+   * dashboard's panel, rather than sitting at its own size beside its line.
+   */
+  fill?: boolean;
 }) {
   const [sources, setSources] = useState<string[]>([]);
   const [source, setSource] = useState<string | undefined>(undefined);
@@ -281,14 +287,18 @@ function CameraTile({
       data-camera={camera}
       // Several side by side: each is as wide as its picture, its line under it.
       className={clsx(
-        "flex h-full shrink-0",
-        named ? "w-min flex-col gap-1.5" : "gap-4",
+        fill
+          ? "flex size-full min-h-0 flex-col"
+          : named
+            ? "flex h-full w-min shrink-0 flex-col gap-1.5"
+            : "flex h-full shrink-0 gap-4",
       )}
     >
       <div
         className={clsx(
-          "relative flex shrink-0",
-          named ? "min-h-0 flex-1" : "h-full",
+          "relative flex",
+          fill ? "min-h-0 flex-1" : "shrink-0",
+          !fill && (named ? "min-h-0 flex-1" : "h-full"),
         )}
       >
         <canvas
@@ -302,7 +312,9 @@ function CameraTile({
           // A picture of another moment than the one shown is dimmed, so it is not
           // taken for that moment.
           className={clsx(
-            "h-full w-auto rounded-lg bg-zinc-100 object-contain outline outline-1 -outline-offset-1 outline-black/10",
+            fill
+              ? "size-full object-contain"
+              : "h-full w-auto rounded-lg bg-zinc-100 object-contain outline outline-1 -outline-offset-1 outline-black/10",
             missing && "opacity-40",
           )}
         />
@@ -318,7 +330,11 @@ function CameraTile({
       <figcaption
         className={clsx(
           "flex min-w-0 flex-col text-[13px]",
-          named ? "gap-1.5" : "w-56 gap-2",
+          fill
+            ? "shrink-0 gap-1.5 px-3 py-2"
+            : named
+              ? "gap-1.5"
+              : "w-56 gap-2",
         )}
       >
         <p

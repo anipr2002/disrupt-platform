@@ -210,9 +210,17 @@ export class DashboardStore {
     }
   }
 
-  dispose(): void {
+  /** Takes answers from the engine again, after `stop`. */
+  start(): void {
+    this.disposed = false;
+  }
+
+  /**
+   * Writes every change waiting and stops taking answers, as the page closes. The page
+   * may open again on the same store, as React does twice in development.
+   */
+  stop(): void {
     this.flush();
     this.disposed = true;
-    this.listeners.clear();
   }
 }

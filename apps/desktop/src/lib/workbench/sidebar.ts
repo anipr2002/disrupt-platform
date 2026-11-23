@@ -5,8 +5,9 @@
  * A place appears once there is something behind it: Control once the open machine
  * has a component to drive, Tuning once it has a motor whose loop this app can reach,
  * Logs and Configure once it is a machine this app runs from a file, Scene once it has
- * parts with frames, and Connect for a real machine rather than the demo or a
- * recording.
+ * parts with frames, Connect for a real machine rather than the demo or a
+ * recording, and Dashboards for a machine with an address to keep them by, live or
+ * played back.
  */
 
 import type { MachineStatus } from "@/lib/datalink/client";
@@ -79,6 +80,11 @@ export interface MachineAbilities {
    * grid alone would be an empty page.
    */
   framed?: boolean;
+  /**
+   * A real machine, or a recording of one: dashboards are kept by the machine's
+   * address, so the demo has none.
+   */
+  dashboards?: boolean;
 }
 
 /** An open machine with nothing beyond its timeline, such as the demo. */
@@ -94,6 +100,7 @@ export const ONLY_TIMELINE: MachineAbilities = {
 export function machinePages(abilities: MachineAbilities): MachinePage[] {
   const offered: Record<MachinePage, boolean> = {
     timeline: true,
+    dashboards: abilities.dashboards ?? false,
     control: abilities.drivable,
     tuning: abilities.tunable,
     scene: abilities.framed ?? false,

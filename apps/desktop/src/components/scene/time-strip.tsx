@@ -133,6 +133,9 @@ export function TimeStrip({
         if (view.endNs === null) play(false);
       }
       const view = viewRef.current;
+      // Plots beside the strip move the same view; the same value again re-renders
+      // nothing.
+      setLive(view.endNs === null);
       const key = String(view.endNs ?? "live");
       if (inFlight || (view.endNs !== null && key === shownKey)) return;
       if (ids.length === 0) return;

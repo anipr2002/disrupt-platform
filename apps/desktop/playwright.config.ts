@@ -5,6 +5,7 @@ import {
   BUILD_VERSIONS_FOLDER,
 } from "./e2e/build-folder";
 import { CALIBRATION_VERSIONS_FOLDER } from "./e2e/calibration-folder";
+import { DASHBOARDS_FOLDER, DASHBOARDS_SOCKET } from "./e2e/dashboards-engine";
 import { HOLD_FILE, HOLD_SOCKET } from "./e2e/hold-engine";
 import { CONFIG_VERSIONS_FOLDER, MACHINES_FOLDER } from "./e2e/machines-folder";
 import { MOTION_AGENT_SOCKET } from "./e2e/motion-socket";
@@ -466,6 +467,24 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_RECORDINGS: ROVER_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the dashboards tests, which keeps dashboards in a
+      // folder made fresh for each run and serves agents on a socket of its own, and
+      // runs a machine from a configuration file on 18127 with Disrupt's simulated arm
+      // and rover. Pages reach it with `?port=4806&token=dashboards`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4806",
+        DISRUPT_TOKEN: "dashboards",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_DASHBOARDS: DASHBOARDS_FOLDER,
+        DISRUPT_AGENT_SOCKET: DASHBOARDS_SOCKET,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

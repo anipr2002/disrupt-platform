@@ -186,9 +186,22 @@ describe("DashboardStore", () => {
     await store.refresh();
 
     store.change("a", (d) => ({ ...d, name: "Arm" }));
-    store.dispose();
+    store.stop();
 
     expect(engine.saves.map((s) => s.dashboard.name)).toEqual(["Arm"]);
+  });
+
+  it("should take answers again when the page opens again on the same store", async () => {
+    const engine = new FakeEngine();
+    engine.kept = [dashboard("a")];
+    const store = new DashboardStore(engine, "m");
+
+    store.start();
+    store.stop();
+    store.start();
+    await store.refresh();
+
+    expect(store.current().dashboards.map((d) => d.id)).toEqual(["a"]);
   });
 
   it("should show a dashboard and tell the engine", async () => {

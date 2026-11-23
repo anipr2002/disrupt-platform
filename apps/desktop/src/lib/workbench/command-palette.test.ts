@@ -686,6 +686,51 @@ describe("plotSignal", () => {
   });
 });
 
+describe("the Dashboards page's items", () => {
+  const board = {
+    dashboards: [
+      { id: "d1", name: "Overview" },
+      { id: "d2", name: "Arm tuning" },
+    ],
+    shown: "d1",
+    focused: "arm1/joint0 and 5 more",
+    maximised: false,
+  };
+
+  it("offers to add a panel, maximise or close the one with the keyboard, and show the others", () => {
+    const items = paletteItems(state({ dashboards: board, mac: true }));
+    const verbs = items
+      .filter((item) => item.command.kind === "dashboard")
+      .map((item) => [item.verb, item.subject, item.shortcut]);
+
+    expect(verbs).toEqual([
+      ["Add panel…", null, null],
+      ["Maximise panel", "arm1/joint0 and 5 more", "⇧⌘↩"],
+      ["Close panel", "arm1/joint0 and 5 more", null],
+      ["New dashboard", null, null],
+      ["Show dashboard", "Arm tuning", null],
+    ]);
+  });
+
+  it("offers to restore a panel that fills the page, and nothing for a panel when none has the keyboard", () => {
+    const restoring = paletteItems(
+      state({ dashboards: { ...board, maximised: true } }),
+    );
+    const unfocused = paletteItems(
+      state({ dashboards: { ...board, focused: null } }),
+    );
+
+    expect(restoring.some((item) => item.verb === "Restore panel")).toBe(true);
+    expect(unfocused.some((item) => item.verb === "Close panel")).toBe(false);
+  });
+
+  it("offers nothing of dashboards on another page", () => {
+    expect(
+      paletteItems(state()).some((item) => item.command.kind === "dashboard"),
+    ).toBe(false);
+  });
+});
+
 describe("runCommand", () => {
   const handlers = () => {
     let shown: Layout = layout(["a"]);
@@ -706,9 +751,18 @@ describe("runCommand", () => {
       toggleShell: vi.fn(),
       stop: vi.fn(),
       newId: vi.fn(() => "fresh"),
+      dashboard: vi.fn(),
     } satisfies Handlers;
     return { on, layout: () => shown };
   };
+
+  it("hands what is done on a dashboard to the page", () => {
+    const { on } = handlers();
+
+    runCommand({ kind: "dashboard", does: { kind: "show", id: "d2" } }, on);
+
+    expect(on.dashboard).toHaveBeenCalledWith({ kind: "show", id: "d2" });
+  });
 
   it("opens the controls for a component", () => {
     const { on } = handlers();

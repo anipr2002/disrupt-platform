@@ -85,7 +85,91 @@ export function ControlPanel({
   const partOf = useMachineParts(link, status);
   const current =
     components.find((m) => m.name === selected) ?? components[0] ?? null;
-  const kind = current ? moverKind(current) : null;
+
+  // Components viam-server could not start, which cannot be driven: they say why.
+  const failures = failed.length > 0 && (
+    <HealthList
+      health={{ starting: false, parts: failed, modules: [] }}
+      label="Failed to start"
+      title="Failed to start"
+      services={false}
+      modules={false}
+    />
+  );
+  if (!current) {
+    return failures ? (
+      <aside
+        id={CONTROL_PANEL_ID}
+        aria-label="Control"
+        className="flex h-full w-80 flex-col gap-3 overflow-y-auto border-l border-zinc-100 px-4 pt-3 pb-5 text-[13px]"
+      >
+        <p className="text-zinc-500">Nothing on this machine can be driven.</p>
+        {failures}
+      </aside>
+    ) : null;
+  }
+  return (
+    <aside
+      id={CONTROL_PANEL_ID}
+      aria-label="Control"
+      className="flex h-full w-80 flex-col gap-5 overflow-y-auto border-l border-zinc-100 px-4 pt-3 pb-5 text-[13px]"
+    >
+      <Movers
+        movers={components}
+        current={current.name}
+        onSelect={onSelect}
+        partOf={partOf}
+      />
+      {failures}
+      <ComponentControls
+        link={link}
+        component={current}
+        signals={signals}
+        stops={stops}
+        partOf={partOf}
+      />
+      <SessionNote session={status.session} />
+    </aside>
+  );
+}
+
+/** Whether what was started here stops by itself if the app loses the machine. */
+export function SessionNote({ session }: { session: boolean }) {
+  return (
+    <p className={session ? "mt-auto text-zinc-500" : "mt-auto text-zinc-700"}>
+      {session
+        ? "Anything started here stops by itself if this app loses the machine."
+        : "Sessions are off on this machine, so anything started here keeps going if this app closes."}
+    </p>
+  );
+}
+
+/**
+ * The controls of one component: what to ask of it, the values, the button, its own
+ * Stop when it can move, and a DoCommand. What was typed, and how each command went,
+ * are kept per component, so going to another and back keeps them.
+ */
+export function ComponentControls({
+  link,
+  component: current,
+  signals,
+  stops,
+  partOf,
+  idPrefix = "control",
+  named = true,
+}: {
+  link: DataLink;
+  component: MachineResource;
+  signals: SignalInfo[];
+  /** Counts the presses of Stop, so a command it ended is no longer called running. */
+  stops: number;
+  partOf: (name: string) => PartOf;
+  /** Starts the ids of its fields, which must be unique on the page. */
+  idPrefix?: string;
+  /** Whether to show its name, which a dashboard's tab already shows. */
+  named?: boolean;
+}) {
+  const kind = moverKind(current);
 
   const [modes, setModes] = useState<Record<string, string>>({});
   const [values, setValues] = useState<Record<string, string>>({});
@@ -111,7 +195,7 @@ export function ControlPanel({
     );
   }, [stops]);
 
-  const name = current?.name ?? null;
+  const name = current.name;
   const kindModes = kind ? MODES[kind] : [];
   const mode: Mode | null =
     kindModes.find((m) => m.id === (name ? modes[name] : undefined)) ??
@@ -169,28 +253,6 @@ export function ControlPanel({
     }
   }, [filled, name, mode, fields, fill]);
 
-  // Components viam-server could not start, which cannot be driven: they say why.
-  const failures = failed.length > 0 && (
-    <HealthList
-      health={{ starting: false, parts: failed, modules: [] }}
-      label="Failed to start"
-      title="Failed to start"
-      services={false}
-      modules={false}
-    />
-  );
-  if (!current || !name) {
-    return failures ? (
-      <aside
-        id={CONTROL_PANEL_ID}
-        aria-label="Control"
-        className="flex h-full w-80 flex-col gap-3 overflow-y-auto border-l border-zinc-100 px-4 pt-3 pb-5 text-[13px]"
-      >
-        <p className="text-zinc-500">Nothing on this machine can be driven.</p>
-        {failures}
-      </aside>
-    ) : null;
-  }
   const run = runs[name];
   const stoppable = kind !== null && canStop(kind);
   const camera = isCamera(current);
@@ -310,230 +372,211 @@ export function ControlPanel({
     fields.some((f) => f.unit === "");
 
   return (
-    <aside
-      id={CONTROL_PANEL_ID}
-      aria-label="Control"
-      className="flex h-full w-80 flex-col gap-5 overflow-y-auto border-l border-zinc-100 px-4 pt-3 pb-5 text-[13px]"
+    <section
+      data-testid="controls"
+      data-component={name}
+      className="flex flex-col gap-4"
     >
-      <Movers
-        movers={components}
-        current={name}
-        onSelect={onSelect}
-        partOf={partOf}
-      />
-      {failures}
-
-      <section
-        data-testid="controls"
-        data-component={name}
-        className="flex flex-col gap-4"
-      >
-        <header>
-          <h2 className="truncate text-[15px] font-semibold tracking-tighter text-zinc-900">
-            {name}
-          </h2>
-          <p className="text-zinc-500">
-            {kind ?? kindOf(current.api)}
-            {onPart(partOf(name))}
-          </p>
-        </header>
-
-        {current.problem && (
-          <p className="break-words text-zinc-700">
-            Not answering: {current.problem}
-          </p>
-        )}
-
-        {kind && mode && kindModes.length > 1 && kind !== "gripper" && (
-          <ModePicker
-            component={name}
-            modes={kindModes}
-            chosen={mode.id}
-            onChoose={(id) => {
-              setProblem(null);
-              setModes((all) => ({ ...all, [name]: id }));
-            }}
-          />
-        )}
-
-        {kind && mode && (
-          <form
-            className="flex flex-col gap-4"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void send(mode, mode.choices?.[0]?.id);
-            }}
-          >
-            {fields.length > 0 && (
-              <div className="flex flex-col gap-2">
-                {fields.map((f) => (
-                  <ValueField
-                    key={`${name}|${mode.id}|${f.key}`}
-                    id={`control-${f.key}`}
-                    field={f}
-                    value={values[slot(name, mode.id, f.key)] ?? f.initial}
-                    onChange={(value) =>
-                      setValues((all) => ({
-                        ...all,
-                        [slot(name, mode.id, f.key)]: value,
-                      }))
-                    }
-                  />
-                ))}
-              </div>
-            )}
-            {unitless && (
-              <p className="-mt-2 text-zinc-500">
-                Degrees for a joint that turns, millimetres for one that slides.
-              </p>
-            )}
-            {waitingFor && <p className="text-zinc-500">{waitingFor}</p>}
-
-            <div className="flex gap-2">
-              {kind === "gripper" ? (
-                kindModes.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => void send(m)}
-                    className={PRIMARY}
-                  >
-                    {m.action}
-                  </button>
-                ))
-              ) : mode.choices ? (
-                mode.choices.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => void send(mode, c.id)}
-                    className={PRIMARY}
-                  >
-                    {c.label}
-                  </button>
-                ))
-              ) : (
-                <button type="submit" className={PRIMARY}>
-                  {mode.action}
-                </button>
-              )}
-              {stoppable && (
-                <button
-                  type="button"
-                  onClick={() => void stop()}
-                  className={SECONDARY}
-                >
-                  Stop {kind}
-                </button>
-              )}
-            </div>
-          </form>
-        )}
-
-        {firstRead && (
-          <button
-            type="button"
-            onClick={() =>
-              mode && void fill(name, mode.id, fields).catch(() => {})
-            }
-            className={`-mt-2 ${QUIET}`}
-          >
-            Fill in where it is now
-          </button>
-        )}
-
-        {camera && <CameraView key={name} link={link} camera={name} />}
-
-        {(kind || camera) && !doOpen && (
-          <button
-            type="button"
-            aria-expanded={false}
-            onClick={() => setDoShown((all) => ({ ...all, [name]: true }))}
-            className={QUIET}
-          >
-            DoCommand…
-          </button>
-        )}
-
-        {doOpen && (
-          <form
-            aria-label="DoCommand"
-            className="flex flex-col gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void sendDoCommand();
-            }}
-          >
-            <label htmlFor="control-do-command" className="text-zinc-500">
-              DoCommand, as a JSON object
-            </label>
-            <textarea
-              id="control-do-command"
-              rows={4}
-              spellCheck={false}
-              autoComplete="off"
-              value={doCommandText}
-              onChange={(event) =>
-                setValues((all) => ({
-                  ...all,
-                  [slot(name, DO_COMMAND, "json")]: event.target.value,
-                }))
-              }
-              onKeyDown={(event) => {
-                // Enter makes a new line in JSON; the platform's submit key sends.
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault();
-                  void sendDoCommand();
-                }
-              }}
-              className={`resize-y rounded-lg bg-zinc-100 px-2.5 py-2 text-zinc-900 ${NUMBER} ${FOCUS}`}
-            />
-            <button type="submit" className={`${PRIMARY} flex-none`}>
-              Send DoCommand
-            </button>
-            {answer && (
-              <pre
-                data-testid="do-command-answer"
-                className={`max-h-48 overflow-auto rounded-lg bg-zinc-50 px-2.5 py-2 text-zinc-900 ${NUMBER}`}
-              >
-                {answer}
-              </pre>
-            )}
-          </form>
-        )}
-
-        <output
-          data-testid="control-said"
-          data-tone={said ? "trouble" : told?.tone}
+      <header>
+        <h2
           className={clsx(
-            "flex min-h-5 items-baseline gap-2 break-words",
-            said || told?.tone === "trouble"
-              ? "text-red-600"
-              : told?.tone === "live"
-                ? "text-indigo-600"
-                : "text-zinc-500",
+            "truncate text-[15px] font-semibold tracking-tighter text-zinc-900",
+            !named && "sr-only",
           )}
         >
-          {told?.tone === "live" && !said && (
-            <span
-              aria-hidden
-              className="size-1.5 shrink-0 translate-y-[-1px] self-center rounded-full bg-indigo-500"
-            />
-          )}
-          {said ?? told?.words}
-        </output>
-      </section>
+          {name}
+        </h2>
+        <p className="text-zinc-500">
+          {kind ?? kindOf(current.api)}
+          {onPart(partOf(name))}
+        </p>
+      </header>
 
-      <p
-        className={
-          status.session ? "mt-auto text-zinc-500" : "mt-auto text-zinc-700"
-        }
+      {current.problem && (
+        <p className="break-words text-zinc-700">
+          Not answering: {current.problem}
+        </p>
+      )}
+
+      {kind && mode && kindModes.length > 1 && kind !== "gripper" && (
+        <ModePicker
+          component={name}
+          modes={kindModes}
+          chosen={mode.id}
+          onChoose={(id) => {
+            setProblem(null);
+            setModes((all) => ({ ...all, [name]: id }));
+          }}
+        />
+      )}
+
+      {kind && mode && (
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send(mode, mode.choices?.[0]?.id);
+          }}
+        >
+          {fields.length > 0 && (
+            <div className="flex flex-col gap-2">
+              {fields.map((f) => (
+                <ValueField
+                  key={`${name}|${mode.id}|${f.key}`}
+                  id={`${idPrefix}-${f.key}`}
+                  field={f}
+                  value={values[slot(name, mode.id, f.key)] ?? f.initial}
+                  onChange={(value) =>
+                    setValues((all) => ({
+                      ...all,
+                      [slot(name, mode.id, f.key)]: value,
+                    }))
+                  }
+                />
+              ))}
+            </div>
+          )}
+          {unitless && (
+            <p className="-mt-2 text-zinc-500">
+              Degrees for a joint that turns, millimetres for one that slides.
+            </p>
+          )}
+          {waitingFor && <p className="text-zinc-500">{waitingFor}</p>}
+
+          <div className="flex gap-2">
+            {kind === "gripper" ? (
+              kindModes.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => void send(m)}
+                  className={PRIMARY}
+                >
+                  {m.action}
+                </button>
+              ))
+            ) : mode.choices ? (
+              mode.choices.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => void send(mode, c.id)}
+                  className={PRIMARY}
+                >
+                  {c.label}
+                </button>
+              ))
+            ) : (
+              <button type="submit" className={PRIMARY}>
+                {mode.action}
+              </button>
+            )}
+            {stoppable && (
+              <button
+                type="button"
+                onClick={() => void stop()}
+                className={SECONDARY}
+              >
+                Stop {kind}
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+
+      {firstRead && (
+        <button
+          type="button"
+          onClick={() =>
+            mode && void fill(name, mode.id, fields).catch(() => {})
+          }
+          className={`-mt-2 ${QUIET}`}
+        >
+          Fill in where it is now
+        </button>
+      )}
+
+      {camera && <CameraView key={name} link={link} camera={name} />}
+
+      {(kind || camera) && !doOpen && (
+        <button
+          type="button"
+          aria-expanded={false}
+          onClick={() => setDoShown((all) => ({ ...all, [name]: true }))}
+          className={QUIET}
+        >
+          DoCommand…
+        </button>
+      )}
+
+      {doOpen && (
+        <form
+          aria-label="DoCommand"
+          className="flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void sendDoCommand();
+          }}
+        >
+          <label htmlFor={`${idPrefix}-do-command`} className="text-zinc-500">
+            DoCommand, as a JSON object
+          </label>
+          <textarea
+            id={`${idPrefix}-do-command`}
+            rows={4}
+            spellCheck={false}
+            autoComplete="off"
+            value={doCommandText}
+            onChange={(event) =>
+              setValues((all) => ({
+                ...all,
+                [slot(name, DO_COMMAND, "json")]: event.target.value,
+              }))
+            }
+            onKeyDown={(event) => {
+              // Enter makes a new line in JSON; the platform's submit key sends.
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                void sendDoCommand();
+              }
+            }}
+            className={`resize-y rounded-lg bg-zinc-100 px-2.5 py-2 text-zinc-900 ${NUMBER} ${FOCUS}`}
+          />
+          <button type="submit" className={`${PRIMARY} flex-none`}>
+            Send DoCommand
+          </button>
+          {answer && (
+            <pre
+              data-testid="do-command-answer"
+              className={`max-h-48 overflow-auto rounded-lg bg-zinc-50 px-2.5 py-2 text-zinc-900 ${NUMBER}`}
+            >
+              {answer}
+            </pre>
+          )}
+        </form>
+      )}
+
+      <output
+        data-testid="control-said"
+        data-tone={said ? "trouble" : told?.tone}
+        className={clsx(
+          "flex min-h-5 items-baseline gap-2 break-words",
+          said || told?.tone === "trouble"
+            ? "text-red-600"
+            : told?.tone === "live"
+              ? "text-indigo-600"
+              : "text-zinc-500",
+        )}
       >
-        {status.session
-          ? "Anything started here stops by itself if this app loses the machine."
-          : "Sessions are off on this machine, so anything started here keeps going if this app closes."}
-      </p>
-    </aside>
+        {told?.tone === "live" && !said && (
+          <span
+            aria-hidden
+            className="size-1.5 shrink-0 translate-y-[-1px] self-center rounded-full bg-indigo-500"
+          />
+        )}
+        {said ?? told?.words}
+      </output>
+    </section>
   );
 }
 

@@ -110,7 +110,7 @@ const RANGE_WORD_WIDTH = "1.75rem";
  * `placeReading`. The word is set in the text face, so it reads as a word and not as
  * part of a number.
  */
-function writeReading(span: HTMLElement, text: string): void {
+export function writeReading(span: HTMLElement, text: string): void {
   if (span.dataset.text === text) return;
   span.dataset.text = text;
   const placed = placeReading(text, Number(span.dataset.width ?? 0));
@@ -150,7 +150,7 @@ function resizeLabels(parent: HTMLElement, count: number, className: string) {
   }
 }
 
-function writeTimeAxis(axis: HTMLElement, ticks: Tick[]): void {
+export function writeTimeAxis(axis: HTMLElement, ticks: Tick[]): void {
   resizeLabels(axis, ticks.length, TIME_TICK_CLASS);
   ticks.forEach((tick, i) => {
     const label = axis.children[i] as HTMLElement;
@@ -160,7 +160,7 @@ function writeTimeAxis(axis: HTMLElement, ticks: Tick[]): void {
 }
 
 /** Labels a plot's value axis to match the grid lines the renderer drew for it. */
-function writeValueAxis(axis: HTMLElement, lane: LaneDrawn): void {
+export function writeValueAxis(axis: HTMLElement, lane: LaneDrawn): void {
   // Written only when something changed: this runs every frame while data arrives.
   const key = `${lane.lo}|${lane.hi}|${lane.ticks.join(",")}`;
   if (axis.dataset.drawn === key) return;
