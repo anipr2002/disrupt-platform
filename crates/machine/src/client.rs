@@ -187,6 +187,14 @@ impl Client {
         Ok(window)
     }
 
+    /// This connection, making its calls in `other`'s session, so that what it sets
+    /// moving, and its heartbeats, count for that session.
+    #[must_use]
+    pub fn in_session_of(mut self, other: &Self) -> Self {
+        self.session.clone_from(&other.session);
+        self
+    }
+
     /// The id of this client's session, if one was started.
     pub fn session(&self) -> Option<&str> {
         self.session.as_ref().and_then(|id| id.to_str().ok())

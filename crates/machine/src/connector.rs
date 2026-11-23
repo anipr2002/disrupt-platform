@@ -225,6 +225,11 @@ struct Inner {
     /// What the person chose places each base, by base: a source, or nothing. Kept for
     /// as long as this machine is connected to.
     base_chosen: HashMap<String, Option<String>>,
+    /// A second connection to the machine, in the same session, for stops and
+    /// heartbeats alone, so they never wait behind pictures and point clouds on the
+    /// first: over Wi-Fi a point cloud holds a connection for seconds. The first
+    /// connection itself when a second could not be made.
+    control: Option<Client>,
     /// How long viam-server waits for a heartbeat before it ends this app's session
     /// and stops what the app set moving, as it said on the last connection; `None`
     /// on a machine with sessions turned off.
@@ -300,6 +305,9 @@ impl Shared {
     /// Sets or drops the client commands are sent through. Commands running on the
     /// old one are given up.
     fn set_client(&self, inner: &mut Inner, client: Option<Client>) {
+        if client.is_none() {
+            inner.control = None;
+        }
         inner.client = client;
         self.connection.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -359,6 +367,7 @@ impl Connector {
                     positioned: BTreeSet::new(),
                     base_chosen: HashMap::new(),
                     session_window: None,
+                    control: None,
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
@@ -855,7 +864,9 @@ impl Connector {
     /// Stops every component on the connected machine that can move, including what
     /// commands already on their way would start (see [`Connector::command`]), and
     /// then ends every motion service's teleop, which viam-server's own stop leaves
-    /// ready to move an arm again (see [`Stopped`]).
+    /// ready to move an arm again (see [`Stopped`]). It goes over a connection kept
+    /// for stops and heartbeats, so a point cloud or picture on its way does not hold
+    /// it up.
     ///
     /// Fails when the machine's own stop did; its motion services are told to end
     /// their teleop all the same. One that does not is no failure: it is in what
@@ -867,7 +878,7 @@ impl Connector {
     pub async fn stop_all(&self) -> Result<Stopped, MachineError> {
         let (client, motion) = {
             let inner = self.shared.lock();
-            let client = match inner.client.clone() {
+            let client = match inner.control.clone().or_else(|| inner.client.clone()) {
                 Some(client) => client,
                 None if inner.status.state == State::Reconnecting => {
                     return Err(out_of_reach(&inner));
@@ -1458,7 +1469,12 @@ async fn connected(
     key: Option<&ApiKey>,
     session: &mut String,
 ) -> (MachineError, bool) {
-    let mut client = match Client::connect(address, key, DIAL_TIMEOUT).await {
+    // Both at once, so the second costs no time on a link with a long round trip.
+    let (client, control) = tokio::join!(
+        Client::connect(address, key, DIAL_TIMEOUT),
+        Client::connect(address, key, DIAL_TIMEOUT)
+    );
+    let mut client = match client {
         Ok(client) => client.with_timeout(CALL_TIMEOUT),
         Err(error) => return (error, false),
     };
@@ -1471,12 +1487,17 @@ async fn connected(
         }
         Err(_) => None,
     };
+    let control = control.map_or_else(
+        |_| client.clone(),
+        |control| control.with_timeout(CALL_TIMEOUT).in_session_of(&client),
+    );
     let mut resources = match client.resource_names().await {
         Ok(resources) => resources,
         Err(error) => return (error, false),
     };
     let wanted = shared.update(generation, |inner| {
         shared.set_client(inner, Some(client.clone()));
+        inner.control = Some(control.clone());
         inner.status.state = State::Connected;
         inner.status.problem = None;
         inner.status.key_problem = None;
@@ -1540,9 +1561,14 @@ async fn connected(
         // Five beats a window, as Viam's own clients do, so one late reply is not fatal.
         let mut beat = tokio::time::interval((window / 5).max(Duration::from_millis(20)));
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // A beat may take as long as viam-server waits for one, not only as long as
+        // other calls may: a machine given a longer window for a lossy radio, whose
+        // stalls outlast a call's limit, is not counted as lost before viam-server
+        // itself gives the session up.
+        let beating = control.clone().with_timeout(window.max(CALL_TIMEOUT));
         loop {
             beat.tick().await;
-            if let Err(error) = client.heartbeat().await {
+            if let Err(error) = beating.heartbeat().await {
                 return error;
             }
         }

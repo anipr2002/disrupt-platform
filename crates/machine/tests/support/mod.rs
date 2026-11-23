@@ -71,6 +71,9 @@ pub struct FakeMachine {
     modules: Option<String>,
     /// The configuration's `services`, as JSON, when a test gives its own.
     services: Option<String>,
+    /// How long viam-server waits for a session's heartbeat, as its configuration
+    /// writes it (`"6s"`), when not its default of 2 s.
+    heartbeat_window: Option<String>,
     /// Where viam-server writes its log, and whether Disrupt's access service, which
     /// serves that log and the configuration, runs beside it.
     pub log_file: Option<PathBuf>,
@@ -141,9 +144,21 @@ impl FakeMachine {
             module,
             modules,
             services,
+            heartbeat_window: None,
             log_file: None,
             process: None,
         };
+        machine.configure(components);
+        machine.resume();
+        machine
+    }
+
+    /// Starts viam-server with `components`, waiting `window` (`"6s"`) for each
+    /// session's heartbeat rather than its default 2 s.
+    pub fn start_with_heartbeat_window(components: &str, window: &str) -> Self {
+        let mut machine = Self::start_from(components, None, false, None, None);
+        machine.heartbeat_window = Some(window.to_owned());
+        machine.kill();
         machine.configure(components);
         machine.resume();
         machine
@@ -173,8 +188,13 @@ impl FakeMachine {
         } else {
             String::new()
         };
+        let sessions = self
+            .heartbeat_window
+            .as_ref()
+            .map(|window| format!(r#", "sessions": {{ "heartbeat_window": "{window}" }}"#))
+            .unwrap_or_default();
         let config = format!(
-            r#"{{ "network": {{ "bind_address": "localhost:{}" }}, {auth}{modules}{services}"components": {components} }}"#,
+            r#"{{ "network": {{ "bind_address": "localhost:{}"{sessions} }}, {auth}{modules}{services}"components": {components} }}"#,
             self.port
         );
         std::fs::write(&self.config, config).expect("the temporary folder is writable");

@@ -27,11 +27,23 @@ const MOTOR: &str = r#"[
     { "name": "motor1", "api": "rdk:component:motor", "model": "rdk:builtin:fake" }
 ]"#;
 
+/// The same, with viam-server's fake camera, whose point cloud is about 12 MB.
+const WITH_CAMERA: &str = r#"[
+    { "name": "sensor1", "api": "rdk:component:sensor", "model": "rdk:builtin:fake" },
+    { "name": "motor1", "api": "rdk:component:motor", "model": "rdk:builtin:fake" },
+    { "name": "cam1", "api": "rdk:component:camera", "model": "rdk:builtin:fake" }
+]"#;
+
+/// 20 Mbit/s, a Wi-Fi link's worth.
+const WIFI_BYTES_PER_SECOND: u64 = 2_500_000;
+
 /// How soon a machine out of reach must be said to be lost: viam-server's heartbeat
 /// window is 2 s, and a call is given up after 2 s.
 const LOST_WITHIN: Duration = Duration::from_secs(6);
 /// How soon a machine back in reach must be read again.
 const BACK_WITHIN: Duration = Duration::from_secs(10);
+/// How long the first connection may take, with several viam-servers starting at once.
+const FIRST_WITHIN: Duration = Duration::from_secs(30);
 
 struct Rig {
     machine: FakeMachine,
@@ -42,7 +54,11 @@ struct Rig {
 
 /// A machine with a motor and a sensor, connected through a link, with the sensor read.
 async fn connected() -> Rig {
-    let machine = FakeMachine::start(MOTOR);
+    connected_to(FakeMachine::start(MOTOR)).await
+}
+
+/// `machine`, connected through a link, with its sensor read.
+async fn connected_to(machine: FakeMachine) -> Rig {
     let link = Link::to(machine.port()).await;
     let engine = Arc::new(Engine::new(1));
     let connector = Connector::new(Arc::clone(&engine), Duration::from_secs(60));
@@ -54,7 +70,7 @@ async fn connected() -> Rig {
         connector,
     };
     assert!(
-        eventually(BACK_WITHIN, || rig.connector.status().state
+        eventually(FIRST_WITHIN, || rig.connector.status().state
             == State::Connected
             && rig.readings() > 0)
         .await,
@@ -118,6 +134,37 @@ async fn a_link_gone_quiet_should_count_the_machine_as_lost() {
     assert!(rig.connector.status().problem.is_some());
 }
 
+/// A lossy radio stalls a connection for a second or two now and then. A machine that
+/// gives sessions longer to hear from the app must not be counted as lost sooner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_quiet_for_less_than_the_heartbeat_window_should_keep_the_machine() {
+    // Longer than a beat (1.2 s) and a call's own limit (2 s) together, shorter than
+    // the window.
+    const QUIET: Duration = Duration::from_millis(4500);
+    let rig = connected_to(FakeMachine::start_with_heartbeat_window(MOTOR, "6s")).await;
+
+    rig.link.cut();
+    let quiet_until = Instant::now() + QUIET;
+    while Instant::now() < quiet_until {
+        assert_eq!(
+            rig.connector.status().state,
+            State::Connected,
+            "lost after {:?} of a 6 s window",
+            QUIET.saturating_sub(quiet_until - Instant::now())
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    rig.link.restore();
+
+    let before = rig.readings();
+    assert!(
+        eventually(BACK_WITHIN, || rig.readings() > before + 10).await,
+        "no new readings after the link came back: status {:?}",
+        rig.connector.status()
+    );
+    assert_eq!(rig.connector.status().state, State::Connected);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_back_after_five_seconds_should_be_read_again() {
     let rig = connected().await;
@@ -160,6 +207,28 @@ async fn stop_over_a_link_gone_quiet_should_say_the_machine_is_out_of_reach_with
         "took {:?}",
         asked.elapsed()
     );
+}
+
+/// A point cloud takes seconds to cross Wi-Fi. A stop must not wait behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_should_not_wait_behind_a_point_cloud_on_its_way() {
+    let rig = connected_to(FakeMachine::start(WITH_CAMERA)).await;
+    rig.link.limit(WIFI_BYTES_PER_SECOND).await;
+    let cloud = tokio::spawn(rig.connector.cloud("cam1"));
+    // Well into the cloud, which takes about five seconds at this rate.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !cloud.is_finished(),
+        "the cloud came too soon to stand in the way"
+    );
+
+    let asked = Instant::now();
+    let stopped = rig.connector.stop_all().await;
+
+    let took = asked.elapsed();
+    assert!(stopped.is_ok(), "{stopped:?} after {took:?}");
+    assert!(took < Duration::from_millis(500), "took {took:?}");
+    cloud.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
