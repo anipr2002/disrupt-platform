@@ -592,6 +592,21 @@ export interface MadeMachines {
   machines: MadeMachine[];
 }
 
+/** A machine's dashboards, as the engine keeps them. */
+export interface KeptDashboards {
+  /** False when this app keeps no dashboards; then every machine has none. */
+  kept: boolean;
+  /** Changes whenever any machine's dashboards do; give it back to hear only of changes. */
+  revision: number;
+  /** The one shown; null with `dashboards`, when nothing changed since the revision asked. */
+  shown: string | null;
+  /**
+   * In the order they were made, as the engine keeps them, which may be older than
+   * this app: read each with `loadDashboard`. Null when nothing changed.
+   */
+  dashboards: unknown[] | null;
+}
+
 /** A recording being written. */
 export interface ActiveRecording {
   /** How to name it in other requests: its path inside the recordings folder. */
@@ -976,6 +991,14 @@ type TextReply =
     }
   | { type: "made"; id: number; machine: MadeMachine }
   | {
+      type: "dashboards";
+      id: number;
+      kept: boolean;
+      revision: number;
+      shown: string | null;
+      dashboards: unknown[] | null;
+    }
+  | {
       type: "config_versions";
       id: number;
       kept: boolean;
@@ -1132,6 +1155,10 @@ export class DataLink {
   private readonly probes = new Map<number, Pending<boolean[]>>();
   private readonly madeLists = new Map<number, Pending<MadeMachines>>();
   private readonly mades = new Map<number, Pending<MadeMachine>>();
+  private readonly dashboardReplies = new Map<
+    number,
+    Pending<KeptDashboards>
+  >();
   private readonly versionLists = new Map<number, Pending<ConfigVersionList>>();
   private readonly versionTexts = new Map<number, Pending<string>>();
   private readonly shellOpens = new Map<number, Pending<number>>();
@@ -1250,6 +1277,7 @@ export class DataLink {
       this.probes.size +
       this.madeLists.size +
       this.mades.size +
+      this.dashboardReplies.size +
       this.versionLists.size +
       this.versionTexts.size +
       this.shellOpens.size +
@@ -1445,6 +1473,53 @@ export class DataLink {
   /** Deletes the machine this app made called `name`, and lists what is left. */
   deleteMachine(name: string): Promise<MadeMachines> {
     return this.request(this.madeLists, { type: "delete_machine", name });
+  }
+
+  /**
+   * The dashboards of the machine at `machine`, its address, and which is shown; none
+   * of them when nothing changed since revision `since`.
+   */
+  dashboards(machine: string, since?: number): Promise<KeptDashboards> {
+    return this.request(this.dashboardReplies, {
+      type: "dashboards",
+      machine,
+      ...(since === undefined ? {} : { since }),
+    });
+  }
+
+  /**
+   * Keeps `dashboard` for `machine`, in place of the one with its id or after the
+   * others, and shows it if `show`. Refused, saying why, if the engine cannot show it.
+   */
+  saveDashboard(
+    machine: string,
+    dashboard: unknown,
+    show = false,
+  ): Promise<KeptDashboards> {
+    return this.request(this.dashboardReplies, {
+      type: "save_dashboard",
+      machine,
+      dashboard,
+      show,
+    });
+  }
+
+  /** Deletes the dashboard `id` of `machine`. */
+  deleteDashboard(machine: string, id: string): Promise<KeptDashboards> {
+    return this.request(this.dashboardReplies, {
+      type: "delete_dashboard",
+      machine,
+      dashboard: id,
+    });
+  }
+
+  /** Shows the dashboard `id` of `machine`. */
+  showDashboard(machine: string, id: string): Promise<KeptDashboards> {
+    return this.request(this.dashboardReplies, {
+      type: "show_dashboard",
+      machine,
+      dashboard: id,
+    });
   }
 
   /** The configuration file of the machine this app started, and what it says. */
@@ -2229,6 +2304,13 @@ export class DataLink {
       });
     } else if (reply.type === "made") {
       settle(this.mades, reply.id, reply.machine);
+    } else if (reply.type === "dashboards") {
+      settle(this.dashboardReplies, reply.id, {
+        kept: reply.kept,
+        revision: reply.revision,
+        shown: reply.shown,
+        dashboards: reply.dashboards,
+      });
     } else if (reply.type === "config_versions") {
       settle(this.versionLists, reply.id, {
         kept: reply.kept,
@@ -2488,6 +2570,7 @@ export class DataLink {
       this.probes,
       this.madeLists,
       this.mades,
+      this.dashboardReplies,
       this.versionLists,
       this.versionTexts,
       this.shellOpens,

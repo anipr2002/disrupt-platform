@@ -1208,6 +1208,72 @@ describe("DataLink, machines this app runs", () => {
     await expect(deleting).resolves.toEqual({ folder: "/m", machines: [] });
   });
 
+  it("asks for a machine's dashboards, saves, shows and deletes them", async () => {
+    const { link, socket } = await connected();
+    const dashboard = { id: "d1", name: "Arm", layout: null };
+    const listing = link.dashboards("localhost:8080", 4);
+    const saving = link.saveDashboard("localhost:8080", dashboard, true);
+    const showing = link.showDashboard("localhost:8080", "d1");
+    const deleting = link.deleteDashboard("localhost:8080", "d1");
+    const kept = (id: number) =>
+      JSON.stringify({
+        type: "dashboards",
+        id,
+        kept: true,
+        revision: 5,
+        shown: "d1",
+        dashboards: [dashboard],
+      });
+
+    for (const id of [1, 2, 3, 4]) socket.reply(kept(id));
+
+    expect(socket.sent).toEqual([
+      { type: "dashboards", id: 1, machine: "localhost:8080", since: 4 },
+      {
+        type: "save_dashboard",
+        id: 2,
+        machine: "localhost:8080",
+        dashboard,
+        show: true,
+      },
+      {
+        type: "show_dashboard",
+        id: 3,
+        machine: "localhost:8080",
+        dashboard: "d1",
+      },
+      {
+        type: "delete_dashboard",
+        id: 4,
+        machine: "localhost:8080",
+        dashboard: "d1",
+      },
+    ]);
+    const answer = {
+      kept: true,
+      revision: 5,
+      shown: "d1",
+      dashboards: [dashboard],
+    };
+    for (const asked of [listing, saving, showing, deleting])
+      await expect(asked).resolves.toEqual(answer);
+  });
+
+  it("fails saving a dashboard the engine refuses", async () => {
+    const { link, socket } = await connected();
+    const saving = link.saveDashboard("m", { id: "d", name: "", layout: null });
+
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: 1,
+        message: "a dashboard needs a name",
+      }),
+    );
+
+    await expect(saving).rejects.toThrow("a dashboard needs a name");
+  });
+
   it("fails making a machine the engine refuses", async () => {
     const { link, socket } = await connected();
     const making = link.newMachine("", "none");
