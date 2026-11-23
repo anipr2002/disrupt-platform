@@ -122,12 +122,14 @@ allow agents and check the file is gone.
 
 ## The access service on a robot (`modules/robot/access`)
 
-- **viam-server's arguments are read from `/proc/<parent>/cmdline`**
-  (`parent_linux.go`). Written, never run: on macOS the same is done through
-  `kern.procargs2`. Run the module under viam-server on Linux and check Connect shows
-  the configuration and log files without `config_file` or `log_file` set.
-- **Building for the robot.** `GOOS=linux GOARCH=arm64 go build -o disrupt-robot .`
-  in `modules/robot`, for a Raspberry Pi; check it starts there.
+Checked on 2026-11-23 on Debian 12 arm64 (an OrbStack machine and a container, see
+`robot-setup.md`): `parent_linux.go` finds the configuration and log files with
+neither set; the module cross-built with `-tags no_cgo` starts; viam-server applies a
+file saved through the service by itself; a root service can write it; and the app
+follows the new log after viam-server restarts. Still owed:
+
+- **A real Raspberry Pi or Jetson**, and x86-64 hardware: the amd64 module was built,
+  never run.
 - **viam-agent.** Most robots set up through Viam run viam-server under viam-agent,
   which reads its console and writes it to the system journal; viam-server then
   writes no log file, and the app shows no log. Either read the journal
@@ -135,11 +137,8 @@ allow agents and check the file is gone.
   `VIAM_LOGFILE` under viam-agent. Also check what `-config` names under viam-agent
   (usually `/etc/viam.json`, which only says how to reach Viam's cloud: the service
   should then show the configuration as read only).
-- **Permissions.** viam-server usually runs as root on a robot, and so does the
-  module; a configuration file owned by root is then writable by the service. Check
-  `read_only` is honoured, and that a non-root setup says plainly why it cannot write.
-- **Log rotation.** viam-server starts a fresh log file each time it starts; check the
-  app picks up the new file after the robot's viam-server restarts.
+- **Permissions.** Check `read_only` is honoured, and that a non-root setup says
+  plainly why it cannot write.
 
 ## Finding machines on the network
 

@@ -11,6 +11,9 @@ with a Rust core and a Next.js UI.
   Read it before proposing a different transport, renderer or Viam client.
 - [docs/linux.md](docs/linux.md): everything built on macOS and not yet tried on
   Linux, for the Linux pass the owner has put off.
+- [docs/robot-setup.md](docs/robot-setup.md): putting viam-server and Disrupt's module
+  on a robot's Linux computer from a local configuration file, reaching it over the
+  network, and what was measured over a link like Wi-Fi.
 - [docs/user-docs.md](docs/user-docs.md): the documentation users read, which is a
   Mintlify site and not in this repository: who it is for, its pages, which code each
   page is checked against, and what is still to write.
@@ -32,6 +35,7 @@ with a Rust core and a Next.js UI.
 | `docs/` | Plan and learnings |
 | `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; a simulated 3D segmenter (`disrupt:sim:segments`), a vision service that finds the boxes its configuration gives it, since viam-server has none built in; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against; and a camera that sees a checkerboard through a lens and from a place it knows (`disrupt:sim:boardcamera`), to check a calibration against; and a simulated rover, a base that moves exactly where it is driven (`disrupt:sim:base`) and a movement sensor that says where it is as wheeled odometry or a GPS does (`disrupt:sim:odometry`), since viam-server's fakes move nothing; and an arm that moves no faster than a run asks (`disrupt:sim:arm`), as a real arm's driver should and viam-server's own fake and simulated arms do not |
 | `inspo/` | The owner's design references. Look at them before designing anything |
+| `scripts/robot-linux/` | A robot's Linux computer in a container, for rehearsing a machine on the network: its Dockerfile and configuration, `link.sh` to make the link behave like Wi-Fi or drop it, `measure.mjs` to measure what the app gets over it; and the starting configuration and systemd unit `docs/robot-setup.md` installs on a real robot |
 | `spikes/` | Throwaway experiments, outside both workspaces. Do not build on them |
 
 Each crate's top-level doc comment explains its job and its interface. Start there.
@@ -150,7 +154,8 @@ What follows from that. The owner's brief is "extremely minimal and very intenti
   colours of their own starship prompt, Catppuccin Mocha
   (`src/lib/workbench/shell-prompt.ts`). Red there still means root or a failure.
 - **Stop is one action away** whenever the app is connected to something that can
-  move, and it is the only loud thing on screen.
+  move, or has lost such a machine and is reaching for it again, and it is the only
+  loud thing on screen. A stop that cannot reach the machine says so.
 - **Keyboard first.** Nothing animates in response to a key press.
 - **Motion is feedback, not decoration.** A press gives slightly, a popover grows from
   its button, a side panel slides open and shut (`src/components/ui/side-panel.tsx`),

@@ -1,0 +1,12 @@
+{
+  "network": { "bind_address": "0.0.0.0:8080" },
+  "modules": [
+    { "type": "local", "name": "disrupt", "executable_path": "/opt/disrupt/disrupt-robot" }
+  ],
+  "services": [
+    { "name": "disrupt", "api": "rdk:service:generic", "model": "disrupt:robot:access" }
+  ],
+  "components": [
+    { "name": "motor1", "api": "rdk:component:motor", "model": "rdk:builtin:fake" }
+  ]
+}

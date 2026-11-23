@@ -1,0 +1,115 @@
+{
+  "network": { "bind_address": "0.0.0.0:8080" },
+  "modules": [
+    {
+      "type": "local",
+      "name": "disrupt",
+      "executable_path": "/opt/disrupt/disrupt-robot"
+    }
+  ],
+  "services": [
+    {
+      "name": "disrupt",
+      "api": "rdk:service:generic",
+      "model": "disrupt:robot:access"
+    },
+    {
+      "name": "sampler",
+      "api": "rdk:service:generic",
+      "model": "disrupt:robot:sampler",
+      "attributes": { "components": ["motor1", "enc1"], "rate_hz": 1000 }
+    }
+  ],
+  "components": [
+    {
+      "name": "board1",
+      "api": "rdk:component:board",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "enc1",
+      "api": "rdk:component:encoder",
+      "model": "disrupt:sim:encoder",
+      "attributes": {
+        "board": "board1",
+        "pins": { "dir": "11", "pwm": "13" },
+        "ticks_per_rotation": 1000,
+        "max_rpm": 120,
+        "time_constant_ms": 80,
+        "delay_ms": 5,
+        "deadband": 0.05,
+        "noise_rpm": 0.5
+      },
+      "depends_on": ["board1"]
+    },
+    {
+      "name": "motor1",
+      "api": "rdk:component:motor",
+      "model": "rdk:builtin:gpio",
+      "attributes": {
+        "board": "board1",
+        "pins": { "dir": "11", "pwm": "13" },
+        "encoder": "enc1",
+        "ticks_per_rotation": 1000,
+        "max_rpm": 120,
+        "control_parameters": { "p": 0.09, "i": 0.6, "d": 0 }
+      },
+      "depends_on": ["board1", "enc1"]
+    },
+    {
+      "name": "left",
+      "api": "rdk:component:motor",
+      "model": "rdk:builtin:fake",
+      "attributes": { "max_rpm": 200, "ticks_per_rotation": 1 }
+    },
+    {
+      "name": "right",
+      "api": "rdk:component:motor",
+      "model": "rdk:builtin:fake",
+      "attributes": { "max_rpm": 200, "ticks_per_rotation": 1 }
+    },
+    {
+      "name": "base1",
+      "api": "rdk:component:base",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "imu1",
+      "api": "rdk:component:movement_sensor",
+      "model": "rdk:builtin:fake"
+    },
+    {
+      "name": "clock1",
+      "api": "rdk:component:sensor",
+      "model": "disrupt:sim:clock"
+    },
+    {
+      "name": "arm1",
+      "api": "rdk:component:arm",
+      "model": "rdk:builtin:fake",
+      "attributes": { "arm-model": "ur5e" },
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 0, "y": 0, "z": 0 },
+        "orientation": { "type": "ov_degrees", "value": { "x": 0, "y": 0, "z": 1, "th": 0 } }
+      }
+    },
+    {
+      "name": "overhead",
+      "api": "rdk:component:camera",
+      "model": "rdk:builtin:fake",
+      "frame": {
+        "parent": "world",
+        "translation": { "x": 600, "y": 0, "z": 1000 },
+        "orientation": { "type": "ov_degrees", "value": { "x": 0, "y": 0, "z": -1, "th": 0 } },
+        "geometry": { "type": "box", "x": 60, "y": 40, "z": 30 }
+      }
+    },
+    {
+      "name": "clockcam",
+      "api": "rdk:component:camera",
+      "model": "disrupt:sim:clockcamera",
+      "attributes": { "width": 1280, "height": 720 }
+    }
+  ]
+}

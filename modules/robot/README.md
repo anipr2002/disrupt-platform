@@ -51,6 +51,15 @@ go build -o ../../target/robot-module/disrupt-robot .
 go test ./... && go vet ./...
 ```
 
+For a robot's Linux computer, built on a Mac (`docs/robot-setup.md`):
+
+```sh
+GOOS=linux GOARCH=arm64 go build -tags no_cgo -trimpath -ldflags="-s -w" -o ../../target/robot-linux/disrupt-robot-arm64 .
+```
+
+`-tags no_cgo` is needed: Viam's SDK has a microphone driver that needs C, which Go
+turns off when building for another system. The module does not use it.
+
 The tests in `crates/machine` and the end-to-end tests build it themselves.
 
 ## Licence

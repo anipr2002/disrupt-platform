@@ -3711,3 +3711,106 @@ run against a real arm or across a network.
   does); what Stop does when the app's connection drops mid-run (viam-server's session
   stops the arm two seconds after the app falls silent; see 2026-11-18); and the round
   trip to the robot's computer, which adds to every number above.
+
+---
+
+## 2026-11-23: a robot's Linux computer over a link like Wi-Fi
+
+Rehearsal for the first week on real hardware: viam-server 1.16.0 for Linux aarch64
+and Disrupt's module, cross-built, in a Debian 12 arm64 container
+(`scripts/robot-linux/`), with fake motors, base, arm, two cameras, the access service
+and the sampler; and the same set up by hand under systemd on a Debian arm64 OrbStack
+machine, which is how `robot-setup.md` was checked. The link was shaped in the
+container with `tc netem` on its interface and an `ifb` for what it receives, half the
+delay and loss each way (`link.sh`): **wifi** is 30 ms round trip with ±5 ms jitter
+each way, 1 % loss and 20 Mbit/s (ping: 32 to 80 ms); **bad** is 100 ms, 5 % loss,
+20 Mbit/s. The headless engine (release build) measured over the data link
+(`measure.mjs`).
+
+**Trust level.** One M1 Pro shared with other agents' builds: the load average was
+10 to 70 throughout, and runs under the heaviest load came out up to five times
+slower, so only runs at load under 60 are quoted, each the range over two or three
+runs. The container shares the Mac's clock (offset measured 1 to 3 ms with a clear
+link), so ages are good to a few milliseconds. netem is not a radio: it drops packets
+independently, where Wi-Fi loses them in bursts and changes rate.
+
+| | loopback (Mac's own viam-server) | container, clear | wifi | bad |
+|---|---|---|---|---|
+| Connecting | 0.19 to 0.26 s | 0.23 to 0.25 s | 0.41 to 0.43 s | 0.77 to 0.78 s |
+| Readings a second, a component the engine reads | 49 to 50 | 48 to 49 | 13 to 15 | 0.4 to 4.6 |
+| Readings a second, a motor the sampler reads | 750 to 790 | 370 to 440 | 420 to 510 | 0.4 to 380 |
+| Pictures a second, one camera shown (1280 × 720, 28 KB) | 26.5 | 27 to 28 | 9.3 to 9.7 | 0.3 to 2.1 |
+| A picture's age on arrival, p50 / p95 | 15 / 46 to 55 ms | 16 / 40 to 43 ms | 78 to 81 / 118 to 124 ms | 410 to 1360 / 780 to 3640 ms |
+| Point clouds a second (12.6 MB raw from the fake camera, 2.4 MB sent on) | 6.2 to 7.4 | 6.1 to 8.6 | none: `GetPointCloud` times out at 10 s | none |
+| Stop answered, p50 (max) | 2 to 3 ms (10) | 4 to 8 ms (49) | 110 to 137 ms (159) | 830 to 980 ms (2.1 s) |
+| Stop reaching the motor on the machine, p50 (max) | 1 to 3 ms (11) | 5 ms (34) | 25 to 28 ms (78) | 79 to 102 ms (1000) |
+| Times the machine was counted lost in a run of about a minute | 0 | 0 | 0 | 3 to 7 |
+
+"Reaching the motor" is the first sample of no power after the stop was sent, timed on
+the machine by the sampler and put on the Mac's clock. Stop's answer waits also for
+every motion service to end its teleop, which is the rest of its time.
+
+What it means:
+
+- **Each component is read one call at a time, so its rate is one over the round
+  trip.** 50 a second on loopback, 13 to 15 at 30 ms. The sampler batches, so the
+  motors it reads keep hundreds a second over the same link; on a robot over Wi-Fi,
+  put every motor and encoder worth plotting under the sampler. Asking several
+  readings at once per component would lift the rest; not done.
+- **Every camera is taken ten times a second whether shown or not**
+  (`KEPT_PER_SECOND`), so it is recorded: here 50 KB × 10 = about 4 Mbit/s from two
+  small cameras with nothing on screen, measured on the container's interface. A
+  1080p camera or one that also sends depth would be several times that, enough to
+  fill a Wi-Fi link by itself. Not changed; the owner's decision (see the report of
+  this work).
+- **A fake camera's point cloud does not cross 20 Mbit/s within the 10 s a cloud may
+  take.** A real depth camera at 640 × 480 sends about 5 MB, 2 s at that rate.
+- **A lossy link loses the machine over and over, and each time viam-server ends the
+  session and stops what the app moved.** At 5 % loss TCP stalls for more than 2 s a
+  few times a minute: 4 times in 75 s with nothing shown, still 2 with both cameras
+  taken out of the configuration, so it is the stalls and not only the cameras' load.
+  viam-server lets a machine give sessions longer (`network.sessions.heartbeat_window`,
+  2 s unless set), but the app gave a heartbeat only the 2 s any call gets, so it still
+  counted the machine lost: 7 times in 75 s with the window at 5 s. Fixed: a heartbeat
+  may now take as long as the window (`connector.rs`, tested in `tests/link.rs`).
+  After, same link, same 75 s with nothing shown: 0 times. viam-server reads
+  `network` only when it starts: a window saved into the file changes nothing until
+  viam-server is restarted. With the default 2 s window nothing changes; whether a
+  robot should get a longer one, and so keep moving that much longer after the app
+  goes quiet, is the owner's choice.
+- **Stop waited behind point clouds.** All calls shared one HTTP/2 connection, so a
+  stop sent while a cloud was on its way queued behind it: over the wifi link, 84 to
+  174 ms with nothing else going on, 1.2 to 2.9 s while the engine fetched a cloud
+  (five tries each). Viam's Python SDK calling `StopAll` on a connection of its own
+  over the same link at the same time took 41 to 78 ms (ten tries), so the wait was in
+  the shared connection, not the radio. On the bad link, with pictures and clouds
+  asked for, stops took 2.5 to 2.6 s and some gave up. Fixed: stops and heartbeats now
+  go over a second connection in the same session. `tests/link.rs` limits its link to
+  2.5 MB/s, shared by every connection through it, and stops while a cloud from
+  viam-server's fake camera is on its way: 1.65 s before, under 0.5 s after. Over the
+  wifi link, release builds, a stop 1.5 s into a cloud, five tries each: before, 1.7
+  to 2.1 s, and two of the five gave up (`timed out waiting for StopAll`); after, 66 to
+  88 ms, as with nothing else going on (83 to 101 ms). Commands
+  (a motor's power, an arm's joints) still share the first connection and can wait
+  the same way; a stop overtaking one is handled as before.
+- **Dropping the link** (every packet lost, both ways) for 5 s and for 30 s: the app
+  counted the machine lost 1.9 and 2.0 s after the drop, and was reading it again 3.0
+  and 4.6 s after the link came back, the auto recording carrying on in the same file;
+  the engine's open files (23) and memory (22 to 23 MB) were the same after. Commands
+  sent meanwhile give up, and viam-server stopped a motor the app had set running.
+  Stop, though, vanished from the screen while the machine was lost, and one pressed in
+  the first two seconds said `timed out waiting for StopAll (2000 ms)` after three
+  seconds; now it stays, and says at once that the machine cannot be reached, may still
+  be moving, and what viam-server stops by itself.
+- **The module's Linux code runs.** `parent_linux.go` found `-config` and `-log-file`
+  under both a container and systemd; viam-server on Linux applied a configuration
+  saved through the access service by itself; after a restart it renamed the old log
+  and the app followed the new one.
+- **Building the module for Linux needs `-tags no_cgo`**, since Go turns C off for
+  another system and RDK's `gostream` pulls in a microphone driver that needs it. The
+  plain command in `linux.md` failed. Static, 74 MB stripped for arm64.
+- **Viam's AppImage is stale.** `viam-server-stable-aarch64.AppImage` was last changed
+  on 2026-07-07; the plain `viam-server-stable-aarch64` and the versioned files are
+  current and run as they are.
+- **A registry module is never downloaded without Viam's cloud**, and no Viam module
+  moves an ABB arm. Both are in `robot-setup.md`.

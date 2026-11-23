@@ -614,6 +614,17 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   starts and keeps its own session rather than relying on Viam's Rust library, and a
   test proves a motor stops about 2 s after the heartbeats do. A machine with sessions turned off has no
   such net, and the app says so.
+- A machine on the network that goes quiet, as over Wi-Fi out of range, is said to be
+  lost once a heartbeat goes unanswered for the machine's heartbeat window (2 s unless
+  its configuration says otherwise) and read again 3 to 5 s after it answers again
+  (`robot-setup.md`). While it is lost Stop stays on screen, and pressing it says the
+  machine cannot be reached and may still be moving, and what viam-server stops by
+  itself. A stop that could not be sent is not sent later, when the machine comes
+  back. Stops and heartbeats go over a connection of their own, so pictures and point
+  clouds never hold them up; commands share the connection the readings use and can
+  wait seconds behind a cloud over Wi-Fi. Each component the app reads itself is read
+  one call at a time, so over a link with a 30 ms round trip it gets 13 to 15
+  readings a second, not 50; the sampler batches and is not limited this way.
 - A move started through viam-server's motion service is outside the session's safety
   net. A client that falls silent with its connection still open (a frozen program, a
   dropped network) leaves such a move running to its end, since viam-server stops only

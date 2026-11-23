@@ -1,0 +1,15 @@
+# viam-server run from a local configuration file, for Disrupt to reach over the
+# network. See docs/robot-setup.md.
+[Unit]
+Description=viam-server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/viam-server -config /etc/viam/robot.json -log-file /var/log/viam-server.log
+Restart=always
+RestartSec=2
+User=root
+
+[Install]
+WantedBy=multi-user.target
