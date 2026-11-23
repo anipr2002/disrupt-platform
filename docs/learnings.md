@@ -3322,7 +3322,8 @@ and `motion.rs`, `crates/datalink/tests/config_change.rs`, `lib/scene/build.test
   0.5° and 1.6° at 0.8°. A vector exactly on the pole, the usual camera pointing
   down, is read right. Build mode reads and writes with its own exact pair
   (`lib/scene/orientation.ts`); the other two are left for the owner to decide on,
-  since the Scene's frames and recordings depend on them.
+  since the Scene's frames and recordings depend on them. Settled 2026-11-23: both
+  now read as RDK does (see that day's entry).
 - **Writing one component keeps the rest of the file as it was.** The engine parses
   the file with `serde_json`'s `preserve_order`, changes only the entries named,
   and writes it again with the indentation it found and its last line break, so a
@@ -3563,3 +3564,61 @@ What we built, and why:
 - **Not checked against real hardware.** The owner's rover is the first; what its
   configuration names, how often its source answers, and how far odometry drifts are
   for next week.
+
+## 2026-11-23: orientation vectors at the pole, and two tests that raced
+
+**Trust level.** RDK v1.16.0, the version `modules/robot` pins and viam-server 1.16.0
+runs; its answers come from RDK's own code, not a copy of it. Flake rates are from
+runs by hand on an M1 Pro at load averages of 85 to 127 on 8 cores while other agents
+built.
+
+- **Both readers of orientation vectors now read as RDK does at the pole.** Within
+  RDK's pole radius (1 − |o_z| ≤ 10⁻⁴, about 0.81° from straight up or down) RDK turns
+  by the longitude, then the latitude, then theta less the longitude pointing up, or
+  plus it pointing down; `crates/machine/src/frames.rs` and `lib/scene/pose.ts` took
+  the longitude as zero there (2026-11-20, build mode). `pose.ts` also wrote theta the
+  old way, so a goal sent to the motion service within the pole radius, an arm's end
+  pointing nearly straight down, was read by viam-server as turned up to about 1.6°
+  otherwise. Both now write out RDK's ZYZ product as mathgl does, and agree with RDK to
+  10⁻¹² on 236 cases at and around both poles, inside the radius, at its edge (0.8103°)
+  and outside it, at four longitudes and four thetas. `lib/scene/orientation.ts`
+  already agreed and now shares `pose.ts`'s code.
+- **The cases are made by RDK itself**: `modules/robot/ovfixture` writes
+  `apps/desktop/src/lib/scene/fixtures/orientation-vectors.json` with
+  `UPDATE_FIXTURES=1 go test ./ovfixture`, and without it fails when the pinned RDK no
+  longer computes what the file holds, so an RDK upgrade that changes the convention
+  is caught in Go before either reader drifts.
+- **Not copied from RDK:** outside the pole radius RDK's `QuatToOV` writes a theta
+  under 10⁻⁴ radians (0.0057°) as zero; the app writes it as it is. And nine decimal
+  places of a direction within the radius move its longitude, and so the turn, by up
+  to 4 × 10⁻⁸ radians, which is what build mode's written numbers can hold.
+- **A camera's loop keeps pictures while a vision service looks.** `look` times its
+  picture when it was asked for, and the camera's own loop keeps one ten times a
+  second, so pictures taken during the service's work are newer than the look.
+  `crates/machine/tests/vision.rs` asked for the newest picture *now* and got one of
+  those, 19 to 406 ms newer and without what was found, in 4 of 16 runs. It now asks
+  at the look's own time; 20 of 20 passed.
+- **The goal's numbers in move mode lag the gizmo by a frame.** They are written in
+  the animation frame, not when the pointer moves, and the test of a goal set again
+  read them right after letting go. Under load it could read one pointer step, about
+  11 mm, behind the goal planned (1 failure in 7 earlier; none in 25 runs today, 10 of them with the old read). The page
+  has no race here: grabbing the gizmo drops the goal, and `GoalPlanner` ignores any
+  answer but the newest goal's, which its unit tests check (three fail without it).
+  The end-to-end test cannot catch that race, since the first plan has come back or
+  been dropped before the second drag ends.
+- **The Scene benchmark after these changes**, one run at load 26 to 34, against the
+  numbers recorded on 2026-11-20 (Scene page, then move mode). Not a before-and-after
+  comparison under one lock; nothing here was meant to change speed.
+
+  | | 2026-11-20 | 2026-11-23 |
+  |---|---|---|
+  | Frame gap p50 / p95 / p99, live | 17 / 24 / 29 ms | 17 / 23 / 29 ms |
+  | Frames missed: live, turning, goal dragged | 3.0 %; 1.9 to 4.5 %; 1.6 to 3.1 % | 2.5 %; 2.6 %; 2.3 % |
+  | Draw with the GPU waited for, p50 / p95; draw calls | 4 / 6 ms; 340 | 4 / 6 ms; 340 |
+  | Scene drawn a second, live | 51 | 26.9 |
+  | Click on Scene to its first frame, then twice more | 412, 108, 77 ms | 415, 215, 153 ms |
+  | Release over a part to the frame showing it, p50 / p95 / most | 18 / 25 / 36 ms | 19 / 31 / 34 ms |
+  | From letting go to the plan drawn, first, then the rest | 308 to 1,408; 33 to 420 ms | 2,556; 71 to 260 ms |
+
+  Draws a second is lower than in any of eight runs kept from 2026-11-20 (29 to 50)
+  while frames missed is not; it was not looked into.
