@@ -96,6 +96,7 @@ mod frames;
 mod health;
 mod kinematics;
 mod lens;
+mod limit;
 mod local;
 mod made;
 mod motion;
@@ -135,6 +136,7 @@ pub use health::{
     Subject,
 };
 pub use lens::{CameraLens, LensDistortion, LensIntrinsics};
+pub use limit::{ACCELERATION_PER_SPEED, DEFAULT_SPEED, FASTEST, MoveLimit, SLOWEST};
 pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_server};
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use motion::{Goal, MOST_PLANS, Plan, START_TOLERANCE, Touch};

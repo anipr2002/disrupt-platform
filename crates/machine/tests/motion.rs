@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use disrupt_engine::Engine;
 use disrupt_machine::{
-    Command, Connector, Goal, MachineError, OPERATOR, PlanHappened, Pose, RunState,
-    START_TOLERANCE, State,
+    Client, Command, Connector, Goal, MachineError, MoveLimit, OPERATOR, PlanHappened, Pose,
+    RunState, START_TOLERANCE, State,
 };
 use support::{FakeMachine, eventually};
 
@@ -35,6 +35,14 @@ const SLOW_ARM: &str = r#"[
     { "name": "arm1", "api": "rdk:component:arm", "model": "rdk:builtin:simulated",
       "attributes": { "arm-model": "ur5e", "speed": 0.5, "simulate-time": true },
       "frame": { "parent": "world" } }
+]"#;
+
+/// A UR5e on Disrupt's simulated arm (`disrupt:sim:arm`), which, as a real arm's driver
+/// should, moves no faster than a run asks: at most 60 °/s, speeding up at 120 °/s².
+/// viam-server's own fake and simulated arms ignore what a run asks.
+const LIMITED_ARM: &str = r#"[
+    { "name": "arm1", "api": "rdk:component:arm", "model": "disrupt:sim:arm",
+      "attributes": { "arm-model": "ur5e" }, "frame": { "parent": "world" } }
 ]"#;
 
 /// The fake UR5e with a crate around its end where it starts, at zero, and a shelf well
@@ -797,7 +805,7 @@ async fn plan_events_should_say_a_run_the_start_check_refused_never_started() {
     nudged[2] += 5.0;
     put(&connector, &engine, &machine, &nudged).await;
 
-    let _ = connector.run_plan_by("Codex", plan.plan).await;
+    let _ = connector.run_plan_by("Codex", plan.plan, None).await;
 
     let last = connector.plan_events(0).pop().expect("an event");
     let PlanHappened::Run(run) = last.what else {
@@ -965,5 +973,256 @@ async fn planning_times() {
                 times.len(),
             );
         }
+    }
+}
+
+/// What the module's arm says its last move was asked to go at, and went at.
+async fn last_move(machine: &FakeMachine) -> serde_json::Value {
+    let client = Client::dial(&machine.address, SOON)
+        .await
+        .expect("a client of its own");
+    let answer = client
+        .do_command(
+            "rdk:component:arm",
+            "arm1",
+            &serde_json::json!({ "last_move": true }),
+        )
+        .await
+        .expect("the module's arm answers");
+    answer["last_move"].clone()
+}
+
+/// Whether `value`, a number in the module's answer, is `expected`. viam-server turns
+/// the degrees sent into radians for the driver, which turns them back.
+fn about(value: &serde_json::Value, expected: f64) -> bool {
+    value.as_f64().is_some_and(|v| (v - expected).abs() < 1e-9)
+}
+
+/// How long the module's arm takes along `steps`, in seconds, going straight between
+/// them at `limit`, from rest to rest at each: its joint that goes furthest speeds up
+/// to the limit and slows down again.
+fn seconds_along(steps: &[Vec<f64>], limit: MoveLimit) -> f64 {
+    let (v, a) = (limit.speed_deg_s, limit.accel_deg_s2);
+    steps
+        .windows(2)
+        .map(|pair| {
+            let d = pair[0]
+                .iter()
+                .zip(&pair[1])
+                .map(|(from, to)| (to - from).abs())
+                .fold(0.0, f64::max);
+            if d >= v * v / a {
+                d / v + v / a
+            } else {
+                2.0 * (d / a).sqrt()
+            }
+        })
+        .sum()
+}
+
+/// A plan of arm1 from `BENT` to `BENT` with its base turned by `degrees`.
+async fn turn_plan(
+    connector: &Connector,
+    engine: &Engine,
+    machine: &FakeMachine,
+    degrees: f64,
+) -> std::sync::Arc<disrupt_machine::Plan> {
+    let mut far = BENT;
+    far[0] += degrees;
+    let goal_pose = end_at(connector, engine, machine, &far).await;
+    put(connector, engine, machine, &BENT).await;
+    connector
+        .plan(
+            "arm1",
+            &Goal {
+                frame: None,
+                part: None,
+                pose: goal_pose,
+            },
+        )
+        .await
+        .expect("plans")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_should_send_the_arm_the_machines_speed_limit() {
+    let machine = FakeMachine::start_with_module(LIMITED_ARM);
+    let (engine, connector) = connected(&machine).await;
+    let plan = turn_plan(&connector, &engine, &machine, 5.0).await;
+
+    connector.run_plan(plan.plan).await.expect("runs");
+
+    let last = last_move(&machine).await;
+    assert!(about(&last["asked_speed_degs_per_sec"], 10.0), "{last}");
+    assert!(
+        about(&last["asked_acceleration_degs_per_sec2"], 20.0),
+        "{last}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_should_go_no_faster_than_the_machines_limit_when_asked_for_faster() {
+    let machine = FakeMachine::start_with_module(LIMITED_ARM);
+    let (engine, connector) = connected(&machine).await;
+    let plan = turn_plan(&connector, &engine, &machine, 5.0).await;
+    connector.set_move_limit(15.0).expect("a limit in range");
+
+    connector
+        .run_plan_by("Codex", plan.plan, Some(90.0))
+        .await
+        .expect("runs");
+
+    let last = last_move(&machine).await;
+    assert!(about(&last["asked_speed_degs_per_sec"], 15.0), "{last}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_should_go_slower_when_asked_for_slower() {
+    let machine = FakeMachine::start_with_module(LIMITED_ARM);
+    let (engine, connector) = connected(&machine).await;
+    let plan = turn_plan(&connector, &engine, &machine, 2.0).await;
+
+    connector
+        .run_plan_by("Codex", plan.plan, Some(4.0))
+        .await
+        .expect("runs");
+
+    let last = last_move(&machine).await;
+    assert!(about(&last["asked_speed_degs_per_sec"], 4.0), "{last}");
+    assert!(
+        about(&last["asked_acceleration_degs_per_sec2"], 8.0),
+        "{last}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limited_run_should_take_as_long_as_its_limit_says() {
+    let machine = FakeMachine::start_with_module(LIMITED_ARM);
+    let (engine, connector) = connected(&machine).await;
+    let plan = turn_plan(&connector, &engine, &machine, 40.0).await;
+    let limit = connector.set_move_limit(20.0).expect("a limit in range");
+    let expected = seconds_along(&plan.steps, limit);
+    // At the arm's own 60 °/s the same run would take a third as long, or less.
+    let unlimited = seconds_along(&plan.steps, MoveLimit::new(60.0).expect("in range"));
+    assert!(
+        expected > 2.0 * unlimited,
+        "{expected} s against {unlimited} s"
+    );
+
+    let started = Instant::now();
+    connector.run_plan(plan.plan).await.expect("runs");
+    let took = started.elapsed().as_secs_f64();
+
+    // Calls over loopback and the arm's 1 ms look at its clock add a little.
+    assert!(
+        took >= expected - 0.02 && took <= expected + 0.4,
+        "took {took:.3} s; the limit says {expected:.3} s"
+    );
+    let last = last_move(&machine).await;
+    assert!(
+        (last["seconds"].as_f64().expect("seconds") - expected).abs() < 0.01,
+        "{last} against {expected}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn move_limit_should_start_at_ten_degrees_a_second_and_keep_what_is_set() {
+    let machine = FakeMachine::start(FAKE_ARM);
+    let (_engine, connector) = connected(&machine).await;
+    assert_eq!(connector.move_limit(), Ok(MoveLimit::default()));
+
+    connector.set_move_limit(30.0).expect("a limit in range");
+
+    assert_eq!(connector.move_limit().map(|l| l.speed_deg_s), Ok(30.0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_move_limit_should_refuse_a_speed_out_of_range_and_keep_the_limit() {
+    let machine = FakeMachine::start(FAKE_ARM);
+    let (_engine, connector) = connected(&machine).await;
+
+    assert!(connector.set_move_limit(500.0).is_err());
+
+    assert_eq!(connector.move_limit(), Ok(MoveLimit::default()));
+}
+
+#[test]
+fn move_limit_should_need_a_machine() {
+    let connector = Connector::new(Arc::new(Engine::new(1)), Duration::from_secs(60));
+
+    assert_eq!(connector.move_limit(), Err(MachineError::NotConnected));
+    assert_eq!(
+        connector.set_move_limit(20.0),
+        Err(MachineError::NotConnected)
+    );
+}
+
+/// The time from asking for a stop to the arm saying it is no longer moving, over
+/// loopback, against viam-server's simulated arm and Disrupt's. Run by hand:
+/// `cargo test -p disrupt-machine --test motion -- --ignored --nocapture stop_times`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, not a test"]
+async fn stop_times() {
+    const RUNS: usize = 10;
+    for (name, components, module) in [
+        ("rdk:builtin:simulated", SLOW_ARM, false),
+        ("disrupt:sim:arm", LIMITED_ARM, true),
+    ] {
+        let machine = if module {
+            FakeMachine::start_with_module(components)
+        } else {
+            FakeMachine::start(components)
+        };
+        let (engine, connector) = connected(&machine).await;
+        let connector = Arc::new(connector);
+        connector.set_move_limit(30.0).expect("a limit in range");
+        let watcher = Client::dial(&machine.address, SOON)
+            .await
+            .expect("a client of its own");
+        let (mut said, mut ended, mut still) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..RUNS {
+            let plan = turn_plan(&connector, &engine, &machine, 120.0).await;
+            let running = tokio::spawn(connector.run_plan(plan.plan));
+            // Until it is under way.
+            let mut moving = false;
+            for _ in 0..500 {
+                if watcher.arm_is_moving("arm1").await.unwrap_or(false) {
+                    moving = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            assert!(moving, "{name} never moved");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            let asked = Instant::now();
+            let stopping = {
+                let connector = Arc::clone(&connector);
+                tokio::spawn(async move {
+                    connector.stop_all().await.expect("stops");
+                    asked.elapsed()
+                })
+            };
+            while watcher.arm_is_moving("arm1").await.unwrap_or(true) {}
+            still.push(asked.elapsed().as_secs_f64() * 1e3);
+            let _ = running.await;
+            ended.push(asked.elapsed().as_secs_f64() * 1e3);
+            said.push(stopping.await.expect("the stop ends").as_secs_f64() * 1e3);
+        }
+        for list in [&mut said, &mut still, &mut ended] {
+            list.sort_by(f64::total_cmp);
+        }
+        let median = |list: &[f64]| list[list.len() / 2];
+        let most = |list: &[f64]| list[list.len() - 1];
+        println!(
+            "{name}, {RUNS} stops: the arm no longer moving after {:.1} ms (median), {:.1} ms (most); \
+             StopAll answered after {:.1} ms, {:.1} ms; the run ended after {:.1} ms, {:.1} ms",
+            median(&still),
+            most(&still),
+            median(&said),
+            most(&said),
+            median(&ended),
+            most(&ended),
+        );
     }
 }

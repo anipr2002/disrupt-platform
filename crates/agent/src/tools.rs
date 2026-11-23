@@ -55,6 +55,8 @@ When the operator presses Stop, every move is refused until they allow agents ag
 `plan` asks the machine's motion service how it would move an arm's end to a pose, moving nothing; \
 `run_plan` runs exactly such a plan, and `control` with `arm_pose` plans and runs one, \
 so the operator sees the plan before allowing it. \
+Every run goes no faster than the speed limit the operator set for the machine, and the first run \
+of an agent's plan on a machine is always put to the operator. \
 `stop` is always allowed and never asked about. Use it whenever something is not going as intended.";
 
 /// The tools, for one connected agent.
@@ -151,6 +153,11 @@ struct PlanArguments {
 struct RunPlanArguments {
     /// The plan's number, as `plan` gave it.
     plan: u64,
+    /// The fastest any joint may go, in degrees a second, to run slower than the
+    /// operator's speed limit for the machine. A faster speed is ignored: the operator's
+    /// limit is never exceeded.
+    #[serde(default)]
+    speed_deg_s: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -361,8 +368,11 @@ pub fn list() -> Vec<Tool> {
             "Run a plan",
             "Move an arm along a plan `plan` made, exactly as planned, and wait until it has. \
              It is a move: unless the operator allows moves outright, they are asked first, \
-             with the plan in front of them. Refused, moving nothing, if the arm has moved \
-             since the plan was made; plan again then. A stop ends it.",
+             with the plan in front of them; the first run of an agent's plan on a machine \
+             is always put to them. No joint goes faster than the operator's speed limit for \
+             the machine, which the arm's driver is sent with the run; `speed_deg_s` runs \
+             it slower, never faster. Refused, moving nothing, if the arm has moved since \
+             the plan was made; plan again then. A stop ends it.",
         )
         .annotate(
             ToolAnnotations::new()
@@ -656,7 +666,7 @@ impl Tools {
                 }
             },
             "run_plan" => match parse::<RunPlanArguments>(&arguments) {
-                Ok(RunPlanArguments { plan }) => {
+                Ok(RunPlanArguments { plan, speed_deg_s }) => {
                     let words = match self.connector.planned(plan) {
                         Some(kept) => format!(
                             "Move {} along plan {plan}: its end to {}",
@@ -665,8 +675,17 @@ impl Tools {
                         ),
                         None => format!("Run plan {plan}"),
                     };
-                    self.planned(agent, name, words, shown, Planning::Kept { plan })
-                        .await
+                    self.planned(
+                        agent,
+                        name,
+                        words,
+                        shown,
+                        Planning::Kept {
+                            plan,
+                            slower: speed_deg_s,
+                        },
+                    )
+                    .await
                 }
                 Err(failure) => {
                     let work = async { Err::<Done, _>(failure) };
@@ -845,8 +864,28 @@ impl Tools {
     ) -> CallToolResult {
         let runs = !matches!(how, Planning::Make { run: false, .. });
         let group = if runs { Group::Move } else { Group::Read };
+        let slower = match how {
+            Planning::Kept { slower, .. } => slower,
+            Planning::Make { .. } => None,
+        };
+        // The limit is taken before the operator is asked, so they are asked about the
+        // speed that will be sent.
+        let limit = runs.then(|| self.connector.run_limit(slower));
+        let words = match &limit {
+            Some(Ok(limit)) => format!("{words}, at up to {} °/s", limit.speed_deg_s),
+            _ => words,
+        };
         let id = self.desk.begin(agent, tool, words, arguments, Some(group));
         let failed = |failure: String| CallToolResult::error(vec![ContentBlock::text(failure)]);
+        let limit = match limit {
+            Some(Err(error)) => {
+                let failure = error.to_string();
+                self.desk.finish(id, Err(failure.clone()));
+                return failed(failure);
+            }
+            Some(Ok(limit)) => Some(limit),
+            None => None,
+        };
         if !runs && let Err(refusal) = self.desk.permit(id, group).await {
             return failed(refused(&refusal));
         }
@@ -858,7 +897,7 @@ impl Tools {
             Planning::Make {
                 component, goal, ..
             } => self.connector.plan_by(agent, &component, &goal).await,
-            Planning::Kept { plan } => self
+            Planning::Kept { plan, .. } => self
                 .connector
                 .planned(plan)
                 .ok_or(MachineError::NoSuchPlan { plan }),
@@ -876,12 +915,17 @@ impl Tools {
             self.desk.finish(id, Ok(plan_summary(&plan)));
             return CallToolResult::structured(plan_value(&plan));
         }
-        if let Err(refusal) = self.desk.permit(id, group).await {
+        // The first run of an agent's plan on a machine is put to the operator whatever
+        // the rule; see `Desk::permit_run`.
+        let machine = self.connector.status().address.unwrap_or_default();
+        if let Err(refusal) = self.desk.permit_run(id, &machine).await {
             return failed(refused(&refusal));
         }
+        let speed = limit.map(|limit| limit.speed_deg_s);
         // Placed among the machine's stops first, then checked against a hold once more,
-        // so a Stop pressed while the operator decided is never overtaken.
-        let running = self.connector.run_plan_by(agent, plan.plan);
+        // so a Stop pressed while the operator decided is never overtaken. Run at the
+        // speed the operator was asked about, or the limit now if they lowered it since.
+        let running = self.connector.run_plan_by(agent, plan.plan, speed);
         if let Err(failure) = self.unheld(id, Some(group)) {
             return failed(failure);
         }
@@ -889,7 +933,9 @@ impl Tools {
             Ok(()) => {
                 self.desk
                     .finish(id, Ok(format!("Done along plan {}", plan.plan)));
-                CallToolResult::structured(json!({ "done": true, "plan": plan.plan }))
+                CallToolResult::structured(
+                    json!({ "done": true, "plan": plan.plan, "speed_deg_s": speed }),
+                )
             }
             Err(error) => {
                 let failure = error.to_string();
@@ -1326,8 +1372,8 @@ enum Planning {
         goal: Goal,
         run: bool,
     },
-    /// Run plan `plan`, made before.
-    Kept { plan: u64 },
+    /// Run plan `plan`, made before, slower than the operator's limit if `slower` is.
+    Kept { plan: u64, slower: Option<f64> },
 }
 
 /// A plan in a few words, for the operator: `3 steps, end goes 412.5 mm`.

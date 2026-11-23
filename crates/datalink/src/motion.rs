@@ -5,7 +5,9 @@
 //! |---|---|
 //! | `{"type":"plan","id":1,"component":"arm1","goal":{"frame":"world","pose":{"x","y","z","o_x","o_y","o_z","theta"}}}` | text: `{"type":"plan","id":1,"plan":{…}}`, once the machine's motion service has planned. Nothing moves. `frame` null is the arm's own base, where its end pose is read; `part`, if given, names a part mounted on the arm, such as its gripper, to put at the pose instead of the arm's end |
 //! | `{"type":"planned","id":2,"plan":3}` | text: a `plan` reply with plan 3, as it was kept |
-//! | `{"type":"run_plan","id":3,"plan":3}` | text: `{"type":"plan_ran","id":3}`, once the arm has gone through every step of plan 3 |
+//! | `{"type":"run_plan","id":3,"plan":3}` | text: `{"type":"plan_ran","id":3}`, once the arm has gone through every step of plan 3, no faster than the machine's speed limit; `speed_deg_s`, if given, runs it slower, never faster |
+//! | `{"type":"move_limit","id":5}` | text: `{"type":"move_limit","id":5,"speed_deg_s":10,"accel_deg_s2":20}`, the speed limit runs go at on the machine connected: degrees a second, and degrees a second squared, for every joint |
+//! | `{"type":"set_move_limit","id":6,"speed_deg_s":20}` | text: a `move_limit` reply with the limit set, from 0.1 to 180 °/s; the acceleration is twice the speed, a second. Kept for that machine while the app runs |
 //! | `{"type":"recorded_plans","id":4}` | text: `{"type":"recorded_plans","id":4,"plans":[{"plan":{…},"recorded_ns","runs":[{"t_ns","plan","by","state","reason"}]}]}`, the plans a recording played back holds, oldest first; none live |
 //!
 //! A plan is `{"plan","component","goal","steps","units","travel","path_mm","touching",
@@ -31,10 +33,13 @@
 //! machine connected now. It is placed among stops like `control`: a stop ends it, and
 //! its reply is then an error, `MoveThroughJointPositions was stopped`. `plan` and
 //! `run_plan` are answered out of order, as they wait on the machine.
+//!
+//! Every run hands the arm the speed limit as the ceilings of `MoveOptions`. A driver
+//! may ignore them: viam-server's own fake and simulated arms do (`docs/learnings.md`).
 
 use std::sync::Arc;
 
-use disrupt_machine::{Connector, Goal, MachineError, Plan};
+use disrupt_machine::{Connector, Goal, MachineError, MoveLimit, Plan};
 use disrupt_recorder::RecordedPlan;
 use serde_json::json;
 
@@ -93,6 +98,22 @@ pub(crate) fn recorded(id: u32, view: &View) -> Reply {
     Reply::Text(json!({ "type": "recorded_plans", "id": id, "plans": plans }).to_string())
 }
 
+/// The answer to a `move_limit` or `set_move_limit` request.
+pub(crate) fn limit_reply(id: u32, limit: Result<MoveLimit, MachineError>) -> Reply {
+    Reply::Text(match limit {
+        Ok(limit) => json!({
+            "type": "move_limit",
+            "id": id,
+            "speed_deg_s": limit.speed_deg_s,
+            "accel_deg_s2": limit.accel_deg_s2,
+        })
+        .to_string(),
+        Err(error) => {
+            json!({ "type": "error", "id": id, "message": error.to_string() }).to_string()
+        }
+    })
+}
+
 /// The answer to a `run_plan` request, once the plan has run or failed.
 pub(crate) fn ran(id: u32, outcome: Result<(), MachineError>) -> Reply {
     Reply::Text(match outcome {
@@ -112,6 +133,27 @@ mod tests {
             Reply::Text(text) => serde_json::from_str(text).unwrap(),
             Reply::Binary(_) => panic!("a text reply was expected"),
         }
+    }
+
+    #[test]
+    fn limit_reply_should_give_the_speed_and_acceleration() {
+        let limit = MoveLimit::new(15.0).unwrap();
+
+        assert_eq!(
+            said(&limit_reply(5, Ok(limit))),
+            json!({ "type": "move_limit", "id": 5, "speed_deg_s": 15.0, "accel_deg_s2": 30.0 })
+        );
+    }
+
+    #[test]
+    fn limit_reply_should_say_why_a_limit_was_not_set() {
+        let reply = limit_reply(6, MoveLimit::new(500.0));
+
+        assert_eq!(said(&reply)["type"], "error");
+        assert_eq!(
+            said(&reply)["message"],
+            "a speed limit must be from 0.1 to 180 °/s, not 500"
+        );
     }
 
     #[test]

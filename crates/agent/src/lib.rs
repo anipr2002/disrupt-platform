@@ -22,8 +22,8 @@ pub mod socket;
 pub mod tools;
 
 pub use desk::{
-    ASK_PATIENCE, Call, CallKind, CallState, Decider, Desk, Group, JOURNAL_CAPACITY, OPERATOR,
-    Policy, Present, Refusal, Rule,
+    ASK_PATIENCE, Call, CallKind, CallState, Decider, Desk, FIRST_RUN, Group, JOURNAL_CAPACITY,
+    OPERATOR, Policy, Present, Refusal, Rule,
 };
 pub use episodes::{BookedEpisode, EpisodeBook, EpisodeMark};
 pub use moves::{Move, words};

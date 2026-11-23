@@ -48,7 +48,9 @@
 //! | `{"type":"plan","id":66,"component":"arm1","goal":{"frame":"world","pose":{…}}}` | text: `{"type":"plan","id":66,"plan":{…}}`, how the motion service would move the arm's end there, moving nothing; see `motion.rs` |
 //! | `{"type":"planned","id":67,"plan":3}` | text: a `plan` reply with plan 3 as it was kept, or as a recording played back holds it |
 //! | `{"type":"recorded_plans","id":69}` | text: `{"type":"recorded_plans","id":69,"plans":[{"plan","recorded_ns","runs"}]}`, the plans a recording played back holds, each with what became of its runs and who asked; none live; see `motion.rs` |
-//! | `{"type":"run_plan","id":68,"plan":3}` | text: `{"type":"plan_ran","id":68}`, once the arm has gone through exactly the steps of plan 3; refused if an arm has moved since |
+//! | `{"type":"run_plan","id":68,"plan":3}` | text: `{"type":"plan_ran","id":68}`, once the arm has gone through exactly the steps of plan 3, no faster than the machine's speed limit (`speed_deg_s`, if given, runs it slower); refused if an arm has moved since |
+//! | `{"type":"move_limit","id":69}` | text: `{"type":"move_limit","id":69,"speed_deg_s":10,"accel_deg_s2":20}`, the speed limit every run of a plan on the machine connected is sent with |
+//! | `{"type":"set_move_limit","id":70,"speed_deg_s":20}` | text: a `move_limit` reply with the limit set, from 0.1 to 180 °/s, for that machine while the app runs |
 //! | `{"type":"cloud","id":63,"component":"cam1","points":200000}` | binary point cloud, layout below: a new one from the camera, at most `points` of it |
 //! | `{"type":"cloud","id":64,"component":"cam1","points":200000,"at_ns":"…"}` | binary point cloud: the newest one taken by then that is still kept |
 //! | `{"type":"clouds","id":65}` | text: `{"type":"clouds","id":65,"cameras":["cam1"]}`, the cameras this connection can show point clouds of, by name |

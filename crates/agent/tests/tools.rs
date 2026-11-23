@@ -1284,6 +1284,140 @@ async fn run_plan_should_be_put_to_the_operator_and_run_that_plan() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agents_first_run_on_a_machine_should_be_asked_though_moves_are_allowed() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    let pose = |by: f64| {
+        let mut command = bench.along_y_by(by);
+        command.insert("do".to_owned(), json!("arm_pose"));
+        json!({ "component": "arm1", "command": command })
+    };
+    let first = {
+        let agent = Arc::clone(&agent);
+        let arguments = pose(100.0);
+        tokio::spawn(async move { call(&agent, "control", arguments).await })
+    };
+
+    let id = bench.asked().await;
+    let asking = bench.desk.asking().remove(0);
+    assert_eq!(asking.outcome, disrupt_agent::FIRST_RUN);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        close(&bench.joints().expect("read"), &BENT),
+        "the arm moved before it was allowed"
+    );
+    bench.desk.decide(id, true);
+    let ran = first.await.expect("the call ran");
+    assert!(!failed(&ran), "{}", text(&ran));
+
+    // Once one has been allowed there, the rule decides.
+    let second = call(&agent, "control", pose(-100.0)).await;
+
+    assert!(!failed(&second), "{}", text(&second));
+    let (calls, _) = bench.desk.calls(i64::MIN, i64::MAX, 10);
+    let decided: Vec<_> = calls
+        .iter()
+        .filter(|c| c.tool == "control")
+        .map(|c| c.decided_by)
+        .collect();
+    assert_eq!(decided, [Decider::Operator, Decider::Rule]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_plan_should_say_the_speed_it_runs_at_and_run_slower_when_asked() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    let mut arguments = bench.along_y();
+    arguments.insert("component".to_owned(), json!("arm1"));
+    let planned = call(&agent, "plan", Value::Object(arguments))
+        .await
+        .structured_content
+        .expect("a plan");
+    let number = planned["plan"].as_u64().expect("a number");
+    let running = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "run_plan",
+                json!({ "plan": number, "speed_deg_s": 4 }),
+            )
+            .await
+        })
+    };
+
+    let id = bench.asked().await;
+    let asking = bench.desk.asking().remove(0);
+    assert!(
+        asking.words.ends_with(", at up to 4 °/s"),
+        "{}",
+        asking.words
+    );
+    bench.desk.decide(id, true);
+    let result = running.await.expect("the call ran");
+
+    assert!(!failed(&result), "{}", text(&result));
+    assert_eq!(
+        result.structured_content.expect("an answer")["speed_deg_s"],
+        4.0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_plan_should_never_go_faster_than_the_operators_limit() {
+    let bench = bench_with(FRAMED_ARM).await;
+    bench.arm_at(&BENT).await;
+    let agent = Arc::new(bench.agent().await);
+    let mut arguments = bench.along_y();
+    arguments.insert("component".to_owned(), json!("arm1"));
+    let planned = call(&agent, "plan", Value::Object(arguments))
+        .await
+        .structured_content
+        .expect("a plan");
+    let number = planned["plan"].as_u64().expect("a number");
+    let running = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "run_plan",
+                json!({ "plan": number, "speed_deg_s": 170 }),
+            )
+            .await
+        })
+    };
+
+    let id = bench.asked().await;
+    assert!(
+        bench.desk.asking()[0].words.ends_with(", at up to 10 °/s"),
+        "{}",
+        bench.desk.asking()[0].words
+    );
+    bench.desk.decide(id, true);
+    let result = running.await.expect("the call ran");
+
+    assert_eq!(
+        result.structured_content.expect("an answer")["speed_deg_s"],
+        10.0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_plan_should_refuse_a_speed_that_is_no_speed_without_asking() {
+    let bench = bench_with(FRAMED_ARM).await;
+    let agent = bench.agent().await;
+
+    let result = call(&agent, "run_plan", json!({ "plan": 1, "speed_deg_s": 0 })).await;
+
+    assert!(failed(&result));
+    assert!(text(&result).contains("speed limit"), "{}", text(&result));
+    assert!(bench.desk.asking().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agents_plan_and_its_run_should_be_written_down_as_the_agents() {
     let bench = bench_with(FRAMED_ARM).await;
     bench.arm_at(&BENT).await;
@@ -1517,6 +1651,9 @@ async fn a_plan_running_when_the_operator_presses_stop_should_be_stopped() {
             .await
         })
     };
+    // An agent's first run on a machine is asked about, whatever the rule.
+    let id = bench.asked().await;
+    bench.desk.decide(id, true);
     assert!(
         eventually(SOON, || bench
             .joints()

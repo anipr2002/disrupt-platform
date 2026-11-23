@@ -253,6 +253,8 @@ struct Shared {
     stops: tokio::sync::watch::Sender<Stops>,
     /// The plans made, to show and to run.
     plans: Plans,
+    /// How fast each machine's arms may go on a run.
+    limits: crate::limit::Limits,
     /// What the world state stores hold, followed as it changes.
     visuals: Arc<Visuals>,
     /// Where each GPS's first fix was, the origin of its metres (see `rover`).
@@ -361,6 +363,7 @@ impl Connector {
                 watches: Watches::default(),
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
                 plans: Plans::default(),
+                limits: crate::limit::Limits::default(),
                 visuals: Arc::new(Visuals::default()),
                 origins: GeoOrigins::default(),
                 frames_wake: tokio::sync::Notify::new(),
@@ -796,6 +799,11 @@ impl Connector {
     /// The plans made on any connection, each kept with the one it was made on.
     pub(crate) fn plans_handle(&self) -> Plans {
         self.shared.plans.clone()
+    }
+
+    /// The speed limits kept for each machine, shared with the futures that run plans.
+    pub(crate) fn limits_handle(&self) -> crate::limit::Limits {
+        self.shared.limits.clone()
     }
 
     /// The client of the machine connected now, for calls made in other modules.

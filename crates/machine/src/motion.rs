@@ -10,7 +10,9 @@
 //!
 //! [`Connector::run_plan`] runs a kept plan exactly: it hands the arm's own
 //! `MoveThroughJointPositions` the very steps planned, in the connector's session,
-//! after checking that every arm in the plan still stands where the plan starts. That
+//! after checking that every arm in the plan still stands where the plan starts, with
+//! the machine's speed limit as the call's `options` (see `limit.rs`), so no run goes
+//! at whatever the arm's driver defaults to. That
 //! call, rather than the motion service's `execute`, because it moves only the arm the
 //! plan is for, where `execute` sends every arm in the plan back to where it stood when
 //! the plan was made, and because viam-server stops it two seconds after this app falls
@@ -44,6 +46,7 @@ use crate::command::{self, Pose};
 use crate::connector::Connector;
 use crate::frames::{FrameSystem, Model};
 use crate::kinematics::{hangs_below, joint_order, place, unit_of};
+use crate::limit::MoveLimit;
 use crate::obstacles::{Obstacle, world_state};
 use crate::plan_log::{OPERATOR, PlanEvent, PlanHappened, PlanLog, PlanRun, RunState};
 use crate::proto::viam::component::arm;
@@ -507,8 +510,9 @@ fn make_plan(
     })
 }
 
-/// What the arm is handed to run `plan`: every step, exactly as planned.
-fn through_request(plan: &Plan) -> arm::v1::MoveThroughJointPositionsRequest {
+/// What the arm is handed to run `plan`: every step, exactly as planned, no faster
+/// than `limit`.
+fn through_request(plan: &Plan, limit: MoveLimit) -> arm::v1::MoveThroughJointPositionsRequest {
     arm::v1::MoveThroughJointPositionsRequest {
         name: plan.component.clone(),
         positions: plan
@@ -518,7 +522,7 @@ fn through_request(plan: &Plan) -> arm::v1::MoveThroughJointPositionsRequest {
                 values: values.clone(),
             })
             .collect(),
-        options: None,
+        options: Some(limit.options()),
         extra: None,
     }
 }
@@ -687,12 +691,35 @@ impl Connector {
             .map(|(_, plan)| plan)
     }
 
-    /// [`Connector::run_plan_by`], run by the operator.
+    /// [`Connector::run_plan_by`], run by the operator at the machine's speed limit.
     pub fn run_plan(
         &self,
         plan: u64,
     ) -> impl Future<Output = Result<(), MachineError>> + Send + 'static {
-        self.run_plan_by(OPERATOR, plan)
+        self.run_plan_by(OPERATOR, plan, None)
+    }
+
+    /// The speed limit set for the machine connected now, or being connected to: the
+    /// default until the operator sets one ([`Connector::set_move_limit`]).
+    pub fn move_limit(&self) -> Result<MoveLimit, MachineError> {
+        let address = self.status().address.ok_or(MachineError::NotConnected)?;
+        Ok(self.limits_handle().of(&address))
+    }
+
+    /// Sets the speed limit of the machine connected now to `speed_deg_s` degrees a
+    /// second, for as long as the app runs, and gives back the limit set. Fails, setting
+    /// nothing, when it is out of range ([`MoveLimit::new`]).
+    pub fn set_move_limit(&self, speed_deg_s: f64) -> Result<MoveLimit, MachineError> {
+        let address = self.status().address.ok_or(MachineError::NotConnected)?;
+        let limit = MoveLimit::new(speed_deg_s)?;
+        self.limits_handle().set(&address, limit);
+        Ok(limit)
+    }
+
+    /// The limit a run asking for `slower` would go at now: the machine's, or slower
+    /// when `slower` is ([`MoveLimit::slower`]).
+    pub fn run_limit(&self, slower: Option<f64>) -> Result<MoveLimit, MachineError> {
+        self.move_limit()?.slower(slower)
     }
 
     /// What became of the plans made on the machine connected now, numbered after
@@ -703,8 +730,10 @@ impl Connector {
     }
 
     /// Runs plan `plan` exactly as it was planned, saying `by` ran it: hands its steps
-    /// to the arm's own `MoveThroughJointPositions`, in the connector's session, and
-    /// finishes when the arm has gone through them. Its start and how it ended are
+    /// to the arm's own `MoveThroughJointPositions`, in the connector's session, no
+    /// faster than the machine's speed limit, or than `slower` when that is slower
+    /// ([`Connector::run_limit`]), and finishes when the arm has gone through them. The
+    /// limit is taken when this is called. Its start and how it ended are
     /// written down for the recorder ([`Connector::plan_events`]), unless the future is
     /// dropped before it is polled, when nothing was run.
     ///
@@ -717,12 +746,14 @@ impl Connector {
         &self,
         by: &str,
         plan: u64,
+        slower: Option<f64>,
     ) -> impl Future<Output = Result<(), MachineError>> + Send + 'static {
         const METHOD: &str = "MoveThroughJointPositions";
         let found = self
             .planned(plan)
             .ok_or(MachineError::NoSuchPlan { plan })
             .and_then(|plan| {
+                let limit = self.run_limit(slower)?;
                 let prepared = self.prepare(&plan.component, METHOD)?;
                 let kinds: HashMap<String, String> = self
                     .status()
@@ -730,14 +761,14 @@ impl Connector {
                     .into_iter()
                     .map(|r| (r.name, r.api))
                     .collect();
-                Ok((plan, prepared, kinds))
+                Ok((plan, limit, prepared, kinds))
             });
         let book = self.plans_handle();
         let generation = self.generation();
         let by = by.to_owned();
         async move {
-            let (plan, prepared, kinds) = found?;
-            let outcome = checked_and_run(plan.as_ref(), prepared, &kinds, || {
+            let (plan, limit, prepared, kinds) = found?;
+            let outcome = checked_and_run(plan.as_ref(), limit, prepared, &kinds, || {
                 book.log(
                     generation,
                     PlanHappened::Run(PlanRun {
@@ -762,6 +793,7 @@ impl Connector {
 /// `started` and hands the arm the plan's steps.
 async fn checked_and_run(
     plan: &Plan,
+    limit: MoveLimit,
     prepared: crate::connector::Prepared,
     kinds: &HashMap<String, String>,
     started: impl FnOnce(),
@@ -794,7 +826,7 @@ async fn checked_and_run(
     }
     let long = client.with_timeout(crate::connector::COMMAND_TIMEOUT);
     started();
-    let request = through_request(plan);
+    let request = through_request(plan, limit);
     prepared
         .run(async move {
             let _: arm::v1::MoveThroughJointPositionsResponse = long
@@ -1041,11 +1073,24 @@ mod tests {
             vec![30.0, -45.0],
         ];
 
-        let request = through_request(&plan);
+        let request = through_request(&plan, MoveLimit::default());
 
         assert_eq!(request.name, "arm1");
         let handed: Vec<Vec<f64>> = request.positions.into_iter().map(|p| p.values).collect();
         assert_eq!(handed, plan.steps);
+    }
+
+    #[test]
+    fn through_request_should_carry_the_speed_limit_it_runs_at() {
+        let mut plan = empty_plan(0);
+        plan.steps = vec![vec![0.0], vec![90.0]];
+        let limit = MoveLimit::new(7.5).unwrap();
+
+        let request = through_request(&plan, limit);
+
+        let options = request.options.expect("a run always carries a limit");
+        assert_eq!(options.max_vel_degs_per_sec, Some(7.5));
+        assert_eq!(options.max_acc_degs_per_sec2, Some(15.0));
     }
 
     #[test]

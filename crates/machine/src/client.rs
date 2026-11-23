@@ -382,6 +382,19 @@ impl Client {
         Ok(reply.is_moving)
     }
 
+    /// Whether an arm says it is moving.
+    pub async fn arm_is_moving(&self, name: &str) -> Result<bool, MachineError> {
+        let reply: arm::v1::IsMovingResponse = self
+            .call(
+                "/viam.component.arm.v1.ArmService/IsMoving",
+                arm::v1::IsMovingRequest {
+                    name: name.to_owned(),
+                },
+            )
+            .await?;
+        Ok(reply.is_moving)
+    }
+
     /// Whether a motor is running.
     pub async fn motor_is_moving(&self, name: &str) -> Result<bool, MachineError> {
         let reply: motor::v1::IsMovingResponse = self

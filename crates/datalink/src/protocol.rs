@@ -351,10 +351,22 @@ pub(crate) enum Request {
     RecordedPlans {
         id: u32,
     },
-    /// Run a plan kept, exactly as it was planned.
+    /// Run a plan kept, exactly as it was planned, at the machine's speed limit, or
+    /// slower when `speed_deg_s` is.
     RunPlan {
         id: u32,
         plan: u64,
+        #[serde(default)]
+        speed_deg_s: Option<f64>,
+    },
+    /// The speed limit runs of plans go at on the machine connected.
+    MoveLimit {
+        id: u32,
+    },
+    /// Set the speed limit runs of plans go at on the machine connected.
+    SetMoveLimit {
+        id: u32,
+        speed_deg_s: f64,
     },
     /// A camera's point cloud, thinned to at most `points`.
     Cloud {
@@ -673,6 +685,7 @@ impl Request {
             | Self::Control { id, .. }
             | Self::DoCommand { id, .. }
             | Self::RunPlan { id, .. }
+            | Self::SetMoveLimit { id, .. }
             | Self::Run { id, .. }
             | Self::Config { id }
             | Self::ConfigVersions { id }
@@ -2510,8 +2523,16 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         } => crate::motion::plan(id, view, connector, &component, &goal).await,
         Request::Planned { id, plan } => crate::motion::planned(id, view, connector, plan),
         Request::RecordedPlans { id } => crate::motion::recorded(id, view),
-        Request::RunPlan { id, plan } => {
-            let running = connector.run_plan(plan);
+        Request::MoveLimit { id } => crate::motion::limit_reply(id, connector.move_limit()),
+        Request::SetMoveLimit { id, speed_deg_s } => {
+            crate::motion::limit_reply(id, connector.set_move_limit(speed_deg_s))
+        }
+        Request::RunPlan {
+            id,
+            plan,
+            speed_deg_s,
+        } => {
+            let running = connector.run_plan_by(disrupt_machine::OPERATOR, plan, speed_deg_s);
             if let Some(kept) = connector.planned(plan) {
                 recordings.ran_plan(&kept);
             }
@@ -4524,6 +4545,36 @@ mod tests {
 
         assert_eq!(parsed.changes_something(), Some(1));
         assert!(parsed.runs_long());
+    }
+
+    #[test]
+    fn running_a_plan_should_take_a_slower_speed() {
+        let parsed =
+            parse(r#"{"type":"run_plan","id":1,"plan":3,"speed_deg_s":5}"#).expect("a request");
+
+        assert!(matches!(
+            parsed,
+            Request::RunPlan {
+                speed_deg_s: Some(5.0),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn setting_the_speed_limit_should_be_refused_on_a_recording_and_answered_at_once() {
+        let parsed =
+            parse(r#"{"type":"set_move_limit","id":2,"speed_deg_s":20}"#).expect("a request");
+
+        assert_eq!(parsed.changes_something(), Some(2));
+        assert!(!parsed.runs_long());
+    }
+
+    #[test]
+    fn reading_the_speed_limit_should_change_nothing() {
+        let parsed = parse(r#"{"type":"move_limit","id":3}"#).expect("a request");
+
+        assert!(parsed.changes_something().is_none() && !parsed.runs_long());
     }
 
     #[test]

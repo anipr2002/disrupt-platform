@@ -2,7 +2,7 @@
 //! questions waiting for an answer, the hold on agents' moves after the operator
 //! presses Stop, and the record of every call.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError, mpsc};
@@ -130,6 +130,10 @@ pub enum CallKind {
     Allow,
 }
 
+/// What a call put to the operator only because it is an agent's first run of a plan
+/// on its machine says while it waits, since the rule alone would have let it go.
+pub const FIRST_RUN: &str = "Asked whatever the rule: the first run of an agent's plan on this machine since Disrupt started";
+
 /// Who an entry of the operator's is by, in place of an agent's name.
 pub const OPERATOR: &str = "Operator";
 
@@ -213,6 +217,9 @@ struct Inner {
     held_since: Option<i64>,
     /// Where the hold is kept, so that it outlasts the app.
     kept: Option<mpsc::Sender<Option<i64>>>,
+    /// The machines, by address, on which the operator has allowed an agent to run a
+    /// plan since the app started. See [`Desk::permit_run`].
+    runs_allowed_on: HashSet<String>,
 }
 
 /// What agents may do, what they are waiting to be allowed, and what they did.
@@ -250,6 +257,7 @@ impl Desk {
                 waiting: HashMap::new(),
                 held_since: None,
                 kept: None,
+                runs_allowed_on: HashSet::new(),
             }),
             patience,
             connected: AtomicUsize::new(0),
@@ -475,12 +483,35 @@ impl Desk {
     /// If the future is dropped while it waits, the agent gave up: the question is
     /// withdrawn and the call ends.
     pub async fn permit(&self, id: u64, group: Group) -> Result<(), Refusal> {
+        self.permit_on(id, group, None).await
+    }
+
+    /// Whether call `id`, an agent running a plan on the machine at `machine`, may go
+    /// ahead: as [`Desk::permit`] for a move, except that the first such run on each
+    /// machine since the app started is put to the operator even when the rule allows
+    /// moves outright. Once the operator has allowed one there, the rule decides. A rule
+    /// that refuses moves, and a hold, still refuse it without asking.
+    pub async fn permit_run(&self, id: u64, machine: &str) -> Result<(), Refusal> {
+        self.permit_on(id, Group::Move, Some(machine)).await
+    }
+
+    async fn permit_on(&self, id: u64, group: Group, run_on: Option<&str>) -> Result<(), Refusal> {
         let answer = {
             let mut inner = self.lock();
             // A hold wins over every rule: nothing that moves goes ahead, or is asked
             // about, until the operator allows agents again.
             Self::unheld(&mut inner, id, group)?;
+            let first_run = run_on.is_some_and(|m| !inner.runs_allowed_on.contains(m));
             match inner.policy.rule(group) {
+                Rule::Allow if first_run => {
+                    let (tell, answer) = oneshot::channel();
+                    inner.waiting.insert(id, tell);
+                    Self::update(&mut inner, id, |call| {
+                        call.state = CallState::Asking;
+                        call.outcome = FIRST_RUN.to_owned();
+                    });
+                    answer
+                }
                 Rule::Allow => return Ok(()),
                 Rule::Refuse => {
                     let refusal = Refusal::ByRule(match group {
@@ -516,9 +547,13 @@ impl Desk {
         inner.waiting.remove(&id);
         let refusal = match outcome {
             Ok(Ok(true)) => {
+                if let Some(machine) = run_on {
+                    inner.runs_allowed_on.insert(machine.to_owned());
+                }
                 Self::update(&mut inner, id, |call| {
                     call.state = CallState::Running;
                     call.decided_by = Decider::Operator;
+                    call.outcome.clear();
                 });
                 return Ok(());
             }
@@ -721,6 +756,7 @@ impl Drop for Withdraw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn call(desk: &Desk, group: Group) -> u64 {
         desk.begin(
@@ -882,6 +918,118 @@ mod tests {
         assert!(!Group::Read.held_by_stop());
     }
 
+    /// Waits until a call is put to the operator; fails the test after five seconds.
+    async fn put_to_the_operator(desk: &Desk) {
+        let waited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while desk.asking().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "nothing was put to the operator");
+    }
+
+    #[tokio::test]
+    async fn permit_run_should_ask_about_the_first_run_on_a_machine_though_moves_are_allowed() {
+        let desk = Arc::new(Desk::default());
+        desk.set_rule(Group::Move, Rule::Allow);
+        let id = call(&desk, Group::Move);
+
+        let waiting = tokio::spawn({
+            let desk = Arc::clone(&desk);
+            async move { desk.permit_run(id, "abb.local:8080").await }
+        });
+        put_to_the_operator(&desk).await;
+        assert_eq!(desk.asking()[0].outcome, FIRST_RUN);
+        assert!(desk.decide(id, true));
+
+        assert_eq!(waiting.await.unwrap(), Ok(()));
+        assert_eq!(state(&desk, id).decided_by, Decider::Operator);
+        assert_eq!(state(&desk, id).outcome, "");
+    }
+
+    #[tokio::test]
+    async fn permit_run_should_follow_the_rule_once_a_run_on_that_machine_was_allowed() {
+        let desk = Arc::new(Desk::default());
+        let first = call(&desk, Group::Move);
+        let waiting = tokio::spawn({
+            let desk = Arc::clone(&desk);
+            async move { desk.permit_run(first, "abb.local:8080").await }
+        });
+        put_to_the_operator(&desk).await;
+        desk.decide(first, true);
+        waiting.await.unwrap().unwrap();
+        desk.set_rule(Group::Move, Rule::Allow);
+
+        let again = call(&desk, Group::Move);
+
+        assert_eq!(desk.permit_run(again, "abb.local:8080").await, Ok(()));
+        assert!(desk.asking().is_empty());
+    }
+
+    #[tokio::test]
+    async fn permit_run_should_ask_again_on_another_machine() {
+        let desk = Arc::new(Desk::default());
+        desk.set_rule(Group::Move, Rule::Allow);
+        let first = call(&desk, Group::Move);
+        let waiting = tokio::spawn({
+            let desk = Arc::clone(&desk);
+            async move { desk.permit_run(first, "abb.local:8080").await }
+        });
+        put_to_the_operator(&desk).await;
+        desk.decide(first, true);
+        waiting.await.unwrap().unwrap();
+
+        let elsewhere = call(&desk, Group::Move);
+        let asked = tokio::spawn({
+            let desk = Arc::clone(&desk);
+            async move { desk.permit_run(elsewhere, "rover.local:8080").await }
+        });
+        put_to_the_operator(&desk).await;
+
+        assert_eq!(desk.asking()[0].id, elsewhere);
+        desk.decide(elsewhere, false);
+        assert_eq!(asked.await.unwrap(), Err(Refusal::ByOperator));
+    }
+
+    #[tokio::test]
+    async fn permit_run_should_refuse_a_first_run_without_asking_when_moves_are_refused() {
+        let desk = Desk::default();
+        desk.set_rule(Group::Move, Rule::Refuse);
+        let id = call(&desk, Group::Move);
+
+        assert!(matches!(
+            desk.permit_run(id, "abb.local:8080").await,
+            Err(Refusal::ByRule(_))
+        ));
+        assert!(desk.asking().is_empty());
+    }
+
+    #[tokio::test]
+    async fn permit_run_should_not_count_a_refused_first_run_as_allowed() {
+        let desk = Arc::new(Desk::default());
+        desk.set_rule(Group::Move, Rule::Allow);
+        let first = call(&desk, Group::Move);
+        let waiting = tokio::spawn({
+            let desk = Arc::clone(&desk);
+            async move { desk.permit_run(first, "abb.local:8080").await }
+        });
+        put_to_the_operator(&desk).await;
+        desk.decide(first, false);
+        waiting.await.unwrap().unwrap_err();
+
+        let again = call(&desk, Group::Move);
+        let asked = tokio::spawn({
+            let desk = Arc::clone(&desk);
+            async move { desk.permit_run(again, "abb.local:8080").await }
+        });
+        put_to_the_operator(&desk).await;
+
+        assert_eq!(desk.asking()[0].id, again);
+        desk.decide(again, true);
+        asked.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn permit_should_refuse_a_move_while_agents_are_held() {
         let desk = Desk::default();
@@ -945,9 +1093,7 @@ mod tests {
             let desk = std::sync::Arc::clone(&desk);
             tokio::spawn(async move { desk.permit(id, Group::Move).await })
         };
-        while desk.asking().is_empty() {
-            tokio::task::yield_now().await;
-        }
+        put_to_the_operator(&desk).await;
 
         desk.hold();
 
