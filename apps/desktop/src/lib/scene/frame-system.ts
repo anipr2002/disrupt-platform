@@ -16,6 +16,7 @@ import {
   type Placement,
   type Vector,
 } from "./pose";
+import { baseMotion, drivenAt, mountOf, poseSignals } from "./rover";
 
 /** The frame every other frame hangs from, in the end. */
 export const WORLD = "world";
@@ -67,6 +68,12 @@ export interface Frame {
   model: Model | null;
   /** The signals holding its joints' positions, in the order of its joints from the root. */
   inputs: string[];
+  /**
+   * For a base that drives, what says where it has driven: a movement sensor or a SLAM
+   * service, whose pose signals move its frame (`rover.ts`). Absent or null for a frame
+   * that stays where its configuration puts it.
+   */
+  placed_by?: string | null;
 }
 
 export interface FrameSystem {
@@ -81,8 +88,24 @@ export interface PlacedFrame {
   world: Placement;
   /** How many frames it hangs below the world. */
   depth: number;
-  /** Set when a joint's position is not known at this moment, so it is drawn at zero. */
+  /**
+   * Set when a joint's position is not known at this moment, so it is drawn at zero, or
+   * for a base that drives, when where it was is not known, so it is drawn where it
+   * started.
+   */
   unknown: boolean;
+  /** For a base that drives, what moves it and from where. */
+  driven?: Driven | null;
+}
+
+/** What moves a base that drives, as placed at a moment. */
+export interface Driven {
+  /** The movement sensor or SLAM service that says where it is. */
+  source: string;
+  /** Where it started: its configured frame, in the world. */
+  origin: Placement;
+  /** Where the source sits on it, taken off what the source says. */
+  mount: Placement;
 }
 
 /** One shape where it is at a moment. */
@@ -197,9 +220,19 @@ export function placeScene(
       return null;
     }
 
-    const origin = compose(parent.world, frame.offset);
+    const start = compose(parent.world, frame.offset);
+    let origin = start;
+    let driven: Driven | null = null;
+    let lost = false;
+    if (frame.placed_by) {
+      const mount = mountOf(system, name, frame.placed_by);
+      driven = { source: frame.placed_by, origin: start, mount };
+      const at = drivenAt(input, frame.placed_by);
+      if (at) origin = compose(start, baseMotion(at, mount));
+      else lost = true;
+    }
     const values = frame.inputs.map(input);
-    const unknown = values.some((value) => value === null);
+    const unknown = lost || values.some((value) => value === null);
     const pose = frame.model
       ? poseModel(
           frame.model,
@@ -213,6 +246,7 @@ export function placeScene(
       world,
       depth: parent.depth + 1,
       unknown,
+      driven,
     };
     placed.set(name, result);
 
@@ -248,7 +282,15 @@ export function placeScene(
   return { frames, geometries, unplaced };
 }
 
-/** Every signal that moves a part of `system`, once each. */
+/** Every signal that moves a part of `system`, once each: joints, and where bases drove. */
 export function inputSignals(system: FrameSystem): string[] {
-  return [...new Set(system.frames.flatMap((frame) => frame.inputs))];
+  return [
+    ...new Set(
+      system.frames.flatMap((frame) => {
+        if (!frame.placed_by) return frame.inputs;
+        const pose = poseSignals(frame.placed_by);
+        return [...frame.inputs, pose.x, pose.y, pose.theta];
+      }),
+    ),
+  ];
 }

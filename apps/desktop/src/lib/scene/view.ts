@@ -70,6 +70,39 @@ export function boundsOf(scene: PlacedScene): Bounds | null {
   return { min, max };
 }
 
+/**
+ * Bounds that still hold every frame of `scene`, grown from `bounds` when a frame has
+ * left them, as a rover driving away does, or null when every frame is still inside.
+ * They grow by a quarter of their size beyond what is needed, so a rover creeping
+ * along is fitted again now and then rather than at every step.
+ */
+export function grownToHold(
+  bounds: Bounds | null,
+  scene: PlacedScene,
+): Bounds | null {
+  if (!bounds) return null;
+  const outside = scene.frames.filter((f) => {
+    const at = [f.world.x, f.world.y, f.world.z];
+    return at.some((v, i) => v < bounds.min[i] || v > bounds.max[i]);
+  });
+  if (outside.length === 0) return null;
+  const min: [number, number, number] = [...bounds.min];
+  const max: [number, number, number] = [...bounds.max];
+  for (const f of outside) {
+    const at = [f.world.x, f.world.y, f.world.z];
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], at[i]);
+      max[i] = Math.max(max[i], at[i]);
+    }
+  }
+  for (let i = 0; i < 3; i++) {
+    const room = (max[i] - min[i]) / 8;
+    min[i] -= room;
+    max[i] += room;
+  }
+  return { min, max };
+}
+
 /** How far a shape reaches from its centre in any direction, at most. */
 function reachOf(shape: PlacedScene["geometries"][number]["shape"]): number {
   switch (shape.kind) {

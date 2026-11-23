@@ -9,6 +9,7 @@ import {
 import type { View } from "@/components/trace-panel/view";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import type { PlotCursor } from "@/lib/scene/moment";
+import { useBaseChoices } from "@/lib/scene/use-base-choices";
 import { useDrawnSomething } from "@/lib/scene/use-drawn";
 import { useRecordedFrames } from "@/lib/scene/use-recorded-frames";
 import { holdShown } from "@/lib/workbench/agents";
@@ -204,6 +205,8 @@ export function Workbench() {
   // recording kept.
   const frames = played ? null : (status?.frames ?? null);
   const recordedFrames = useRecordedFrames(replay?.link ?? null);
+  // What the person chose places each rover, told to the engine on every connection.
+  const chooseBase = useBaseChoices(live?.link ?? null, status);
   // Programs drawing with Viam's visualizer client give a machine a scene of its own.
   const drawnSomething = useDrawnSomething(
     played || status?.state !== "connected" ? null : (live?.link ?? null),
@@ -761,6 +764,8 @@ export function Workbench() {
             viewRef={viewRef}
             playback={played !== null}
             revision={frames?.revision ?? null}
+            placing={frames}
+            onPlaceBase={chooseBase}
           />
         )}
         {live && page === "logs" && shownLink && (

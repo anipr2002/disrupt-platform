@@ -7,6 +7,7 @@
 import type { SceneLayer } from "../layer";
 import { cameraViews } from "./camera-views";
 import { drawn } from "./drawn";
+import { drivenPaths } from "./driven-paths";
 import { plannedMotion } from "./planned-motion";
 import { pointClouds } from "./point-clouds";
 import { reportedObstacles } from "./reported-obstacles";
@@ -19,4 +20,5 @@ export const SCENE_LAYERS: SceneLayer[] = [
   segments,
   plannedMotion,
   drawn,
+  drivenPaths,
 ];

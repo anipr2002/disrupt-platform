@@ -10,7 +10,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import * as THREE from "three";
-import type { DataLink, SignalInfo } from "@/lib/datalink/client";
+import type {
+  DataLink,
+  MachineFrames,
+  SignalInfo,
+} from "@/lib/datalink/client";
 import {
   builtSystem,
   freeName,
@@ -64,12 +68,15 @@ import {
   type SceneTool,
   sceneKey,
 } from "@/lib/scene/tools";
+import type { ChooseBase } from "@/lib/scene/use-base-choices";
 import {
   applyKey,
+  type Bounds,
   boundsAround,
   boundsOf,
   fitFrom,
   fitOrbit,
+  grownToHold,
   lookFrom,
   type Orbit,
   panned,
@@ -105,6 +112,7 @@ import { GoalCard } from "./goal-card";
 import { GoalGhost } from "./goal-ghost";
 import type { LayerEntry, LayerView, SceneMoment } from "./layer";
 import { SCENE_LAYERS } from "./layers";
+import { PlacedBy } from "./placed-by";
 import { PlanShown, PlanStart } from "./plan-panel";
 import { FOV, SceneRenderer } from "./renderer";
 import { TimeStrip } from "./time-strip";
@@ -124,6 +132,10 @@ interface Props {
   playback: boolean;
   /** Changes when the machine's frame system does, to ask for it again. */
   revision: number | null;
+  /** What places each base that drives, live; null for a recording played back. */
+  placing?: MachineFrames | null;
+  /** Chooses what places a base. */
+  onPlaceBase?: ChooseBase;
 }
 
 /** The frame system of a machine whose configuration gives no part a frame. */
@@ -160,6 +172,8 @@ export function SceneView({
   viewRef,
   playback,
   revision,
+  placing = null,
+  onPlaceBase,
 }: Props) {
   /** Holds the canvas and takes the pointer and the keys that move the view. */
   const canvasHolder = useRef<HTMLDivElement>(null);
@@ -556,6 +570,8 @@ export function SceneView({
     let lastInput: ((signal: string) => number | null) | null = null;
     const current = () => liveRef.current.system ?? shown;
     let placedOnce = false;
+    /** What the home view and the floor were last fitted to. */
+    let homeBounds: Bounds | null = null;
     let drawn = 0;
     // How long each draw takes, for the benchmark. Opened with `measure=scene`, each
     // draw waits for the GPU to finish, so the time is the whole cost; otherwise only
@@ -601,11 +617,24 @@ export function SceneView({
       if (!placedOnce) {
         placedOnce = true;
         const bounds = boundsOf(placed);
+        homeBounds = bounds;
         renderer.resize();
         renderer.fit(bounds);
         const home = fitOrbit(bounds, renderer.aspect, FOV);
         homeRef.current = home;
         orbitRef.current ??= home;
+      } else {
+        // A rover that drives out of what the scene was fitted to grows the floor, and
+        // the home view with it; the view itself follows only while the person has
+        // not moved it, so a moving rover never fights their orbiting.
+        const grown = grownToHold(homeBounds, placed);
+        if (grown) {
+          homeBounds = grown;
+          renderer.fit(grown);
+          const unmoved = orbitRef.current === homeRef.current;
+          homeRef.current = fitOrbit(grown, renderer.aspect, FOV);
+          if (unmoved) orbitRef.current = homeRef.current;
+        }
       }
       renderer.setScene(placed);
       for (const layer of layers) layer.show(moment, placed);
@@ -677,7 +706,20 @@ export function SceneView({
           poseRows(poseIn(readoutNow, selected.world, selected.parentWorld)),
         );
       }
-      if (unknownRef.current) unknownRef.current.hidden = !selected?.unknown;
+      const unknown = unknownRef.current;
+      if (unknown) {
+        unknown.hidden = !selected?.unknown;
+        if (selected?.unknown) {
+          // A base that drives is lost, not posed at zero.
+          const drives = placedRef.current?.frames.some(
+            (f) => f.driven && frameId(f.name) === pickingRef.current.selected,
+          );
+          const said = drives
+            ? "Where it was then is not known, so it is shown where it started."
+            : "Where its joints were then is not known, so they are shown at zero.";
+          if (unknown.textContent !== said) unknown.textContent = said;
+        }
+      }
       writeProposal(proposedRef.current, gizmo.proposal, readoutNow);
       writeGoal(
         goalFieldsRef.current,
@@ -1422,6 +1464,18 @@ export function SceneView({
   const showBar =
     (build.on || build.count > 0 || build.said !== null) && !playback;
   const selectedFrame = parseId(picking.selected ?? "");
+  // A base that drives says what places it: chosen while live, as recorded otherwise.
+  const selectedBase =
+    selectedFrame?.kind === "frame"
+      ? {
+          placing:
+            placing?.bases?.find((b) => b.base === selectedFrame.frame) ?? null,
+          recorded:
+            system?.frames.find((f) => f.name === selectedFrame.frame)
+              ?.placed_by ?? null,
+          name: selectedFrame.frame,
+        }
+      : null;
   const editing =
     build.on && build.build && selectedFrame?.kind === "frame"
       ? partOf(build.build, selectedFrame.frame)
@@ -1660,6 +1714,26 @@ export function SceneView({
                     {selectedShape}
                   </p>
                 )}
+                {selectedBase &&
+                  (selectedBase.placing || selectedBase.recorded) && (
+                    <PlacedBy
+                      placing={playback ? null : selectedBase.placing}
+                      sources={placing?.sources ?? []}
+                      recorded={selectedBase.recorded}
+                      onChoose={(choice) => {
+                        onPlaceBase?.(selectedBase.name, choice).catch(
+                          (error: unknown) =>
+                            setProblem(
+                              sentence(
+                                error instanceof Error
+                                  ? error.message
+                                  : String(error),
+                              ),
+                            ),
+                        );
+                      }}
+                    />
+                  )}
                 {cameraNames.includes(selectedNode.name) &&
                   !(calibrationOpen && calibrating === selectedNode.name) && (
                     <button

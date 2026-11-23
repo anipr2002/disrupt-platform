@@ -136,7 +136,36 @@ export interface MachineStatus {
 export interface MachineFrames {
   frames: number;
   revision: number;
+  /** Each base with a frame, and what places it in the Scene. Absent from older engines. */
+  bases?: BasePlacing[];
+  /**
+   * What can place a base: movement sensors that have said where they are, and SLAM
+   * services, by name. Absent from older engines.
+   */
+  sources?: string[];
 }
+
+/** What places one base in the Scene, and why that. */
+export interface BasePlacing {
+  base: string;
+  /** The movement sensor or SLAM service that moves its frame, or null for nothing. */
+  source: string | null;
+  how: PlacingHow;
+}
+
+/**
+ * Why a base is placed by what it is: the person chose it (`chosen`, which includes
+ * choosing nothing); the configuration says so (`configuration`: a movement sensor
+ * names the base, or the base names the sensor); the source's frame hangs from the
+ * base's (`mounted`); or it is the machine's only base and only source (`only`).
+ * `none` when nothing places it.
+ */
+export type PlacingHow =
+  | "chosen"
+  | "configuration"
+  | "mounted"
+  | "only"
+  | "none";
 
 /** The machine's frame system, and which reading of it this is. */
 export interface FramesReply {
@@ -778,6 +807,18 @@ export interface Controlled {
   holding: boolean | null;
 }
 
+/**
+ * What places a base in the Scene: a movement sensor or SLAM service by name, nothing
+ * (`source: null`), or the app's own choice (`"automatic"`).
+ */
+export type BaseChoice = { source: string | null } | "automatic";
+
+/** One moment of a path: the signals' values then, in the order asked, NaN for a gap. */
+export interface PathPoint {
+  tNs: bigint;
+  values: number[];
+}
+
 export interface Catalog {
   signals: SignalInfo[];
   /** Newest timestamp held by the engine, or null when it has no data. */
@@ -880,6 +921,12 @@ type TextReply =
       revision: number | null;
       system: FrameSystem | null;
     }
+  | {
+      type: "path";
+      id: number;
+      points: Array<{ t_ns: string; values: Array<number | null> }>;
+    }
+  | { type: "placed_base"; id: number }
   | {
       type: "obstacles";
       id: number;
@@ -1050,6 +1097,8 @@ export class DataLink {
   private readonly cameraLists = new Map<number, Pending<string[]>>();
   private readonly visionLists = new Map<number, Pending<VisionService[]>>();
   private readonly frameSystems = new Map<number, Pending<FramesReply>>();
+  private readonly paths = new Map<number, Pending<PathPoint[]>>();
+  private readonly basePlacings = new Map<number, Pending<void>>();
   private readonly obstacleLists = new Map<
     number,
     Pending<ReportedObstacles>
@@ -1172,6 +1221,8 @@ export class DataLink {
       this.cameraLists.size +
       this.visionLists.size +
       this.frameSystems.size +
+      this.paths.size +
+      this.basePlacings.size +
       this.obstacleLists.size +
       this.plans.size +
       this.calibrations.size +
@@ -1641,6 +1692,36 @@ export class DataLink {
    * The machine's frame system, to draw its scene: where each part sits, its shape,
    * and the signals that move its joints. See `disrupt_machine::FrameSystem`.
    */
+  /**
+   * Where `signals` went from `t0Ns` to `t1Ns`, as at most `points` moments: at each,
+   * the first signal's newest sample in its stretch of the window, with the others'
+   * values then. For drawing a path a rover drove, which needs pairs of values and not
+   * each signal's range. A gap in a signal is NaN.
+   */
+  path(
+    signals: readonly number[],
+    t0Ns: bigint,
+    t1Ns: bigint,
+    points: number,
+  ): Promise<PathPoint[]> {
+    return this.request(this.paths, {
+      type: "path",
+      signals,
+      t0_ns: t0Ns.toString(),
+      t1_ns: t1Ns.toString(),
+      points,
+    });
+  }
+
+  /** Says what places `base` in the Scene (see `BaseChoice`). */
+  placeBase(base: string, choice: BaseChoice): Promise<void> {
+    return this.request(this.basePlacings, {
+      type: "place_base",
+      base,
+      ...(choice === "automatic" ? { automatic: true } : choice),
+    });
+  }
+
   frameSystem(): Promise<FramesReply> {
     return this.request(this.frameSystems, { type: "frames" });
   }
@@ -2240,6 +2321,17 @@ export class DataLink {
       );
     } else if (reply.type === "drawings_cleared") {
       settle(this.drawingClears, reply.id, reply.removed);
+    } else if (reply.type === "path") {
+      settle(
+        this.paths,
+        reply.id,
+        reply.points.map((point) => ({
+          tNs: BigInt(point.t_ns),
+          values: point.values.map((value) => value ?? Number.NaN),
+        })),
+      );
+    } else if (reply.type === "placed_base") {
+      settle(this.basePlacings, reply.id, undefined);
     } else if (reply.type === "frames") {
       settle(this.frameSystems, reply.id, {
         revision: reply.revision,
@@ -2338,6 +2430,8 @@ export class DataLink {
       this.cameraLists,
       this.visionLists,
       this.frameSystems,
+      this.paths,
+      this.basePlacings,
       this.obstacleLists,
       this.plans,
       this.calibrations,

@@ -9,6 +9,7 @@ import {
   FURTHEST,
   fitFrom,
   fitOrbit,
+  grownToHold,
   lookFrom,
   NEAREST,
   type Orbit,
@@ -217,5 +218,38 @@ describe("lookFrom", () => {
     expect(side).toMatchObject({ target: [1, 2, 3], azimuth: 0, elevation: 0 });
     const [ex] = eyeOf(side);
     expect(ex).toBeCloseTo(1 + orbit.distance, 9);
+  });
+});
+
+describe("grownToHold", () => {
+  const placedAt = (...xs: number[]) => ({
+    frames: xs.map((x, i) => ({
+      name: `f${i}`,
+      parent: "world",
+      world: { x, y: 0, z: 0, rotation: { w: 1, x: 0, y: 0, z: 0 } },
+      depth: 1,
+      unknown: false,
+    })),
+    geometries: [],
+    unplaced: [],
+  });
+  const bounds = {
+    min: [-100, -100, -100] as const,
+    max: [100, 100, 100] as const,
+  };
+
+  it("leaves bounds alone while every frame is inside them", () => {
+    expect(grownToHold(bounds, placedAt(0, 50))).toBeNull();
+  });
+
+  it("grows to hold a frame that has left, with room to spare", () => {
+    const grown = grownToHold(bounds, placedAt(0, 900));
+    expect(grown?.max[0]).toBeGreaterThan(900);
+    expect(grown?.min[0]).toBeLessThan(-100);
+    expect(grown?.min[1]).toBeLessThanOrEqual(-100);
+  });
+
+  it("has nothing to grow from before the scene has been fitted", () => {
+    expect(grownToHold(null, placedAt(900))).toBeNull();
   });
 });

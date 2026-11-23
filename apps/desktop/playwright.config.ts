@@ -19,6 +19,7 @@ import {
   REPLAY_RECORDINGS,
   REPLAY_SOCKET,
 } from "./e2e/replay-engine";
+import { ROVER_RECORDINGS_FOLDER } from "./e2e/rover-folder";
 import { SEGMENTS_RECORDINGS_FOLDER } from "./e2e/segments-folder";
 import { VIDEO_RECORDINGS_FOLDER } from "./e2e/video-folder";
 import { VISION_RECORDINGS_FOLDER } from "./e2e/vision-folder";
@@ -448,6 +449,23 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_CONFIG_VERSIONS: CALIBRATION_VERSIONS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the rover tests, which connect to viam-servers with
+      // Disrupt's simulated rover that they start on 18123 and 18124, drive it, and
+      // record into a folder made fresh for each run.
+      // Pages reach it with `?port=4804&token=rover`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4804",
+        DISRUPT_TOKEN: "rover",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: ROVER_RECORDINGS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

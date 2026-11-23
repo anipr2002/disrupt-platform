@@ -1,8 +1,13 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { DataLink, SignalInfo } from "@/lib/datalink/client";
+import type {
+  DataLink,
+  MachineFrames,
+  SignalInfo,
+} from "@/lib/datalink/client";
 import type { PlotCursor } from "@/lib/scene/moment";
+import type { ChooseBase } from "@/lib/scene/use-base-choices";
 import type { View } from "../trace-panel/view";
 
 /** three.js is fetched the first time the scene is shown, so no other page carries it. */
@@ -23,6 +28,9 @@ interface Props {
   viewRef: React.RefObject<View>;
   playback: boolean;
   revision: number | null;
+  /** What places each base, live; null for a recording played back. */
+  placing: MachineFrames | null;
+  onPlaceBase: ChooseBase;
 }
 
 /**
