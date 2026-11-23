@@ -120,6 +120,7 @@ async fn renderer(machine: &support::FakeMachine) -> Renderer {
         recordings: Arc::new(disrupt_recorder::Recordings::off()),
         machines: Arc::new(disrupt_machine::MadeMachines::off()),
         drawings: Arc::default(),
+        dashboards: Arc::default(),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, "secret".into()));
     let (socket, _) =

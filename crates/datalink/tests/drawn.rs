@@ -46,6 +46,7 @@ async fn start() -> (Socket, u16) {
         recordings: Arc::new(disrupt_recorder::Recordings::off()),
         machines: Arc::new(disrupt_machine::MadeMachines::off()),
         drawings,
+        dashboards: Arc::default(),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, "t".into()));
     let (socket, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/?token=t"))

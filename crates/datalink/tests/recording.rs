@@ -57,6 +57,7 @@ async fn start_server_with_desk(folder: &std::path::Path) -> (u16, Arc<Desk>) {
         recordings: Arc::new(recordings),
         machines: Arc::new(disrupt_machine::MadeMachines::off()),
         drawings: Arc::default(),
+        dashboards: Arc::default(),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, "secret".into()));
     (port, desk)

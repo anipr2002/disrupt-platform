@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 disrupt-agent.workspace = true
 disrupt-calibration.workspace = true
+disrupt-dashboards.workspace = true
 disrupt-draw.workspace = true
 disrupt-engine.workspace = true
 disrupt-machine.workspace = true

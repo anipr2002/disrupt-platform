@@ -16,12 +16,14 @@
 //! `disrupt_recorder`), and the files being written are finished when the app ends.
 //! Machines made from the home screen are kept in `machines` there (see
 //! `disrupt_machine::MadeMachines`), and earlier versions of the configurations it
-//! runs in `config-versions` (see `disrupt_machine::ConfigVersions`).
+//! runs in `config-versions` (see `disrupt_machine::ConfigVersions`), and each
+//! machine's dashboards in `dashboards` (see `disrupt_dashboards`).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use disrupt_agent::{Desk, EpisodeBook, Tools};
+use disrupt_dashboards::Dashboards;
 use disrupt_datalink::{Agents, Link};
 use disrupt_engine::{Engine, robot};
 use disrupt_machine::{ConfigVersions, Connector, MadeMachines};
@@ -142,6 +144,11 @@ pub fn run() -> tauri::Result<()> {
                 Ok(data) => MadeMachines::at(&data.join("machines")),
                 Err(_) => MadeMachines::off(),
             });
+            // Without a data folder, dashboards are not kept between runs.
+            let dashboards = Arc::new(match app.path().app_data_dir() {
+                Ok(data) => Dashboards::at(&data.join("dashboards")),
+                Err(_) => Dashboards::off(),
+            });
             // Held in app state so the files can be finished when the app ends.
             app.manage(Arc::clone(&recordings));
             // Programs written for Viam's visualizer draw in the Scene; the port moves
@@ -159,7 +166,8 @@ pub fn run() -> tauri::Result<()> {
                     Arc::clone(&connector),
                     Arc::clone(&desk),
                 )
-                .with_episodes(Arc::clone(&recordings) as Arc<dyn EpisodeBook>);
+                .with_episodes(Arc::clone(&recordings) as Arc<dyn EpisodeBook>)
+                .with_dashboards(Arc::clone(&dashboards));
                 let opened = match disrupt_agent::default_socket() {
                     Ok(socket) => {
                         disrupt_agent::open(tools, Arc::clone(&desk), &socket, &program).await
@@ -184,6 +192,7 @@ pub fn run() -> tauri::Result<()> {
                     recordings,
                     machines,
                     drawings,
+                    dashboards,
                 });
                 let result = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => disrupt_datalink::serve(link, listener, token.into()).await,

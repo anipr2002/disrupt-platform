@@ -37,6 +37,10 @@
 //! | `{"type":"machines","id":29}` | text: `{"type":"machines","id":29,"folder","machines":[{"name","config","address","components","problem"}]}`, by name |
 //! | `{"type":"new_machine","id":30,"name":"bench arm","parts":"simulated"}` | text: `{"type":"made","id":30,"machine":{…}}`, as listed, once its configuration is written. `parts` is `simulated` or `none` |
 //! | `{"type":"delete_machine","id":31,"name":"bench arm"}` | text: a `machines` reply, once its file is deleted |
+//! | `{"type":"dashboards","id":90,"machine":"localhost:8080","since":7}` | text: `{"type":"dashboards","id":90,"kept":true,"revision":8,"shown":"d1","dashboards":[dashboard…]}`, the dashboards arranged for the machine at that address, in the order they were made, and the id of the one shown; `dashboards` and `shown` are null when nothing changed since revision `since`, which is optional. `kept` is false, with none, when this app keeps no dashboards |
+//! | `{"type":"save_dashboard","id":91,"machine":"…","dashboard":{…},"show":true}` | text: a `dashboards` reply, once the dashboard is written, in place of the one with its id or after the others; refused, saying why, when it is not one the app can show. With `show`, or when none was shown, it becomes the one shown. `show` is optional |
+//! | `{"type":"delete_dashboard","id":92,"machine":"…","dashboard":"d1"}` | text: a `dashboards` reply; the first left is shown when the one shown goes |
+//! | `{"type":"show_dashboard","id":93,"machine":"…","dashboard":"d2"}` | text: a `dashboards` reply with that one shown |
 //! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer |
 //! | `{"type":"image","id":18,"component":"cam1","source":"color"}` | binary picture, layout below. `source` is optional |
 //! | `{"type":"image","id":49,"component":"cam1","at_ns":"…"}` | binary picture: the newest one taken by then that is still kept |
@@ -366,6 +370,22 @@
 //! viam-server never ends a shell by itself; reads go on giving what it writes until
 //! one says it ended, `closed`. Typing into it is refused from the moment it is closed. Nothing typed is recorded or logged: it may hold a
 //! password. A recording's connection has no shells.
+//!
+//! # Dashboards
+//!
+//! A dashboard is a page of panels tiled side by side, which a person arranges for a
+//! machine (see `disrupt_dashboards`): `{"id","name","layout"}`, where `layout` is null
+//! for one with no panels yet, or a node. A node is `{"kind":"split","direction":"row",
+//! "children":[node…],"sizes":[…]}`, sharing its room side by side (`row`) or one above
+//! another (`column`) in the shares `sizes` gives, which are kept adding up to 1; or
+//! `{"kind":"tabs","panels":[panel…],"active":0}`, panels shown one at a time. A panel
+//! is `{"kind","id",…}`: `scene`; `plot` and `readings` with `signals`, names as the
+//! catalog gives them; `camera` with `camera`; `control` with `component`; and `log`.
+//! Each machine's are one file in a folder of this computer, named after the machine's
+//! address, so they outlast the app; agents read and write the same files (see
+//! `disrupt_agent::Tools`). They change nothing on a machine, so a connection that plays
+//! back a recording may change them too. All four requests read or write files and are
+//! answered out of order.
 //!
 //! # Machines this app made
 //!

@@ -24,6 +24,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use disrupt_dashboards::{Dashboard, Dashboards, Node, Panel};
+
 use crate::desk::{Desk, Group, now_ns};
 use crate::episodes::{BookedEpisode, EpisodeBook, EpisodeMark};
 use crate::moves::{Move, millimetres, pose_words, words};
@@ -67,6 +69,8 @@ pub struct Tools {
     desk: Arc<Desk>,
     /// Where episodes are kept, or none when nothing is recorded.
     episodes: Option<Arc<dyn EpisodeBook>>,
+    /// Where each machine's dashboards are kept, or none.
+    dashboards: Option<Arc<Dashboards>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -194,6 +198,31 @@ struct EpisodesArguments {
     /// How far back to look, in seconds, ending now. A day if left out; at most thirty
     /// days.
     seconds: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReadDashboardArguments {
+    /// The dashboard's id, as `dashboards` lists it.
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WriteDashboardArguments {
+    /// The id of the dashboard to replace, as `dashboards` lists it. Left out, a new
+    /// dashboard is made.
+    id: Option<String>,
+    /// What the operator sees it called, in a few words, such as `Arm tuning`.
+    name: String,
+    /// The panels, tiled for you in rows as near square as their count allows. Give
+    /// this or `layout`, not both; neither makes an empty dashboard.
+    panels: Option<Vec<Panel>>,
+    /// The whole arrangement, for exact control: splits of the room in a row or a
+    /// column, with each child's share, down to stacks of panels shown as tabs.
+    layout: Option<Node>,
+    /// Whether the operator's Dashboards page shows it at once. True if left out.
+    show: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -335,6 +364,40 @@ pub fn list() -> Vec<Tool> {
              and ended (Unix seconds on this computer's clock).",
         )
         .annotate(reading.clone()),
+        tool::<NoArguments>(
+            "dashboards",
+            "Dashboards",
+            "The dashboards the operator has for the machine connected: pages of panels \
+             tiled side by side (3D scenes, plots, cameras, a component's controls, the log, \
+             readings), each with its id, name and panels, and which one their Dashboards \
+             page shows. Read one whole with `read_dashboard`.",
+        )
+        .annotate(reading.clone()),
+        tool::<ReadDashboardArguments>(
+            "read_dashboard",
+            "Read a dashboard",
+            "One of the machine's dashboards, whole: how its panels are arranged, in the \
+             shape `write_dashboard` takes.",
+        )
+        .annotate(reading.clone()),
+        tool::<WriteDashboardArguments>(
+            "write_dashboard",
+            "Arrange a dashboard",
+            "Make or replace one of the dashboards of the machine connected, for the \
+             operator: name its panels and they are tiled for you, or give the whole \
+             layout. A plot shows signals over the operator's stretch of time (names as \
+             `signals` lists them, at most 8); readings show signals as exact numbers; a \
+             camera, a scene and the log follow the same moment; a control panel drives one \
+             component, but only when the operator uses it. Changes nothing on the machine. \
+             The operator sees it on their Dashboards page at once, unless `show` is false.",
+        )
+        .annotate(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        ),
         tool::<PlanArguments>(
             "plan",
             "Plan an arm's move",
@@ -527,6 +590,113 @@ fn seen_words(seen: &disrupt_machine::Seen) -> String {
     )
 }
 
+/// Runs `work`, which reads or writes files, off the async threads.
+async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| "the dashboard files task failed".to_owned())?
+}
+
+/// A panel as an agent is told of it in a list: its kind and what it shows.
+fn panel_value(panel: &Panel) -> Value {
+    serde_json::to_value(panel).unwrap_or(Value::Null)
+}
+
+/// Every panel of `node`, left to right and top to bottom.
+fn panels_of(node: &Node) -> Vec<&Panel> {
+    match node {
+        Node::Split { children, .. } => children.iter().flat_map(panels_of).collect(),
+        Node::Tabs { panels, .. } => panels.iter().collect(),
+    }
+}
+
+/// The dashboards of `machine`, each with its panels, and which is shown.
+fn list_dashboards(kept: &Dashboards, machine: &str) -> Result<Done, Failure> {
+    let now = kept.of(machine).map_err(|e| e.to_string())?;
+    let summary = match now.dashboards.len() {
+        1 => "1 dashboard".to_owned(),
+        n => format!("{n} dashboards"),
+    };
+    let listed: Vec<Value> = now
+        .dashboards
+        .iter()
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "panels": d.layout.as_ref().map(panels_of).unwrap_or_default()
+                    .into_iter().map(panel_value).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok((
+        json!({ "machine": machine, "shown": now.shown, "dashboards": listed }),
+        summary,
+    ))
+}
+
+/// The dashboard `id` of `machine`, whole.
+fn read_dashboard(kept: &Dashboards, machine: &str, id: &str) -> Result<Done, Failure> {
+    let now = kept.of(machine).map_err(|e| e.to_string())?;
+    let found = now
+        .dashboards
+        .into_iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| format!("the machine has no dashboard {id}; `dashboards` lists them"))?;
+    let summary = format!("Read {}", found.name);
+    let value = serde_json::to_value(&found).map_err(|e| e.to_string())?;
+    Ok((value, summary))
+}
+
+/// Makes or replaces a dashboard of `machine` as an agent asked, one made now taking
+/// its id from `now_ns`.
+fn write_dashboard(
+    kept: &Dashboards,
+    machine: &str,
+    asked: WriteDashboardArguments,
+    now_ns: i64,
+) -> Result<Done, Failure> {
+    let layout = match (asked.layout, asked.panels) {
+        (Some(_), Some(_)) => return Err("give `panels` or `layout`, not both".to_owned()),
+        (Some(layout), None) => Some(layout),
+        (None, Some(panels)) => disrupt_dashboards::arranged(panels),
+        (None, None) => None,
+    };
+    let made = asked.id.is_none();
+    let dashboard = Dashboard {
+        id: asked.id.unwrap_or_else(|| format!("agent-{now_ns}")),
+        name: asked.name,
+        layout,
+    };
+    let id = dashboard.id.clone();
+    let show = asked.show.unwrap_or(true);
+    let now = kept
+        .save(machine, dashboard, show)
+        .map_err(|e| e.to_string())?;
+    let saved = now
+        .dashboards
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| "the dashboard was not kept".to_owned())?;
+    let summary = format!(
+        "{} {}{}",
+        if made { "Made" } else { "Changed" },
+        saved.name,
+        if now.shown.as_deref() == Some(id.as_str()) {
+            ", shown"
+        } else {
+            ""
+        }
+    );
+    let value = json!({
+        "dashboard": saved,
+        "shown": now.shown.as_deref() == Some(id.as_str()),
+    });
+    Ok((value, summary))
+}
+
 fn kind_of(api: &str) -> &str {
     api.rsplit(':').next().unwrap_or(api)
 }
@@ -540,7 +710,16 @@ impl Tools {
             connector,
             desk,
             episodes: None,
+            dashboards: None,
         }
+    }
+
+    /// The same tools, reading and writing each machine's dashboards in `dashboards`.
+    /// Without it, the dashboard tools say that dashboards are not kept.
+    #[must_use]
+    pub fn with_dashboards(mut self, dashboards: Arc<Dashboards>) -> Self {
+        self.dashboards = Some(dashboards);
+        self
     }
 
     /// The same tools, marking and looking up episodes in `episodes`. Without it,
@@ -621,6 +800,48 @@ impl Tools {
                     work,
                 )
                 .await
+            }
+            "dashboards" => {
+                let work = async {
+                    parse::<NoArguments>(&arguments)?;
+                    let (kept, machine) = self.kept_dashboards()?;
+                    off_thread(move || list_dashboards(&kept, &machine)).await
+                };
+                self.record(
+                    agent,
+                    name,
+                    "List the dashboards".into(),
+                    shown,
+                    Some(Group::Read),
+                    work,
+                )
+                .await
+            }
+            "read_dashboard" => {
+                let words = match parse::<ReadDashboardArguments>(&arguments) {
+                    Ok(a) => format!("Read dashboard {}", a.id),
+                    Err(_) => "Read a dashboard".to_owned(),
+                };
+                let work = async {
+                    let asked: ReadDashboardArguments = parse(&arguments)?;
+                    let (kept, machine) = self.kept_dashboards()?;
+                    off_thread(move || read_dashboard(&kept, &machine, &asked.id)).await
+                };
+                self.record(agent, name, words, shown, Some(Group::Read), work)
+                    .await
+            }
+            "write_dashboard" => {
+                let words = match parse::<WriteDashboardArguments>(&arguments) {
+                    Ok(a) => format!("Arrange dashboard {}", a.name.trim()),
+                    Err(_) => "Arrange a dashboard".to_owned(),
+                };
+                let work = async {
+                    let asked: WriteDashboardArguments = parse(&arguments)?;
+                    let (kept, machine) = self.kept_dashboards()?;
+                    off_thread(move || write_dashboard(&kept, &machine, asked, now_ns())).await
+                };
+                self.record(agent, name, words, shown, Some(Group::Read), work)
+                    .await
             }
             "plan" => match parse::<PlanArguments>(&arguments) {
                 Ok(a) => {
@@ -1159,6 +1380,16 @@ impl Tools {
             .ok_or_else(|| "episodes are not kept: Disrupt is not recording".to_owned())
     }
 
+    /// Where dashboards are kept, and the machine connected, whose they are.
+    fn kept_dashboards(&self) -> Result<(Arc<Dashboards>, String), Failure> {
+        let kept = self
+            .dashboards
+            .clone()
+            .filter(|kept| kept.folder().is_some())
+            .ok_or_else(|| "dashboards are not kept on this computer".to_owned())?;
+        Ok((kept, self.connected()?))
+    }
+
     /// The address of the machine connected, whose episodes these are.
     fn connected(&self) -> Result<String, Failure> {
         let status = self.connector.status();
@@ -1615,6 +1846,163 @@ mod tests {
                 "{tool}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_dashboard_tools_should_say_when_dashboards_are_not_kept() {
+        let tools = unconnected();
+
+        for (tool, arguments) in [
+            ("dashboards", json!({})),
+            ("read_dashboard", json!({ "id": "d" })),
+            ("write_dashboard", json!({ "name": "Arm" })),
+        ] {
+            let Value::Object(arguments) = arguments else {
+                unreachable!()
+            };
+            let result = tools.call("agent", tool, arguments).await;
+
+            assert_eq!(
+                said(&result),
+                "dashboards are not kept on this computer",
+                "{tool}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_dashboard_tools_should_say_when_no_machine_is_connected() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let tools = unconnected().with_dashboards(Arc::new(Dashboards::at(folder.path())));
+
+        let Value::Object(arguments) = json!({}) else {
+            unreachable!()
+        };
+        let result = tools.call("agent", "dashboards", arguments).await;
+
+        assert_eq!(said(&result), "Disrupt is not connected to a machine");
+    }
+
+    #[tokio::test]
+    async fn the_dashboard_tools_should_be_in_the_group_that_looks() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let tools = unconnected().with_dashboards(Arc::new(Dashboards::at(folder.path())));
+        tools.desk.set_rule(Group::Read, crate::Rule::Refuse);
+
+        let Value::Object(arguments) = json!({ "name": "Arm" }) else {
+            unreachable!()
+        };
+        let result = tools.call("agent", "write_dashboard", arguments).await;
+
+        assert_eq!(
+            said(&result),
+            "Not done: the operator does not allow agents to read the machine."
+        );
+    }
+
+    fn write_asked(arguments: Value) -> WriteDashboardArguments {
+        serde_json::from_value(arguments).expect("arguments a tool takes")
+    }
+
+    #[test]
+    fn write_dashboard_should_tile_the_panels_named_and_show_it() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let kept = Dashboards::at(folder.path());
+        let asked = write_asked(json!({
+            "name": "Arm",
+            "panels": [
+                { "kind": "scene", "id": "s" },
+                { "kind": "plot", "id": "p", "signals": ["arm1/joint0"] },
+            ],
+        }));
+
+        let (value, summary) = write_dashboard(&kept, "m", asked, 7).expect("written");
+
+        assert_eq!(summary, "Made Arm, shown");
+        assert_eq!(value["dashboard"]["id"], "agent-7");
+        assert_eq!(value["dashboard"]["layout"]["kind"], "split");
+        assert_eq!(
+            kept.of("m").map(|k| k.shown),
+            Ok(Some("agent-7".to_owned()))
+        );
+    }
+
+    #[test]
+    fn write_dashboard_should_replace_the_one_named_without_showing_it_when_asked() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let kept = Dashboards::at(folder.path());
+        write_dashboard(&kept, "m", write_asked(json!({ "name": "First" })), 1).expect("written");
+        write_dashboard(&kept, "m", write_asked(json!({ "name": "Second" })), 2).expect("written");
+
+        let (_, summary) = write_dashboard(
+            &kept,
+            "m",
+            write_asked(json!({ "id": "agent-1", "name": "Renamed", "show": false })),
+            3,
+        )
+        .expect("written");
+
+        let now = kept.of("m").expect("read");
+        assert_eq!(summary, "Changed Renamed");
+        assert_eq!(
+            (now.shown.as_deref(), now.dashboards[0].name.as_str()),
+            (Some("agent-2"), "Renamed")
+        );
+    }
+
+    #[test]
+    fn write_dashboard_should_refuse_both_panels_and_a_layout() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let asked = write_asked(json!({
+            "name": "Arm",
+            "panels": [{ "kind": "log", "id": "l" }],
+            "layout": { "kind": "tabs", "active": 0, "panels": [{ "kind": "log", "id": "l" }] },
+        }));
+
+        let written = write_dashboard(&Dashboards::at(folder.path()), "m", asked, 1);
+
+        assert_eq!(
+            written.map(|(_, s)| s),
+            Err("give `panels` or `layout`, not both".to_owned())
+        );
+    }
+
+    #[test]
+    fn write_dashboard_should_say_what_is_wrong_with_a_layout() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let asked = write_asked(json!({
+            "name": "Arm",
+            "layout": { "kind": "tabs", "active": 3, "panels": [{ "kind": "log", "id": "l" }] },
+        }));
+
+        let written = write_dashboard(&Dashboards::at(folder.path()), "m", asked, 1);
+
+        assert_eq!(
+            written.map(|(_, s)| s),
+            Err("active is 3, but the stack holds 1 panels, counted from 0".to_owned())
+        );
+    }
+
+    #[test]
+    fn list_and_read_dashboard_should_give_what_was_written() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let kept = Dashboards::at(folder.path());
+        let asked = write_asked(json!({
+            "name": "Arm",
+            "panels": [{ "kind": "camera", "id": "c", "camera": "cam" }],
+        }));
+        write_dashboard(&kept, "m", asked, 5).expect("written");
+
+        let (listed, _) = list_dashboards(&kept, "m").expect("listed");
+        let (read, _) = read_dashboard(&kept, "m", "agent-5").expect("read");
+
+        assert_eq!(listed["shown"], "agent-5");
+        assert_eq!(
+            listed["dashboards"][0]["panels"][0],
+            json!({ "kind": "camera", "id": "c", "camera": "cam" })
+        );
+        assert_eq!(read["layout"]["panels"][0]["camera"], "cam");
+        assert!(read_dashboard(&kept, "m", "nope").is_err());
     }
 
     fn a_plan(touching: Vec<disrupt_machine::Touch>) -> Plan {

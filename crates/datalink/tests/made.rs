@@ -59,6 +59,7 @@ async fn link_keeping_machines_in(folder: &std::path::Path) -> Socket {
         recordings: Arc::new(disrupt_recorder::Recordings::off()),
         machines: Arc::new(disrupt_machine::MadeMachines::at(folder)),
         drawings: Arc::default(),
+        dashboards: Arc::default(),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, "secret".into()));
     let (socket, _) =

@@ -21,8 +21,8 @@ pub const JOURNAL_CAPACITY: usize = 10_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
-    /// Looking at the machine and its data, and marking stretches of it as episodes.
-    /// Nothing that reaches the machine.
+    /// Looking at the machine and its data, marking stretches of it as episodes, and
+    /// arranging the operator's dashboards of it. Nothing that reaches the machine.
     Read,
     /// Telling a component to move.
     Move,

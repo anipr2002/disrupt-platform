@@ -10,6 +10,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 disrupt-agent.workspace = true
+disrupt-dashboards.workspace = true
 disrupt-datalink.workspace = true
 disrupt-draw.workspace = true
 disrupt-engine.workspace = true

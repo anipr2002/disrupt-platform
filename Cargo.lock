@@ -1570,6 +1570,7 @@ name = "disrupt-agent"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "disrupt-dashboards",
  "disrupt-engine",
  "disrupt-machine",
  "rmcp",
@@ -1593,12 +1594,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "disrupt-dashboards"
+version = "0.1.0"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "disrupt-datalink"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "disrupt-agent",
  "disrupt-calibration",
+ "disrupt-dashboards",
  "disrupt-draw",
  "disrupt-engine",
  "disrupt-machine",
@@ -1620,6 +1633,7 @@ name = "disrupt-desktop"
 version = "0.1.0"
 dependencies = [
  "disrupt-agent",
+ "disrupt-dashboards",
  "disrupt-datalink",
  "disrupt-draw",
  "disrupt-engine",

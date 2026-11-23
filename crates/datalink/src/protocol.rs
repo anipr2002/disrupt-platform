@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use disrupt_agent::{Call, Desk, Group, Rule};
+use disrupt_dashboards::{Dashboard, DashboardError, Dashboards, Kept};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
     ANSWER_WITHIN, ApiKey, Change, Command, ConfigVersion, Connector, Gains, Goal, Health,
@@ -35,6 +36,8 @@ pub struct Link {
     pub machines: Arc<MadeMachines>,
     /// What programs drew with Viam's visualizer client, for the Scene.
     pub drawings: Arc<disrupt_draw::Drawings>,
+    /// The dashboards arranged for each machine.
+    pub dashboards: Arc<Dashboards>,
 }
 
 /// What one renderer connection shows: the machine as it is now, or a recording.
@@ -201,6 +204,35 @@ pub(crate) enum Request {
     /// The machines this app made.
     Machines {
         id: u32,
+    },
+    /// A machine's dashboards, by its address (see `disrupt_dashboards`).
+    Dashboards {
+        id: u32,
+        machine: String,
+        /// The revision the renderer has: the same revision is answered with no
+        /// dashboards.
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    SaveDashboard {
+        id: u32,
+        machine: String,
+        dashboard: Dashboard,
+        /// Whether it becomes the one shown.
+        #[serde(default)]
+        show: bool,
+    },
+    DeleteDashboard {
+        id: u32,
+        machine: String,
+        /// Its id.
+        dashboard: String,
+    },
+    ShowDashboard {
+        id: u32,
+        machine: String,
+        /// Its id.
+        dashboard: String,
     },
     NewMachine {
         id: u32,
@@ -660,6 +692,11 @@ impl Request {
                 | Self::DrawnPoints { .. }
                 // Read and write the files of the machines this app made.
                 | Self::Machines { .. }
+                // Read and write the files the dashboards are kept in.
+                | Self::Dashboards { .. }
+                | Self::SaveDashboard { .. }
+                | Self::DeleteDashboard { .. }
+                | Self::ShowDashboard { .. }
                 | Self::ConfigVersions { .. }
                 | Self::ConfigVersion { .. }
                 | Self::NewMachine { .. }
@@ -1677,6 +1714,17 @@ enum TextReply {
         id: u32,
         machine: WireMadeMachine,
     },
+    Dashboards {
+        id: u32,
+        /// Whether this app keeps dashboards at all.
+        kept: bool,
+        /// Changes whenever any machine's dashboards do.
+        revision: u64,
+        /// The id of the one shown.
+        shown: Option<String>,
+        /// In the order they were made; null when unchanged since the revision asked.
+        dashboards: Option<Vec<Dashboard>>,
+    },
     /// A component's answer to a `do_command`.
     CommandResult {
         id: u32,
@@ -2179,6 +2227,30 @@ async fn on_machines<T: Send + 'static>(
     }
 }
 
+/// Runs `work` on the dashboards, which reads or writes files, off the async threads,
+/// and answers with the machine's dashboards as they then are.
+async fn on_dashboards(
+    id: u32,
+    dashboards: &Arc<Dashboards>,
+    work: impl FnOnce(&Dashboards) -> Result<Kept, DashboardError> + Send + 'static,
+) -> Reply {
+    let dashboards = Arc::clone(dashboards);
+    let kept = dashboards.folder().is_some();
+    // Read before the files, so a change made meanwhile is asked for again.
+    let revision = dashboards.revision();
+    match tokio::task::spawn_blocking(move || work(&dashboards)).await {
+        Ok(Ok(now)) => text(&TextReply::Dashboards {
+            id,
+            kept,
+            revision,
+            shown: now.shown,
+            dashboards: Some(now.dashboards),
+        }),
+        Ok(Err(e)) => error(Some(id), e.to_string()),
+        Err(_) => error(Some(id), "dashboard files task failed"),
+    }
+}
+
 /// The machines this app made, as a reply.
 fn machines_reply(id: u32, made: &MadeMachines, listed: Vec<MadeMachine>) -> Reply {
     text(&TextReply::Machines {
@@ -2236,6 +2308,7 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         recordings,
         machines,
         drawings: _,
+        dashboards,
     } = link;
     let engine = match view {
         View::Live(_) => live,
@@ -2891,6 +2964,50 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             .await
         }
 
+        Request::Dashboards { id, machine, since } => {
+            let revision = dashboards.revision();
+            if since == Some(revision) {
+                // Unchanged, which shown among them too: nothing to read.
+                return text(&TextReply::Dashboards {
+                    id,
+                    kept: dashboards.folder().is_some(),
+                    revision,
+                    shown: None,
+                    dashboards: None,
+                });
+            }
+            on_dashboards(id, dashboards, move |kept| kept.of(&machine)).await
+        }
+
+        Request::SaveDashboard {
+            id,
+            machine,
+            dashboard,
+            show,
+        } => {
+            on_dashboards(id, dashboards, move |kept| {
+                kept.save(&machine, dashboard, show)
+            })
+            .await
+        }
+
+        Request::DeleteDashboard {
+            id,
+            machine,
+            dashboard,
+        } => {
+            on_dashboards(id, dashboards, move |kept| {
+                kept.delete(&machine, &dashboard)
+            })
+            .await
+        }
+
+        Request::ShowDashboard {
+            id,
+            machine,
+            dashboard,
+        } => on_dashboards(id, dashboards, move |kept| kept.show(&machine, &dashboard)).await,
+
         Request::NewMachine { id, name, parts } => {
             on_machines(
                 id,
@@ -3129,6 +3246,7 @@ mod tests {
             recordings: Arc::new(Recordings::off()),
             machines: Arc::new(MadeMachines::off()),
             drawings: Arc::default(),
+            dashboards: Arc::new(Dashboards::off()),
         }
     }
 
@@ -3144,6 +3262,131 @@ mod tests {
             .append(id, &[0, 10, 20, 30], &[1.0, 5.0, -2.0, 3.0])
             .expect("samples are ordered");
         Arc::new(engine)
+    }
+
+    /// A link to `engine` that keeps dashboards in `folder`.
+    fn link_keeping_dashboards(engine: &Arc<Engine>, folder: &std::path::Path) -> Link {
+        Link {
+            dashboards: Arc::new(Dashboards::at(folder)),
+            ..link(engine)
+        }
+    }
+
+    fn reply_json(reply: Reply) -> serde_json::Value {
+        match reply {
+            Reply::Text(text) => serde_json::from_str(&text).expect("a JSON reply"),
+            Reply::Binary(_) => panic!("a text reply"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboards_should_say_none_are_kept_without_a_folder() {
+        let reply =
+            reply_json(ask(&engine(), r#"{"type":"dashboards","id":1,"machine":"m"}"#).await);
+
+        assert_eq!(
+            (&reply["kept"], &reply["dashboards"]),
+            (&serde_json::json!(false), &serde_json::json!([]))
+        );
+    }
+
+    #[tokio::test]
+    async fn save_dashboard_should_keep_it_and_show_it() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let link = link_keeping_dashboards(&engine(), folder.path());
+
+        handle(
+            &link,
+            r#"{"type":"save_dashboard","id":2,"machine":"localhost:8080","dashboard":{"id":"d1","name":"Arm","layout":{"kind":"tabs","active":0,"panels":[{"kind":"scene","id":"s"}]}}}"#,
+        )
+        .await;
+        let reply = reply_json(
+            handle(
+                &link,
+                r#"{"type":"dashboards","id":3,"machine":"localhost:8080"}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(reply["shown"], "d1");
+        assert_eq!(
+            reply["dashboards"][0]["layout"]["panels"][0]["kind"],
+            "scene"
+        );
+    }
+
+    #[tokio::test]
+    async fn dashboards_should_send_none_when_unchanged_since_the_revision_asked() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let link = link_keeping_dashboards(&engine(), folder.path());
+        let first =
+            reply_json(handle(&link, r#"{"type":"dashboards","id":4,"machine":"m"}"#).await);
+
+        let again = reply_json(
+            handle(
+                &link,
+                &format!(
+                    r#"{{"type":"dashboards","id":5,"machine":"m","since":{}}}"#,
+                    first["revision"]
+                ),
+            )
+            .await,
+        );
+
+        assert_eq!(again["dashboards"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn save_dashboard_should_say_what_is_wrong_with_one_it_cannot_show() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let link = link_keeping_dashboards(&engine(), folder.path());
+
+        let reply = reply_json(
+            handle(
+                &link,
+                r#"{"type":"save_dashboard","id":6,"machine":"m","dashboard":{"id":"d1","name":"Arm","layout":{"kind":"tabs","active":0,"panels":[]}}}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(
+            (&reply["type"], &reply["message"]),
+            (
+                &serde_json::json!("error"),
+                &serde_json::json!("a stack of tabs needs at least one panel")
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_and_show_dashboard_should_change_what_is_kept() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let link = link_keeping_dashboards(&engine(), folder.path());
+        for id in ["d1", "d2", "d3"] {
+            handle(
+                &link,
+                &format!(
+                    r#"{{"type":"save_dashboard","id":7,"machine":"m","dashboard":{{"id":"{id}","name":"{id}","layout":null}}}}"#
+                ),
+            )
+            .await;
+        }
+
+        handle(
+            &link,
+            r#"{"type":"show_dashboard","id":8,"machine":"m","dashboard":"d3"}"#,
+        )
+        .await;
+        let reply = reply_json(
+            handle(
+                &link,
+                r#"{"type":"delete_dashboard","id":9,"machine":"m","dashboard":"d2"}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(reply["shown"], "d3");
+        assert_eq!(reply["dashboards"].as_array().map(Vec::len), Some(2));
     }
 
     #[tokio::test]

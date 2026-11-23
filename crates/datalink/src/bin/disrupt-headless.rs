@@ -22,6 +22,7 @@
 //! | `DISRUPT_CONFIG_VERSIONS` | none | the folder to keep earlier versions of the configuration files it runs in (see `disrupt_machine::ConfigVersions`); left unset, none are kept |
 //! | `DISRUPT_MACHINES` | none | the folder to keep the machines made from the home screen in (see `disrupt_machine::MadeMachines`); left unset, none can be made |
 //! | `DISRUPT_AGENT_HOLD` | none | the file to keep the hold on agents' moves in, which the operator's Stop begins, so it outlasts the engine (see `disrupt_agent::Desk::keeping_hold`); left unset, a hold lasts while the engine runs |
+//! | `DISRUPT_DASHBOARDS` | none | the folder to keep each machine's dashboards in (see `disrupt_dashboards`); left unset, none are kept |
 //! | `DISRUPT_DRAW_PORT` | none | the port to take the draw calls of Viam's visualizer on, for the Scene (see `disrupt_draw`; the desktop app takes 3030); left unset, programs cannot draw here, so that several engines never contend for the visualizer's port |
 //!
 //! Interrupted or terminated, it finishes the recordings it is writing before it ends.
@@ -161,6 +162,10 @@ async fn engine() -> Result<()> {
         None => Recordings::off(),
     };
     let recordings = Arc::new(recordings);
+    let dashboards = Arc::new(match std::env::var_os("DISRUPT_DASHBOARDS") {
+        Some(folder) => disrupt_dashboards::Dashboards::at(Path::new(&folder)),
+        None => disrupt_dashboards::Dashboards::off(),
+    });
     let (command, problem) = match std::env::var_os("DISRUPT_AGENT_SOCKET") {
         Some(socket) => {
             let tools = Tools::new(
@@ -168,7 +173,8 @@ async fn engine() -> Result<()> {
                 Arc::clone(&connector),
                 Arc::clone(&desk),
             )
-            .with_episodes(Arc::clone(&recordings) as Arc<dyn EpisodeBook>);
+            .with_episodes(Arc::clone(&recordings) as Arc<dyn EpisodeBook>)
+            .with_dashboards(Arc::clone(&dashboards));
             let program =
                 std::env::current_exe().context("could not tell where this program is")?;
             match disrupt_agent::open(tools, Arc::clone(&desk), Path::new(&socket), &program).await
@@ -203,6 +209,7 @@ async fn engine() -> Result<()> {
         recordings: Arc::clone(&recordings),
         machines: Arc::new(machines),
         drawings,
+        dashboards,
     });
     tokio::select! {
         served = disrupt_datalink::serve(link, listener, token.into()) => served?,

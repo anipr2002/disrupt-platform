@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 # A camera's picture travels to an agent as base64, as MCP carries images.
 base64 = "0.22"
+disrupt-dashboards.workspace = true
 disrupt-engine.workspace = true
 disrupt-machine.workspace = true
 rmcp = { version = "3.10", default-features = false, features = ["server"] }

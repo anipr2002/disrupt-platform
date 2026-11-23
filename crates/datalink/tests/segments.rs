@@ -84,6 +84,7 @@ async fn rig() -> Rig {
         recordings: Arc::clone(&recordings),
         machines: Arc::new(disrupt_machine::MadeMachines::off()),
         drawings: Arc::new(Drawings::default()),
+        dashboards: Arc::default(),
     });
     tokio::spawn(disrupt_datalink::serve(link, listener, "secret".into()));
     Rig {
