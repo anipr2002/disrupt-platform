@@ -97,6 +97,14 @@ async function controlRover(page: Page) {
   await expect(controls(page)).toHaveAttribute("data-component", "rover");
 }
 
+/** Goes back to the Scene and selects `frame` in the World tree. */
+async function inScene(page: Page, frame: string) {
+  await scenePage(page).click();
+  await expect(page.getByTestId("scene")).toBeVisible({ timeout: 30_000 });
+  await frameRow(page, frame).click();
+  await expect(page.getByTestId("scene-pose")).toBeVisible();
+}
+
 /** Asks the rover for one move on the control panel, and waits for it to finish. */
 async function move(
   page: Page,
@@ -112,7 +120,10 @@ async function move(
       .getByRole("textbox", { name, exact: true })
       .fill(value);
   await page
-    .getByRole("button", { name: mode === "Spin" ? "Spin" : "Move", exact: true })
+    .getByRole("button", {
+      name: mode === "Spin" ? "Spin" : "Move",
+      exact: true,
+    })
     .click();
   await expect(said(page)).toContainText(
     `${mode === "Spin" ? "Spin" : "MoveStraight"} finished after`,
@@ -124,9 +135,11 @@ async function move(
 async function inspected(page: Page): Promise<{ x: number; y: number }> {
   const pose = page.getByTestId("scene-pose");
   const read = async (axis: string) =>
+    // Written with a true minus sign.
     Number(
-      (await pose.locator(`[data-value="${axis}"]`).textContent())?.trim() ??
-        Number.NaN,
+      (await pose.locator(`[data-value="${axis}"]`).textContent())
+        ?.trim()
+        .replace("\u2212", "-") ?? Number.NaN,
     );
   return { x: await read("x"), y: await read("y") };
 }
@@ -243,6 +256,7 @@ test("drives the rover from Control and sees it, what is on it and its path move
   await move(page, "Spin", { "Angle left": "90", Speed: "180" });
   await move(page, "Straight", { Distance: "400", Speed: "600" });
 
+  await inScene(page, "rover");
   await expectAt(page, -400, 600);
   // The camera rides on it, 200 mm ahead of it, which is now -x.
   await frameRow(page, "cam").click();
@@ -270,12 +284,13 @@ test("plays a drive back, with the rover where it was at each moment", async ({
   await page.getByLabel("Name of the recording").fill("rover drive");
   await page.getByRole("button", { name: "Record", exact: true }).click();
   await expect(recordings).toHaveAttribute("data-recording", "named");
-  await page.keyboard.press("Escape");
+  await scenePage(page).click();
   const startedMs = Date.now();
   await new Promise((done) => setTimeout(done, 1500));
   // Facing -x, so forwards is -x.
   await controlRover(page);
   await move(page, "Straight", { Distance: "500", Speed: "500" });
+  await inScene(page, "rover");
   await expectAt(page, before.x - 500, before.y);
   await new Promise((done) => setTimeout(done, 1500));
   const endedMs = Date.now();
