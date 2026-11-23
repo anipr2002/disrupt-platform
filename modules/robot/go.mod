@@ -4,6 +4,8 @@ go 1.26.10
 
 require (
 	github.com/golang/geo v0.0.0-20230421003525-6adc56603217
+	github.com/kellydunn/golang-geo v0.7.0
+	go.viam.com/api v0.1.603
 	go.viam.com/rdk v1.16.0
 	golang.org/x/image v0.41.0
 	golang.org/x/sys v0.48.0
@@ -110,7 +112,6 @@ require (
 	github.com/improbable-eng/grpc-web v0.15.0 // indirect
 	github.com/jedib0t/go-pretty/v6 v6.4.6 // indirect
 	github.com/jhump/protoreflect v1.15.6 // indirect
-	github.com/kellydunn/golang-geo v0.7.0 // indirect
 	github.com/klauspost/compress v1.18.7 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/kylelemons/go-gypsy v1.0.0 // indirect
@@ -198,7 +199,6 @@ require (
 	go.uber.org/goleak v1.3.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
-	go.viam.com/api v0.1.603 // indirect
 	go.viam.com/test v1.2.4 // indirect
 	go.viam.com/utils v0.16.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
