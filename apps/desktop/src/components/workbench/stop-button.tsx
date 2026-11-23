@@ -71,14 +71,14 @@ export function StopButton({ onStop, mac, ref }: Props) {
 
   const shortcut = mac ? "⌘." : "Ctrl+.";
   return (
-    <div className="flex shrink-0 items-center gap-3">
+    <div className="flex min-w-0 items-center gap-3">
+      {/* Long words wrap to two lines beside Stop rather than push it off screen. */}
       <output
         data-testid="stop-said"
-        className={
-          said?.failed
-            ? "text-[13px] text-red-600"
-            : "text-[13px] text-zinc-500"
-        }
+        title={said?.text}
+        className={`line-clamp-2 min-w-0 max-w-md text-right text-[13px] leading-4 text-pretty ${
+          said?.failed ? "text-red-600" : "text-zinc-500"
+        }`}
       >
         {said?.text}
       </output>
@@ -94,7 +94,7 @@ export function StopButton({ onStop, mac, ref }: Props) {
         }}
         aria-keyshortcuts={mac ? "Meta+." : "Control+."}
         title={`Stop everything that can move (${shortcut})`}
-        className={`relative flex h-7 items-center gap-2 rounded-full bg-red-600 px-3.5 text-[13px] font-medium text-white outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 hover:bg-red-700 focus-visible:ring-2 focus-visible:ring-red-300 ${PRESS}`}
+        className={`relative flex h-7 shrink-0 items-center gap-2 rounded-full bg-red-600 px-3.5 text-[13px] font-medium text-white outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 hover:bg-red-700 focus-visible:ring-2 focus-visible:ring-red-300 ${PRESS}`}
       >
         Stop
         <kbd className="font-sans text-red-200">{shortcut}</kbd>

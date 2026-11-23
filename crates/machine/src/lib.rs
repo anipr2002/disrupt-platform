@@ -161,10 +161,7 @@ pub use visuals::{
 /// What a machine does by itself once this app can no longer reach it.
 fn after_losing(session_ms: Option<u64>) -> String {
     match session_ms {
-        Some(ms) => format!(
-            "viam-server stops what this app set moving {ms} ms after it last heard from it, \
-             and nothing else"
-        ),
+        Some(ms) => format!("viam-server stops only what this app moved, {ms} ms after losing it"),
         None => "Its sessions are off, so nothing on it stops by itself".to_owned(),
     }
 }
@@ -218,7 +215,7 @@ pub enum MachineError {
     /// A stop could not reach the machine: it was lost and is being reconnected, or
     /// it did not answer in time. Whatever moves there may still be moving.
     #[error(
-        "{address} cannot be reached, so it may still be moving. {}",
+        "{address} cannot be reached and may still be moving. {}",
         after_losing(*.session_ms)
     )]
     OutOfReach {

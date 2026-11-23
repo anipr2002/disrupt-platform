@@ -245,8 +245,8 @@ async fn stop_with_the_machine_lost_should_say_it_is_out_of_reach() {
     assert_eq!(
         error.to_string(),
         format!(
-            "{} cannot be reached, so it may still be moving. viam-server stops what this \
-             app set moving 2000 ms after it last heard from it, and nothing else",
+            "{} cannot be reached and may still be moving. viam-server stops only what this \
+             app moved, 2000 ms after losing it",
             rig.link.address
         )
     );

@@ -114,6 +114,18 @@ export function canMove(resources: readonly MachineResource[]): boolean {
   return componentsOf(resources).some((r) => MOVES.has(kindOf(r.api)));
 }
 
+/**
+ * Whether Stop must be on screen: while connected to something that can move, and
+ * while such a machine is lost and being reconnected, since it may still be moving and
+ * the person needs to hear that it cannot be reached.
+ */
+export function stopOffered(status: MachineStatus | null): boolean {
+  if (status?.state !== "connected" && status?.state !== "reconnecting") {
+    return false;
+  }
+  return canMove(status.resources);
+}
+
 /** What the status line says: a name, and when needed, what is happening to it. */
 export function describeMachine(status: MachineStatus | null): {
   title: string;

@@ -39,7 +39,6 @@ import {
   toggleSignal,
 } from "@/lib/workbench/layout";
 import {
-  canMove,
   componentsOf,
   DEMO_SOURCE,
   describeMachine,
@@ -47,6 +46,7 @@ import {
   layoutKeyFor,
   machineFiles,
   signalsFrom,
+  stopOffered,
   viewedSource,
 } from "@/lib/workbench/machine";
 import { recordingTitle as recordingTitleOf } from "@/lib/workbench/recordings";
@@ -593,7 +593,7 @@ export function Workbench() {
               onEnd={() => changeEpisode(endEpisode)}
             />
           )}
-          <div className="ml-auto flex shrink-0 items-center gap-3">
+          <div className="ml-auto flex min-w-0 items-center gap-3">
             {shellOffered && (
               <button
                 ref={shellToggle}
@@ -622,7 +622,7 @@ export function Workbench() {
               </button>
             )}
             {live && <CommandPalette state={paletteState} onRun={runItem} />}
-            {status?.state === "connected" && canMove(status.resources) && (
+            {stopOffered(status) && (
               <StopButton ref={stopButton} onStop={stopAll} mac={mac} />
             )}
           </div>

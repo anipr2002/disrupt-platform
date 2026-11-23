@@ -16,6 +16,7 @@ import {
   reachFor,
   runWords,
   signalsFrom,
+  stopOffered,
   stopProblem,
   viewedSource,
 } from "./machine";
@@ -156,6 +157,44 @@ describe("canMove", () => {
 
   it("does not count a service as something that moves", () => {
     expect(canMove([resource("rdk:service:motor")])).toBe(false);
+  });
+});
+
+describe("stopOffered", () => {
+  const motor = resource("rdk:component:motor");
+
+  it("offers Stop while connected to something that can move", () => {
+    expect(stopOffered(status({ resources: [motor] }))).toBe(true);
+  });
+
+  it("keeps Stop on screen while the machine is lost, since it may still be moving", () => {
+    expect(
+      stopOffered(status({ state: "reconnecting", resources: [motor] })),
+    ).toBe(true);
+  });
+
+  it("leaves Stop out while still connecting, before anything was moved", () => {
+    expect(
+      stopOffered(status({ state: "connecting", resources: [motor] })),
+    ).toBe(false);
+  });
+
+  it("leaves Stop out when nothing on the machine can move", () => {
+    expect(
+      stopOffered(
+        status({
+          state: "reconnecting",
+          resources: [resource("rdk:component:sensor")],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("leaves Stop out with no machine", () => {
+    expect(stopOffered(null)).toBe(false);
+    expect(stopOffered(status({ state: "idle", resources: [motor] }))).toBe(
+      false,
+    );
   });
 });
 

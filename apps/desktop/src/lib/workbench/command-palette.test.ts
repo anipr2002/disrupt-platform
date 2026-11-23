@@ -256,6 +256,14 @@ describe("paletteItems", () => {
     expect(items.some((item) => item.command.kind === "stop")).toBe(false);
   });
 
+  it("keeps Stop while the machine is lost and being reconnected", () => {
+    const items = paletteItems(
+      state({ status: connected({ state: "reconnecting" }) }),
+    );
+
+    expect(items.some((item) => item.command.kind === "stop")).toBe(true);
+  });
+
   it("leaves Stop out while still connecting", () => {
     const items = paletteItems(
       state({ status: connected({ state: "connecting" }) }),

@@ -2458,6 +2458,65 @@ test.describe("a shell on the machine", () => {
   });
 });
 
+test.describe("a machine that goes out of reach", () => {
+  // A viam-server of the test's own, killed as a robot drops off the network.
+  const PORT = 18126;
+  const ADDRESS = `localhost:${PORT}`;
+  let server: ChildProcess | null = null;
+
+  test.beforeAll(async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "disrupt-e2e-reach-"));
+    const file = path.join(dir, "machine.json");
+    writeFileSync(
+      file,
+      configText(PORT, [
+        {
+          name: "motor1",
+          api: "rdk:component:motor",
+          model: "rdk:builtin:fake",
+        },
+      ]),
+    );
+    server = spawn("viam-server", ["-config", file], { stdio: "ignore" });
+    await expect.poll(() => listening(PORT), { timeout: 30_000 }).toBe(true);
+  });
+
+  test.afterAll(async () => {
+    server?.kill("SIGTERM");
+    await engine((link) => link.disconnectMachine());
+  });
+
+  test("keeps Stop while the machine is lost, and says a stop cannot reach it", async ({
+    page,
+  }) => {
+    await connect(page, ADDRESS);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+    );
+    await page.keyboard.press("Escape");
+
+    server?.kill("SIGKILL");
+
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "reconnecting",
+      { timeout: 15_000 },
+    );
+    await expect(page.getByRole("button", { name: /^Stop/ })).toBeVisible();
+    await page.keyboard.press("Meta+Period");
+    await expect(page.getByTestId("stop-said")).toHaveText(
+      `Could not stop: ${ADDRESS} cannot be reached and may still be moving. ` +
+        "viam-server stops only what this app moved, 2000 ms after losing it",
+    );
+    // However long the words, Stop stays where it was, ready to press again.
+    await expect(page.getByRole("button", { name: /^Stop/ })).toBeInViewport({
+      ratio: 1,
+    });
+    await page.screenshot({ path: "test-results/stop-out-of-reach.png" });
+  });
+});
+
 test.describe("a machine with a remote part", () => {
   // The remote part is a viam-server of the test's own, so a Stop on the main part,
   // which reaches it, never stops what other tests are moving on the fixture machine.

@@ -7,7 +7,7 @@
 import type { MachineStatus, SignalInfo } from "@/lib/datalink/client";
 import { controllableOf } from "./controls";
 import { addPlot, type Layout, toggleSignal } from "./layout";
-import { canMove, kindOf } from "./machine";
+import { kindOf, stopOffered } from "./machine";
 import { MAX_SIGNALS_PER_PLOT } from "./palette";
 import { type RecentMachine, recentId } from "./recent-machines";
 import { ROUTE_TITLES, type Route } from "./route";
@@ -267,7 +267,7 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       ),
     );
   }
-  if (machineState === "connected" && status && canMove(status.resources)) {
+  if (stopOffered(status)) {
     items.push(
       action(
         "stop",
