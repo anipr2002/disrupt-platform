@@ -343,16 +343,22 @@ test("a goal set again while one is being planned shows only the newer plan", as
   await moveMode(page, "arm1");
 
   await dragGoal(page, 0, 60);
+  const older = await goalValue(page, "x");
   // Dragged again at once, before the first plan has come back.
   await dragGoal(page, 0, 60);
-  const x = await goalValue(page, "x");
 
   await expect(goalCard(page)).toHaveAttribute("data-state", "planned", {
     timeout: 30_000,
   });
   const number = Number(await panel(page).getAttribute("data-plan"));
   const plan = await engine((link) => link.planned(number));
-  expect(plan.goal.pose.x).toBeCloseTo(x, 1);
+  // Not the older goal's plan, which is 60 mm away.
+  expect(Math.abs(plan.goal.pose.x - older)).toBeGreaterThan(30);
+  // The goal's numbers are written at the next frame, which may come after the
+  // release on a busy computer, so they are waited for rather than read at once.
+  await expect
+    .poll(async () => Math.abs((await goalValue(page, "x")) - plan.goal.pose.x))
+    .toBeLessThan(0.05);
 });
 
 test("Escape drops the goal and its plan, then leaves move mode", async ({
