@@ -3553,6 +3553,13 @@ What we built, and why:
   a pose (exactly, as an arc per stretch of constant velocity) and a movement sensor
   that reports it as wheeled odometry does (metres and radians) or as a GPS does
   (latitude, longitude and compass, no orientation).
+- **What it costs the Scene.** `bench:scene` (125 frames, a moving arm, three clouds,
+  drawings; no base, so the paths layer draws nothing) before and after, alternated,
+  load average 36 to 50: first frame 494/104/133 and 446/92/78 ms before, 432/113/90
+  after; live frame gap p95 20 and 18 ms before, 20 after (p99 31, 27; 27); GPU per
+  draw p50/p95 4/6 and 3/5 ms before, 4/6 after; 340 draw calls both; pick p50/p95
+  18/34 and 19/33 ms before, 17/31 after. No change beyond the noise. A second run
+  after timed out waiting for viam-server's planner, which this does not touch.
 - **Not checked against real hardware.** The owner's rover is the first; what its
   configuration names, how often its source answers, and how far odometry drifts are
   for next week.
