@@ -436,6 +436,11 @@ pub struct Frame {
     /// joints from its root: `arm1/joint0`, `arm1/joint1`, …. Empty for a part whose
     /// joints this app does not read.
     pub inputs: Vec<String>,
+    /// For a base that drives, the movement sensor or SLAM service whose signals
+    /// `<source>/pose/x`, `…/y` and `…/theta` say where it has driven from where its
+    /// frame puts it (see `rover`). `None` for a frame that stays put.
+    #[serde(default)]
+    pub placed_by: Option<String>,
 }
 
 /// Every frame of a machine.
@@ -468,6 +473,7 @@ impl FrameSystem {
                     offset: Placement::of_pose(observed.and_then(|p| p.pose.as_ref())),
                     geometry: transform.physical_object.as_ref().and_then(Geometry::of),
                     model,
+                    placed_by: None,
                 })
             })
             .collect();
@@ -495,13 +501,18 @@ fn inputs_of(name: &str, resources: &[ResourceName], joints: usize) -> Vec<Strin
 }
 
 /// What the connection knows of the machine's frame system, for showing to a person.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FramesSeen {
     /// How many parts have a frame.
     pub frames: usize,
     /// Changes whenever the frame system read from the machine differs from the one
     /// read before, on this connection or another, so a renderer knows to ask again.
     pub revision: u64,
+    /// Each base with a frame, and what places it.
+    pub bases: Vec<crate::rover::BasePlacing>,
+    /// What can place a base: movement sensors that have said where they are, and SLAM
+    /// services, by name.
+    pub sources: Vec<String>,
 }
 
 /// A number that changes when the machine's parts may have changed in a way that

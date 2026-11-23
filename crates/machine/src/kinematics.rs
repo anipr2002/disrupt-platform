@@ -501,6 +501,7 @@ mod tests {
             geometry: None,
             model: None,
             inputs: Vec::new(),
+            placed_by: None,
         }
     }
 

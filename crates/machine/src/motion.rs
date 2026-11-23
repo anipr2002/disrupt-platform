@@ -1128,6 +1128,7 @@ mod tests {
                 joints: vec![revolute("j0", "base")],
             }),
             inputs: Vec::new(),
+            placed_by: None,
         }
     }
 
@@ -1147,6 +1148,7 @@ mod tests {
             }),
             model: None,
             inputs: Vec::new(),
+            placed_by: None,
         }
     }
 

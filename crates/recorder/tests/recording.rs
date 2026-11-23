@@ -69,6 +69,7 @@ fn camera_at(x: f64) -> FrameSystem {
             geometry: None,
             model: None,
             inputs: Vec::new(),
+            placed_by: None,
         }],
     }
 }

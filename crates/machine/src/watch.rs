@@ -3,6 +3,7 @@
 use crate::client::{Client, ResourceName};
 use crate::proto::viam::common::v1 as common;
 use crate::proto::viam::component::encoder::v1 as encoder;
+use crate::rover::{self, GeoOrigins};
 use crate::{MachineError, readings};
 
 const SENSOR: &str = "viam.component.sensor.v1.SensorService";
@@ -21,6 +22,8 @@ pub(crate) enum Kind {
     Gantry,
     Switch,
     InputController,
+    /// A SLAM service, for where it says it is (see `rover`).
+    Slam,
 }
 
 impl Kind {
@@ -37,6 +40,7 @@ impl Kind {
             "rdk:component:gantry" => Self::Gantry,
             "rdk:component:switch" => Self::Switch,
             "rdk:component:input_controller" => Self::InputController,
+            rover::SLAM => Self::Slam,
             _ => return None,
         })
     }
@@ -58,20 +62,31 @@ fn value(name: impl Into<String>, unit: &'static str, value: f64) -> Value {
     }
 }
 
-/// Reads every number `kind` offers from the component called `name`.
+/// Reads every number `kind` offers from the component called `name`. A movement
+/// sensor that says where it is also gives where it has driven, from `origins` for a
+/// GPS (see `rover`).
 pub(crate) async fn read(
     client: &Client,
     kind: Kind,
     name: &str,
+    origins: &GeoOrigins,
 ) -> Result<Vec<Value>, MachineError> {
     Ok(match kind {
-        Kind::Readings(service) => readings::flatten(&client.readings(service, name).await?)
-            .into_iter()
-            .map(|(key, number)| {
-                let unit = unit_of(service, &key);
-                value(key, unit, number)
-            })
-            .collect(),
+        Kind::Readings(service) => {
+            let raw = client.readings(service, name).await?;
+            let mut values: Vec<Value> = readings::flatten(&raw)
+                .into_iter()
+                .map(|(key, number)| {
+                    let unit = unit_of(service, &key);
+                    value(key, unit, number)
+                })
+                .collect();
+            if service == MOVEMENT_SENSOR {
+                values.extend(rover::pose_values(&raw, name, origins));
+            }
+            values
+        }
+        Kind::Slam => rover::slam_values(&client.slam_position(name).await?),
         Kind::Motor => {
             let (position, power) =
                 tokio::join!(client.motor_position(name), client.motor_power(name));

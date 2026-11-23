@@ -306,6 +306,24 @@ pub(crate) enum Request {
     Frames {
         id: u32,
     },
+    /// Where a few signals went together, thinned (see `scene.rs`).
+    Path {
+        id: u32,
+        signals: Vec<u32>,
+        t0_ns: String,
+        t1_ns: String,
+        points: usize,
+    },
+    /// What places a base in the scene: a source by name, nothing (`source` null or
+    /// absent), or the app's own choice (`automatic`).
+    PlaceBase {
+        id: u32,
+        base: String,
+        #[serde(default)]
+        source: Option<String>,
+        #[serde(default)]
+        automatic: bool,
+    },
     /// What the machine's world state stores hold (see `scene.rs`).
     Obstacles {
         id: u32,
@@ -650,6 +668,7 @@ impl Request {
     fn changes_something(&self) -> Option<u32> {
         match self {
             Self::Connect { id, .. }
+            | Self::PlaceBase { id, .. }
             | Self::Disconnect { id }
             | Self::Control { id, .. }
             | Self::DoCommand { id, .. }
@@ -1490,6 +1509,8 @@ fn machine(id: u32, status: Status) -> TextReply {
         frames: status.frames.map(|seen| WireFrames {
             frames: seen.frames,
             revision: seen.revision,
+            bases: seen.bases,
+            sources: seen.sources,
         }),
     }
 }
@@ -1500,6 +1521,10 @@ fn machine(id: u32, status: Status) -> TextReply {
 struct WireFrames {
     frames: usize,
     revision: u64,
+    /// Each base with a frame, what places it and why.
+    bases: Vec<disrupt_machine::BasePlacing>,
+    /// What can place a base.
+    sources: Vec<String>,
 }
 
 /// One sample, with its time as a decimal string. A gap's value is sent as `null`,
@@ -1797,7 +1822,7 @@ fn text(reply: &TextReply) -> Reply {
     }))
 }
 
-fn error(id: Option<u32>, message: impl Into<String>) -> Reply {
+pub(crate) fn error(id: Option<u32>, message: impl Into<String>) -> Reply {
     text(&TextReply::Error {
         id,
         message: message.into(),
@@ -2459,6 +2484,22 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
         }),
 
         Request::Frames { id } => crate::scene::frames_reply(id, view, connector),
+        Request::Path {
+            id,
+            signals,
+            t0_ns,
+            t1_ns,
+            points,
+        } => crate::scene::path_reply(id, engine, signals, &t0_ns, &t1_ns, points).await,
+        Request::PlaceBase {
+            id,
+            base,
+            source,
+            automatic,
+        } => {
+            connector.place_base(&base, (!automatic).then_some(source));
+            Reply::Text(serde_json::json!({ "type": "placed_base", "id": id }).to_string())
+        }
         Request::Obstacles { id, since, at_ns } => {
             crate::scene::obstacles_reply(id, since, at_ns.as_deref(), view, connector)
         }
@@ -3623,6 +3664,8 @@ mod tests {
             frames: Some(disrupt_machine::FramesSeen {
                 frames: 5,
                 revision: 2,
+                bases: Vec::new(),
+                sources: Vec::new(),
             }),
             ..link(&engine()).connector.status()
         };
@@ -3630,9 +3673,101 @@ mod tests {
         let reply = text(&machine(7, status));
 
         assert!(
-            matches!(&reply, Reply::Text(json) if json.contains(r#""frames":{"frames":5,"revision":2}"#)),
+            matches!(&reply, Reply::Text(json) if json.contains(r#""frames":{"frames":5,"revision":2,"#)),
             "{reply:?}"
         );
+    }
+
+    #[test]
+    fn machine_should_say_what_places_each_base_and_why() {
+        let status = Status {
+            frames: Some(disrupt_machine::FramesSeen {
+                frames: 2,
+                revision: 4,
+                bases: vec![disrupt_machine::BasePlacing {
+                    base: "rover".to_owned(),
+                    source: Some("odometry".to_owned()),
+                    how: disrupt_machine::How::Configuration,
+                }],
+                sources: vec!["gps".to_owned(), "odometry".to_owned()],
+            }),
+            ..link(&engine()).connector.status()
+        };
+
+        let reply = text(&machine(7, status));
+
+        assert!(
+            matches!(&reply, Reply::Text(json) if json.contains(
+                r#""bases":[{"base":"rover","source":"odometry","how":"configuration"}],"sources":["gps","odometry"]"#
+            )),
+            "{reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn path_should_pair_signals_moment_by_moment_with_gaps_as_null() {
+        let engine = engine();
+        let x = engine.register("odo/pose/x", "mm");
+        let y = engine.register("odo/pose/y", "mm");
+        engine.append(x, &[10, 20], &[1.0, 2.0]).expect("x appends");
+        engine
+            .append(y, &[10, 20], &[5.0, f64::NAN])
+            .expect("y appends");
+        let request = format!(
+            r#"{{"type":"path","id":9,"signals":[{},{}],"t0_ns":"0","t1_ns":"100","points":50}}"#,
+            x.0, y.0
+        );
+
+        let reply = ask(&engine, &request).await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(
+                r#"{"type":"path","id":9,"points":[{"t_ns":"10","values":[1.0,5.0]},{"t_ns":"20","values":[2.0,null]}]}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn path_should_refuse_a_window_that_ends_before_it_starts() {
+        let engine = engine();
+        let x = engine.register("odo/pose/x", "mm");
+
+        let reply = ask(
+            &engine,
+            &format!(
+                r#"{{"type":"path","id":3,"signals":[{}],"t0_ns":"9","t1_ns":"1","points":5}}"#,
+                x.0
+            ),
+        )
+        .await;
+
+        assert!(
+            matches!(&reply, Reply::Text(json) if json.starts_with(r#"{"type":"error","id":3"#)),
+            "{reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn place_base_should_be_answered_when_live() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"place_base","id":12,"base":"rover","source":"gps"}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"placed_base","id":12}"#.to_owned())
+        );
+    }
+
+    #[test]
+    fn place_base_should_count_as_a_change_a_recording_refuses() {
+        let request = parse(r#"{"type":"place_base","id":4,"base":"rover","automatic":true}"#);
+
+        assert!(request.is_ok_and(|r| r.changes_something() == Some(4)));
     }
 
     #[tokio::test]

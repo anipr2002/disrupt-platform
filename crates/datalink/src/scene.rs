@@ -8,6 +8,24 @@
 //! read, and for a recording that keeps none. A recording played back gives the last
 //! frame system the machine had while it was recorded, as revision 0.
 //!
+//! `{"type":"path","id":5,"signals":[3,4,5],"t0_ns":"…","t1_ns":"…","points":600}` is
+//! answered with `{"type":"path","id":5,"points":[{"t_ns":"…","values":[x,y,theta]}]}`:
+//! where the signals went together over the window, at most about `points` moments
+//! (16,384 at most, 8 signals at most), each the first signal's newest sample in its
+//! stretch of the window with the others' values then, a gap as `null` (see
+//! `disrupt_engine::Engine::path`). It is how a rover's path is drawn behind it, and
+//! answers from a recording played back as from the live engine.
+//!
+//! `{"type":"place_base","id":6,"base":"rover","source":"odometry"}` says what places a
+//! base in the scene: a movement sensor or SLAM service by name, `"source":null` for
+//! nothing, or `"automatic":true` for the app's own choice (see
+//! `disrupt_machine::Connector::place_base`). It is answered with
+//! `{"type":"placed_base","id":6}`, and the frame system's revision changes once the
+//! frames have been placed again. A recording played back refuses it. The `machine`
+//! reply's `frames` says what places each base and why (`bases`, each `{"base",
+//! "source","how"}` with `how` one of `chosen`, `configuration`, `mounted`, `only` and
+//! `none`) and what could (`sources`).
+//!
 //! `{"type":"obstacles","id":2,"since":41}` is answered with
 //! `{"type":"obstacles","id":2,"revision":42,"obstacles":[{"service","uuid","name","parent","placement","geometry","colour","opacity","invisible"}],"stores":[{"store","state","since_ns",…}]}`:
 //! what every world state store on the machine holds, each placed in a frame (see
@@ -20,6 +38,9 @@
 //! `revision` the number of changes by then. A recording made before the stores were
 //! kept answers with none.
 
+use std::sync::Arc;
+
+use disrupt_engine::{Engine, SignalId};
 use disrupt_machine::Connector;
 use serde_json::json;
 
@@ -46,6 +67,47 @@ pub(crate) fn frames_reply(id: u32, view: &View, connector: &Connector) -> Reply
         })
         .to_string(),
     )
+}
+
+/// The answer to a `path` request, from `engine`, the live one or a recording's.
+pub(crate) async fn path_reply(
+    id: u32,
+    engine: &Arc<Engine>,
+    signals: Vec<u32>,
+    t0_ns: &str,
+    t1_ns: &str,
+    points: usize,
+) -> Reply {
+    let (Ok(t0_ns), Ok(t1_ns)) = (t0_ns.parse::<i64>(), t1_ns.parse::<i64>()) else {
+        return crate::protocol::error(Some(id), "t0_ns and t1_ns must be integers in strings");
+    };
+    let signals: Vec<SignalId> = signals.into_iter().map(SignalId).collect();
+    // A long window scans every sample of the first signal in it; keep it off the
+    // async threads, as a reading is.
+    let engine = Arc::clone(engine);
+    let found =
+        tokio::task::spawn_blocking(move || engine.path(&signals, t0_ns, t1_ns, points)).await;
+    match found {
+        Ok(Ok(path)) => {
+            let points: Vec<serde_json::Value> = path
+                .into_iter()
+                .map(|point| {
+                    json!({
+                        "t_ns": point.t_ns.to_string(),
+                        // JSON has no NaN: a gap is null.
+                        "values": point
+                            .values
+                            .iter()
+                            .map(|v| if v.is_finite() { Some(*v) } else { None })
+                            .collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            Reply::Text(json!({ "type": "path", "id": id, "points": points }).to_string())
+        }
+        Ok(Err(e)) => crate::protocol::error(Some(id), e.to_string()),
+        Err(_) => crate::protocol::error(Some(id), "path task failed"),
+    }
 }
 
 /// The answer to an `obstacles` request on a connection showing `view`.

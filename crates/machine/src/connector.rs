@@ -1,7 +1,7 @@
 //! Keeps the app connected to one machine at a time and feeds its numbers into the
 //! engine, reconnecting by itself when the machine goes away and comes back.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,6 +22,7 @@ use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::motion::Plans;
 use crate::obstacles::Stores;
 use crate::pictures::{KeptPicture, PictureBook, TakenPictures};
+use crate::rover::{self, Choosing, GeoOrigins};
 use crate::sample::{self, Clock, Sampling};
 use crate::shell::{SHELL, Shell, TermSize};
 use crate::teleop::{self, Stopped, TeleopEnded};
@@ -218,6 +219,12 @@ struct Inner {
     /// What to add to a time by the machine's clock to put it on this computer's, as
     /// the machine's sampler measured it; `None` while no sampler runs there.
     machine_offset_ns: Option<i64>,
+    /// Movement sensors and SLAM services that have said where they are on this
+    /// machine, which can place a base (see `rover`).
+    positioned: BTreeSet<String>,
+    /// What the person chose places each base, by base: a source, or nothing. Kept for
+    /// as long as this machine is connected to.
+    base_chosen: HashMap<String, Option<String>>,
 }
 
 struct Shared {
@@ -248,6 +255,10 @@ struct Shared {
     plans: Plans,
     /// What the world state stores hold, followed as it changes.
     visuals: Arc<Visuals>,
+    /// Where each GPS's first fix was, the origin of its metres (see `rover`).
+    origins: GeoOrigins,
+    /// Wakes the frame system's keeper, to place the bases again at once.
+    frames_wake: tokio::sync::Notify,
 }
 
 /// How many stops have been asked for: of the whole machine, and of each component.
@@ -339,6 +350,8 @@ impl Connector {
                     frames: None,
                     frames_revision: 0,
                     machine_offset_ns: None,
+                    positioned: BTreeSet::new(),
+                    base_chosen: HashMap::new(),
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
@@ -349,6 +362,8 @@ impl Connector {
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
                 plans: Plans::default(),
                 visuals: Arc::new(Visuals::default()),
+                origins: GeoOrigins::default(),
+                frames_wake: tokio::sync::Notify::new(),
             }),
             task: Mutex::new(None),
             versions: ConfigVersions::off(),
@@ -391,6 +406,10 @@ impl Connector {
             inner.generation += 1;
             inner.health.clear();
             inner.frames = None;
+            // Another machine's sources, and what it was chosen to place, are its own.
+            inner.positioned.clear();
+            inner.base_chosen.clear();
+            self.shared.origins.clear();
             // A new machine's stores are not the last one's, whatever their names.
             self.shared.visuals.clear(now_ns());
             inner.machine_offset_ns = None;
@@ -622,26 +641,7 @@ impl Connector {
 
     /// Where the configuration of the machine connected to is read and written.
     fn config_target(&self) -> Result<ConfigTarget, MachineError> {
-        let inner = self.shared.lock();
-        if let Some(run) = &inner.status.run {
-            return Ok(ConfigTarget::Local(run.config.clone()));
-        }
-        match (&inner.status.access, &inner.client, &inner.status.address) {
-            (Some(serving), Some(client), Some(address)) if serving.has_config() => {
-                Ok(ConfigTarget::Remote {
-                    client: Box::new(client.clone()),
-                    service: serving.service.clone(),
-                    file: serving.config_file.clone().unwrap_or_default(),
-                    address: address.clone(),
-                    edit_problem: (!serving.editable).then(|| {
-                        serving.edit_problem.clone().unwrap_or_else(|| {
-                            "the access service will not change this configuration".to_owned()
-                        })
-                    }),
-                })
-            }
-            _ => Err(MachineError::NotRun),
-        }
+        config_target_of(&self.shared.lock())
     }
 
     /// The kept versions of the configuration of the viam-server this app started,
@@ -818,6 +818,25 @@ impl Connector {
             .frames
             .as_ref()
             .map(|system| (inner.frames_revision, Arc::clone(system)))
+    }
+
+    /// Says what places `base` in the scene: `Some(source)` for a movement sensor or
+    /// SLAM service by name, or `Some(None)` for nothing, either kept for as long as this
+    /// machine is connected to; `None` hands the choice back to the rules in `rover`.
+    /// The frame system changes, with its revision, within moments.
+    pub fn place_base(&self, base: &str, choice: Option<Option<String>>) {
+        {
+            let mut inner = self.shared.lock();
+            match choice {
+                Some(source) => {
+                    inner.base_chosen.insert(base.to_owned(), source);
+                }
+                None => {
+                    inner.base_chosen.remove(base);
+                }
+            }
+        }
+        self.shared.frames_wake.notify_one();
     }
 
     /// Stops every component on the connected machine that can move, including what
@@ -1541,16 +1560,21 @@ async fn refresh_health(shared: &Shared, generation: u64, client: &Client) {
 const FRAMES_EVERY: Duration = Duration::from_secs(1);
 
 /// Keeps the machine's frame system, reading it when connected and again whenever a
-/// part may have moved its frame (see [`frames::parts_key`]). A failed read is tried
-/// again a little later; the last one read is kept meanwhile.
+/// part may have moved its frame (see [`frames::parts_key`]), with what the machine's
+/// configuration says of its bases when it can be read. A failed read is tried again a
+/// little later; the last one read is kept meanwhile. Each round, and at once when the
+/// person chooses, it decides again what places each base (see `rover`), so a movement
+/// sensor that has just said where it is places its base within a second.
 async fn keep_frames(
     shared: &Shared,
     generation: u64,
     client: &Client,
 ) -> std::convert::Infallible {
     let mut read_for = None;
+    let mut read: Option<FrameSystem> = None;
+    let mut configured = Vec::new();
     loop {
-        let (key, resources) = {
+        let (key, resources, target) = {
             let inner = shared.lock();
             let resources: Vec<ResourceName> = inner
                 .status
@@ -1561,27 +1585,71 @@ async fn keep_frames(
                     name: r.name.clone(),
                 })
                 .collect();
-            (frames::parts_key(&inner.status), resources)
+            (
+                frames::parts_key(&inner.status),
+                resources,
+                config_target_of(&inner).ok(),
+            )
         };
         if read_for != Some(key) {
             match client.frame_system(&resources).await {
                 Ok(system) => {
                     read_for = Some(key);
-                    shared.update(generation, |inner| {
-                        if inner.frames.as_deref() != Some(&system) {
-                            inner.frames_revision += 1;
-                            inner.frames = Some(Arc::new(system));
-                        }
-                        inner.status.frames = inner.frames.as_ref().map(|system| FramesSeen {
-                            frames: system.frames.len(),
-                            revision: inner.frames_revision,
-                        });
-                    });
+                    read = Some(system);
+                    configured = match target {
+                        Some(target) => config_text(&target)
+                            .await
+                            .map(|text| rover::configured_pairs(&text))
+                            .unwrap_or_default(),
+                        None => Vec::new(),
+                    };
                 }
                 Err(error) => tracing::debug!(%error, "could not read the frame system"),
             }
         }
-        tokio::time::sleep(FRAMES_EVERY).await;
+        if let Some(read) = &read {
+            let mut system = read.clone();
+            shared.update(generation, |inner| {
+                let choosing = Choosing {
+                    sources: inner
+                        .positioned
+                        .iter()
+                        .filter(|name| resources.iter().any(|r| &r.name == *name))
+                        .cloned()
+                        .collect(),
+                    configured: configured.clone(),
+                    chosen: inner.base_chosen.clone(),
+                };
+                let bases = rover::place_bases(&mut system, &resources, &choosing);
+                if inner.frames.as_deref() != Some(&system) {
+                    inner.frames_revision += 1;
+                    inner.frames = Some(Arc::new(system));
+                }
+                inner.status.frames = inner.frames.as_ref().map(|system| FramesSeen {
+                    frames: system.frames.len(),
+                    revision: inner.frames_revision,
+                    bases,
+                    sources: choosing.sources.into_iter().collect(),
+                });
+            });
+        }
+        tokio::select! {
+            () = tokio::time::sleep(FRAMES_EVERY) => {}
+            () = shared.frames_wake.notified() => {}
+        }
+    }
+}
+
+/// The text of the configuration at `target`, if it can be read.
+async fn config_text(target: &ConfigTarget) -> Option<String> {
+    match target {
+        ConfigTarget::Local(path) => read_config(path).await.ok(),
+        ConfigTarget::Remote {
+            client, service, ..
+        } => access::read_config(client, service)
+            .await
+            .ok()
+            .map(|(_, text)| text),
     }
 }
 
@@ -1876,7 +1944,7 @@ async fn read_forever(
             continue;
         }
         let asked_ns = now_ns();
-        let result = watch::read(&client, kind, &resource.name).await;
+        let result = watch::read(&client, kind, &resource.name, &shared.origins).await;
         // Halfway between asking and hearing back is the best guess at when the value
         // was true. The machine's own clock is not available through this API.
         let t_ns = (asked_ns + (now_ns() - asked_ns) / 2).max(newest_ns);
@@ -1893,6 +1961,10 @@ async fn read_forever(
                         );
                         shared.update(generation, |inner| {
                             inner.signals.insert(id);
+                            // It says where it is, so it can place a base.
+                            if name == "pose/x" {
+                                inner.positioned.insert(resource.name.clone());
+                            }
                         });
                         id
                     });
@@ -1965,6 +2037,29 @@ impl ConfigTarget {
             Self::Local(path) => path.clone(),
             Self::Remote { file, address, .. } => PathBuf::from(format!("{address}{file}")),
         }
+    }
+}
+
+/// Where the configuration of the machine `inner` is connected to is read and written.
+fn config_target_of(inner: &Inner) -> Result<ConfigTarget, MachineError> {
+    if let Some(run) = &inner.status.run {
+        return Ok(ConfigTarget::Local(run.config.clone()));
+    }
+    match (&inner.status.access, &inner.client, &inner.status.address) {
+        (Some(serving), Some(client), Some(address)) if serving.has_config() => {
+            Ok(ConfigTarget::Remote {
+                client: Box::new(client.clone()),
+                service: serving.service.clone(),
+                file: serving.config_file.clone().unwrap_or_default(),
+                address: address.clone(),
+                edit_problem: (!serving.editable).then(|| {
+                    serving.edit_problem.clone().unwrap_or_else(|| {
+                        "the access service will not change this configuration".to_owned()
+                    })
+                }),
+            })
+        }
+        _ => Err(MachineError::NotRun),
     }
 }
 

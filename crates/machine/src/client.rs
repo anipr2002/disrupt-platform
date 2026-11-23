@@ -268,6 +268,19 @@ impl Client {
         Ok(reply.readings)
     }
 
+    /// Where a SLAM service says it is in its map: millimetres and a turn.
+    pub(crate) async fn slam_position(&self, name: &str) -> Result<common::Pose, MachineError> {
+        let reply: SlamPositionResponse = self
+            .call_dynamic(
+                "/viam.service.slam.v1.SLAMService/GetPosition".to_owned(),
+                SlamPositionRequest {
+                    name: name.to_owned(),
+                },
+            )
+            .await?;
+        Ok(reply.pose.unwrap_or_default())
+    }
+
     /// How far a motor has turned from its home, in revolutions.
     pub(crate) async fn motor_position(&self, name: &str) -> Result<f64, MachineError> {
         let reply: motor::v1::GetPositionResponse = self
@@ -805,4 +818,19 @@ mod tests {
 
         assert!(!format!("{key:?}").contains("s3cret"));
     }
+}
+
+/// `viam.service.slam.v1.GetPositionRequest`, the one part of the SLAM service's API
+/// this crate speaks, written out here instead of vendoring its definitions.
+#[derive(Clone, PartialEq, prost::Message)]
+struct SlamPositionRequest {
+    #[prost(string, tag = "1")]
+    name: String,
+}
+
+/// `viam.service.slam.v1.GetPositionResponse`.
+#[derive(Clone, PartialEq, prost::Message)]
+struct SlamPositionResponse {
+    #[prost(message, optional, tag = "1")]
+    pose: Option<common::Pose>,
 }

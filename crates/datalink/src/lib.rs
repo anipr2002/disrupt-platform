@@ -42,6 +42,8 @@
 //! | `{"type":"image","id":49,"component":"cam1","at_ns":"…"}` | binary picture: the newest one taken by then that is still kept |
 //! | `{"type":"cameras","id":50}` | text: `{"type":"cameras","id":50,"cameras":["cam1"]}`, the cameras this connection can show pictures of, by name |
 //! | `{"type":"frames","id":54}` | text: `{"type":"frames","id":54,"revision":3,"system":{"frames":[…]}}`, the machine's frame system, to draw its scene; see `scene.rs` |
+//! | `{"type":"path","id":80,"signals":[3,4,5],"t0_ns":"…","t1_ns":"…","points":600}` | text: `{"type":"path","id":80,"points":[{"t_ns":"…","values":[x,y,theta]}]}`, where the signals went together, thinned to about `points` moments, for a rover's path; see `scene.rs` |
+//! | `{"type":"place_base","id":81,"base":"rover","source":"odometry"}` | text: `{"type":"placed_base","id":81}`; what places a base in the scene, `"source":null` for nothing or `"automatic":true` for the app's choice; see `scene.rs` |
 //! | `{"type":"obstacles","id":55,"since":41,"at_ns":"…"}` | text: `{"type":"obstacles","id":55,"revision":42,"obstacles":[…],"stores":[…]}`, what the machine's world state stores hold as followed, and how each is followed; `obstacles` null when unchanged since `since`; for a recording, as of `at_ns`; see `scene.rs` |
 //! | `{"type":"plan","id":66,"component":"arm1","goal":{"frame":"world","pose":{…}}}` | text: `{"type":"plan","id":66,"plan":{…}}`, how the motion service would move the arm's end there, moving nothing; see `motion.rs` |
 //! | `{"type":"planned","id":67,"plan":3}` | text: a `plan` reply with plan 3 as it was kept, or as a recording played back holds it |
