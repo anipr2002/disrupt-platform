@@ -319,13 +319,48 @@ impl Ring {
     }
 
     /// The newest stored sample taken at or before `t_ns`, if one is stored.
-    fn value_at(&self, t_ns: i64) -> Option<Sample> {
+    pub(crate) fn value_at(&self, t_ns: i64) -> Option<Sample> {
         // The first sample taken after `t_ns`; the one before it is the answer.
         let after = match t_ns.checked_add(1) {
             Some(next) => self.seek(self.first_seq(), self.total, next),
             None => self.total,
         };
         (after > self.first_seq()).then(|| self.sample(after - 1))
+    }
+
+    /// One sample for each of `points` equal stretches of `t0_ns` to `t1_ns`, both
+    /// included: the newest in the stretch, preceded by a gap when the stretch holds
+    /// one that the newest does not show, so a path drawn through them breaks where
+    /// the signal did. A stretch with no sample gives none.
+    ///
+    /// The caller guarantees `t1_ns >= t0_ns` and `points > 0`.
+    pub(crate) fn picks(&self, t0_ns: i64, t1_ns: i64, points: usize) -> Vec<Sample> {
+        let span = i128::from(t1_ns) - i128::from(t0_ns) + 1;
+        let points = i128::try_from(points).unwrap_or(i128::MAX).min(span);
+        let mut picked = Vec::new();
+        let mut from = self.seek(self.first_seq(), self.total, t0_ns);
+        for i in 0..points {
+            // The last nanosecond of stretch i, so the stretches cover the window.
+            let end_ns = i128::from(t0_ns) + span * (i + 1) / points - 1;
+            let end_ns = i64::try_from(end_ns).unwrap_or(t1_ns);
+            let end = match end_ns.checked_add(1) {
+                Some(next) => self.seek(from, self.total, next),
+                None => self.total,
+            };
+            if end > from {
+                let newest = self.sample(end - 1);
+                if !newest.value.is_nan()
+                    && let Some(gap) = (from..end - 1)
+                        .map(|seq| self.sample(seq))
+                        .find(|sample| sample.value.is_nan())
+                {
+                    picked.push(gap);
+                }
+                picked.push(newest);
+            }
+            from = end;
+        }
+        picked
     }
 
     /// Up to `limit` stored samples taken from `t0_ns` to `t1_ns`, both included, the

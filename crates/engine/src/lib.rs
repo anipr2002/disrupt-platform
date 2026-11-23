@@ -38,6 +38,7 @@
 //! ```
 
 pub mod cloud;
+mod path;
 pub mod pcd;
 mod profile;
 mod ring;
@@ -51,6 +52,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
 use rayon::prelude::*;
 
+pub use path::{MAX_PATH_POINTS, MAX_PATH_SIGNALS, PathPoint};
 pub use profile::CallNode;
 use profile::Stacks;
 use ring::Ring;
