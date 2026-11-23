@@ -3622,3 +3622,92 @@ built.
 
   Draws a second is lower than in any of eight runs kept from 2026-11-20 (29 to 50)
   while frames missed is not; it was not looked into.
+
+## 2026-11-23: a speed limit on every run, which drivers honour it, and how long Stop takes
+
+Before the first session on an ABB industrial arm. Code: `crates/machine/src/limit.rs`,
+`motion.rs`, `crates/agent/src/desk.rs` (`permit_run`), `modules/robot/simarm`, the
+plan card and goal card, `stop-button.tsx`. Tests: `crates/machine/tests/motion.rs`
+(`a_limited_run_should_take_as_long_as_its_limit_says`, `stop_times`), and
+`apps/desktop/e2e/move-mode.spec.ts`.
+
+**Trust level.** M1 Pro, 8 cores, macOS 26.2, viam-server 1.16.0, all over loopback,
+at load averages between 10 and 190 from other work on the same computer. Nothing was
+run against a real arm or across a network.
+
+- **A run used to go at whatever the driver defaults to.** `MoveThroughJointPositions`
+  was sent with no `options`. Now every run carries `MoveOptions` with
+  `max_vel_degs_per_sec` and `max_acc_degs_per_sec2`: a limit per machine, 10 °/s and
+  20 °/s² until the operator changes it, kept only while the app runs, so a limit
+  raised for a fake arm never carries over to a session days later. An agent's
+  `run_plan` may ask for slower, never faster; the operator's run sends the limit it
+  showed, so a run never goes faster than what the person agreed to. Why 10 °/s: a
+  joint one metre from the tool turns it at about 175 mm/s, under the 250 mm/s ISO
+  10218 allows a robot in manual reduced speed, and a 90° turn takes nine seconds. An
+  arm several metres long still moves its tool faster than that; it is a first
+  session's default, not a safety function. Acceleration is twice the speed per
+  second, one number for the person to set, top speed in half a second.
+- **Most drivers do not treat the limit as a ceiling, and viam-server's own arms
+  ignore it.** Read from source, default branches on 2026-11-23:
+  `rdk:builtin:fake` and `rdk:builtin:simulated` (1.16.0, 1.17.0 and main) name the
+  options `_` and ignore them: the simulated arm moves at its `speed` attribute
+  (radians a second) whatever a run asks. `viam:universal-robots` honours the speed
+  and acceleration, single or per joint, but a value sent replaces its configured
+  speed rather than being held below it; only its optional, undocumented
+  `max_speed_degs_per_sec` and `max_acceleration_degs_per_sec2` cap it.
+  `viam:ufactory` (xArm) takes a single speed and acceleration, ignores per-joint ones,
+  caps nothing, and ignores the options altogether with a `trajectory_generator`. No
+  driver reads `max_tcp_speed`, so the app does not send it. **No viam-server driver
+  for ABB arms was found** (Viam's and the community's GitHub and registry; the one ABB
+  module, `ezrobotix:abb`, manages controllers over RWS and does not say it moves the
+  arm). What the ABB arm runs under, and what it does with the options, has to be
+  found out at the bench before the first run. Because a driver may ignore the limit,
+  the app says so where a run is confirmed and on the limit itself.
+- **Proved end to end with an arm that honours it.** viam-server's simulated arm could
+  not show the limit working, so the module gained `disrupt:sim:arm`, which takes the
+  options as ceilings under its own 60 °/s and 120 °/s², moves on a trapezoid between
+  waypoints and says what its last move was sent. A 40° turn of the base, planned by
+  viam-server's motion service, run at a 20 °/s limit, took within 20 ms below and
+  400 ms above what the limit implies (the profile's sum over the plan's steps, about
+  2.5 s), and the arm reports the exact ceiling sent, to 1e-9: viam-server turns the
+  degrees into radians for the driver, which turns them back, so 15 arrives as
+  14.999999999999998. The same plan at 60 °/s would take under a third as long.
+- **Stop, over loopback, from asking to the arm saying it has stopped.** `stop_times`
+  (run by hand) starts a 120° run at a 30 °/s limit, waits 300 ms, calls `stop_all` and
+  polls the arm's `IsMoving` on a second connection until it says no. Ten stops each,
+  two rounds:
+
+  | Arm | No longer moving, median / most | StopAll answered | The run ended |
+  |---|---|---|---|
+  | `rdk:builtin:simulated`, round 1 | 1.7 / 3.1 ms | 1.4 / 3.5 ms | 2.1 / 11.4 ms |
+  | `rdk:builtin:simulated`, round 2 | 2.0 / 27.5 ms | 1.9 / 27.4 ms | 2.6 / 30.6 ms |
+  | `disrupt:sim:arm`, round 1 | 3.9 / 206.2 ms | 2.9 / 251.9 ms | 3.9 / 252.7 ms |
+  | `disrupt:sim:arm`, round 2 | 5.1 / 16.1 ms | 4.5 / 7.2 ms | 5.1 / 16.1 ms |
+
+  The one 206 ms stop came while the load average rose from 11 to 50 and did not
+  recur; the module arm answers through a second process, which a busy computer
+  delays. Both simulated arms stop at once, with no braking, so these numbers are the
+  software's share only. Nothing in the engine's stop waits on another request: the
+  data link answers `stop` in its read loop, while everything that waits on the
+  machine runs on its own task, and the connector calls `StopAll` before anything
+  else, ending teleops after.
+- **The page's share, and a fix.** The Stop button stopped on `click`, which fires when
+  the button is let go, so a stop left as much later as the hand held it down. It now
+  stops on `pointerdown`; a click from the keyboard or a screen reader, which has no
+  press, still stops. The end-to-end test holds the mouse down and sees the run end
+  before it lets go; with the old button it held the mouse down for 15 s and the run
+  never ended, so before the change the stop left only on release, after however long
+  the press lasted. Now, in WebKit (whose clock is whole milliseconds), against the
+  simulated arm through the end-to-end engine, two runs each: the stop left the page
+  0 to 1 ms after the press and after ⌘., and the run's card said it was stopped 9 to
+  10 ms after the press and 8 to 14 ms after the key, a round trip through the engine,
+  `StopAll` and the arm's call ending. The page's share is too small to be worth more.
+- **Measure again on the ABB arm, from the Mac across the network:** the time from
+  pressing Stop (button and ⌘.) to the controller reporting the arm still (from the
+  robot's computer, its `IsMoving` and the joint readings, not the app's); how far the
+  arm travels after Stop at 10 °/s and at the limit the session settles on, which is
+  the controller's braking; whether the driver honours `max_vel_degs_per_sec` at all
+  (time a measured joint turn, as `a_limited_run_should_take_as_long_as_its_limit_says`
+  does); what Stop does when the app's connection drops mid-run (viam-server's session
+  stops the arm two seconds after the app falls silent; see 2026-11-18); and the round
+  trip to the robot's computer, which adds to every number above.

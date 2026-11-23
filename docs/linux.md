@@ -162,6 +162,11 @@ the end's steps as 6-pixel points (`PointsMaterial` with `sizeAttenuation` off),
 both tried only in WebKit on macOS. Check in WebKitGTK that the arm shows through
 itself without flicker as the view turns, and that the dots keep their size.
 
+The Stop button stops on `pointerdown` and, from the keyboard or a screen reader, on a
+`click` whose `detail` is 0. Check in WebKitGTK, with a mouse and with a touchscreen if
+the bench computer has one, that one press sends one stop (the press's own click,
+with `detail` 1, must not count again) and that Ctrl+. still stops while typing.
+
 ## Draw calls from Viam's visualizer client
 
 The app takes Viam's draw calls on `localhost:3030` (`crates/draw/src/listen.rs`),

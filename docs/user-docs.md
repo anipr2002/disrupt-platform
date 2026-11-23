@@ -217,6 +217,20 @@ Also owed to pages that exist:
   `modules/robot/simrover/`. The end-to-end tests save its pictures
   (`test-results/rover-*.png`).
 
+- **Speed limit, the first run, and Stop on press** (2026-11-23). `workbench/scene`
+  does not yet say that every run of a plan is sent with a speed limit (10 °/s a joint
+  until changed under the goal's numbers, kept per machine until the app quits), that
+  a driver may ignore it (viam-server's own fake and simulated arms do), or that the
+  first run on a machine asks once in place; `agents/rules-and-approval` that an
+  agent's first run of a plan on a machine is always put to the operator;
+  `agents/tools` `run_plan`'s `speed_deg_s`; `machines/stop` that the button stops on
+  press; `machines/robot-module` `disrupt:sim:arm`. The Mintlify server was not
+  authorised in the session that built it; the text to put in is in
+  `/tmp/safe-arm-move-speed-limits-userdocs.md` and that work's report. Check it
+  against `goal-card.tsx`, `plan-panel.tsx`, `lib/scene/move-limit.ts`, `plan-run.ts`,
+  `stop-button.tsx`, `crates/machine/src/limit.rs`, `crates/agent/src/desk.rs` and
+  `tools.rs`.
+
 - **A picture of the Scene page.** `workbench/scene` has none yet; the docs-shots
   machine has no frames, so the script needs a configuration that gives parts some.
   The end-to-end tests save pictures of the new page (`test-results/scene-page*.png`)

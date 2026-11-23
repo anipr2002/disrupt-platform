@@ -680,6 +680,19 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   around an obstacle differ from one request to the next, and planning took tens of
   milliseconds, a few hundred around an obstacle, at loads near 100 on 8 cores. Nothing
   has been tried on a real arm.
+- Every run of a plan, the operator's or an agent's, is sent with a speed limit for
+  the machine (10 °/s a joint, and twice that a second for acceleration, until the
+  operator changes it; kept only while the app runs), and an agent may ask only for
+  slower. The limit is a request in `MoveOptions` that the arm's driver may ignore:
+  viam-server's own fake and simulated arms do, the Universal Robots driver honours
+  it, and no viam-server driver for ABB arms was found (2026-11-23). Which driver the
+  ABB arm runs under, and whether it honours the limit, is unknown until it is tried;
+  nothing in the app can tell. The first run on each machine is asked about once in
+  the page, and an agent's first run on each machine is put to the operator whatever
+  the rule; both are forgotten when the app (or, for the operator's, the page) starts
+  again. Stop was measured only against simulated arms over loopback; the time an
+  ABB controller takes to brake, and Stop over the network to the robot's computer,
+  are not measured yet.
 - Programs written for Viam's standalone visualizer draw in the Scene unchanged: the
   app takes their draw calls (Connect, protobuf over HTTP) on `localhost:3030` with no
   key, on this computer's loopback only, and says in the Scene when something else,
