@@ -92,3 +92,91 @@ describe("PlanRuns", () => {
     expect(preview.current()?.plan.plan).toBe(5);
   });
 });
+
+describe("PlanRuns.request", () => {
+  const ABB = "abb.local:8080";
+  const ROVER = "rover.local:8080";
+
+  it("should only ask, running nothing, the first time on a machine", () => {
+    const { runs } = rig();
+    let started = false;
+
+    const asked = runs.request(4, ABB, async () => {
+      started = true;
+    });
+
+    expect(asked).toBe("asked");
+    expect(started).toBe(false);
+    expect(runs.confirming()).toEqual({ plan: 4, machine: ABB });
+    expect(runs.current()).toBeNull();
+  });
+
+  it("should run once asked again for the same plan", async () => {
+    const { runs } = rig();
+    runs.request(4, ABB, async () => {});
+    let started = false;
+
+    const ran = runs.request(4, ABB, async () => {
+      started = true;
+    });
+
+    expect(await ran).toBe(true);
+    expect(started).toBe(true);
+    expect(runs.confirming()).toBeNull();
+  });
+
+  it("should run at once on a machine already confirmed", async () => {
+    const { runs } = rig();
+    runs.request(4, ABB, async () => {});
+    await runs.request(4, ABB, async () => {});
+
+    const ran = runs.request(5, ABB, async () => {});
+
+    expect(ran).not.toBe("asked");
+    expect(await ran).toBe(true);
+  });
+
+  it("should ask again on another machine", async () => {
+    const { runs } = rig();
+    runs.request(4, ABB, async () => {});
+    await runs.request(4, ABB, async () => {});
+
+    expect(runs.request(5, ROVER, async () => {})).toBe("asked");
+  });
+
+  it("should ask again for another plan before the first was confirmed", () => {
+    const { runs } = rig();
+    runs.request(4, ABB, async () => {});
+    let started = false;
+
+    const asked = runs.request(5, ABB, async () => {
+      started = true;
+    });
+
+    expect(asked).toBe("asked");
+    expect(started).toBe(false);
+    expect(runs.confirming()).toEqual({ plan: 5, machine: ABB });
+  });
+
+  it("should ask again once a confirmation was cancelled", () => {
+    const { runs } = rig();
+    runs.request(4, ABB, async () => {});
+
+    runs.cancel();
+
+    expect(runs.confirming()).toBeNull();
+    expect(runs.request(4, ABB, async () => {})).toBe("asked");
+  });
+
+  it("should tell listeners when it asks", () => {
+    const { runs } = rig();
+    let heard = 0;
+    runs.subscribe(() => {
+      heard += 1;
+    });
+
+    runs.request(4, ABB, async () => {});
+
+    expect(heard).toBe(1);
+  });
+});

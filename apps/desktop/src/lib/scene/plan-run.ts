@@ -5,6 +5,10 @@
  * arm still stands where the plan starts before anything moves, and a stop wins over
  * the run as over any command. Agents' plans are not run from here: they are allowed in
  * their requests, under their rules.
+ *
+ * The first run on each machine since the page opened is asked about first, once, in
+ * place (`request`): the person is told the speed limit it will run at, and a second
+ * Run or Enter for the same plan runs it. Later runs on that machine go at once.
  */
 
 import { errorSentence } from "../workbench/sentence";
@@ -18,8 +22,18 @@ export interface RunState {
   outcome: string | null;
 }
 
+/** A first run on a machine waiting for the person to say to go ahead. */
+export interface Confirming {
+  plan: number;
+  /** The machine, by its address. */
+  machine: string;
+}
+
 export class PlanRuns {
   private state: RunState | null = null;
+  private waiting: Confirming | null = null;
+  /** The machines a run has been confirmed on since the page opened. */
+  private readonly confirmedOn = new Set<string>();
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -30,6 +44,39 @@ export class PlanRuns {
 
   /** The last run asked for, or null. */
   current = (): RunState | null => this.state;
+
+  /** The first run on a machine waiting to be confirmed, or null. */
+  confirming = (): Confirming | null => this.waiting;
+
+  /**
+   * Runs plan `plan` on `machine` by `start`, as `run` does, unless nothing has been
+   * run on that machine since the page opened: then only asks, and a second request
+   * for the same plan on the same machine runs it. Says `"asked"` when it only asked.
+   */
+  request(
+    plan: number,
+    machine: string,
+    start: () => Promise<void>,
+  ): "asked" | Promise<boolean> {
+    if (this.state?.running) return Promise.resolve(false);
+    const asked =
+      this.waiting?.plan === plan && this.waiting.machine === machine;
+    if (!this.confirmedOn.has(machine) && !asked) {
+      this.waiting = { plan, machine };
+      this.tell();
+      return "asked";
+    }
+    this.confirmedOn.add(machine);
+    this.waiting = null;
+    return this.run(plan, start);
+  }
+
+  /** Stops waiting for a first run to be confirmed, as when the goal is dropped. */
+  cancel(): void {
+    if (this.waiting === null) return;
+    this.waiting = null;
+    this.tell();
+  }
 
   /**
    * Runs plan `plan` by `start`, unless a run is going already. Says whether the arm
@@ -58,6 +105,10 @@ export class PlanRuns {
 
   private set(state: RunState): void {
     this.state = state;
+    this.tell();
+  }
+
+  private tell(): void {
     for (const listener of this.listeners) listener();
   }
 }

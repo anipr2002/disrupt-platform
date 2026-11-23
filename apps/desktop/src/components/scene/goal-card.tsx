@@ -3,12 +3,17 @@
 import { useSyncExternalStore } from "react";
 import type { GoalState } from "@/lib/scene/goal-planner";
 import { type MoveTarget, movedFrame } from "@/lib/scene/move-goal";
+import { moveLimits, speedText } from "@/lib/scene/move-limit";
 import { GOAL_FIELDS, type GoalFields } from "@/lib/scene/plan";
 import { planRuns } from "@/lib/scene/plan-run";
 import { POSE_WIDTH } from "@/lib/scene/pose-text";
 import { FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
 
 const none = () => null;
+
+/** What the speed limit is, for whoever points at it. */
+const LIMIT_TITLE =
+  "The fastest any joint may go on a run, in degrees a second, sent to the arm's driver with every run, from here and from agents; acceleration is twice it, a second. A driver may ignore it: viam-server's own fake and simulated arms do. Kept for this machine until Disrupt quits, then 10 °/s again. Type a speed and press Enter.";
 
 interface Props {
   target: MoveTarget;
@@ -23,6 +28,8 @@ interface Props {
   onTyped: (fields: GoalFields) => void;
   onPlan: () => void;
   onDrop: () => void;
+  /** A speed limit typed, once Enter is pressed in it. */
+  onLimit: (typed: string) => void;
 }
 
 /**
@@ -39,10 +46,23 @@ export function GoalCard({
   onTyped,
   onPlan,
   onDrop,
+  onLimit,
 }: Props) {
   const run = useSyncExternalStore(planRuns.subscribe, planRuns.current, none);
+  const confirming = useSyncExternalStore(
+    planRuns.subscribe,
+    planRuns.confirming,
+    none,
+  );
+  const { limit, problem } = useSyncExternalStore(
+    moveLimits.subscribe,
+    moveLimits.current,
+    moveLimits.current,
+  );
+  const speed = limit ? speedText(limit.speedDegS) : null;
   const planned = state.kind === "planned" ? state.plan.plan : null;
   const running = run?.running && run.plan === planned;
+  const asking = planned !== null && confirming?.plan === planned;
   const set = proposing || state.kind !== "none";
 
   const typed = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -130,6 +150,47 @@ export function GoalCard({
           </div>
         ))}
       </div>
+      <label
+        data-testid="move-limit"
+        title={LIMIT_TITLE}
+        className="flex items-center gap-2 pt-1 text-xs text-zinc-500"
+      >
+        <span className="min-w-0 flex-1">Speed limit, each joint</span>
+        <input
+          // Typed over in place; a new limit from the engine starts it again.
+          key={speed ?? "unknown"}
+          data-testid="move-limit-speed"
+          defaultValue={speed ?? ""}
+          disabled={limit === null}
+          inputMode="decimal"
+          autoComplete="off"
+          spellCheck={false}
+          onFocus={() => moveLimits.clearProblem()}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              // Back to the limit as it stands; the page's Escape is not wanted here.
+              event.preventDefault();
+              event.stopPropagation();
+              event.currentTarget.value = speed ?? "";
+              event.currentTarget.blur();
+              return;
+            }
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            onLimit(event.currentTarget.value);
+          }}
+          className={`h-6 w-[7ch] rounded-md bg-transparent px-1.5 text-right text-zinc-900 tabular-nums hover:bg-zinc-100 focus:bg-zinc-100 disabled:text-zinc-400 ${NUMBER} ${FOCUS}`}
+        />
+        <span className="w-6">°/s</span>
+      </label>
+      {problem && (
+        <p
+          data-testid="move-limit-problem"
+          className="text-xs text-pretty text-zinc-700"
+        >
+          {problem}
+        </p>
+      )}
       <p
         data-testid="move-goal-said"
         className={`flex items-baseline gap-2 pt-1 text-xs text-pretty ${state.kind === "failed" ? "text-zinc-700" : "text-zinc-500"}`}
@@ -137,15 +198,17 @@ export function GoalCard({
         <span className="min-w-0 flex-1">
           {running
             ? `Running plan ${planned}.`
-            : state.kind === "planning"
-              ? "Planning…"
-              : state.kind === "planned"
-                ? `Plan ${state.plan.plan}, made in ${Math.round(state.answered - state.since)} ms. Enter runs it.`
-                : state.kind === "failed"
-                  ? state.problem
-                  : proposing
-                    ? "Enter plans it."
-                    : "Drag a handle, or type a pose and press Enter, to set a goal."}
+            : asking
+              ? `First run here: Enter again runs it at up to ${speed ?? "the machine's limit"}${speed ? " °/s" : ""}.`
+              : state.kind === "planning"
+                ? "Planning…"
+                : state.kind === "planned"
+                  ? `Plan ${state.plan.plan}, made in ${Math.round(state.answered - state.since)} ms. Enter runs it.`
+                  : state.kind === "failed"
+                    ? state.problem
+                    : proposing
+                      ? "Enter plans it."
+                      : "Drag a handle, or type a pose and press Enter, to set a goal."}
         </span>
         {proposing && (state.kind === "none" || state.kind === "failed") && (
           <button

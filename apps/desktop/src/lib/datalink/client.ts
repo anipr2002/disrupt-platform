@@ -9,6 +9,7 @@
 import type { FrameNode } from "../charts/flame";
 import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
+import type { MoveLimit } from "../scene/move-limit";
 import type {
   Obstacle,
   ReportedObstacles,
@@ -937,6 +938,12 @@ type TextReply =
   | WireCalibrationReply
   | { type: "plan"; id: number; plan: WirePlan }
   | { type: "plan_ran"; id: number }
+  | {
+      type: "move_limit";
+      id: number;
+      speed_deg_s: number;
+      accel_deg_s2: number;
+    }
   | { type: "recorded_plans"; id: number; plans: WireRecordedPlan[] }
   | ({ type: "drawings"; id: number; cleared_ns: string | null } & Omit<
       Drawings,
@@ -1107,6 +1114,7 @@ export class DataLink {
   /** Every calibration reply; each request knows which it gets. */
   private readonly calibrations = new Map<number, Pending<unknown>>();
   private readonly planRuns = new Map<number, Pending<void>>();
+  private readonly moveLimits = new Map<number, Pending<MoveLimit>>();
   private readonly drawingLists = new Map<number, Pending<Drawings>>();
   private readonly recordedPlanLists = new Map<
     number,
@@ -1227,6 +1235,7 @@ export class DataLink {
       this.plans.size +
       this.calibrations.size +
       this.planRuns.size +
+      this.moveLimits.size +
       this.drawingLists.size +
       this.recordedPlanLists.size +
       this.drawingClears.size +
@@ -1824,11 +1833,34 @@ export class DataLink {
 
   /**
    * Runs plan `plan` exactly as planned, and answers once the arm has gone through
-   * every step. Refused, moving nothing, when the arm has moved since the plan was
-   * made. Stop ends it, and it then fails as stopped.
+   * every step. No joint goes faster than the machine's speed limit, or than
+   * `speedDegS` when that is slower: pass the limit the person was shown, so the run
+   * never goes faster than what they agreed to. Refused, moving nothing, when the arm
+   * has moved since the plan was made. Stop ends it, and it then fails as stopped.
    */
-  runPlan(plan: number): Promise<void> {
-    return this.request(this.planRuns, { type: "run_plan", plan });
+  runPlan(plan: number, speedDegS?: number): Promise<void> {
+    return this.request(
+      this.planRuns,
+      speedDegS === undefined
+        ? { type: "run_plan", plan }
+        : { type: "run_plan", plan, speed_deg_s: speedDegS },
+    );
+  }
+
+  /**
+   * The speed limit every run of a plan on the machine connected is sent with. Kept
+   * by the engine for each machine while it runs; 10 °/s until set.
+   */
+  moveLimit(): Promise<MoveLimit> {
+    return this.request(this.moveLimits, { type: "move_limit" });
+  }
+
+  /** Sets the machine's speed limit, from 0.1 to 180 °/s, and gives back the limit set. */
+  setMoveLimit(speedDegS: number): Promise<MoveLimit> {
+    return this.request(this.moveLimits, {
+      type: "set_move_limit",
+      speed_deg_s: speedDegS,
+    });
   }
 
   /**
@@ -2305,6 +2337,11 @@ export class DataLink {
       settle(this.plans, reply.id, planFromWire(reply.plan));
     } else if (reply.type === "plan_ran") {
       settle(this.planRuns, reply.id, undefined);
+    } else if (reply.type === "move_limit") {
+      settle(this.moveLimits, reply.id, {
+        speedDegS: reply.speed_deg_s,
+        accelDegS2: reply.accel_deg_s2,
+      });
     } else if (reply.type === "drawings") {
       settle(this.drawingLists, reply.id, {
         revision: reply.revision,
@@ -2436,6 +2473,7 @@ export class DataLink {
       this.plans,
       this.calibrations,
       this.planRuns,
+      this.moveLimits,
       this.drawingLists,
       this.recordedPlanLists,
       this.drawingClears,

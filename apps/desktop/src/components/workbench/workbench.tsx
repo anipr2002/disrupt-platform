@@ -766,6 +766,11 @@ export function Workbench() {
             revision={frames?.revision ?? null}
             placing={frames}
             onPlaceBase={chooseBase}
+            machine={
+              played === null && status?.state !== "idle"
+                ? (status?.address ?? null)
+                : null
+            }
           />
         )}
         {live && page === "logs" && shownLink && (

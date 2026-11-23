@@ -31,6 +31,8 @@ interface Props {
   /** What places each base, live; null for a recording played back. */
   placing: MachineFrames | null;
   onPlaceBase: ChooseBase;
+  /** The machine connected, by its address; null for a recording or with none. */
+  machine: string | null;
 }
 
 /**

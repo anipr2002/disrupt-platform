@@ -247,6 +247,10 @@ test("the operator plans a move typed as numbers, and runs it", async ({
   expect(close(await readArm(MACHINE, JOINTS), BENT)).toBe(true);
   await page.screenshot({ path: "test-results/motion-own-plan.png" });
 
+  // The first run on the machine since the page opened asks first, saying its limit.
+  await page.getByTestId("plan-run").click();
+  await expect(page.getByTestId("plan-confirm")).toContainText("10 °/s");
+  expect(close(await readArm(MACHINE, JOINTS), BENT)).toBe(true);
   await page.getByTestId("plan-run").click();
 
   await expect(panel(page)).toBeHidden({ timeout: 15_000 });
@@ -268,6 +272,8 @@ test("a plan is not run once the arm has moved, and says how far", async ({
   moved[0] = (moved[0] ?? 0) + 3;
   await armAt(MACHINE, moved);
 
+  // Once to be asked, as the first run on the machine since the page opened, once to run.
+  await page.getByTestId("plan-run").click();
   await page.getByTestId("plan-run").click();
 
   await expect(page.getByTestId("plan-outcome")).toHaveText(

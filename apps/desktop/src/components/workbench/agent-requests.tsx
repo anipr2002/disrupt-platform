@@ -222,6 +222,16 @@ function Request({
       >
         {call.words}
       </h2>
+      {call.outcome && (
+        // Why it is asked though the rule allows it: an agent's first run of a plan
+        // on this machine.
+        <p
+          data-testid="agent-request-why"
+          className="mt-0.5 text-xs text-pretty text-zinc-500"
+        >
+          {call.outcome}
+        </p>
+      )}
       {exact && (
         <p
           className={`mt-1 text-[11px] leading-4 break-all text-zinc-500 ${NUMBER}`}

@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import { type FormEvent, useState, useSyncExternalStore } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import type { FrameSystem, PlacedScene } from "@/lib/scene/frame-system";
+import { moveLimits, speedText } from "@/lib/scene/move-limit";
 import {
   armsOf,
   FINE,
@@ -86,9 +87,12 @@ export function PlanStart({
 export function PlanShown({
   link,
   store = planPreview,
+  machine = null,
 }: {
   link: DataLink;
   store?: PlanPreview;
+  /** The machine the operator's own plan runs on, by its address; null for none. */
+  machine?: string | null;
 }) {
   const preview = useSyncExternalStore(
     store.subscribe,
@@ -106,6 +110,7 @@ export function PlanShown({
       agent={preview.agent}
       recorded={preview.recorded ?? null}
       at={at}
+      machine={machine}
     />
   );
 }
@@ -264,6 +269,7 @@ function PlanCard({
   agent,
   recorded,
   at,
+  machine,
 }: {
   link: DataLink;
   store: PlanPreview;
@@ -272,9 +278,24 @@ function PlanCard({
   /** What had become of a recorded plan by the moment shown; null for a live one. */
   recorded: string | null;
   at: number;
+  machine: string | null;
 }) {
   // Shared with the Scene's Enter key, so both are the same run.
   const run = useSyncExternalStore(planRuns.subscribe, planRuns.current, none);
+  const confirming = useSyncExternalStore(
+    planRuns.subscribe,
+    planRuns.confirming,
+    none,
+  );
+  const { limit } = useSyncExternalStore(
+    moveLimits.subscribe,
+    moveLimits.current,
+    moveLimits.current,
+  );
+  const own = !agent && recorded === null;
+  const asking =
+    confirming?.plan === plan.plan && confirming.machine === machine;
+  const speed = limit ? speedText(limit.speedDegS) : null;
   const running = run?.plan === plan.plan && run.running;
   const outcome = run?.plan === plan.plan ? run.outcome : null;
   const joints = jointsAt(plan, at);
@@ -284,7 +305,12 @@ function PlanCard({
   const { x, y, z } = plan.goal.pose;
 
   const runIt = () => {
-    void planRuns.run(plan.plan, () => link.runPlan(plan.plan));
+    if (machine === null) return;
+    // The first run on this machine only asks; pressed again, it runs.
+    const at = limit?.speedDegS;
+    void planRuns.request(plan.plan, machine, () =>
+      link.runPlan(plan.plan, at),
+    );
   };
 
   const along = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -315,11 +341,14 @@ function PlanCard({
               ? `, asked by ${agent}`
               : ""}
         </span>
-        {!agent && recorded === null && (
+        {own && machine !== null && (
           <>
             <button
               type="button"
-              onClick={() => planPreview.setOwn(null)}
+              onClick={() => {
+                planRuns.cancel();
+                planPreview.setOwn(null);
+              }}
               className={`px-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PILL_BUTTON}`}
             >
               Discard
@@ -335,7 +364,11 @@ function PlanCard({
                 FOCUS,
               )}
             >
-              {running ? "Running…" : `Run plan ${plan.plan}`}
+              {running
+                ? "Running…"
+                : asking && speed
+                  ? `Run at ${speed} °/s`
+                  : `Run plan ${plan.plan}`}
             </button>
           </>
         )}
@@ -362,7 +395,31 @@ function PlanCard({
         {plan.steps.length === 1 ? "step" : "steps"}, {plan.goal.part ?? "end"}{" "}
         moves <Num>{fixed(plan.pathMm, 1)}</Num> mm, planned in{" "}
         <Num>{String(Math.round(plan.plannedMs))}</Num> ms.
+        {own && machine !== null && speed && (
+          <span data-testid="plan-limit">
+            {" "}
+            Runs at up to <Num>{speed}</Num> °/s a joint.
+          </span>
+        )}
       </p>
+      {own && asking && (
+        <p
+          data-testid="plan-confirm"
+          className="text-pretty text-zinc-700"
+          title="The limit is sent to the arm's driver with the run. viam-server's own fake and simulated arms ignore it; check what your arm's driver does."
+        >
+          First run on this machine since Disrupt opened: no joint will go
+          faster than{" "}
+          {speed ? (
+            <>
+              <Num>{speed}</Num> °/s
+            </>
+          ) : (
+            "the machine's speed limit"
+          )}
+          , if the arm's driver honours it. Run, or Enter, again to start.
+        </p>
+      )}
       {touching && (
         <p
           data-testid="plan-touching"

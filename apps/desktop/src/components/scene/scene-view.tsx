@@ -56,6 +56,7 @@ import {
   moveTargetOf,
   typedGoalWorld,
 } from "@/lib/scene/move-goal";
+import { moveLimits } from "@/lib/scene/move-limit";
 import { armsOf, type GoalFields } from "@/lib/scene/plan";
 import { planPreview, recordedPreview } from "@/lib/scene/plan-preview";
 import { planRuns } from "@/lib/scene/plan-run";
@@ -136,6 +137,11 @@ interface Props {
   placing?: MachineFrames | null;
   /** Chooses what places a base. */
   onPlaceBase?: ChooseBase;
+  /**
+   * The machine connected, by its address, whose speed limit plans run at and whose
+   * first run is asked about; null for a recording or with none.
+   */
+  machine: string | null;
 }
 
 /** The frame system of a machine whose configuration gives no part a frame. */
@@ -174,6 +180,7 @@ export function SceneView({
   revision,
   placing = null,
   onPlaceBase,
+  machine,
 }: Props) {
   /** Holds the canvas and takes the pointer and the keys that move the view. */
   const canvasHolder = useRef<HTMLDivElement>(null);
@@ -922,6 +929,7 @@ export function SceneView({
   /** Lets go of move mode's goal: no plan for it is shown or made any more. */
   const dropGoal = useCallback(() => {
     planner.drop();
+    planRuns.cancel();
     shownRef.current = null;
     const mine = movePlanRef.current;
     movePlanRef.current = null;
@@ -974,6 +982,10 @@ export function SceneView({
   // Another machine, or this page closing, forgets the goal.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new link is what forgets it
   useEffect(() => () => dropGoalRef.current(), [link]);
+  // The speed limit runs go at on this machine, shown where a plan is run.
+  useEffect(() => {
+    if (machine && !playback) void moveLimits.load(link);
+  }, [link, machine, playback]);
 
   /** Enter: runs the plan shown for the goal, or plans the goal. */
   const enter = useCallback((): boolean => {
@@ -986,13 +998,16 @@ export function SceneView({
       shown.plan.plan === now.plan.plan
     ) {
       const plan = now.plan.plan;
-      void planRuns.run(plan, () => link.runPlan(plan));
+      if (machine === null) return false;
+      // Asks first the first time on this machine; Enter again runs it.
+      const speed = moveLimits.current().limit?.speedDegS;
+      void planRuns.request(plan, machine, () => link.runPlan(plan, speed));
       return true;
     }
     if (now.kind === "planning" || !gizmoRef.current?.proposal) return false;
     planGoal();
     return true;
-  }, [planner, link, planGoal]);
+  }, [planner, link, planGoal, machine]);
 
   /** A goal typed as numbers in the inspector: proposed there, then planned. */
   const typeGoal = useCallback(
@@ -1834,6 +1849,7 @@ export function SceneView({
                     onTyped={typeGoal}
                     onPlan={planGoal}
                     onDrop={() => gizmoRef.current?.clear()}
+                    onLimit={(typed) => void moveLimits.change(link, typed)}
                   />
                 )}
                 {moving && !build.on && (
@@ -1960,6 +1976,7 @@ export function SceneView({
             <PlanShown
               link={link}
               store={playback ? recordedPreview : planPreview}
+              machine={playback ? null : machine}
             />
           </div>
 

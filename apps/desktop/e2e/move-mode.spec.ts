@@ -14,8 +14,13 @@ import { treeRow } from "./helpers";
  * UR5e carrying a gripper, a slab a world state store of Disrupt's module holds
  * (`disrupt:sim:obstacles`) under the arm's end, and a second UR5e on viam-server's
  * simulated driver, which turns its joints at a fifth of a radian a second so a run
- * lasts long enough to stop. Through an engine of their own
+ * lasts long enough to stop, and a third on Disrupt's simulated arm
+ * (`disrupt:sim:arm`), which, unlike viam-server's own, goes no faster than the speed
+ * limit a run is sent with and says what it was sent. Through an engine of their own
  * (`?port=4800&token=move`).
+ *
+ * The first run on a machine since the page opened is asked about first, in place, so
+ * every test that runs a plan presses Run, or Enter, twice.
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4800", token: "move" };
@@ -29,6 +34,8 @@ const MODULE = path.join(ROOT, "target/robot-module/disrupt-robot-move");
 const BENT = [0, -68.75, 80.21, -103.13, -89.95, 0];
 /** Where the slow arm stands, well clear of the first. */
 const SLOW_AT = [0, 1400, 0];
+/** Where the arm that honours a speed limit stands, clear of both. */
+const LIMITED_AT = [0, -1400, 0];
 
 test.describe.configure({ mode: "serial" });
 
@@ -129,6 +136,20 @@ function configure(obstacles: object[]) {
               translation: { x: SLOW_AT[0], y: SLOW_AT[1], z: SLOW_AT[2] },
             },
           },
+          {
+            name: "limited",
+            api: "rdk:component:arm",
+            model: "disrupt:sim:arm",
+            attributes: { "arm-model": "ur5e" },
+            frame: {
+              parent: "world",
+              translation: {
+                x: LIMITED_AT[0],
+                y: LIMITED_AT[1],
+                z: LIMITED_AT[2],
+              },
+            },
+          },
         ],
         services: [
           {
@@ -182,7 +203,7 @@ test.beforeAll(async () => {
       .poll(
         async () => {
           const { resources } = await link.machine();
-          return ["arm1", "slow", "seen"].every((name) =>
+          return ["arm1", "slow", "limited", "seen"].every((name) =>
             resources.some((r) => r.name === name),
           );
         },
@@ -192,6 +213,7 @@ test.beforeAll(async () => {
   });
   // The slow arm takes its time to get there.
   await armAt("slow", BENT, 60_000);
+  await armAt("limited", BENT, 30_000);
   await armAt("arm1", BENT);
   await new Promise((resolve) => setTimeout(resolve, 200));
   const [x, y, z] = await readArm("arm1", END);
@@ -319,9 +341,29 @@ test("drags the end below a slab, plans around it when let go, and runs it", asy
   expect(close(await readArm("arm1", JOINTS), BENT, 0.01)).toBe(true);
   await page.screenshot({ path: "test-results/move-mode-planned.png" });
 
-  // Enter runs it, as the card's Run does, and the goal goes once the arm is there.
+  // The limit it will run at is shown where it is run, exactly, with its unit.
+  await expect(page.getByTestId("plan-limit")).toContainText(
+    "Runs at up to 10 °/s a joint.",
+  );
+  await expect(page.getByTestId("move-limit-speed")).toHaveValue("10");
+
+  // The first Enter on this machine only asks, in place, saying the limit.
   await view(page).focus();
   await page.keyboard.press("Enter");
+  await expect(page.getByTestId("plan-confirm")).toContainText(
+    "First run on this machine since Disrupt opened: no joint will go faster than 10 °/s",
+  );
+  await expect(page.getByTestId("move-goal-said")).toContainText(
+    "First run here: Enter again runs it at up to 10 °/s.",
+  );
+  await expect(page.getByTestId("plan-run")).toHaveText("Run at 10 °/s");
+  await page.waitForTimeout(500);
+  expect(close(await readArm("arm1", JOINTS), BENT, 0.01)).toBe(true);
+  await page.screenshot({ path: "test-results/move-mode-first-run.png" });
+
+  // Enter again runs it, as the card's Run does, and the goal goes once the arm is there.
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("plan-confirm")).toBeHidden();
   const last = plan.steps.at(-1) ?? [];
   await expect
     .poll(async () => close(await readArm("arm1", JOINTS), last, 0.01), {
@@ -423,6 +465,9 @@ test("Stop ends a run started from move mode", async ({ page }) => {
   const plan = await engine((link) => link.planned(number));
   const last = plan.steps.at(-1) ?? [];
 
+  // Once to be asked, once to run.
+  await page.getByTestId("plan-run").click();
+  await expect(page.getByTestId("plan-confirm")).toBeVisible();
   await page.getByTestId("plan-run").click();
   await expect
     .poll(async () => close(await readArm("slow", JOINTS), BENT, 0.5), {
@@ -441,6 +486,189 @@ test("Stop ends a run started from move mode", async ({ page }) => {
   expect(close(await readArm("slow", JOINTS), stoppedAt, 0.05)).toBe(true);
   expect(close(stoppedAt, last, 0.5)).toBe(false);
   await page.screenshot({ path: "test-results/move-mode-stopped.png" });
+});
+
+test("the speed limit is changed where a plan is run, and the arm is sent it", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await armAt("limited", BENT, 30_000);
+  await moveMode(page, "limited");
+  const speed = page.getByTestId("move-limit-speed");
+  await expect(speed).toHaveValue("10");
+
+  // Out of range: refused, saying why, and the limit stands.
+  await speed.fill("500");
+  await speed.press("Enter");
+  await expect(page.getByTestId("move-limit-problem")).toHaveText(
+    "Type a speed from 0.1 to 180 °/s.",
+  );
+  expect((await engine((link) => link.moveLimit())).speedDegS).toBe(10);
+  // Escape puts back the limit as it stands.
+  await speed.press("Escape");
+  await expect(speed).toHaveValue("10");
+
+  await speed.fill("12.5");
+  await speed.press("Enter");
+  await expect
+    .poll(async () => (await engine((link) => link.moveLimit())).speedDegS)
+    .toBe(12.5);
+  await expect(speed).toHaveValue("12.5");
+  await expect(page.getByTestId("move-limit-problem")).toBeHidden();
+
+  await dragGoal(page, 2, -60);
+  await expect(panel(page)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("plan-limit")).toContainText(
+    "Runs at up to 12.5 °/s a joint.",
+  );
+  const number = Number(await panel(page).getAttribute("data-plan"));
+  const plan = await engine((link) => link.planned(number));
+  await page.getByTestId("plan-run").click();
+  await expect(page.getByTestId("plan-run")).toHaveText("Run at 12.5 °/s");
+  await page.screenshot({ path: "test-results/move-mode-limit.png" });
+  await page.getByTestId("plan-run").click();
+
+  const last = plan.steps.at(-1) ?? [];
+  await expect
+    .poll(async () => close(await readArm("limited", JOINTS), last, 0.01), {
+      timeout: 60_000,
+    })
+    .toBe(true);
+  // What the arm's driver was sent with the run.
+  const sent = (await engine((link) =>
+    link.doCommand("limited", { last_move: true }),
+  )) as { last_move: Record<string, number> };
+  // viam-server hands the driver radians, which it turns back into degrees.
+  expect(sent.last_move.asked_speed_degs_per_sec).toBeCloseTo(12.5, 9);
+  expect(sent.last_move.asked_acceleration_degs_per_sec2).toBeCloseTo(25, 9);
+
+  // Kept by the engine for this machine: a page opened now shows it.
+  await page.reload();
+  await expect(page.getByTestId("scene")).toBeVisible({ timeout: 30_000 });
+  await treeRow(page, "limited").click();
+  await view(page).focus();
+  await page.keyboard.press("e");
+  await expect(page.getByTestId("move-limit-speed")).toHaveValue("12.5");
+  // The tests after run at the limit every machine starts at.
+  await engine((link) => link.setMoveLimit(10));
+});
+
+test("a second run on the same machine goes without asking again", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await armAt("limited", BENT, 30_000);
+  await moveMode(page, "limited");
+  await dragGoal(page, 2, -40);
+  await expect(panel(page)).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("plan-run").click();
+  await page.getByTestId("plan-run").click();
+  await expect(panel(page)).toBeHidden({ timeout: 60_000 });
+
+  await dragGoal(page, 2, 40);
+  await expect(panel(page)).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("plan-run").click();
+
+  await expect(page.getByTestId("plan-confirm")).toBeHidden();
+  await expect(panel(page)).toBeHidden({ timeout: 60_000 });
+});
+
+/**
+ * Times a Stop from the page: from the key or the press to the stop leaving for the
+ * engine, and to the run's card saying it was stopped, which waits on the arm.
+ */
+async function timeStop(page: Page, press: () => Promise<void>) {
+  await page.evaluate(() => {
+    const times = { pressed: 0, sent: 0, said: 0 };
+    (window as unknown as { stopTimes: typeof times }).stopTimes = times;
+    const mark = () => {
+      if (!times.pressed) times.pressed = performance.now();
+    };
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === ".") mark();
+      },
+      { capture: true },
+    );
+    window.addEventListener("pointerdown", mark, { capture: true });
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (!times.sent && typeof data === "string" && data.includes('"stop"'))
+        times.sent = performance.now();
+      return send.call(this, data);
+    };
+    new MutationObserver((_, observer) => {
+      if (document.querySelector('[data-testid="plan-outcome"]')) {
+        times.said = performance.now();
+        observer.disconnect();
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await press();
+  await expect(page.getByTestId("plan-outcome")).toBeVisible({
+    timeout: 15_000,
+  });
+  return page.evaluate(() => {
+    const { pressed, sent, said } = (
+      window as unknown as {
+        stopTimes: { pressed: number; sent: number; said: number };
+      }
+    ).stopTimes;
+    return { sent: sent - pressed, said: said - pressed };
+  });
+}
+
+/** Starts a long run of the slow arm from move mode, and waits until it moves. */
+async function longRun(page: Page) {
+  await armAt("slow", BENT, 60_000);
+  await moveMode(page, "slow");
+  await dragGoal(page, 0, 200);
+  await expect(panel(page)).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("plan-run").click();
+  await page.getByTestId("plan-run").click();
+  await expect
+    .poll(async () => close(await readArm("slow", JOINTS), BENT, 0.5), {
+      timeout: 10_000,
+    })
+    .toBe(false);
+}
+
+test("Stop leaves on the press of the button, before it is let go, and from the key", async ({
+  page,
+}) => {
+  test.setTimeout(300_000);
+  const stop = page.locator('button[aria-keyshortcuts="Meta+."]');
+
+  await longRun(page);
+  const box = await stop.boundingBox();
+  if (!box) throw new Error("no Stop button");
+  const pressed = await timeStop(page, async () => {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    // Held, as a hand holds a button: the stop has left before it is let go.
+    await expect(page.getByTestId("plan-outcome")).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.mouse.up();
+  });
+
+  await longRun(page);
+  const keyed = await timeStop(page, () => page.keyboard.press("Meta+Period"));
+
+  const line = (name: string, t: { sent: number; said: number }) =>
+    `${name}: stop sent ${t.sent.toFixed(1)} ms after, run said stopped ${t.said.toFixed(1)} ms after`;
+  console.log(
+    `Stop from the page. ${line("button", pressed)}; ${line("⌘.", keyed)}`,
+  );
+  test
+    .info()
+    .annotations.push(
+      { type: "Stop button", description: line("press", pressed) },
+      { type: "Stop key", description: line("key", keyed) },
+    );
+  expect(pressed.sent).toBeLessThan(50);
+  expect(keyed.sent).toBeLessThan(50);
 });
 
 /** Whether anything answers on `port` on this computer. */

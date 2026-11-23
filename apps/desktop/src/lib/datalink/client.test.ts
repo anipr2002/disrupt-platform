@@ -2539,6 +2539,54 @@ describe("DataLink plans", () => {
     await expect(ran).resolves.toBeUndefined();
   });
 
+  it("runs a plan no faster than the speed it was shown at", async () => {
+    const { link, socket } = await connected();
+    const ran = link.runPlan(3, 7.5);
+
+    socket.reply(JSON.stringify({ type: "plan_ran", id: 1 }));
+
+    expect(socket.sent).toEqual([
+      { type: "run_plan", id: 1, plan: 3, speed_deg_s: 7.5 },
+    ]);
+    await expect(ran).resolves.toBeUndefined();
+  });
+
+  it("reads the machine's speed limit", async () => {
+    const { link, socket } = await connected();
+    const limit = link.moveLimit();
+
+    socket.reply(
+      JSON.stringify({
+        type: "move_limit",
+        id: 1,
+        speed_deg_s: 10,
+        accel_deg_s2: 20,
+      }),
+    );
+
+    expect(socket.sent).toEqual([{ type: "move_limit", id: 1 }]);
+    await expect(limit).resolves.toEqual({ speedDegS: 10, accelDegS2: 20 });
+  });
+
+  it("sets the machine's speed limit and gives back the one set", async () => {
+    const { link, socket } = await connected();
+    const limit = link.setMoveLimit(25);
+
+    socket.reply(
+      JSON.stringify({
+        type: "move_limit",
+        id: 1,
+        speed_deg_s: 25,
+        accel_deg_s2: 50,
+      }),
+    );
+
+    expect(socket.sent).toEqual([
+      { type: "set_move_limit", id: 1, speed_deg_s: 25 },
+    ]);
+    await expect(limit).resolves.toEqual({ speedDegS: 25, accelDegS2: 50 });
+  });
+
   it("says why a plan was not run", async () => {
     const { link, socket } = await connected();
     const ran = link.runPlan(3);
