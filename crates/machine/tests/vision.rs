@@ -172,8 +172,11 @@ async fn look_should_keep_the_picture_with_what_was_found_in_it() {
     let connector = connected(&machine).await;
     let look = connector.look("shapes", "red-finder").await.expect("looks");
 
+    // At the look's own time: the camera's loop keeps pictures of its own ten times a
+    // second, and those taken while the service was looking are newer than the look,
+    // which is timed when it was asked for.
     let kept = connector
-        .picture_at("shapes", None, now_ns())
+        .picture_at("shapes", None, look.snapshot.t_ns)
         .expect("kept");
 
     assert_eq!(kept.t_ns, look.snapshot.t_ns);
