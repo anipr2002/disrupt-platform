@@ -3480,3 +3480,79 @@ the M1 Pro at load average 27 to 30, seven rounds each, medians.
   pictures: 17 to 19 ms (two fits when rk3 is dropped, 9 ms for one). Placing from
   three: 0.4 to 0.6 ms. Fast enough to solve again after every picture taken, which
   the panel does.
+
+## 2026-11-23: how a Viam rover knows where it is, and moving its frame in the Scene
+
+Before this, a base's frame never moved: viam-server's frame system is static apart
+from arm and gantry joints, and nothing in viam-server moves a base's frame from what
+its movement sensors say (its motion service uses them only inside `MoveOnGlobe` and
+`MoveOnMap`). Read from viam-server 1.16.0's own code (`go.viam.com/rdk@v1.16.0`, in
+the Go module cache) and checked against a running viam-server:
+
+- **Wheeled odometry** (`rdk:builtin:wheeled-odometry`, needs a base and one left and
+  one right motor that report position). It integrates the motors' turns every
+  `time_interval_msecs` (500 ms unless told), so it is a 2 Hz source by default. It
+  keeps x and y in metres from where it started (or was last reset by DoCommand
+  `{"reset": true}`), in the frame the base started in: forwards is +y, turning
+  anticlockwise is positive (`(right − left) / width`), so driving forwards after a
+  quarter turn left goes to −x. `Position` encodes those metres as a latitude and
+  longitude near 0, 0 (`PointAtDistanceAndBearing` from the origin, y towards north,
+  x towards east) unless told `setLat`/`setLong`; its readings add
+  `position_meters_X` and `position_meters_Y`, the metres themselves. `Orientation` is
+  an orientation vector with theta the heading in **radians**, and its readings tag it
+  `orientation_vector_radians`, since the readings' converter picks the concrete type
+  before the generic one. Every other movement sensor's orientation reaches readings
+  as `orientation_vector_degrees` or as a quaternion. A plotted `orientation/theta`
+  therefore means radians for one model and degrees for another; the tag is the only
+  way to tell, and the app's old flattening of readings drops it.
+- **A GPS** (NMEA, RTK) gives latitude and longitude in degrees and, if it can, a
+  compass heading in degrees clockwise from north. No local frame. An RTK fix is about
+  2 cm; a plain one a few metres.
+- **A merged sensor** (`rdk:builtin:merged`) takes position from one sensor and
+  orientation from another, through the same API.
+- **An IMU** gives orientation and angular velocity, and no position.
+- **A SLAM service**'s `GetPosition` is a pose in millimetres in its own map's frame.
+- **A sensor-controlled base** (`rdk:builtin:sensor-controlled`) lists its movement
+  sensors in a `movement_sensor` attribute; wheeled odometry names its base in `base`.
+
+What we built, and why:
+
+- **Where a rover is becomes signals, read with the sensor's other readings.** Every
+  movement sensor whose readings carry a position, and every SLAM service, gets
+  `<source>/pose/x` and `…/y` in millimetres and `…/theta` in degrees anticlockwise,
+  computed from the readings it already sends (no extra calls), with the orientation's
+  tag read before it is thrown away. Odometry's metres are taken exactly; a GPS becomes
+  metres east and north of its first fix on this connection (kept across reconnects),
+  turned by its compass first and its orientation if it has no compass, since an
+  IMU's zero is not reliably north. Being signals, they are recorded and played back
+  and scrubbed with no new recording format, exactly as arm joints are.
+- **What places a base is decided in the engine and travels in the frame system**
+  (`placed_by`), so a recording keeps it. In order: the person's choice in the Scene
+  (remembered per machine in the window's storage and told to the engine on every
+  connection); the configuration, when the app can read it (wheeled odometry's `base`,
+  a sensor-controlled base's `movement_sensor`); a source whose frame hangs from the
+  base's; the machine's only base and only source. A source that has not said where it
+  is never counts, so an IMU named by a sensor-controlled base is passed over. A base
+  with no frame in the configuration is not drawn at all; give it `"frame": {"parent":
+  "world"}`.
+- **The base's configured frame is where it started.** Its place at a moment is that
+  frame followed by what its source says; a source whose frame hangs from the base's
+  says where it is, not the base's origin, so its mounting is taken off.
+- **The path behind it is a new engine query** (`path`): the first signal's newest
+  sample in each of N stretches of the window, with the other signals' values at its
+  time, and a gap kept as a break. A plot's min/max per column pairs no x with any y,
+  so it cannot draw a path; this keeps rule 1 (at most 600 points over the minute
+  before the moment shown).
+- **No stock fake moves a rover.** viam-server's fake base does nothing when driven,
+  and its fake encoder never counts: it starts its counting loop with its
+  constructor's context, which viam-server cancels once the constructor returns, so a
+  fake motor with a fake encoder reports 0 forever, and so does wheeled odometry on
+  them (tried: a wheeled base on two fake encoded motors, driven at half power for
+  four seconds, stayed at 0, 0). Fake SLAM reads files viam-server's release does not
+  ship. So `modules/robot` has a simulated base that integrates what it is told into
+  a pose (exactly, as an arc per stretch of constant velocity) and a movement sensor
+  that reports it as wheeled odometry does (metres and radians) or as a GPS does
+  (latitude, longitude and compass, no orientation).
+- **Not checked against real hardware.** The owner's rover is the first; what its
+  configuration names, how often its source answers, and how far odometry drifts are
+  for next week.

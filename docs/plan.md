@@ -99,7 +99,9 @@ here first, with the reason.
   also holds a simulated motor, so control loops can be run and tuned with no
   hardware, which keeps its true speed so a measured step can be checked; a sensor of
   the machine's clock, to check times against; a camera that sees a checkerboard
-  through a lens and from a place it knows, to check a calibration against; and an
+  through a lens and from a place it knows, to check a calibration against; a
+  simulated rover, a base that moves where it is driven with odometry or a GPS that
+  says where it is, since viam-server's own fakes move nothing; and an
   access service that serves the machine's log and configuration file, which the
   stock API cannot.
 - **Cloud** (not built yet). Accounts and shared state, plus a gateway that robots and
@@ -348,7 +350,8 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   the joint positions this app reads, which agree with viam-server's own poses to a
   micrometre for the UR5e tried. A World tree lists every frame under its parent, each
   part's shapes, and what the layers show (what each store holds, under the store;
-  each camera's objects found in 3D, under the camera; drawings, clouds, the plan);
+  each camera's objects found in 3D, under the camera; drawings, clouds, the plan, the
+  paths rovers drove);
   each can be hidden, and a hidden frame takes what hangs from it along. What is
   selected, in the tree or the view, shows its pose in the world or in its parent, its
   parent and its shape; two things are measured between, origin to origin. Points and
@@ -357,6 +360,21 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   recording played back has its scene too, but only the frame system the machine had
   when the recording ended: a frame moved during it is shown where it ended up
   throughout.
+  A base that drives is placed by what says where it has driven: a movement sensor
+  that reports a position (wheeled odometry's metres exactly; a GPS as metres east and
+  north of its first fix while connected, turned by its compass) or a SLAM service,
+  read at the rate it answers, so everything mounted on it moves with it. Which one
+  places a base is the person's choice in the Scene, remembered per machine on this
+  computer, else what the configuration names when the app can read it, else one
+  mounted on the base, else the machine's only one; a recording keeps it, and scrubbing
+  puts the rover where it was. Its path over the minute before the moment shown is
+  drawn behind it, at most 600 points. A base with no frame in the configuration is not
+  drawn, and an IMU alone places nothing. Odometry's drift is shown as it is, not
+  corrected; nothing fuses two sources; a GPS's origin is wherever it was first seen on
+  the connection, so two connections draw the same drive from different places; a
+  SLAM service's map is not drawn; a source read through Disrupt's sampler places
+  nothing. The home view grows to keep a rover in sight while the person has not moved
+  the view, and never moves a view they have. None of it has met real hardware yet.
   What modules publish through a machine's world state stores is drawn as it
   changes: each store's stream of changes is followed, and a store that cannot stream
   is asked twice a second, so a change shows within milliseconds from one and within

@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
 Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
-eight models.
+ten models.
 
 ## `disrupt:sim:encoder`
 
@@ -259,3 +259,47 @@ beside a dark corner square, x along `columns`, z out of the printed face.
 
 It works out the ray through every part of every pixel once, as it starts: about
 32 MB for 640 × 480.
+
+## `disrupt:sim:base` and `disrupt:sim:odometry`
+
+A rover that moves where it is driven, and a movement sensor that says where it is,
+to see a rover move in Disrupt's Scene with no hardware. viam-server 1.16.0's fake
+base does nothing when driven, and its fake encoder never counts, so wheeled
+odometry on its fakes never moves either.
+
+The base takes `SetVelocity`, `SetPower`, `MoveStraight`, `Spin` and `Stop` as
+viam-server's own bases do, forwards along its y and turning anticlockwise, and
+integrates them into where it is, exactly: a move ends where it was told to, however
+late its timer fires. The sensor names the base and reports it as viam-server's
+wheeled odometry does (metres in `position_meters_X` and `position_meters_Y`, a turn
+about z in radians, a position near latitude 0, longitude 0 that encodes the same
+metres), or, given `gps`, as a GPS does: a latitude and longitude from where it
+starts, and a compass heading, with no orientation.
+
+```json
+{
+  "components": [
+    { "name": "rover", "api": "rdk:component:base", "model": "disrupt:sim:base",
+      "attributes": { "width_mm": 400, "wheel_circumference_mm": 300,
+        "max_speed_mm_per_sec": 500, "max_degs_per_sec": 90 },
+      "frame": { "parent": "world" } },
+    { "name": "odometry", "api": "rdk:component:movement_sensor", "model": "disrupt:sim:odometry",
+      "attributes": { "base": "rover" }, "depends_on": ["rover"] },
+    { "name": "gps", "api": "rdk:component:movement_sensor", "model": "disrupt:sim:odometry",
+      "attributes": { "base": "rover", "gps": { "lat": 40.0, "lng": -74.0, "heading_deg": 0 } },
+      "depends_on": ["rover"] }
+  ]
+}
+```
+
+| Attribute | Meaning |
+|---|---|
+| `width_mm`, `wheel_circumference_mm` | What `Properties` says; 400 and 300 unless given |
+| `max_speed_mm_per_sec`, `max_degs_per_sec` | How fast full power drives and turns it; 500 and 90 unless given |
+| `base` (sensor) | The simulated base to report on |
+| `gps` (sensor) | Report as a GPS: where it starts (`lat`, `lng`) and which way it faces (`heading_deg`, clockwise from north) |
+
+The base's `DoCommand {"pose": true}` answers with where it truly is (`x_mm`, `y_mm`,
+`theta_deg` anticlockwise from where it started) and how it moves
+(`linear_mm_per_sec`, `angular_degs_per_sec`), which the sensor reads and a test can
+check what Disrupt draws against.
