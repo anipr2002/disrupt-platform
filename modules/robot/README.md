@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
 Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
-ten models.
+eleven models.
 
 ## `disrupt:sim:encoder`
 
@@ -290,6 +290,21 @@ starts, and a compass heading, with no orientation.
       "depends_on": ["rover"] }
   ]
 }
+
+## `disrupt:sim:arm`
+
+An arm that moves no faster than a run asks. viam-server 1.16.0's own arms with no
+hardware ignore the `MoveOptions` sent with `MoveThroughJointPositions`: the fake arm
+reaches every waypoint at once, and the simulated one moves at its configured speed
+whatever a run asks. A real arm's driver is meant to take `max_vel_degs_per_sec` and
+`max_acc_degs_per_sec2` as ceilings; this one does, under its own speed and
+acceleration, so the limit Disrupt sends with every run can be checked end to end.
+
+```json
+{ "name": "arm1", "api": "rdk:component:arm", "model": "disrupt:sim:arm",
+  "attributes": { "arm-model": "ur5e", "speed_degs_per_sec": 60,
+                  "acceleration_degs_per_sec2": 120 },
+  "frame": { "parent": "world" } }
 ```
 
 | Attribute | Meaning |
@@ -303,3 +318,18 @@ The base's `DoCommand {"pose": true}` answers with where it truly is (`x_mm`, `y
 `theta_deg` anticlockwise from where it started) and how it moves
 (`linear_mm_per_sec`, `angular_degs_per_sec`), which the sensor reads and a test can
 check what Disrupt draws against.
+
+| `arm-model` | One of viam-server's own kinematic models, such as `ur5e` |
+| `speed_degs_per_sec` | The fastest a joint goes when a run asks for no slower; 60 if not given |
+| `acceleration_degs_per_sec2` | How fast a joint speeds up and slows down when a run asks for no gentler; 120 if not given |
+
+Between waypoints every joint goes straight and all arrive together, the joint that
+goes furthest speeding up to the speed allowed and slowing to rest at each waypoint.
+Per-joint ceilings count by their lowest. Stop holds the arm where it is at once. It
+takes joints only: `MoveToPosition` is not simulated, since viam-server's planner needs
+a C library the module is built without; plan with the motion service instead.
+
+`DoCommand {"last_move": true}` answers with what the last move was asked to go at
+(`asked_speed_degs_per_sec`, `asked_acceleration_degs_per_sec2`, null when it asked for
+none), what it went at (`speed_degs_per_sec`, `acceleration_degs_per_sec2`) and how long
+it takes unstopped (`seconds`).
