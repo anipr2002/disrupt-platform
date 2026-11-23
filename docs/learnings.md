@@ -3814,3 +3814,80 @@ What it means:
   current and run as they are.
 - **A registry module is never downloaded without Viam's cloud**, and no Viam module
   moves an ABB arm. Both are in `robot-setup.md`.
+
+## 2026-11-23: dashboards, tiled by hand, and what WebKit allows them
+
+The Dashboards page tiles panels in splits and tab stacks (`components/dashboard/`,
+rules in `lib/dashboard/layout.ts`). Measured on one M1 Pro shared with other agents'
+builds (load average 12 to 30 during the runs), WebKit from Playwright, two device
+pixels per CSS pixel, 1600 × 1000.
+
+**The library.** Each was bundled alone with rolldown, minified, React left out:
+
+| | Minified | Gzipped | Stylesheet, gzipped | Dependencies | Has tab stacks and docking |
+|---|---|---|---|---|---|
+| dockview 8.9.1 (`export *`) | 392 kB | 90.5 kB | 12.7 kB | dockview-core | Yes |
+| react-mosaic-component 7.2.1 | 143 kB | 40.8 kB | 3.7 kB | 10, react-dnd and its backends among them | No tabs |
+| allotment 1.20.6 | 38.8 kB | 11.7 kB | 1.1 kB | 6 | Splits only |
+| Ours: `grid.tsx` and `layout.ts` | 15.3 kB | 5.7 kB | none (Tailwind) | none | Yes |
+
+Built on pointer events instead: a sixth of dockview's size gzipped, nothing to
+restyle, and the drag can do what ours needs (one style write a frame, panels never
+remounted). The whole Dashboards page, every panel included, is 46.5 kB minified and
+14.6 kB gzipped, and is fetched the first time the page is shown (`next/dynamic`), so
+the main screen's scripts did not grow: 1,170,503 bytes with it statically imported,
+1,124,047 with it fetched.
+
+**WebGL contexts.** WebKit keeps 16 live WebGL contexts a page: the 17th made loses the
+oldest (`isContextLost()` true; counted by making 40 canvases). So every plot on a
+dashboard is drawn on one canvas behind the panels, by one `TraceRenderer` that now
+takes each plot's own columns, frame and time ticks; each plot still asks the engine
+for exactly its own width. A Scene panel has a context of its own, and a dashboard holds
+at most four (`MOST_SCENES`): with one for the plots, five of sixteen, leaving room for
+the cameras' and anything else the page shows.
+
+**Panels never remount.** Where everything sits is computed from the tree and the
+grid's size (`place`), never measured, and each panel is one element positioned
+absolutely, kept for as long as the panel lives. Moving a panel to another stack moves
+its element; a Scene or camera keeps its context and its stream.
+
+**Frame time** (`bench:dashboard`: a Scene of a fake UR5e moved 20 times a second, four
+plots of six joints and four 1 kHz signals, two fake cameras live, the arm's controls;
+10 s live, 5 s each drag; two runs at load 21):
+
+| | Gap between frames, p50 / p95 / p99 | Frames later than 25 ms |
+|---|---|---|
+| Live | 17 / 23 / 42 ms | 3.1 % |
+| Dragging the line between the two columns | 17 / 26 to 32 / 45 to 53 ms | 6.1 to 10.7 % |
+| Dragging a tab over the panels | 16 to 17 / 24 to 28 / 28 to 38 ms | 2.8 to 6.9 % |
+
+The plots' own work per frame (one canvas, four plots) and the Scene's per draw were
+both under 1 ms at the median and 1 ms at p95: WebKit gives `performance.now()` to the
+millisecond, so no finer. Dragging a line costs one layout a frame: its new places are
+written into the panels' styles from one animation frame, the plots' loop then reads
+them once, and the Scene's canvas takes its new size once; React hears of it on letting
+go. What is left is the layout of the panels' contents and the Scene's drawing buffer
+made again at each new size.
+
+The first run dragged a tab with the drop's shading rewritten at every pointer move, a
+translucent layer moving over three canvases: p95 163 ms, p99 314 ms, 34.9 % of frames
+late (load 30). Written only when where it would land changes, on a layer of its own:
+the figures above (load 21). Part of the difference is load.
+
+**Switching dashboards**, from the click to the frame that shows the other
+(`shown`), and to the frame by which the Scene has drawn, each camera has a picture and
+every plot has its readings (`drawn`), medians of six each way (max in brackets):
+
+| | Shown | Drawn |
+|---|---|---|
+| To two plots and readings | 14 to 16 ms | 69 to 72 ms (90 to 200) |
+| To the Scene, four plots, two cameras and controls | 15 ms | 131 to 177 ms (139 to 267) |
+
+A Scene panel makes its renderer and asks for the frame system afresh each time its
+dashboard is shown, which is most of the second row; its view is kept.
+
+**Keys.** Alt+arrow and Alt+Shift+arrow were free everywhere in the app (the plots and
+the Scene take plain arrows, the strip of time leaves modified ones alone), and
+Cmd+Shift+Enter is iTerm's for filling the window with a pane. Where a horizontal and a
+vertical line between panels meet, the horizontal one takes the pointer; drag a line
+anywhere else along it.

@@ -184,9 +184,25 @@ tried only on macOS:
   the app and after it, and check the Scene says the port is taken in the first case
   and Viam's server says so in the second.
 
+## Dashboards (`apps/desktop/src/components/dashboard/`)
+
+- **How many WebGL contexts WebKitGTK keeps.** WebKit on macOS (Playwright's build)
+  keeps 16 live and loses the oldest when a 17th is made; dashboards are built on that:
+  one context for all of a dashboard's plots, one per Scene panel, at most 4 Scenes.
+  Make a dashboard with 4 Scene panels, open the Timeline and Scene pages in turn, and
+  check no Scene or plot goes blank. If WebKitGTK keeps fewer, lower `MOST_SCENES` in
+  `lib/dashboard/panels.ts`.
+- **The keys.** Alt+arrow moves between panels and Alt+Shift+arrow moves a panel;
+  Ctrl+Shift+Enter fills the page with one. GNOME and KDE bind some Alt and
+  Ctrl+Shift combinations themselves (moving windows, switching workspaces). Check each
+  reaches the window on a stock GNOME and KDE.
+- **Dragging a line between panels** writes the panels' places straight into their
+  styles once a frame. Check a drag of the line between a Scene and two cameras keeps
+  60 frames a second (`pnpm --filter @disrupt/desktop bench:dashboard`).
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec
 playwright install --with-deps webkit`, `viam-server` and `go` on the `PATH`, and the
-ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4791, 13030 for draw
-calls, 18080 to 18105, and 8080 upwards for machines made in the tests.
+ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4806, 13030 to 13034
+for draw calls, 18080 to 18128, and 8080 upwards for machines made in the tests.

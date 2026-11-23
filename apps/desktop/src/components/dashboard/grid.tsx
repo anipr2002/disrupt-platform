@@ -311,12 +311,15 @@ export function DashboardGrid({
       const shown = stack?.panels[stack.active];
       if (!stack || !shown) {
         target = null;
-        overlay.hidden = true;
+        if (!overlay.hidden) overlay.hidden = true;
         return;
       }
       // Over a tab bar is into the stack; over a body, by where on it.
       const zone: Zone =
         at.y < stack.body.y ? "center" : dropZone(stack.body, at);
+      // Written only when where it would land changes, not at every move.
+      if (target?.panel === shown.id && target.zone === zone && !overlay.hidden)
+        return;
       target = { panel: shown.id, zone };
       overlay.hidden = false;
       overlay.dataset.zone = zone;
@@ -665,7 +668,7 @@ export function DashboardGrid({
         data-testid="dashboard-drop"
         hidden
         aria-hidden
-        className="pointer-events-none absolute z-20 bg-indigo-500/10 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.6)]"
+        className="pointer-events-none absolute z-20 bg-indigo-500/10 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.6)] will-change-transform"
       />
     </div>
   );

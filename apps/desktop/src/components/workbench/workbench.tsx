@@ -1,6 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_SPAN_NS,
@@ -75,7 +76,6 @@ import { useMachine } from "@/lib/workbench/use-machine";
 import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
-import { DashboardsPage } from "../dashboard/dashboards-page";
 import { SquareListIcon } from "../icons/bulk.generated";
 import { ScenePage } from "../scene/scene-page";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
@@ -110,6 +110,13 @@ const BESIDE_PLOTS = new Set<MachinePage>([
   "tuning",
   "configure",
 ]);
+
+/** Fetched the first time Dashboards is shown, so the other pages do not carry it. */
+const DashboardsPage = dynamic(
+  () =>
+    import("../dashboard/dashboards-page").then((page) => page.DashboardsPage),
+  { ssr: false, loading: () => <div className="flex-1" /> },
+);
 
 /** Where the choice to hide the signal list is kept between runs. */
 const LIST_KEY = "disrupt.signal-list.v1";

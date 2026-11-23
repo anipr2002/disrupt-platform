@@ -18,6 +18,7 @@
     "bench:frames": "next build && playwright test -c playwright.bench.config.ts",
     "bench:video": "next build && playwright test -c playwright.video-bench.config.ts",
     "bench:scene": "next build && playwright test -c playwright.scene-bench.config.ts",
+    "bench:dashboard": "next build && playwright test -c playwright.dashboard-bench.config.ts",
     "docs:shots": "playwright test -c playwright.docs.config.ts"
   },
   "dependencies": {

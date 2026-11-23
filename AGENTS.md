@@ -29,6 +29,7 @@ with a Rust core and a Next.js UI.
 | `crates/agent` | Agent access: the MCP tool server agents on this computer use, served on a Unix socket only the user can open; the operator's rules (allow, ask, refuse per group of tools); the record of every call. `<app> mcp` bridges an agent to it |
 | `crates/recorder` | Recording a connected machine to MCAP files on its own thread (with what its world state stores held, change by change), the folder they are kept in, opening one to play back, searching them for where a signal crossed a value, the episodes marked over stretches of a machine's time, and the alerts that mark one when a live signal crosses a value |
 | `crates/calibration` | Calibrating a camera from pictures of a checkerboard: finding its corners, solving for the camera's intrinsics and Brown–Conrady distortion, and where the camera is from a board at a known place; and drawing such pictures through a known lens for tests. No I/O, no async, no UI |
+| `crates/dashboards` | The dashboards a person arranges for each machine (panels tiled in splits and tab stacks), checked and kept as one file per machine address in the app's data folder, for the app and for agents. Files only: no async, no UI |
 | `crates/draw` | Takes the draw calls of Viam's standalone visualizer: a Connect server for `draw.v1.DrawService` on this computer's loopback, port 3030, which keeps what programs draw for the Scene and holds nothing that could move a machine |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, where a rover has driven by its movement sensors or SLAM and which of them places which base, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
@@ -78,6 +79,7 @@ internet the first time.
 | Frame benchmark (production build, own engine; workload settings in `apps/desktop/playwright.bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:frames` |
 | Video benchmark: pictures a second, capture-to-screen latency, frame cost and recording size of a camera under the plots (production build, own engine, viam-server on 18109 with the clock camera; settings in `apps/desktop/playwright.video-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:video` |
 | Scene benchmark: frame time, pick time and time to the first frame of the Scene with 125 frames, a moving arm, three cameras' clouds and drawings (production build, own engine on 4799 taking draw calls on 13034, viam-server on 18114; settings in `apps/desktop/playwright.scene-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:scene` |
+| Dashboard benchmark: frame time of a dashboard with a Scene, four plots, two cameras and a control panel live, and while a divider and a panel are dragged, and time to switch dashboards (production build, own engine on 4806, viam-server on 18128; settings in `apps/desktop/playwright.dashboard-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:dashboard` |
 | Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
 | Pictures for the user documentation, into `apps/desktop/test-results/docs-shots/` (own engine and ports; see `docs/user-docs.md`) | `pnpm --filter @disrupt/desktop docs:shots` |
 | End-to-end tests | `pnpm test:e2e` (first time: `pnpm --filter @disrupt/desktop exec playwright install webkit`; if another project's dev server holds port 3100, set `DISRUPT_E2E_PORT` to a free one) |
@@ -216,7 +218,7 @@ The references and house style:
   tested; `renderer.ts` only draws.
 - Anything that needs a real browser or a real engine: Playwright specs in
   `apps/desktop/e2e/`. Check what is on screen, not only that frames arrive.
-- The end-to-end tests run twenty-one engines: identical sine waves named `synthetic/<n>`
+- The end-to-end tests run twenty-two engines: identical sine waves named `synthetic/<n>`
   on the usual port, which most specs rely on; a simulated robot (mixed rates, steps,
   dropouts, `disrupt_engine::robot`) that a page reaches with `?port=4781&token=robot`;
   one for `machine.spec.ts` alone (`?port=4782&token=machine`), because connecting
@@ -287,7 +289,12 @@ The references and house style:
   from a configuration file it writes on 18116 (a fake UR5e, a table and a ball), keeps
   that file's versions and records into folders made fresh for each run
   (`e2e/build-folder.ts`), and whose tests move frames, add obstacles and save them to
-  that file. The tests of a machine with a remote part start their own
+  that file; and one for `dashboards.spec.ts` alone (`?port=4806&token=dashboards`),
+  which keeps dashboards in a folder made fresh for each run and serves agents on a
+  socket of its own (`e2e/dashboards-engine.ts`), and runs a machine from a
+  configuration file it writes on 18127 with Disrupt's simulated arm and rover, a camera
+  and a motor, whose dashboards its tests arrange, resize, switch and reload. The tests
+  of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
   components from `e2e/fixtures/`: one on port 18080, with one of each kind of
