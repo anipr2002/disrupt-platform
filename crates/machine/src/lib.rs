@@ -158,6 +158,17 @@ pub use visuals::{
     Visuals, VisualsNow,
 };
 
+/// What a machine does by itself once this app can no longer reach it.
+fn after_losing(session_ms: Option<u64>) -> String {
+    match session_ms {
+        Some(ms) => format!(
+            "viam-server stops what this app set moving {ms} ms after it last heard from it, \
+             and nothing else"
+        ),
+        None => "Its sessions are off, so nothing on it stops by itself".to_owned(),
+    }
+}
+
 /// Why talking to a machine failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MachineError {
@@ -204,6 +215,20 @@ pub enum MachineError {
     /// The request needs a connected machine and there is none.
     #[error("not connected to a machine")]
     NotConnected,
+    /// A stop could not reach the machine: it was lost and is being reconnected, or
+    /// it did not answer in time. Whatever moves there may still be moving.
+    #[error(
+        "{address} cannot be reached, so it may still be moving. {}",
+        after_losing(*.session_ms)
+    )]
+    OutOfReach {
+        /// The machine's address.
+        address: String,
+        /// How long viam-server waits to hear from this app before it stops what the
+        /// app set moving, in milliseconds; `None` on a machine with sessions off,
+        /// where nothing stops by itself.
+        session_ms: Option<u64>,
+    },
     /// A command that does not fit the component it was sent to, or that this app
     /// will not send at all.
     #[error("{reason}")]

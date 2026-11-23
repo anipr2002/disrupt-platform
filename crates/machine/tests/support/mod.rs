@@ -208,6 +208,11 @@ impl FakeMachine {
         self
     }
 
+    /// The port viam-server listens on.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// The process id of viam-server, while it runs.
     pub fn pid(&self) -> Option<u32> {
         self.process.as_ref().map(Child::id)

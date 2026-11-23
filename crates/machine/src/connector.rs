@@ -225,6 +225,10 @@ struct Inner {
     /// What the person chose places each base, by base: a source, or nothing. Kept for
     /// as long as this machine is connected to.
     base_chosen: HashMap<String, Option<String>>,
+    /// How long viam-server waits for a heartbeat before it ends this app's session
+    /// and stops what the app set moving, as it said on the last connection; `None`
+    /// on a machine with sessions turned off.
+    session_window: Option<Duration>,
 }
 
 struct Shared {
@@ -354,6 +358,7 @@ impl Connector {
                     machine_offset_ns: None,
                     positioned: BTreeSet::new(),
                     base_chosen: HashMap::new(),
+                    session_window: None,
                 }),
                 connection: tokio::sync::watch::Sender::new(0),
                 log: Arc::new(Mutex::new(LogBook::default())),
@@ -855,14 +860,29 @@ impl Connector {
     /// Fails when the machine's own stop did; its motion services are told to end
     /// their teleop all the same. One that does not is no failure: it is in what
     /// this gives back.
+    ///
+    /// A machine that cannot be reached, being lost or not answering in time, fails
+    /// with [`MachineError::OutOfReach`] at once, which says what viam-server stops by
+    /// itself, and its motion services are not asked.
     pub async fn stop_all(&self) -> Result<Stopped, MachineError> {
         let (client, motion) = {
             let inner = self.shared.lock();
-            let client = inner.client.clone().ok_or(MachineError::NotConnected)?;
+            let client = match inner.client.clone() {
+                Some(client) => client,
+                None if inner.status.state == State::Reconnecting => {
+                    return Err(out_of_reach(&inner));
+                }
+                None => return Err(MachineError::NotConnected),
+            };
             (client, teleop::motion_services(&inner.status.resources))
         };
         self.shared.stops.send_modify(|stops| stops.all += 1);
         let stopped = client.stop_all().await;
+        if let Err(MachineError::TimedOut { .. }) = stopped {
+            // Nothing answers, so asking its motion services too would only make the
+            // person wait longer to hear it.
+            return Err(out_of_reach(&self.shared.lock()));
+        }
         // After the machine's own stop, never before it: that comes first because it
         // is what stops things moving.
         let teleop = teleop::end(&client, motion).await;
@@ -1360,6 +1380,16 @@ impl Prepared {
     }
 }
 
+/// Why a stop did not reach the machine connected to, for one lost or not answering.
+fn out_of_reach(inner: &Inner) -> MachineError {
+    MachineError::OutOfReach {
+        address: inner.status.address.clone().unwrap_or_default(),
+        session_ms: inner
+            .session_window
+            .map(|window| u64::try_from(window.as_millis()).unwrap_or(u64::MAX)),
+    }
+}
+
 /// Stops `component` once, for a command a stop overtook. A failure is only logged:
 /// the stop that was asked for has already been sent, and this is the second try.
 async fn stop_one(client: &Client, api: &str, component: &str) {
@@ -1451,6 +1481,7 @@ async fn connected(
         inner.status.problem = None;
         inner.status.key_problem = None;
         inner.status.session = window.is_some();
+        inner.session_window = window;
         inner.status.resources = described(&resources, &inner.status.resources);
         // Found again on this connection, if it is still there.
         inner.status.sampling = None;
