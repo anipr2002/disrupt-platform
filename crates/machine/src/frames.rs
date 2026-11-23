@@ -439,7 +439,7 @@ pub struct Frame {
     /// For a base that drives, the movement sensor or SLAM service whose signals
     /// `<source>/pose/x`, `…/y` and `…/theta` say where it has driven from where its
     /// frame puts it (see `rover`). `None` for a frame that stays put.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_by: Option<String>,
 }
 
