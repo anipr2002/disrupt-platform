@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import rdk from "./fixtures/orientation-vectors.json";
 import frames from "./fixtures/scene-machine.frames.json";
 import {
   ORIENTATION_FIELDS,
@@ -151,5 +152,45 @@ describe("tidy", () => {
   it("rounds to the places asked and never gives negative zero", () => {
     expect(tidy(412.345678, 4)).toBe(412.3457);
     expect(Object.is(tidy(-0.00001, 4), 0)).toBe(true);
+  });
+});
+
+// Made by RDK 1.16 itself (`modules/robot/ovfixture`): orientation vectors at and
+// around the poles, the turn RDK reads each as and the vector it writes that turn as.
+describe("ov_degrees near the poles, as RDK reads and writes it", () => {
+  const cases = rdk.map((c) => [c.name, c] as const);
+  const sameTurn = (a: Rotation, b: Rotation) => {
+    const sign = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z < 0 ? -1 : 1;
+    return Math.max(
+      Math.abs(a.w - sign * b.w),
+      Math.abs(a.x - sign * b.x),
+      Math.abs(a.y - sign * b.y),
+      Math.abs(a.z - sign * b.z),
+    );
+  };
+
+  it.each(cases)("reads %s", (name, c) => {
+    const got = rotationOf({ type: "ov_degrees", value: c.vector });
+    expect(sameTurn(got, c.quaternion), name).toBeLessThan(1e-12);
+  });
+
+  it.each(cases)("writes %s", (name, c) => {
+    const { value } = orientationAs("ov_degrees", c.quaternion);
+    // Written to nine places, and theta to a millionth of a degree.
+    for (const key of ["x", "y", "z"] as const)
+      expect(Math.abs(value[key] - c.back[key]), name).toBeLessThan(1e-9);
+    const off = Math.abs(
+      ((((value.th - c.back.th + 540) % 360) + 360) % 360) - 180,
+    );
+    expect(off, name).toBeLessThan(1e-6);
+  });
+
+  it.each(cases)("comes back from %s", (name, c) => {
+    const written = orientationAs("ov_radians", c.quaternion);
+    // What nine places hold: near the pole a direction's last place moves its
+    // longitude, and so the turn, by up to about 4e-8 radians.
+    expect(sameTurn(rotationOf(written), c.quaternion), name).toBeLessThan(
+      1e-7,
+    );
   });
 });

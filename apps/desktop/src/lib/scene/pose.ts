@@ -108,43 +108,95 @@ export interface OrientationVector {
   theta: number;
 }
 
-/** How close to straight up or down viam treats a direction as pointing there. */
-const NEAR_THE_POLE = 1e-4;
+/**
+ * How close to straight up or down, as 1 − |oZ| of the unit direction, RDK measures
+ * theta as if the longitude were zero (`orientationVectorPoleRadius`): within about
+ * 0.81°.
+ */
+const POLE_RADIUS = 1e-4;
 
 /**
- * The turn an orientation vector describes, as viam reads one: about z by the
- * direction's longitude, then about y by its latitude, then about z by `theta`.
+ * Turns about z by `a`, then y by `b`, then z by `c`, in radians, written out as RDK
+ * computes it (mathgl's `AnglesToQuat` in ZYZ order), so the numbers round alike.
  */
+function zyz(a: number, b: number, c: number): Rotation {
+  const [s0, c0] = [Math.sin(a / 2), Math.cos(a / 2)];
+  const [s1, c1] = [Math.sin(b / 2), Math.cos(b / 2)];
+  const [s2, c2] = [Math.sin(c / 2), Math.cos(c / 2)];
+  return {
+    w: c0 * c1 * c2 - s0 * c1 * s2,
+    x: c0 * s1 * s2 - s0 * s1 * c2,
+    y: c0 * s1 * c2 + s0 * s1 * s2,
+    z: s0 * c1 * c2 + c0 * c1 * s2,
+  };
+}
+
+/**
+ * The turn of an orientation vector, `theta` in radians, exactly as RDK 1.16 reads one
+ * (`OrientationVector.Quaternion`): about z by the direction's longitude, about y by
+ * its latitude, then about z by theta. Within the pole radius theta is measured as if
+ * the longitude were zero, so the last turn is by theta less the longitude pointing
+ * up, or plus it pointing down. A direction of no length points straight up.
+ */
+export function fromOrientationVectorRadians(
+  x: number,
+  y: number,
+  z: number,
+  theta: number,
+): Rotation {
+  // As RDK normalizes, not `Math.hypot`, so a vector at the pole radius's edge falls
+  // on the same side of it.
+  const length = Math.sqrt(x * x + y * y + z * z);
+  const [ox, oy, oz] =
+    length === 0 ? [0, 0, 1] : [x / length, y / length, z / length];
+  const lat = Math.acos(Math.min(Math.max(oz, -1), 1));
+  const lon = Math.atan2(oy, ox);
+  const pole = 1 - Math.abs(oz) <= POLE_RADIUS;
+  const twist = pole ? (oz > 0 ? theta - lon : theta + lon) : theta;
+  return zyz(lon, lat, twist);
+}
+
+/**
+ * `q` as the orientation vector RDK 1.16 reads back as `q` (see
+ * `fromOrientationVectorRadians`), theta in radians from −π to π: the direction z
+ * points, and the twist about it, plus the longitude within the pole radius pointing
+ * up, or less it pointing down, as RDK's `QuatToOV` writes it.
+ */
+export function toOrientationVectorRadians(q: Rotation): {
+  x: number;
+  y: number;
+  z: number;
+  th: number;
+} {
+  const [ox, oy, oz] = rotate(q, [0, 0, 1]);
+  const lat = Math.acos(Math.min(Math.max(oz, -1), 1));
+  const lon = ox === 0 && oy === 0 ? 0 : Math.atan2(oy, ox);
+  const base = zyz(lon, lat, 0);
+  const rest = multiply({ w: base.w, x: -base.x, y: -base.y, z: -base.z }, q);
+  let theta = 2 * Math.atan2(rest.z, rest.w);
+  if (1 - Math.abs(oz) <= POLE_RADIUS) theta += oz > 0 ? lon : -lon;
+  return {
+    x: ox,
+    y: oy,
+    z: oz,
+    th: Math.atan2(Math.sin(theta), Math.cos(theta)),
+  };
+}
+
+/** The turn an orientation vector describes, as viam-server reads one. */
 export function fromOrientationVector(ov: OrientationVector): Rotation {
-  const length = Math.hypot(ov.oX, ov.oY, ov.oZ);
-  const [x, y, z] =
-    length === 0 ? [0, 0, 1] : [ov.oX / length, ov.oY / length, ov.oZ / length];
-  const lat = Math.acos(Math.min(Math.max(z, -1), 1));
-  const lon = 1 - Math.abs(z) > NEAR_THE_POLE ? Math.atan2(y, x) : 0;
-  return multiply(
-    multiply(
-      aboutAxis([0, 0, 1], radToDeg(lon)),
-      aboutAxis([0, 1, 0], radToDeg(lat)),
-    ),
-    aboutAxis([0, 0, 1], ov.theta),
+  return fromOrientationVectorRadians(
+    ov.oX,
+    ov.oY,
+    ov.oZ,
+    (ov.theta * Math.PI) / 180,
   );
 }
 
 /** `q` as viam writes a turn, so the numbers match what viam-server says. */
 export function orientationVector(q: Rotation): OrientationVector {
-  const [oX, oY, oZ] = rotate(q, [0, 0, 1]);
-  const lat = Math.acos(Math.min(Math.max(oZ, -1), 1));
-  const lon = 1 - Math.abs(oZ) > NEAR_THE_POLE ? Math.atan2(oY, oX) : 0;
-  // What is left once the direction is undone is a turn about z by theta.
-  const undo = multiply(
-    aboutAxis([0, 1, 0], -radToDeg(lat)),
-    aboutAxis([0, 0, 1], -radToDeg(lon)),
-  );
-  const rest = multiply(undo, q);
-  let theta = radToDeg(2 * Math.atan2(rest.z, rest.w));
-  if (theta > 180) theta -= 360;
-  if (theta <= -180) theta += 360;
-  return { oX, oY, oZ, theta };
+  const { x, y, z, th } = toOrientationVectorRadians(q);
+  return { oX: x, oY: y, oZ: z, theta: radToDeg(th) };
 }
 
 function radToDeg(radians: number): number {

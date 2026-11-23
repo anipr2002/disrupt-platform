@@ -16,7 +16,14 @@
  * rules can be tested.
  */
 
-import { aboutAxis, multiply, NO_TURN, type Rotation, rotate } from "./pose";
+import {
+  aboutAxis,
+  fromOrientationVectorRadians,
+  multiply,
+  NO_TURN,
+  type Rotation,
+  toOrientationVectorRadians,
+} from "./pose";
 
 export type OrientationType =
   | "ov_degrees"
@@ -120,9 +127,14 @@ export function rotationOf(
   const n = (key: string) => read(value, key);
   switch (orientation.type) {
     case "ov_degrees":
-      return fromVector(n("x"), n("y"), n("z"), toRadians(n("th")));
+      return fromOrientationVectorRadians(
+        n("x"),
+        n("y"),
+        n("z"),
+        toRadians(n("th")),
+      );
     case "ov_radians":
-      return fromVector(n("x"), n("y"), n("z"), n("th"));
+      return fromOrientationVectorRadians(n("x"), n("y"), n("z"), n("th"));
     case "euler_angles":
       // Yaw about z, then pitch about y, then roll about x, as RDK's
       // `EulerAngles.Quaternion`.
@@ -152,55 +164,6 @@ export function rotationOf(
       };
     }
   }
-}
-
-/** How close to straight up or down viam-server counts a direction as at the pole. */
-const POLE_RADIUS = 1e-4;
-
-const aboutZ = (radians: number) => aboutAxis([0, 0, 1], toDegrees(radians));
-const aboutY = (radians: number) => aboutAxis([0, 1, 0], toDegrees(radians));
-
-/**
- * An orientation vector as RDK 1.16 reads one (`OrientationVector.Quaternion`):
- * about z by the direction's longitude, about y by its latitude, then about z by
- * `theta` radians, less the longitude within the pole radius, where theta is measured
- * as if the longitude were zero.
- */
-function fromVector(x: number, y: number, z: number, theta: number): Rotation {
-  const length = Math.hypot(x, y, z);
-  const [ox, oy, oz] =
-    length === 0 ? [0, 0, 1] : [x / length, y / length, z / length];
-  const lat = Math.acos(Math.min(Math.max(oz, -1), 1));
-  const lon = Math.atan2(oy, ox);
-  const pole = 1 - Math.abs(oz) <= POLE_RADIUS;
-  const twist = pole ? (oz > 0 ? theta - lon : theta + lon) : theta;
-  return multiply(multiply(aboutZ(lon), aboutY(lat)), aboutZ(twist));
-}
-
-/**
- * `q` as the orientation vector RDK 1.16 reads back as `q`, theta in radians: the
- * direction z points, and the twist about it, plus the longitude within the pole
- * radius (see `fromVector`).
- */
-function toVector(q: Rotation): {
-  x: number;
-  y: number;
-  z: number;
-  th: number;
-} {
-  const [ox, oy, oz] = rotate(q, [0, 0, 1]);
-  const lat = Math.acos(Math.min(Math.max(oz, -1), 1));
-  const lon = ox === 0 && oy === 0 ? 0 : Math.atan2(oy, ox);
-  const base = multiply(aboutZ(lon), aboutY(lat));
-  const rest = multiply({ w: base.w, x: -base.x, y: -base.y, z: -base.z }, q);
-  let theta = 2 * Math.atan2(rest.z, rest.w);
-  if (1 - Math.abs(oz) <= POLE_RADIUS) theta += oz > 0 ? lon : -lon;
-  return {
-    x: ox,
-    y: oy,
-    z: oz,
-    th: Math.atan2(Math.sin(theta), Math.cos(theta)),
-  };
 }
 
 /** `n` to `places` decimals, with no negative zero. */
@@ -242,7 +205,7 @@ function valuesOf(type: OrientationType, q: Rotation): Record<string, number> {
   switch (type) {
     case "ov_degrees":
     case "ov_radians": {
-      const ov = toVector(q);
+      const ov = toOrientationVectorRadians(q);
       return {
         x: tidy(ov.x, UNIT_PLACES),
         y: tidy(ov.y, UNIT_PLACES),

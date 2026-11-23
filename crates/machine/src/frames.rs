@@ -48,8 +48,9 @@ pub struct Rotation {
     pub z: f64,
 }
 
-/// How close to the pole an orientation vector must point before viam-server treats it
-/// as pointing straight up or down. The same as viam's own.
+/// How close to straight up or down, as 1 − |o_z| of the unit direction, viam-server
+/// measures an orientation vector's theta as if its longitude were zero: within about
+/// 0.81°. The same as viam's own (`orientationVectorPoleRadius`).
 const NEAR_THE_POLE: f64 = 1e-4;
 
 impl Rotation {
@@ -64,6 +65,12 @@ impl Rotation {
     /// The turn an orientation vector describes: the frame's z axis pointing along
     /// (`o_x`, `o_y`, `o_z`), then turned `theta` degrees about it. A vector of no length
     /// points straight up, as in viam.
+    ///
+    /// Read exactly as RDK 1.16 reads one (`OrientationVector.Quaternion`): a turn
+    /// about z by the longitude, then about y by the latitude, then about z by theta.
+    /// Within viam's pole radius theta is measured as if the longitude were zero, so
+    /// the last turn is by theta less the longitude pointing up, or plus it pointing
+    /// down, and the frame still leans the way (`o_x`, `o_y`) says.
     pub fn from_orientation_vector(o_x: f64, o_y: f64, o_z: f64, theta: f64) -> Self {
         let length = (o_x * o_x + o_y * o_y + o_z * o_z).sqrt();
         let (o_x, o_y, o_z) = if length == 0.0 {
@@ -71,17 +78,14 @@ impl Rotation {
         } else {
             (o_x / length, o_y / length, o_z / length)
         };
-        // Viam's convention: a turn about z by the longitude, then about y by the
-        // latitude, then about z again by theta.
         let lat = o_z.clamp(-1.0, 1.0).acos();
-        let lon = if 1.0 - o_z.abs() > NEAR_THE_POLE {
-            o_y.atan2(o_x)
-        } else {
-            0.0
-        };
-        about_z(lon)
-            .then(about_y(lat))
-            .then(about_z(theta.to_radians()))
+        let lon = o_y.atan2(o_x);
+        // As RDK converts degrees, so the numbers round alike.
+        let mut theta = theta * std::f64::consts::PI / 180.0;
+        if 1.0 - o_z.abs() <= NEAR_THE_POLE {
+            theta += if o_z > 0.0 { -lon } else { lon };
+        }
+        zyz(lon, lat, theta)
     }
 
     /// The turn of Euler angles in degrees: yaw about z, then pitch about y, then roll
@@ -153,7 +157,7 @@ impl Rotation {
         } else {
             o_y.atan2(o_x)
         };
-        let base = about_z(lon).then(about_y(lat));
+        let base = zyz(lon, lat, 0.0);
         let unturned = Self {
             w: base.w,
             x: -base.x,
@@ -170,23 +174,17 @@ impl Rotation {
     }
 }
 
-fn about_z(radians: f64) -> Rotation {
-    let (s, c) = (radians / 2.0).sin_cos();
+/// Turns about z by `a`, then y by `b`, then z by `c`, in radians, written out as RDK
+/// computes it (mathgl's `AnglesToQuat` in ZYZ order), so the numbers round alike.
+fn zyz(a: f64, b: f64, c: f64) -> Rotation {
+    let (s0, c0) = (a / 2.0).sin_cos();
+    let (s1, c1) = (b / 2.0).sin_cos();
+    let (s2, c2) = (c / 2.0).sin_cos();
     Rotation {
-        w: c,
-        x: 0.0,
-        y: 0.0,
-        z: s,
-    }
-}
-
-fn about_y(radians: f64) -> Rotation {
-    let (s, c) = (radians / 2.0).sin_cos();
-    Rotation {
-        w: c,
-        x: 0.0,
-        y: s,
-        z: 0.0,
+        w: c0 * c1 * c2 - s0 * c1 * s2,
+        x: c0 * s1 * s2 - s0 * s1 * c2,
+        y: c0 * s1 * c2 + s0 * s1 * s2,
+        z: s0 * c1 * c2 + c0 * c1 * s2,
     }
 }
 
@@ -597,6 +595,105 @@ mod tests {
     fn orientation_vector_should_come_back_on_the_poles() {
         assert_vector_alike(round_trip(0.0, 0.0, 1.0, 90.0), (0.0, 0.0, 1.0, 90.0));
         assert_vector_alike(round_trip(0.0, 0.0, -1.0, -30.0), (0.0, 0.0, -1.0, -30.0));
+    }
+
+    /// Orientation vectors at and around the poles, the turns RDK 1.16 reads them as and
+    /// the vectors it writes those turns back as, computed by RDK itself
+    /// (`modules/robot/ovfixture`).
+    const RDK_VECTORS: &str =
+        include_str!("../../../apps/desktop/src/lib/scene/fixtures/orientation-vectors.json");
+
+    struct RdkCase {
+        name: String,
+        vector: (f64, f64, f64, f64),
+        turn: Rotation,
+        back: (f64, f64, f64, f64),
+    }
+
+    fn rdk_cases() -> Vec<RdkCase> {
+        let cases: serde_json::Value = serde_json::from_str(RDK_VECTORS).unwrap();
+        let vector = |v: &serde_json::Value| {
+            let n = |k: &str| v[k].as_f64().unwrap();
+            (n("x"), n("y"), n("z"), n("th"))
+        };
+        cases
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let q = &c["quaternion"];
+                let n = |k: &str| q[k].as_f64().unwrap();
+                RdkCase {
+                    name: c["name"].as_str().unwrap().to_owned(),
+                    vector: vector(&c["vector"]),
+                    turn: Rotation {
+                        w: n("w"),
+                        x: n("x"),
+                        y: n("y"),
+                        z: n("z"),
+                    },
+                    back: vector(&c["back"]),
+                }
+            })
+            .collect()
+    }
+
+    fn same_turn(a: Rotation, b: Rotation) -> bool {
+        let sign = if a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        [
+            a.w - sign * b.w,
+            a.x - sign * b.x,
+            a.y - sign * b.y,
+            a.z - sign * b.z,
+        ]
+        .iter()
+        .all(|d| d.abs() < 1e-12)
+    }
+
+    #[test]
+    fn orientation_vector_should_turn_as_rdk_reads_it_at_and_around_the_poles() {
+        let cases = rdk_cases();
+        assert!(cases.len() > 200);
+        for case in cases {
+            let (x, y, z, th) = case.vector;
+            let got = Rotation::from_orientation_vector(x, y, z, th);
+            assert!(
+                same_turn(got, case.turn),
+                "{}: {got:?} is not RDK's {:?}",
+                case.name,
+                case.turn
+            );
+        }
+    }
+
+    #[test]
+    fn orientation_vector_should_be_written_as_rdk_writes_it_at_and_around_the_poles() {
+        for case in rdk_cases() {
+            let got = case.turn.orientation_vector();
+            let (want, got_dir) = (case.back, (got.0, got.1, got.2));
+            let turn = (got.3 - want.3 + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(
+                [got_dir.0 - want.0, got_dir.1 - want.1, got_dir.2 - want.2]
+                    .iter()
+                    .all(|d| d.abs() < 1e-12)
+                    && turn.abs() < 1e-6,
+                "{}: {got:?} is not RDK's {want:?}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn orientation_vector_should_come_back_to_the_same_turn_at_and_around_the_poles() {
+        for case in rdk_cases() {
+            let (x, y, z, th) = case.turn.orientation_vector();
+            let got = Rotation::from_orientation_vector(x, y, z, th);
+            assert!(same_turn(got, case.turn), "{}: {got:?}", case.name);
+        }
     }
 
     #[test]
