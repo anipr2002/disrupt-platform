@@ -22,7 +22,11 @@ import {
   type PaletteState,
   runCommand,
 } from "@/lib/workbench/command-palette";
-import { controllableOf } from "@/lib/workbench/controls";
+import {
+  controllableOf,
+  pacedArms,
+  readOnlyArms,
+} from "@/lib/workbench/controls";
 import {
   type FindState,
   NOTHING_SOUGHT,
@@ -162,6 +166,17 @@ export function Workbench() {
   const replay = playback?.state === "open" ? playback : null;
 
   const status = machine.status;
+  // Kept the same list while the arms it names are, so the Scene is not told anew.
+  const readOnlyKey = readOnlyArms(status?.resources ?? []).join("\n");
+  const readOnly = useMemo(
+    () => (readOnlyKey ? readOnlyKey.split("\n") : []),
+    [readOnlyKey],
+  );
+  const pacedKey = pacedArms(status?.resources ?? []).join("\n");
+  const paced = useMemo(
+    () => (pacedKey ? pacedKey.split("\n") : []),
+    [pacedKey],
+  );
   // Components viam-server could not start, which Control lists with why.
   const failed = played ? [] : failingComponents(status?.health ?? null);
   // There is something to control: connected, with a component, each of which takes
@@ -806,6 +821,8 @@ export function Workbench() {
                 ? (status?.address ?? null)
                 : null
             }
+            readOnly={readOnly}
+            paced={paced}
           />
         )}
         {live &&

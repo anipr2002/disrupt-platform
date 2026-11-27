@@ -53,18 +53,21 @@ export function movedFrame(target: MoveTarget): string {
  * What move mode moves for the World tree's `id` selected, or null when it is not an
  * arm or on one: the arm itself or any of its links' shapes moves the arm's end; a
  * frame mounted on an arm, or its shape, is put at the goal by moving the nearest arm
- * it hangs from.
+ * it hangs from. An arm in `readOnly` moves nothing, so neither it nor what is mounted
+ * on it can be moved by it (a humanoid's body, and the camera on its head); its own
+ * arms, which hang from it, still can.
  */
 export function moveTargetOf(
   system: FrameSystem | null,
   id: string | null,
+  readOnly: readonly string[] = [],
 ): MoveTarget | null {
   if (!system || !id) return null;
   const named = parseId(id);
   const frame =
     named?.kind === "frame" || named?.kind === "shape" ? named.frame : null;
   if (!frame || frame === WORLD) return null;
-  const arms = new Set(armsOf(system));
+  const arms = new Set(armsOf(system, readOnly));
   if (arms.has(frame)) return { arm: frame, part: null };
   let current = frame;
   // A frame system has no loops, but one sent wrongly must not hang the page.

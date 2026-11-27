@@ -56,6 +56,12 @@ export interface Joint {
 export interface Model {
   links: Link[];
   joints: Joint[];
+  /**
+   * The link or joint whose end is the model's end, where the frame's children hang,
+   * for a model that branches, such as a humanoid's body whose end is its torso.
+   * Absent for a model whose end is its one leaf.
+   */
+  output?: string | null;
 }
 
 export interface Frame {
@@ -134,16 +140,15 @@ export type InputValue = (signal: string) => number | null;
 export interface ModelPose {
   /** Each link's start, by id. Its geometry is centred relative to it. */
   starts: Map<string, Placement>;
-  /** Where the model ends: the end of its last link, from which the frame's children hang. */
+  /**
+   * Where the model ends, from which the frame's children hang: the end of the part
+   * its `output` names, or else of its last leaf.
+   */
   end: Placement;
 }
 
-/**
- * Places a model's links for the joint positions `values`, in the order of its joints
- * from the root: degrees for a joint that turns, millimetres for one that slides. A
- * joint with no value is placed at zero.
- */
-export function poseModel(model: Model, values: readonly number[]): ModelPose {
+/** A model's parts by what they hang from, links before joints, in the order listed. */
+function partsByParent(model: Model): Map<string, Array<Link | Joint>> {
   const children = new Map<string, Array<Link | Joint>>();
   const ids = new Set([...model.links, ...model.joints].map((part) => part.id));
   for (const part of [...model.links, ...model.joints]) {
@@ -153,10 +158,47 @@ export function poseModel(model: Model, values: readonly number[]): ModelPose {
     list.push(part);
     children.set(parent, list);
   }
+  return children;
+}
+
+/**
+ * A model's joints in the order viam-server gives their positions: breadth first from
+ * the root, each part's children by id (`bfsFrameNames` in its `referenceframe`). For a
+ * chain that is from the root outwards; for a tree, such as a humanoid's body, a level
+ * at a time across every branch. Kept the same as `joint_order` in the engine's
+ * `kinematics.rs`.
+ */
+export function jointOrder(model: Model): Joint[] {
+  const children = partsByParent(model);
+  const order: Joint[] = [];
+  const queue = [WORLD];
+  const seen = new Set<string>();
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    if (seen.has(next)) continue;
+    seen.add(next);
+    const parts = [...(children.get(next) ?? [])].sort((a, b) =>
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+    );
+    for (const part of parts) {
+      if (!("placement" in part)) order.push(part);
+      queue.push(part.id);
+    }
+  }
+  return order;
+}
+
+/**
+ * Places a model's links for the joint positions `values`, in the order viam-server
+ * gives them (`jointOrder`): degrees for a joint that turns, millimetres for one that
+ * slides. A joint with no value is placed at zero.
+ */
+export function poseModel(model: Model, values: readonly number[]): ModelPose {
+  const children = partsByParent(model);
+  const index = new Map(jointOrder(model).map((joint, i) => [joint.id, i]));
 
   const starts = new Map<string, Placement>();
+  const ends = new Map<string, Placement>();
   let end = ORIGIN;
-  let joint = 0;
   const visit = (parent: string, at: Placement) => {
     const parts = children.get(parent) ?? [];
     if (parts.length === 0) end = at;
@@ -166,15 +208,16 @@ export function poseModel(model: Model, values: readonly number[]): ModelPose {
         starts.set(part.id, at);
         after = compose(at, part.placement);
       } else {
-        const value = values[joint] ?? 0;
-        joint += 1;
+        const value = values[index.get(part.id) ?? -1] ?? 0;
         after = compose(at, jointMove(part, value));
       }
+      ends.set(part.id, after);
       visit(part.id, after);
     }
   };
   visit(WORLD, ORIGIN);
-  return { starts, end };
+  const output = model.output ? ends.get(model.output) : undefined;
+  return { starts, end: output ?? end };
 }
 
 function jointMove(joint: Joint, value: number): Placement {

@@ -19,6 +19,7 @@ import {
   compose,
   invert,
   multiply,
+  ORIGIN,
   type Placement,
   rotate,
 } from "./pose";
@@ -87,6 +88,43 @@ describe("moveTargetOf", () => {
     }
     expect(moveTargetOf(system, null)).toBeNull();
     expect(moveTargetOf(null, "f:arm1")).toBeNull();
+  });
+
+  it("should move nothing for an arm that refuses every move, nor for what is on it", () => {
+    // A humanoid: arms and a camera hung from a body whose driver takes no move.
+    const model = { links: [], joints: [] };
+    const frame = (name: string, parent: string, inputs: string[]) => ({
+      name,
+      parent,
+      offset: ORIGIN,
+      geometry: null,
+      model: inputs.length > 0 ? model : null,
+      inputs,
+    });
+    const humanoid: FrameSystem = {
+      frames: [
+        frame("body", "world", ["body/joint0"]),
+        frame("left-arm", "body", ["left-arm/joint0"]),
+        frame("hand", "left-arm", []),
+        frame("camera", "body", []),
+      ],
+    };
+    const readOnly = ["body"];
+    expect(moveTargetOf(humanoid, "f:body", readOnly)).toBeNull();
+    expect(moveTargetOf(humanoid, "f:camera", readOnly)).toBeNull();
+    expect(moveTargetOf(humanoid, "f:left-arm", readOnly)).toEqual({
+      arm: "left-arm",
+      part: null,
+    });
+    expect(moveTargetOf(humanoid, "f:hand", readOnly)).toEqual({
+      arm: "left-arm",
+      part: "hand",
+    });
+    // Not known to refuse, the body would be moved like any arm.
+    expect(moveTargetOf(humanoid, "f:body")).toEqual({
+      arm: "body",
+      part: null,
+    });
   });
 });
 

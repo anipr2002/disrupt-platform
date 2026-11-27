@@ -33,6 +33,10 @@ interface Props {
   onPlaceBase: ChooseBase;
   /** The machine connected, by its address; null for a recording or with none. */
   machine: string | null;
+  /** Arms whose drivers refuse every move, such as a humanoid's body. */
+  readOnly?: readonly string[];
+  /** Arms this app sends small steps, since their drivers ignore the speed limit. */
+  paced?: readonly string[];
 }
 
 /**

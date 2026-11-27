@@ -514,6 +514,21 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
     },
     {
+      // An engine of its own for the humanoid tests, which run a machine from a
+      // configuration file on 18129 with Disrupt's simulated G1, move its arms and set
+      // its mode. Pages reach it with `?port=4807&token=humanoid`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4807",
+        DISRUPT_TOKEN: "humanoid",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
       // A real viam-server with a fake UR5e that has a frame, for the replay tests to
       // plan its moves.
       command: "viam-server -config e2e/fixtures/replay-machine.json",

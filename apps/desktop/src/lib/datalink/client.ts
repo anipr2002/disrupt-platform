@@ -85,6 +85,49 @@ export interface MachineResource {
   plotted: boolean;
   /** Why reading it keeps failing, while it does. */
   problem: string | null;
+  /**
+   * The model that drives it, such as `rdk:builtin:fake`, when the machine's
+   * configuration can be read (a machine this app runs, or one with the access
+   * service); viam-server's API does not say.
+   */
+  model?: string | null;
+  /** For an arm, how a run keeps to the speed limit. */
+  pacing?: Pacing;
+  /** For an arm whose driver refuses every move, such as a humanoid's body. */
+  readOnly?: boolean;
+}
+
+/**
+ * How a run of an arm keeps to the speed limit (`disrupt_machine::Pacing`): its driver
+ * honours the limit; this app sends it small steps no faster than the limit, since its
+ * driver ignores it; it is one of viam-server's arms that move nothing real; or its
+ * model is not known.
+ */
+export type Pacing = "driver" | "paced" | "simulated" | "unknown";
+
+/** A resource as the engine sends it. */
+interface WireResource {
+  api: string;
+  name: string;
+  plotted: boolean;
+  problem: string | null;
+  model: string | null;
+  pacing?: Pacing;
+  read_only?: boolean;
+}
+
+/**
+ * A command that was not sent because it is known to drop a robot: `says` is what it
+ * does, to put to the person before sending it again, confirmed.
+ */
+export class NeedsConfirmation extends Error {
+  constructor(
+    message: string,
+    readonly says: string,
+  ) {
+    super(message);
+    this.name = "NeedsConfirmation";
+  }
 }
 
 /**
@@ -926,9 +969,10 @@ type TextReply =
         dropped: number;
       } | null;
       health: WireHealth | null;
+      resources: WireResource[];
     } & Omit<
       MachineStatus,
-      "keyId" | "keyProblem" | "access" | "sampling" | "health"
+      "keyId" | "keyProblem" | "access" | "sampling" | "health" | "resources"
     >)
   | { type: "stopped"; id: number; teleop: TeleopEnded[] }
   | {
@@ -1083,7 +1127,7 @@ type TextReply =
   | { type: "shell_output"; id: number; data: string; ended: string | null }
   | { type: "shell_closed"; id: number }
   | { type: "on_screen"; id: number }
-  | { type: "error"; id: number | null; message: string };
+  | { type: "error"; id: number | null; message: string; confirm?: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
 function settle<T>(waiting: Map<number, Pending<T>>, id: number, value: T) {
@@ -1416,11 +1460,16 @@ export class DataLink {
    * A move over a distance finishes when the move does, which can take minutes; other
    * requests, a stop above all, are answered meanwhile.
    */
-  control(component: string, command: Command): Promise<Controlled> {
+  control(
+    component: string,
+    command: Command,
+    confirmed = false,
+  ): Promise<Controlled> {
     return new Promise((resolve, reject) => {
       const id = this.takeId();
       this.controls.set(id, { resolve, reject });
-      this.send({ type: "control", id, component, command }, (error) => {
+      const message = { type: "control", id, component, command };
+      this.send(confirmed ? { ...message, confirmed } : message, (error) => {
         this.controls.delete(id);
         reject(error);
       });
@@ -1580,11 +1629,13 @@ export class DataLink {
   doCommand(
     component: string,
     command: Record<string, unknown>,
+    confirmed = false,
   ): Promise<Record<string, unknown>> {
     return this.request(this.commandResults, {
       type: "do_command",
       component,
       command,
+      ...(confirmed ? { confirmed } : {}),
     });
   }
 
@@ -2302,7 +2353,15 @@ export class DataLink {
         session: reply.session,
         keyId: reply.key_id,
         keyProblem: reply.key_problem,
-        resources: reply.resources,
+        resources: reply.resources.map((r) => ({
+          api: r.api,
+          name: r.name,
+          plotted: r.plotted,
+          problem: r.problem,
+          model: r.model,
+          ...(r.pacing ? { pacing: r.pacing } : {}),
+          ...(r.read_only ? { readOnly: true } : {}),
+        })),
         run: reply.run,
         access: reply.access && {
           service: reply.access.service,
@@ -2545,7 +2604,9 @@ export class DataLink {
       this.controls.delete(reply.id);
       pending?.resolve({ holding: reply.holding });
     } else if (reply.type === "error") {
-      const error = new Error(reply.message);
+      const error = reply.confirm
+        ? new NeedsConfirmation(reply.message, reply.confirm)
+        : new Error(reply.message);
       if (reply.id !== null) {
         this.frames.get(reply.id)?.reject(error);
         this.frames.delete(reply.id);

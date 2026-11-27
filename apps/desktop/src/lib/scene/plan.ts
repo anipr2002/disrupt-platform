@@ -316,14 +316,21 @@ export function namesShape(
   return link === null ? name === frame : name === `${frame} ${link}`;
 }
 
-/** The parts of `system` a plan can move: those whose joints are an arm's. */
-export function armsOf(system: FrameSystem): string[] {
+/**
+ * The parts of `system` a plan can move: those whose joints are an arm's, except the
+ * arms in `readOnly`, whose drivers refuse every move (a humanoid's body).
+ */
+export function armsOf(
+  system: FrameSystem,
+  readOnly: readonly string[] = [],
+): string[] {
   return system.frames
     .filter(
       (frame) =>
         frame.model !== null &&
         frame.inputs.length > 0 &&
-        frame.inputs.every((input) => /\/joint\d+$/.test(input)),
+        frame.inputs.every((input) => /\/joint\d+$/.test(input)) &&
+        !readOnly.includes(frame.name),
     )
     .map((frame) => frame.name);
 }

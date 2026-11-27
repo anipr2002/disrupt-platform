@@ -142,7 +142,17 @@ interface Props {
    * first run is asked about; null for a recording or with none.
    */
   machine: string | null;
+  /**
+   * Arms whose drivers refuse every move, such as a humanoid's body: move mode and a
+   * typed plan leave them, and what hangs from them, alone.
+   */
+  readOnly?: readonly string[];
+  /** Arms this app sends small steps, since their drivers ignore the speed limit. */
+  paced?: readonly string[];
 }
+
+/** No arm that refuses every move. */
+const NO_READ_ONLY: readonly string[] = [];
 
 /** The frame system of a machine whose configuration gives no part a frame. */
 const NO_FRAMES: FrameSystem = { frames: [] };
@@ -181,6 +191,8 @@ export function SceneView({
   placing = null,
   onPlaceBase,
   machine,
+  readOnly = NO_READ_ONLY,
+  paced = NO_READ_ONLY,
 }: Props) {
   /** Holds the canvas and takes the pointer and the keys that move the view. */
   const canvasHolder = useRef<HTMLDivElement>(null);
@@ -309,7 +321,7 @@ export function SceneView({
   // What move mode moves: only while moving or turning.
   const moveTarget: MoveTarget | null =
     armMode && moveAllowed && (tool === "translate" || tool === "rotate")
-      ? moveTargetOf(system, picking.selected)
+      ? moveTargetOf(system, picking.selected, readOnly)
       : null;
   const moveKey = moveTarget
     ? `${moveTarget.arm}|${moveTarget.part ?? ""}`
@@ -317,7 +329,10 @@ export function SceneView({
   const targetRef = useRef(moveTarget);
   targetRef.current = moveTarget;
   /** Whether the selection is something move mode could move, for the toolbar. */
-  const movable = !playback && moveTargetOf(system, picking.selected) !== null;
+  const movable =
+    !playback && moveTargetOf(system, picking.selected, readOnly) !== null;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   const moveAllowedRef = useRef(moveAllowed);
   moveAllowedRef.current = moveAllowed;
 
@@ -1042,8 +1057,14 @@ export function SceneView({
     // One mode at a time: moving an arm leaves build mode, which has nothing unsaved.
     if (buildOnRef.current) build.leave();
     setCalibrationOpen(false);
-    if (!moveTargetOf(systemRef.current, pickingRef.current.selected)) {
-      const arms = armsOf(systemRef.current);
+    if (
+      !moveTargetOf(
+        systemRef.current,
+        pickingRef.current.selected,
+        readOnlyRef.current,
+      )
+    ) {
+      const arms = armsOf(systemRef.current, readOnlyRef.current);
       if (arms.length !== 1 || !arms[0]) return false;
       setPicking({ selected: frameId(arms[0]), measured: [] });
     }
@@ -1673,6 +1694,7 @@ export function SceneView({
             <PlanStart
               link={link}
               system={system}
+              readOnly={readOnly}
               placedRef={placedRef}
               playback={playback}
             />
@@ -1977,6 +1999,7 @@ export function SceneView({
               link={link}
               store={playback ? recordedPreview : planPreview}
               machine={playback ? null : machine}
+              paced={paced}
             />
           </div>
 

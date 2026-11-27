@@ -4,6 +4,8 @@ import viam from "./fixtures/scene-machine.poses.json";
 import {
   type FrameSystem,
   inputSignals,
+  jointOrder,
+  type Model,
   placeScene,
   poseModel,
 } from "./frame-system";
@@ -202,6 +204,68 @@ describe("poseModel", () => {
       [120],
     );
     expect(pose.end.x).toBeCloseTo(120, 9);
+  });
+
+  /**
+   * A body as a humanoid's: from the pelvis, two legs of two joints and a waist of
+   * one, the waist listed first, with the torso after the waist as its output. The
+   * same tree as `kinematics.rs`'s tests.
+   */
+  const along = (x: number) => ({ ...ORIGIN, x });
+  const link = (id: string, parent: string, x: number) => ({
+    id,
+    parent,
+    placement: along(x),
+    geometries: [],
+  });
+  const joint = (id: string, parent: string) => ({
+    id,
+    parent,
+    kind: "revolute" as const,
+    axis: [0, 0, 1] as [number, number, number],
+    min: null,
+    max: null,
+  });
+  const body: Model = {
+    links: [
+      link("pelvis", "world", 0),
+      link("left_thigh", "left_hip", -400),
+      link("left_shin", "left_knee", -400),
+      link("right_thigh", "right_hip", -400),
+      link("right_shin", "right_knee", -400),
+      link("torso", "waist", 50),
+    ],
+    joints: [
+      joint("waist", "pelvis"),
+      joint("left_hip", "pelvis"),
+      joint("left_knee", "left_thigh"),
+      joint("right_hip", "pelvis"),
+      joint("right_knee", "right_thigh"),
+    ],
+    output: "torso",
+  };
+
+  it("orders a tree's joints a level at a time, each by name, as viam-server does", () => {
+    expect(jointOrder(body).map((j) => j.id)).toEqual([
+      "left_hip",
+      "right_hip",
+      "waist",
+      "left_knee",
+      "right_knee",
+    ]);
+  });
+
+  it("gives a tree's joints their values in that order", () => {
+    // The waist is the third value, though it is listed first.
+    const pose = poseModel(body, [0, 0, 90, 0, 0]);
+    expect(pose.end.x).toBeCloseTo(0, 9);
+    expect(pose.end.y).toBeCloseTo(50, 9);
+  });
+
+  it("ends a tree at its output, not its last leaf", () => {
+    const pose = poseModel(body, [0, 0, 0, 0, 0]);
+    expect(pose.end.x).toBeCloseTo(50, 9);
+    expect(pose.end.y).toBeCloseTo(0, 9);
   });
 });
 

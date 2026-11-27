@@ -273,6 +273,46 @@ export function moverKind(resource: MachineResource): MoverKind | null {
     : null;
 }
 
+/**
+ * What can be asked of `resource`: its kind's modes, except that an arm whose driver
+ * refuses every move (a humanoid's body) offers none, and an arm this app paces offers
+ * its joints alone, since an end pose would go to its driver, which would reach it at
+ * whatever speed it likes. The engine refuses both all the same.
+ */
+export function modesOf(resource: MachineResource): Mode[] {
+  const kind = moverKind(resource);
+  if (!kind) return [];
+  if (kind !== "arm") return MODES[kind];
+  if (resource.readOnly) return [];
+  if (resource.pacing === "paced")
+    return MODES.arm.filter((mode) => mode.id === "joints");
+  return MODES.arm;
+}
+
+/** What the panel says of how an arm moves, when that is not what one expects. */
+export function armNote(resource: MachineResource): string | null {
+  if (moverKind(resource) !== "arm") return null;
+  if (resource.readOnly)
+    return "Only says where its joints are. Its driver refuses every move.";
+  if (resource.pacing === "paced")
+    return "Its driver ignores speed limits, so Disrupt sends each move in small steps, no faster than the machine's limit.";
+  return null;
+}
+
+/** The arms whose drivers refuse every move, by name. */
+export function readOnlyArms(resources: readonly MachineResource[]): string[] {
+  return resources
+    .filter((r) => moverKind(r) === "arm" && r.readOnly)
+    .map((r) => r.name);
+}
+
+/** The arms this app sends small steps, since their drivers ignore the speed limit. */
+export function pacedArms(resources: readonly MachineResource[]): string[] {
+  return resources
+    .filter((r) => moverKind(r) === "arm" && r.pacing === "paced")
+    .map((r) => r.name);
+}
+
 /** The components the panel can drive, in the order the machine lists them. */
 export function moversOf(
   resources: readonly MachineResource[],

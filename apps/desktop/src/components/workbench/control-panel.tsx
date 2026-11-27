@@ -2,24 +2,26 @@
 
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  DataLink,
-  MachineResource,
-  MachineStatus,
-  PartHealth,
-  SignalInfo,
+import {
+  type DataLink,
+  type MachineResource,
+  type MachineStatus,
+  NeedsConfirmation,
+  type PartHealth,
+  type SignalInfo,
 } from "@/lib/datalink/client";
 import { isCamera } from "@/lib/workbench/camera";
 import {
+  armNote,
   canStop,
   commandFor,
   controllableOf,
   describeRun,
   type Field,
   fieldsFor,
-  MODES,
   type Mode,
   methodOf,
+  modesOf,
   moverKind,
   type Run,
   readDoCommand,
@@ -180,6 +182,14 @@ export function ComponentControls({
     component: string;
     words: string;
   } | null>(null);
+  /** A command not sent because it can drop the robot, waiting for the person. */
+  const [confirming, setConfirming] = useState<{
+    component: string;
+    says: string;
+    action: string;
+    send: () => void;
+    cancel: () => void;
+  } | null>(null);
   const tokens = useRef(0);
 
   // Stop ended everything; a reply still to come from before it changes nothing.
@@ -196,7 +206,7 @@ export function ComponentControls({
   }, [stops]);
 
   const name = current.name;
-  const kindModes = kind ? MODES[kind] : [];
+  const kindModes = useMemo(() => modesOf(current), [current]);
   const mode: Mode | null =
     kindModes.find((m) => m.id === (name ? modes[name] : undefined)) ??
     kindModes[0] ??
@@ -254,13 +264,24 @@ export function ComponentControls({
   }, [filled, name, mode, fields, fill]);
 
   const run = runs[name];
-  const stoppable = kind !== null && canStop(kind);
+  const stoppable = kind !== null && canStop(kind) && !current.readOnly;
+  const note = armNote(current);
   const camera = isCamera(current);
   // A kind with nothing else to show opens with DoCommand; otherwise it is summoned.
   const doOpen = (kind === null && !camera) || (doShown[name] ?? false);
 
-  /** Sends one request on behalf of the component, and keeps its run up to date. */
-  const track = async (method: string, request: () => Promise<unknown>) => {
+  /**
+   * Sends one request on behalf of the component, and keeps its run up to date. One the
+   * engine would not send, because it can drop the robot, is put to the person, and
+   * sent again confirmed if they say so.
+   */
+  const track = async (
+    method: string,
+    request: (confirmed: boolean) => Promise<unknown>,
+    action: string,
+    confirmed = false,
+  ): Promise<unknown> => {
+    setConfirming(null);
     const token = ++tokens.current;
     const started = performance.now();
     setRuns((all) => ({ ...all, [name]: { state: "running", method, token } }));
@@ -273,7 +294,7 @@ export function ComponentControls({
           : all;
       });
     try {
-      const reply = await request();
+      const reply = await request(confirmed);
       const holding =
         reply && typeof reply === "object" && "holding" in reply
           ? ((reply as { holding: boolean | null }).holding ?? null)
@@ -286,6 +307,23 @@ export function ComponentControls({
       });
       return reply;
     } catch (error) {
+      if (error instanceof NeedsConfirmation && !confirmed) {
+        setRuns((all) => {
+          if (all[name]?.state !== "running" || all[name].token !== token)
+            return all;
+          const { [name]: _, ...rest } = all;
+          return rest;
+        });
+        return await new Promise<unknown>((resolve) =>
+          setConfirming({
+            component: name,
+            says: error.says,
+            action,
+            send: () => resolve(track(method, request, action, true)),
+            cancel: () => resolve(undefined),
+          }),
+        );
+      }
       settle({
         state: "failed",
         method,
@@ -309,8 +347,10 @@ export function ComponentControls({
       setProblem({ component: name, words: built.problem });
       return;
     }
-    await track(methodOf(built.command), () =>
-      link.control(name, built.command),
+    await track(
+      methodOf(built.command),
+      (confirmed) => link.control(name, built.command, confirmed),
+      `${chosen.action} anyway`,
     );
   };
 
@@ -323,8 +363,10 @@ export function ComponentControls({
       return;
     }
     setAnswers((all) => ({ ...all, [name]: "" }));
-    const reply = await track("DoCommand", () =>
-      link.doCommand(name, read.command),
+    const reply = await track(
+      "DoCommand",
+      (confirmed) => link.doCommand(name, read.command, confirmed),
+      "Send anyway",
     );
     if (reply !== undefined) {
       setAnswers((all) => ({
@@ -353,6 +395,7 @@ export function ComponentControls({
   };
 
   const said = problem?.component === name ? problem.words : null;
+  const asking = confirming?.component === name ? confirming : null;
   const told = run ? describeRun(run) : null;
   const answer = answers[name];
   const learned =
@@ -482,6 +525,52 @@ export function ComponentControls({
             )}
           </div>
         </form>
+      )}
+
+      {note && (
+        <p data-testid="arm-note" className="-mt-2 text-pretty text-zinc-500">
+          {note}
+        </p>
+      )}
+
+      {asking && (
+        <div
+          role="alertdialog"
+          aria-label="Can drop the robot"
+          data-testid="confirm-drop"
+          className="flex flex-col gap-2"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              asking.cancel();
+              setConfirming(null);
+            }
+          }}
+        >
+          <p className="text-pretty text-red-600">{asking.says}</p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => asking.send()}
+              className={PRIMARY}
+            >
+              {asking.action}
+            </button>
+            <button
+              type="button"
+              // Enter cancels: a robot is dropped only on purpose.
+              // biome-ignore lint/a11y/noAutofocus: the person must answer before anything else
+              autoFocus
+              onClick={() => {
+                asking.cancel();
+                setConfirming(null);
+              }}
+              className={SECONDARY}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
       )}
 
       {firstRead && (

@@ -43,14 +43,17 @@ export function PlanStart({
   system,
   placedRef,
   playback,
+  readOnly = [],
 }: {
   link: DataLink;
   system: FrameSystem;
+  /** Arms whose drivers refuse every move, which are not offered. */
+  readOnly?: readonly string[];
   /** The scene as it stands now, to start a goal from where the arm's end is. */
   placedRef: React.RefObject<PlacedScene | null>;
   playback: boolean;
 }) {
-  const arms = armsOf(system);
+  const arms = armsOf(system, readOnly);
   const [planning, setPlanning] = useState(false);
   if (playback || arms.length === 0) return null;
   return (
@@ -88,11 +91,14 @@ export function PlanShown({
   link,
   store = planPreview,
   machine = null,
+  paced = [],
 }: {
   link: DataLink;
   store?: PlanPreview;
   /** The machine the operator's own plan runs on, by its address; null for none. */
   machine?: string | null;
+  /** Arms this app sends small steps, since their drivers ignore the speed limit. */
+  paced?: readonly string[];
 }) {
   const preview = useSyncExternalStore(
     store.subscribe,
@@ -111,6 +117,7 @@ export function PlanShown({
       recorded={preview.recorded ?? null}
       at={at}
       machine={machine}
+      paced={paced.includes(preview.plan.component)}
     />
   );
 }
@@ -270,10 +277,13 @@ function PlanCard({
   recorded,
   at,
   machine,
+  paced,
 }: {
   link: DataLink;
   store: PlanPreview;
   plan: Plan;
+  /** Whether this app sends the arm small steps, its driver ignoring the limit. */
+  paced: boolean;
   agent: string | null;
   /** What had become of a recorded plan by the moment shown; null for a live one. */
   recorded: string | null;
@@ -406,7 +416,11 @@ function PlanCard({
         <p
           data-testid="plan-confirm"
           className="text-pretty text-zinc-700"
-          title="The limit is sent to the arm's driver with the run. viam-server's own fake and simulated arms ignore it; check what your arm's driver does."
+          title={
+            paced
+              ? "This arm's driver ignores speed limits, so Disrupt sends the plan as setpoints a fiftieth of a second apart, never further apart than the limit allows. Stop ends them before the next."
+              : "The limit is sent to the arm's driver with the run. viam-server's own fake and simulated arms ignore it; check what your arm's driver does."
+          }
         >
           First run on this machine since Disrupt opened: no joint will go
           faster than{" "}
@@ -417,7 +431,10 @@ function PlanCard({
           ) : (
             "the machine's speed limit"
           )}
-          , if the arm's driver honours it. Run, or Enter, again to start.
+          {paced
+            ? ": Disrupt sends it in small steps, as its driver ignores speed limits."
+            : ", if the arm's driver honours it."}{" "}
+          Run, or Enter, again to start.
         </p>
       )}
       {touching && (

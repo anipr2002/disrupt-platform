@@ -3,6 +3,7 @@ import type { MachineResource, SignalInfo } from "@/lib/datalink/client";
 import {
   armFields,
   armJoints,
+  armNote,
   canStop,
   commandFor,
   controllableOf,
@@ -13,9 +14,12 @@ import {
   MODES,
   type MoverKind,
   methodOf,
+  modesOf,
   moversOf,
+  pacedArms,
   readDoCommand,
   readNumber,
+  readOnlyArms,
   seconds,
 } from "./controls";
 
@@ -547,5 +551,58 @@ describe("describeRun", () => {
     expect(
       describeRun({ state: "failed", method: "Spin", message: "no power" }),
     ).toEqual({ words: "Spin failed: no power", tone: "trouble" });
+  });
+});
+
+describe("modesOf", () => {
+  const arm = (more: Partial<MachineResource>): MachineResource => ({
+    api: "rdk:component:arm",
+    name: "arm",
+    plotted: true,
+    problem: null,
+    ...more,
+  });
+
+  it("should offer an arm's joints and pose when its driver keeps to the limit", () => {
+    expect(modesOf(arm({ pacing: "driver" })).map((m) => m.id)).toEqual([
+      "joints",
+      "pose",
+    ]);
+    expect(modesOf(arm({})).map((m) => m.id)).toEqual(["joints", "pose"]);
+  });
+
+  it("should offer a paced arm its joints alone", () => {
+    expect(modesOf(arm({ pacing: "paced" })).map((m) => m.id)).toEqual([
+      "joints",
+    ]);
+  });
+
+  it("should offer nothing for an arm that refuses every move", () => {
+    expect(modesOf(arm({ readOnly: true, pacing: "paced" }))).toEqual([]);
+  });
+
+  it("should say how a paced or read-only arm moves, and nothing otherwise", () => {
+    expect(armNote(arm({ pacing: "paced" }))).toMatch(/small steps/);
+    expect(armNote(arm({ readOnly: true }))).toMatch(/refuses every move/);
+    expect(armNote(arm({ pacing: "driver" }))).toBeNull();
+  });
+
+  it("should list the arms that refuse every move", () => {
+    expect(
+      readOnlyArms([
+        arm({ name: "body", readOnly: true }),
+        arm({ name: "left-arm", pacing: "paced" }),
+      ]),
+    ).toEqual(["body"]);
+  });
+
+  it("should list the arms this app paces", () => {
+    expect(
+      pacedArms([
+        arm({ name: "body", readOnly: true }),
+        arm({ name: "left-arm", pacing: "paced" }),
+        arm({ name: "ur5e", pacing: "driver" }),
+      ]),
+    ).toEqual(["left-arm"]);
   });
 });
