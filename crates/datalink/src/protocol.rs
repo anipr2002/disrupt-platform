@@ -175,6 +175,10 @@ pub(crate) enum Request {
         /// The component's name in the machine's configuration.
         component: String,
         command: WireCommand,
+        /// The person has confirmed a command known to drop a robot (see
+        /// `disrupt_machine::drops`); without it such a command is not sent.
+        #[serde(default)]
+        confirmed: bool,
     },
     Run {
         id: u32,
@@ -284,6 +288,9 @@ pub(crate) enum Request {
         component: String,
         /// A JSON object, carried to the component's `DoCommand` as it is.
         command: serde_json::Value,
+        /// As `Control`'s.
+        #[serde(default)]
+        confirmed: bool,
     },
     /// Where a checkerboard's corners are in a camera's newest picture; see `calibration.rs`.
     Board {
@@ -1335,6 +1342,14 @@ struct WireResource {
     name: String,
     plotted: bool,
     problem: Option<String>,
+    /// The model that drives it, when the configuration can be read.
+    model: Option<String>,
+    /// For an arm, how a run keeps to the speed limit (`disrupt_machine::Pacing`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pacing: Option<disrupt_machine::Pacing>,
+    /// For an arm, whether its driver refuses every move.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
 }
 
 /// A viam-server this app started. See `disrupt_machine::RunStatus`.
@@ -1564,11 +1579,17 @@ fn machine(id: u32, status: Status) -> TextReply {
         resources: status
             .resources
             .into_iter()
-            .map(|r| WireResource {
-                api: r.api,
-                name: r.name,
-                plotted: r.plotted,
-                problem: r.problem,
+            .map(|r| {
+                let arm = r.api == "rdk:component:arm";
+                WireResource {
+                    pacing: arm.then(|| disrupt_machine::pacing(r.model.as_deref())),
+                    read_only: arm && disrupt_machine::read_only(r.model.as_deref()),
+                    api: r.api,
+                    name: r.name,
+                    plotted: r.plotted,
+                    problem: r.problem,
+                    model: r.model,
+                }
             })
             .collect(),
         run: status.run.map(|run| WireRun {
@@ -1895,6 +1916,10 @@ enum TextReply {
         /// The request id, when the request got far enough to have one.
         id: Option<u32>,
         message: String,
+        /// For a command known to drop a robot, sent unconfirmed: what it does, to put
+        /// to the person before sending it again confirmed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
     },
 }
 
@@ -1910,6 +1935,20 @@ pub(crate) fn error(id: Option<u32>, message: impl Into<String>) -> Reply {
     text(&TextReply::Error {
         id,
         message: message.into(),
+        confirm: None,
+    })
+}
+
+/// The error reply for a command that failed: one that needs confirming says what it
+/// does, so the page can ask.
+fn command_error(id: u32, e: &MachineError) -> Reply {
+    text(&TextReply::Error {
+        id: Some(id),
+        message: e.to_string(),
+        confirm: match e {
+            MachineError::NeedsConfirmation { says } => Some(says.clone()),
+            _ => None,
+        },
     })
 }
 
@@ -1951,11 +1990,14 @@ pub(crate) fn start(
                 id,
                 component,
                 command,
+                confirmed,
             },
         ) => {
             let command = Command::from(command);
             link.recordings.command(&component, &command);
-            let running = link.connector.command(&component, &command);
+            let running = link
+                .connector
+                .command_confirmed(&component, &command, confirmed);
             Box::pin(async move { controlled(id, running.await) })
         }
         (
@@ -1964,10 +2006,13 @@ pub(crate) fn start(
                 id,
                 component,
                 command,
+                confirmed,
             },
         ) => {
             link.recordings.do_command(&component, &command);
-            let running = link.connector.do_command(&component, &command);
+            let running = link
+                .connector
+                .do_command_confirmed(&component, &command, confirmed);
             Box::pin(async move { command_result(id, running.await) })
         }
         // A picture of a moment past is looked up in `answer`; this one is waited for.
@@ -2315,7 +2360,7 @@ fn agents_reply(id: u32, agents: &Agents) -> Reply {
 fn command_result(id: u32, result: Result<serde_json::Value, MachineError>) -> Reply {
     match result {
         Ok(result) => text(&TextReply::CommandResult { id, result }),
-        Err(e) => error(Some(id), e.to_string()),
+        Err(e) => command_error(id, &e),
     }
 }
 
@@ -2326,7 +2371,7 @@ fn controlled(id: u32, outcome: Result<Outcome, MachineError>) -> Reply {
             id,
             holding: Some(holding),
         }),
-        Err(e) => error(Some(id), e.to_string()),
+        Err(e) => command_error(id, &e),
     }
 }
 
@@ -2497,19 +2542,31 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             id,
             component,
             command,
+            confirmed,
         } => {
             let command = Command::from(command);
             recordings.command(&component, &command);
-            controlled(id, connector.command(&component, &command).await)
+            controlled(
+                id,
+                connector
+                    .command_confirmed(&component, &command, confirmed)
+                    .await,
+            )
         }
 
         Request::DoCommand {
             id,
             component,
             command,
+            confirmed,
         } => {
             recordings.do_command(&component, &command);
-            command_result(id, connector.do_command(&component, &command).await)
+            command_result(
+                id,
+                connector
+                    .do_command_confirmed(&component, &command, confirmed)
+                    .await,
+            )
         }
 
         Request::Image {
@@ -4620,6 +4677,101 @@ mod tests {
             reply,
             Reply::Text(r#"{"type":"command_result","id":5,"result":{"pong":1}}"#.to_owned())
         );
+    }
+
+    #[test]
+    fn a_command_that_drops_a_robot_should_come_back_saying_what_it_does() {
+        let says = "Damp makes every motor go limp.".to_owned();
+        let needs = || MachineError::NeedsConfirmation { says: says.clone() };
+
+        for reply in [controlled(4, Err(needs())), command_result(4, Err(needs()))] {
+            let Reply::Text(json) = reply else {
+                panic!("not text");
+            };
+            let read: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(read["type"], "error");
+            assert_eq!(read["confirm"], says.as_str());
+        }
+        let Reply::Text(json) = controlled(4, Err(MachineError::NotConnected)) else {
+            panic!("not text");
+        };
+        assert!(!json.contains("confirm"), "{json}");
+    }
+
+    #[test]
+    fn control_and_do_command_should_be_unconfirmed_unless_they_say() {
+        let read = |json: &str| match parse(json) {
+            Ok(Request::Control { confirmed, .. } | Request::DoCommand { confirmed, .. }) => {
+                confirmed
+            }
+            _ => panic!("{json}"),
+        };
+        assert!(!read(
+            r#"{"type":"control","id":1,"component":"mode","command":{"do":"switch_set","position":1}}"#
+        ));
+        assert!(read(
+            r#"{"type":"control","id":1,"component":"mode","command":{"do":"switch_set","position":1},"confirmed":true}"#
+        ));
+        assert!(!read(
+            r#"{"type":"do_command","id":1,"component":"g1","command":{}}"#
+        ));
+        assert!(read(
+            r#"{"type":"do_command","id":1,"component":"g1","command":{},"confirmed":true}"#
+        ));
+    }
+
+    #[test]
+    fn machine_should_say_how_each_arm_moves_from_its_model() {
+        let resource = |name: &str, api: &str, model: Option<&str>| disrupt_machine::Resource {
+            api: api.to_owned(),
+            name: name.to_owned(),
+            plotted: true,
+            problem: None,
+            model: model.map(str::to_owned),
+        };
+        let status = Status {
+            state: State::Connected,
+            address: Some("g1:8080".to_owned()),
+            resources: vec![
+                resource(
+                    "body",
+                    "rdk:component:arm",
+                    Some("erh:viam-unitree:g1-body"),
+                ),
+                resource(
+                    "left-arm",
+                    "rdk:component:arm",
+                    Some("erh:viam-unitree:g1-left-arm"),
+                ),
+                resource("arm", "rdk:component:arm", None),
+                resource(
+                    "mode",
+                    "rdk:component:switch",
+                    Some("erh:viam-unitree:g1-mode"),
+                ),
+            ],
+            problem: None,
+            session: true,
+            key_id: None,
+            key_problem: None,
+            run: None,
+            access: None,
+            sampling: None,
+            health: None,
+            frames: None,
+        };
+
+        let Reply::Text(json) = text(&machine(7, status)) else {
+            panic!("not text");
+        };
+        let read: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let resources = &read["resources"];
+        assert_eq!(resources[0]["read_only"], true);
+        assert_eq!(resources[1]["pacing"], "paced");
+        assert_eq!(resources[1]["model"], "erh:viam-unitree:g1-left-arm");
+        assert_eq!(resources[1].get("read_only"), None);
+        assert_eq!(resources[2]["pacing"], "unknown");
+        assert_eq!(resources[3].get("pacing"), None);
     }
 
     #[test]

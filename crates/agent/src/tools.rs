@@ -10,7 +10,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use disrupt_engine::{Engine, GAP, Query, SeriesData, SignalMeta, Window};
 use disrupt_machine::{
-    Connector, Goal, Image, Level, LogEntry, MachineError, Outcome, Plan, Pose, State, Stopped,
+    Asking, Connector, Goal, Image, Level, LogEntry, MachineError, Outcome, Plan, Pose, State,
+    Stopped,
 };
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
@@ -59,6 +60,8 @@ When the operator presses Stop, every move is refused until they allow agents ag
 so the operator sees the plan before allowing it. \
 Every run goes no faster than the speed limit the operator set for the machine, and the first run \
 of an agent's plan on a machine is always put to the operator. \
+A command known to drop a robot, such as setting a humanoid to damp or zero torque, is always put \
+to the operator, whatever the rule. \
 `stop` is always allowed and never asked about. Use it whenever something is not going as intended.";
 
 /// The tools, for one connected agent.
@@ -297,7 +300,10 @@ pub fn list() -> Vec<Tool> {
             "Machine",
             "What Disrupt is connected to: the machine's address, whether it is connected, \
              whether viam-server will stop what was moved if Disrupt goes quiet, its \
-             components and services by name and kind, and every part or module that is \
+             components and services by name and kind, with the model that drives each \
+             when the configuration can be read (an arm marked `read_only`, such as a \
+             humanoid's body, only says where its joints are and refuses every move), and \
+             every part or module that is \
              failing, with viam-server's reason. A failing part is not among the \
              components, so a component you expected and cannot find is likely there. \
              `restarted` lists modules viam-server has started again since Disrupt \
@@ -959,8 +965,15 @@ impl Tools {
                     let words = words(&component, &command);
                     // Stopping one component is never asked about, like stopping them all.
                     let group = (command != Move::Stop).then_some(Group::Move);
-                    let work = |id| self.control(id, group, &component, command);
-                    self.record_as(agent, name, words, shown, group, work).await
+                    // A command known to drop the robot is put to the operator whatever
+                    // the rule, and only then sent, as confirmed.
+                    let drops = self
+                        .connector
+                        .drops_if(&component, Asking::Command(command.clone().into()))
+                        .await;
+                    let work = |id| self.control(id, group, &component, command, drops.is_some());
+                    self.record_dropping(agent, name, words, shown, group, drops, work)
+                        .await
                 }
                 Err(failure) => {
                     let work = async { Err::<Done, _>(failure) };
@@ -989,14 +1002,22 @@ impl Tools {
                         "Send {component} DoCommand {}",
                         shorten(&command.to_string(), SHOWN_COMMAND)
                     );
+                    let drops = self
+                        .connector
+                        .drops_if(&component, Asking::DoCommand(command.clone()))
+                        .await;
                     let work = |id| async move {
-                        let sent = self.connector.do_command(&component, &command);
+                        let sent = self.connector.do_command_confirmed(
+                            &component,
+                            &command,
+                            drops.is_some(),
+                        );
                         self.unheld(id, Some(Group::Move))?;
                         sent.await
                             .map(|answer| (answer, "Answered".to_owned()))
                             .map_err(|e| e.to_string())
                     };
-                    self.record_as(agent, name, words, shown, Some(Group::Move), work)
+                    self.record_dropping(agent, name, words, shown, Some(Group::Move), drops, work)
                         .await
                 }
                 Err(failure) => {
@@ -1054,10 +1075,34 @@ impl Tools {
         group: Option<Group>,
         work: impl FnOnce(u64) -> Work,
     ) -> CallToolResult {
+        self.record_dropping(agent, tool, words, arguments, group, None, work)
+            .await
+    }
+
+    /// [`Tools::record_as`], for a call that may be known to drop a robot: one that is,
+    /// saying so in `drops`, is put to the operator whatever the rule
+    /// ([`Desk::permit_dropping`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "record_as, and what the call does"
+    )]
+    async fn record_dropping<A: Answer, Work: Future<Output = Result<(A, String), Failure>>>(
+        &self,
+        agent: &str,
+        tool: &str,
+        words: String,
+        arguments: Value,
+        group: Option<Group>,
+        drops: Option<&str>,
+        work: impl FnOnce(u64) -> Work,
+    ) -> CallToolResult {
         let id = self.desk.begin(agent, tool, words, arguments, group);
-        if let Some(group) = group
-            && let Err(refusal) = self.desk.permit(id, group).await
-        {
+        let permitted = match (group, drops) {
+            (Some(_), Some(says)) => self.desk.permit_dropping(id, says).await,
+            (Some(group), None) => self.desk.permit(id, group).await,
+            (None, _) => Ok(()),
+        };
+        if let Err(refusal) = permitted {
             return CallToolResult::error(vec![ContentBlock::text(refused(&refusal))]);
         }
         match work(id).await {
@@ -1168,7 +1213,17 @@ impl Tools {
 
     fn machine(&self) -> Done {
         let status = self.connector.status();
-        let entry = |r: &disrupt_machine::Resource| json!({ "name": r.name, "kind": kind_of(&r.api), "api": r.api });
+        let entry = |r: &disrupt_machine::Resource| {
+            let mut entry = json!({ "name": r.name, "kind": kind_of(&r.api), "api": r.api });
+            if let Some(model) = &r.model {
+                entry["model"] = json!(model);
+            }
+            // An arm that only says where its joints are: moving it is refused.
+            if r.api == "rdk:component:arm" && disrupt_machine::read_only(r.model.as_deref()) {
+                entry["read_only"] = json!(true);
+            }
+            entry
+        };
         let state = match status.state {
             State::Idle => "not connected",
             State::Connecting => "connecting",
@@ -1548,8 +1603,11 @@ impl Tools {
         group: Option<Group>,
         component: &str,
         command: Move,
+        confirmed: bool,
     ) -> Result<Done, Failure> {
-        let sent = self.connector.command(component, &command.into());
+        let sent = self
+            .connector
+            .command_confirmed(component, &command.into(), confirmed);
         self.unheld(id, group)?;
         match sent.await {
             Ok(Outcome::Done) => Ok((json!({ "done": true }), "Done".to_owned())),

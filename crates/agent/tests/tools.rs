@@ -1695,3 +1695,122 @@ async fn a_plan_running_when_the_operator_presses_stop_should_be_stopped() {
         "the arm reached the goal: {stopped_at:?}"
     );
 }
+
+/// A humanoid as the G1 driver's fragment has it, with the access service so the app
+/// can read each component's model (`modules/robot/simhumanoid`).
+const HUMANOID: &str = r#"[
+    { "name": "body", "api": "rdk:component:arm", "model": "disrupt:sim:humanoid-body",
+      "frame": { "parent": "world" } },
+    { "name": "left-arm", "api": "rdk:component:arm", "model": "disrupt:sim:humanoid-arm",
+      "attributes": { "side": "left" }, "frame": { "parent": "body" } },
+    { "name": "mode", "api": "rdk:component:switch", "model": "disrupt:sim:humanoid-mode" },
+    { "name": "g1", "api": "rdk:component:generic", "model": "disrupt:sim:humanoid" }
+]"#;
+
+async fn humanoid() -> Bench {
+    let bench = bench_of(FakeMachine::start_with_access(HUMANOID)).await;
+    assert!(
+        eventually(Duration::from_secs(30), || bench
+            .connector
+            .status()
+            .resources
+            .iter()
+            .any(|r| r.name == "mode" && r.model.is_some()))
+        .await,
+        "the models were never read"
+    );
+    bench
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn damp_should_be_put_to_the_operator_though_moves_are_allowed() {
+    let bench = humanoid().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = Arc::new(bench.agent().await);
+    let setting = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "control",
+                json!({ "component": "mode", "command": { "do": "switch_set", "position": 1 } }),
+            )
+            .await
+        })
+    };
+
+    let id = bench.asked().await;
+    let asking = bench.desk.asking().remove(0);
+    assert!(
+        asking.outcome.starts_with(disrupt_agent::DROPS_ROBOT),
+        "{}",
+        asking.outcome
+    );
+    assert!(asking.outcome.contains("gantry"), "{}", asking.outcome);
+    assert!(bench.desk.decide(id, true));
+    let result = setting.await.expect("the call ran");
+
+    assert!(!failed(&result), "{}", text(&result));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropping_do_command_refused_by_the_operator_should_not_reach_the_robot() {
+    let bench = humanoid().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = Arc::new(bench.agent().await);
+    let sending = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            call(
+                &agent,
+                "do_command",
+                json!({ "component": "g1", "command": { "command": "try_fsm" } }),
+            )
+            .await
+        })
+    };
+
+    let id = bench.asked().await;
+    bench.desk.decide(id, false);
+    let result = sending.await.expect("the call ran");
+
+    assert!(failed(&result));
+    let taken = bench
+        .connector
+        .do_command("g1", &json!({ "taken": true }))
+        .await
+        .expect("taken");
+    assert_eq!(taken["taken"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_should_not_move_a_read_only_arm() {
+    let bench = humanoid().await;
+    bench.desk.set_rule(Group::Move, Rule::Allow);
+    let agent = bench.agent().await;
+    let machine = call(&agent, "machine", json!({})).await;
+    let listed = machine.structured_content.expect("the machine");
+    let body = listed["components"]
+        .as_array()
+        .expect("components")
+        .iter()
+        .find(|c| c["name"] == "body")
+        .expect("the body is listed")
+        .clone();
+    assert_eq!(body["read_only"], true, "{body}");
+    assert_eq!(body["model"], "disrupt:sim:humanoid-body");
+
+    let result = call(
+        &agent,
+        "control",
+        json!({ "component": "body", "command": { "do": "arm_joints", "positions": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } }),
+    )
+    .await;
+
+    assert!(failed(&result));
+    assert!(
+        text(&result).contains("only says where its joints are"),
+        "{}",
+        text(&result)
+    );
+}

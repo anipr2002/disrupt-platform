@@ -134,6 +134,10 @@ pub enum CallKind {
 /// on its machine says while it waits, since the rule alone would have let it go.
 pub const FIRST_RUN: &str = "Asked whatever the rule: the first run of an agent's plan on this machine since Disrupt started";
 
+/// What a call put to the operator because it is known to drop a robot says while it
+/// waits, before what it does.
+pub const DROPS_ROBOT: &str = "Asked whatever the rule: this can drop the robot";
+
 /// Who an entry of the operator's is by, in place of an agent's name.
 pub const OPERATOR: &str = "Operator";
 
@@ -483,7 +487,7 @@ impl Desk {
     /// If the future is dropped while it waits, the agent gave up: the question is
     /// withdrawn and the call ends.
     pub async fn permit(&self, id: u64, group: Group) -> Result<(), Refusal> {
-        self.permit_on(id, group, None).await
+        self.permit_on(id, group, None, None).await
     }
 
     /// Whether call `id`, an agent running a plan on the machine at `machine`, may go
@@ -492,23 +496,42 @@ impl Desk {
     /// moves outright. Once the operator has allowed one there, the rule decides. A rule
     /// that refuses moves, and a hold, still refuse it without asking.
     pub async fn permit_run(&self, id: u64, machine: &str) -> Result<(), Refusal> {
-        self.permit_on(id, Group::Move, Some(machine)).await
+        self.permit_on(id, Group::Move, Some(machine), None).await
     }
 
-    async fn permit_on(&self, id: u64, group: Group, run_on: Option<&str>) -> Result<(), Refusal> {
+    /// Whether call `id`, a command known to drop a robot (see
+    /// `disrupt_machine::drops`), may go ahead: put to the operator whatever the rule for
+    /// moves, saying `says` while it waits, since an agent should never take a robot's
+    /// torque away unasked. A rule that refuses moves, and a hold, still refuse it
+    /// without asking.
+    pub async fn permit_dropping(&self, id: u64, says: &str) -> Result<(), Refusal> {
+        self.permit_on(id, Group::Move, None, Some(says)).await
+    }
+
+    async fn permit_on(
+        &self,
+        id: u64,
+        group: Group,
+        run_on: Option<&str>,
+        dropping: Option<&str>,
+    ) -> Result<(), Refusal> {
         let answer = {
             let mut inner = self.lock();
             // A hold wins over every rule: nothing that moves goes ahead, or is asked
             // about, until the operator allows agents again.
             Self::unheld(&mut inner, id, group)?;
             let first_run = run_on.is_some_and(|m| !inner.runs_allowed_on.contains(m));
+            let asked_anyway = match dropping {
+                Some(says) => Some(format!("{DROPS_ROBOT}: {says}")),
+                None => first_run.then(|| FIRST_RUN.to_owned()),
+            };
             match inner.policy.rule(group) {
-                Rule::Allow if first_run => {
+                Rule::Allow | Rule::Ask if asked_anyway.is_some() => {
                     let (tell, answer) = oneshot::channel();
                     inner.waiting.insert(id, tell);
                     Self::update(&mut inner, id, |call| {
                         call.state = CallState::Asking;
-                        call.outcome = FIRST_RUN.to_owned();
+                        call.outcome = asked_anyway.unwrap_or_default();
                     });
                     answer
                 }
@@ -927,6 +950,43 @@ mod tests {
         })
         .await;
         assert!(waited.is_ok(), "nothing was put to the operator");
+    }
+
+    #[tokio::test]
+    async fn permit_dropping_should_ask_though_moves_are_allowed_and_say_why() {
+        let desk = Arc::new(Desk::default());
+        desk.set_rule(Group::Move, Rule::Allow);
+        let id = call(&desk, Group::Move);
+
+        let waiting = tokio::spawn({
+            let desk = Arc::clone(&desk);
+            async move {
+                desk.permit_dropping(id, "Damp makes every motor go limp.")
+                    .await
+            }
+        });
+        put_to_the_operator(&desk).await;
+        let outcome = &desk.asking()[0].outcome;
+        assert!(outcome.starts_with(DROPS_ROBOT), "{outcome}");
+        assert!(
+            outcome.ends_with("Damp makes every motor go limp."),
+            "{outcome}"
+        );
+        assert!(desk.decide(id, true));
+        assert_eq!(waiting.await.expect("the permit ends"), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn permit_dropping_should_refuse_without_asking_when_moves_are_refused() {
+        let desk = Desk::default();
+        desk.set_rule(Group::Move, Rule::Refuse);
+        let id = call(&desk, Group::Move);
+
+        let refused = desk
+            .permit_dropping(id, "Damp makes every motor go limp.")
+            .await;
+
+        assert!(matches!(refused, Err(Refusal::ByRule(_))), "{refused:?}");
     }
 
     #[tokio::test]
