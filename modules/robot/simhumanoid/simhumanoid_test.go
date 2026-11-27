@@ -273,6 +273,9 @@ func TestModeShouldStartStandingAndNameItsPositions(t *testing.T) {
 	if p, _ := m.GetPosition(ctx, nil); p != 1 {
 		t.Fatalf("got %d", p)
 	}
+	if said, _ := m.DoCommand(ctx, map[string]interface{}{"mode": true}); said["mode"] != "damp" {
+		t.Fatalf("got %v", said)
+	}
 	if err := m.SetPosition(ctx, 5, nil); err == nil {
 		t.Fatal("position 5 should be refused")
 	}

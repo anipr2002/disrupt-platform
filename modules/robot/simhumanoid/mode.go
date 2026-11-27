@@ -75,9 +75,15 @@ func (m *Mode) GetNumberOfPositions(ctx context.Context, extra map[string]interf
 	return uint32(len(Modes)), append([]string(nil), Modes...), nil
 }
 
-// DoCommand has no commands.
+// DoCommand answers {"mode": true} with the mode's label, for a test to read without
+// the switch's own API.
 func (m *Mode) DoCommand(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
-	return map[string]interface{}{}, nil
+	if _, ok := cmd["mode"]; !ok {
+		return map[string]interface{}{}, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return map[string]interface{}{"mode": Modes[m.position]}, nil
 }
 
 // Generic takes the G1 driver's DoCommands that change the robot's mode, and remembers
