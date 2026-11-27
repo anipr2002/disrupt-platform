@@ -621,6 +621,7 @@ mod tests {
             name: name.to_owned(),
             plotted: false,
             problem: None,
+            model: None,
         }
     }
 

@@ -112,7 +112,7 @@ fn children(model: &Model) -> HashMap<&str, Vec<Part<'_>>> {
 /// The joints of `model` in the order their positions come, from its root outwards:
 /// the order an arm reports its joints in and the motion service plans them in.
 pub(crate) fn joint_order(model: &Model) -> Vec<&Joint> {
-    walk(model, &[]).order
+    ordered(model)
 }
 
 /// The unit a joint's position is in, as an arm's API gives it.
@@ -142,70 +142,100 @@ fn pose_model(model: &Model, values: &[f64]) -> ModelPose {
 }
 
 /// What walking a model from its base gives.
-struct Walked<'a> {
+struct Walked {
     starts: HashMap<String, (Placement, bool)>,
     end: Placement,
-    /// Its joints, in the order they took their values.
-    order: Vec<&'a Joint>,
 }
 
-/// Walks `model` depth first in the order its parts are listed, as the Scene does,
-/// giving each joint the next of `values`.
-fn walk<'a>(model: &'a Model, values: &[f64]) -> Walked<'a> {
+/// The joints of `model` in the order viam-server gives their positions: breadth first
+/// from the root, each part's children by name (`bfsFrameNames` in viam-server's
+/// `referenceframe`). For a chain that is simply from the root outwards; for a tree,
+/// such as a humanoid's body, it goes a level at a time across every branch.
+fn ordered(model: &Model) -> Vec<&Joint> {
+    let mut children = children(model);
+    for parts in children.values_mut() {
+        parts.sort_by(|a, b| a.id().cmp(b.id()));
+    }
+    let mut order = Vec::new();
+    let mut queue = std::collections::VecDeque::from([WORLD]);
+    let mut seen = HashSet::new();
+    while let Some(parent) = queue.pop_front() {
+        if !seen.insert(parent) {
+            continue;
+        }
+        for part in children.get(parent).into_iter().flatten() {
+            if let Part::Joint(joint) = part {
+                order.push(*joint);
+            }
+            queue.push_back(part.id());
+        }
+    }
+    order
+}
+
+/// Walks `model` from its base, giving each joint its value from `values` in
+/// viam-server's order ([`ordered`]). Its end is the end of the part its `output`
+/// names, or else of the last leaf reached, as the Scene does.
+fn walk(model: &Model, values: &[f64]) -> Walked {
     let children = children(model);
+    let order = ordered(model);
+    let index: HashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, joint)| (joint.id.as_str(), i))
+        .collect();
     let mut walked = Walked {
         starts: HashMap::new(),
         end: Placement::ORIGIN,
-        order: Vec::new(),
     };
-    visit(
-        &children,
-        WORLD,
-        Placement::ORIGIN,
-        false,
+    let mut ends = HashMap::new();
+    let mut visiting = Visiting {
+        children: &children,
+        index: &index,
         values,
-        &mut walked,
-    );
+        ends: &mut ends,
+    };
+    visiting.visit(WORLD, Placement::ORIGIN, false, &mut walked);
+    if let Some(end) = model.output.as_deref().and_then(|id| ends.get(id)) {
+        walked.end = *end;
+    }
     walked
 }
 
-fn visit<'a>(
-    children: &HashMap<&str, Vec<Part<'a>>>,
-    parent: &str,
-    at: Placement,
-    moved: bool,
-    values: &[f64],
-    walked: &mut Walked<'a>,
-) {
-    let Some(parts) = children.get(parent) else {
-        walked.end = at;
-        return;
-    };
-    for part in parts {
-        match part {
-            Part::Link(link) => {
-                walked.starts.insert(link.id.clone(), (at, moved));
-                visit(
-                    children,
-                    &link.id,
-                    at.then(link.placement),
-                    moved,
-                    values,
-                    walked,
-                );
-            }
-            Part::Joint(joint) => {
-                let value = values.get(walked.order.len()).copied().unwrap_or(0.0);
-                walked.order.push(joint);
-                visit(
-                    children,
-                    &joint.id,
-                    at.then(joint_move(joint, value)),
-                    true,
-                    values,
-                    walked,
-                );
-            }
+/// What a walk carries down the tree.
+struct Visiting<'w, 'a> {
+    children: &'w HashMap<&'a str, Vec<Part<'a>>>,
+    index: &'w HashMap<&'a str, usize>,
+    values: &'w [f64],
+    /// Where each part ends, by id.
+    ends: &'w mut HashMap<String, Placement>,
+}
+
+impl<'a> Visiting<'_, 'a> {
+    fn visit(&mut self, parent: &str, at: Placement, moved: bool, walked: &mut Walked) {
+        let children = self.children;
+        let Some(parts) = children.get(parent) else {
+            walked.end = at;
+            return;
+        };
+        for part in parts {
+            let (end, moves) = match part {
+                Part::Link(link) => {
+                    walked.starts.insert(link.id.clone(), (at, moved));
+                    (at.then(link.placement), moved)
+                }
+                Part::Joint(joint) => {
+                    let value = self
+                        .index
+                        .get(joint.id.as_str())
+                        .and_then(|i| self.values.get(*i))
+                        .copied()
+                        .unwrap_or(0.0);
+                    (at.then(joint_move(joint, value)), true)
+                }
+            };
+            self.ends.insert(part.id().to_owned(), end);
+            self.visit(part.id(), end, moves, walked);
         }
     }
 }
@@ -446,7 +476,57 @@ mod tests {
                 joint("j0", "base", JointKind::Revolute),
                 joint("j1", "upper", JointKind::Revolute),
             ],
+            output: None,
         }
+    }
+
+    /// A body as a humanoid's: from the pelvis, two legs of two joints and a waist of
+    /// one, listed leg by leg, with the torso after the waist as its output.
+    fn body() -> Model {
+        Model {
+            links: vec![
+                link("pelvis", WORLD, 0.0),
+                link("left_thigh", "left_hip", -400.0),
+                link("left_shin", "left_knee", -400.0),
+                link("right_thigh", "right_hip", -400.0),
+                link("right_shin", "right_knee", -400.0),
+                link("torso", "waist", 50.0),
+            ],
+            joints: vec![
+                joint("waist", "pelvis", JointKind::Revolute),
+                joint("left_hip", "pelvis", JointKind::Revolute),
+                joint("left_knee", "left_thigh", JointKind::Revolute),
+                joint("right_hip", "pelvis", JointKind::Revolute),
+                joint("right_knee", "right_thigh", JointKind::Revolute),
+            ],
+            output: Some("torso".to_owned()),
+        }
+    }
+
+    #[test]
+    fn joint_order_should_go_a_level_at_a_time_across_a_tree_each_by_name() {
+        let body = body();
+        let order: Vec<&str> = joint_order(&body).iter().map(|j| j.id.as_str()).collect();
+
+        assert_eq!(
+            order,
+            ["left_hip", "right_hip", "waist", "left_knee", "right_knee"]
+        );
+    }
+
+    #[test]
+    fn pose_model_should_give_a_trees_joints_their_values_in_that_order() {
+        // The waist is the third value, though it is listed first.
+        let pose = pose_model(&body(), &[0.0, 0.0, 90.0, 0.0, 0.0]);
+
+        assert!(near(pose.end.point(), [0.0, 50.0, 0.0], CLOSE));
+    }
+
+    #[test]
+    fn pose_model_should_end_a_tree_at_its_output_not_its_last_leaf() {
+        let pose = pose_model(&body(), &[0.0; 5]);
+
+        assert!(near(pose.end.point(), [50.0, 0.0, 0.0], CLOSE));
     }
 
     #[test]
@@ -476,6 +556,7 @@ mod tests {
         let model = Model {
             links: vec![link("carriage", "j0", 0.0)],
             joints: vec![joint("j0", WORLD, JointKind::Prismatic)],
+            output: None,
         };
 
         let pose = pose_model(&model, &[250.0]);
@@ -535,6 +616,7 @@ mod tests {
         gripper.model = Some(Model {
             links: Vec::new(),
             joints: Vec::new(),
+            output: None,
         });
         gripper.geometry = Some(Geometry {
             label: String::new(),

@@ -92,6 +92,7 @@ mod collide;
 mod command;
 mod config_edit;
 mod connector;
+mod drivers;
 mod frames;
 mod health;
 mod kinematics;
@@ -101,6 +102,7 @@ mod local;
 mod made;
 mod motion;
 mod obstacles;
+mod pace;
 mod pictures;
 mod plan_log;
 mod point_cloud;
@@ -124,9 +126,10 @@ pub use client::{ApiKey, Client, Image, ResourceName};
 pub use command::{Command, Outcome, Pose, can_move};
 pub use config_edit::{ConfigChange, change_config, with_attributes, with_frame};
 pub use connector::{
-    Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, SEGMENTS_PER_SECOND, Snapshot,
-    State, Status, TakenCloud, TakenSegments, Viewer,
+    Asking, Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, SEGMENTS_PER_SECOND,
+    Snapshot, State, Status, TakenCloud, TakenSegments, Viewer,
 };
+pub use drivers::{Asked, Pacing, drops, pacing, read_only};
 pub use frames::{
     Frame, FrameSystem, FramesSeen, Geometry, Joint, JointKind, Link, Model, Placement, Rotation,
     Shape, WORLD,
@@ -141,6 +144,7 @@ pub use local::{LOG_CAPACITY, Level, LogEntry, LogFilter, address_of, find_viam_
 pub use made::{LONGEST_NAME, MadeMachine, MadeMachines, Parts, check_name};
 pub use motion::{Goal, MOST_PLANS, Plan, START_TOLERANCE, Touch};
 pub use obstacles::Obstacle;
+pub use pace::{STEP_EVERY, steps_of};
 pub use pictures::{KeptPicture, PICTURE_MEMORY, TakenPictures};
 pub use plan_log::{MOST_PLAN_EVENTS, OPERATOR, PlanEvent, PlanHappened, PlanRun, RunState};
 pub use point_cloud::{PCD, decode_pcd};
@@ -329,5 +333,19 @@ pub enum MachineError {
         store: String,
         /// Why: `did not answer (…)`, or `has failed: …` with viam-server's reason.
         reason: String,
+    },
+    /// A move of an arm whose driver refuses every move, such as a humanoid's body,
+    /// which only says where its joints are.
+    #[error("{component} only says where its joints are; its driver refuses every move")]
+    ReadOnly {
+        /// The arm, by name.
+        component: String,
+    },
+    /// A command known to drop a robot, sent without saying it was meant: it was not
+    /// sent. `says` is what happens, for the person or the operator to confirm.
+    #[error("{says} Confirm to send it.")]
+    NeedsConfirmation {
+        /// What the command does, in plain words.
+        says: String,
     },
 }

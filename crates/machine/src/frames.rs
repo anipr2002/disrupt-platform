@@ -379,6 +379,11 @@ pub struct Model {
     pub links: Vec<Link>,
     /// Its joints.
     pub joints: Vec<Joint>,
+    /// The link or joint whose end is the model's end, where the frame's children hang,
+    /// for a model that branches, such as a humanoid's body whose end is its torso.
+    /// `None` for a model that does not say, whose end is its one leaf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 impl Model {
@@ -413,7 +418,11 @@ impl Model {
                 }
             })
             .collect();
-        Self { links, joints }
+        Self {
+            links,
+            joints,
+            output: model.output_frames.first().cloned(),
+        }
     }
 }
 
@@ -999,6 +1008,7 @@ mod tests {
                     name: (*name).to_owned(),
                     plotted: true,
                     problem: None,
+                    model: None,
                 })
                 .collect(),
             ..crate::Connector::new(

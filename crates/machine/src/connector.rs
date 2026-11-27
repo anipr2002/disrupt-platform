@@ -16,11 +16,13 @@ use crate::access::{self, Access};
 use crate::capture::{self, Watches};
 use crate::client::{ApiKey, Client, Image, ResourceName};
 use crate::command::{self, Command, Outcome};
+use crate::drivers::{self, Asked, Pacing};
 use crate::frames::{self, FrameSystem, FramesSeen};
 use crate::health::{Health, HealthBook, HealthChange};
 use crate::local::{self, LogBook, LogEntry, LogFilter};
 use crate::motion::Plans;
 use crate::obstacles::Stores;
+use crate::pace::{self, Paced};
 use crate::pictures::{KeptPicture, PictureBook, TakenPictures};
 use crate::rover::{self, Choosing, GeoOrigins};
 use crate::sample::{self, Clock, Sampling};
@@ -118,6 +120,9 @@ pub struct Resource {
     pub plotted: bool,
     /// Why the last attempt to read it failed, while it keeps failing.
     pub problem: Option<String>,
+    /// The model that drives it, such as `rdk:builtin:fake`, when the machine's
+    /// configuration can be read: viam-server's API does not say (see `drivers.rs`).
+    pub model: Option<String>,
 }
 
 /// What the connection is doing, for showing to a person.
@@ -936,10 +941,33 @@ impl Connector {
         component: &str,
         command: &Command,
     ) -> impl Future<Output = Result<Outcome, MachineError>> + Send + 'static {
+        self.command_confirmed(component, command, false)
+    }
+
+    /// [`Connector::command`], saying whether the person or operator has confirmed a
+    /// command known to drop a robot (see [`drops`](crate::drops)). Unconfirmed, such a
+    /// command is not sent, and ends with [`MachineError::NeedsConfirmation`] saying
+    /// what it does.
+    ///
+    /// An arm is moved as its driver needs (see [`Pacing`]): an arm whose driver
+    /// ignores the speed limit is sent its joints in small steps no faster than the
+    /// machine's limit, which a stop ends before the next ([`Connector::move_limit`];
+    /// `pace.rs`), and is not sent an end pose, which its driver would reach at any
+    /// speed. An arm that only says where its joints are is sent no move at all
+    /// ([`MachineError::ReadOnly`]).
+    pub fn command_confirmed(
+        &self,
+        component: &str,
+        command: &Command,
+        confirmed: bool,
+    ) -> impl Future<Output = Result<Outcome, MachineError>> + Send + 'static {
+        let model = self.model_of(component);
+        let limit = self.move_limit();
         let prepared = self
             .prepare(component, command.method())
             .and_then(|prepared| {
                 command.check(component, &prepared.api)?;
+                check_arm_move(component, &prepared.api, model.as_deref(), command)?;
                 if *command == Command::Stop {
                     self.shared.stops.send_modify(|stops| {
                         *stops.each.entry(component.to_owned()).or_default() += 1;
@@ -953,10 +981,81 @@ impl Connector {
             let long = prepared.client.clone().with_timeout(COMMAND_TIMEOUT);
             let api = prepared.api.clone();
             let component = prepared.component.clone();
-            prepared
-                .run(async move { command::send(&long, &api, &component, &command).await })
-                .await
+            if !confirmed
+                && let Command::SwitchSet { position } = command
+                && let Some(says) =
+                    switch_drops(&long, &component, &api, model.as_deref(), position).await?
+            {
+                return Err(MachineError::NeedsConfirmation {
+                    says: says.to_owned(),
+                });
+            }
+            let paced = drivers::is_arm(&api) && drivers::pacing(model.as_deref()) == Pacing::Paced;
+            match command {
+                Command::ArmJoints { positions } if paced => {
+                    let limit = limit?;
+                    let halted = prepared.halted();
+                    prepared
+                        .run(async move {
+                            let from = long.arm_joints(&component).await?;
+                            let paced = Paced::new(&[from, positions], limit);
+                            pace::run(&paced, "MoveToJointPositions", halted, |step| {
+                                long.arm_move_to(&component, step)
+                            })
+                            .await
+                            .map(|()| Outcome::Done)
+                        })
+                        .await
+                }
+                command => {
+                    prepared
+                        .run(async move { command::send(&long, &api, &component, &command).await })
+                        .await
+                }
+            }
         }
+    }
+
+    /// What `asked` would do to a robot, said before it is sent, when it is known to drop
+    /// one ([`drops`](crate::drops)): `None` when it is not, or the component is not on
+    /// the machine. For agents' calls, which are put to the operator with this.
+    pub fn drops_if(
+        &self,
+        component: &str,
+        asked: Asking,
+    ) -> impl Future<Output = Option<&'static str>> + Send + 'static {
+        let model = self.model_of(component);
+        let found = {
+            let inner = self.shared.lock();
+            component_in(&inner, component).ok()
+        };
+        let component = component.to_owned();
+        async move {
+            let (client, api) = found?;
+            match asked {
+                Asking::Command(Command::SwitchSet { position }) => {
+                    switch_drops(&client, &component, &api, model.as_deref(), position)
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                Asking::Command(_) => None,
+                Asking::DoCommand(request) => {
+                    drivers::drops(model.as_deref(), &api, Asked::DoCommand(&request))
+                }
+            }
+        }
+    }
+
+    /// The model of `component`, when the machine's configuration says it.
+    pub(crate) fn model_of(&self, component: &str) -> Option<String> {
+        self.shared
+            .lock()
+            .status
+            .resources
+            .iter()
+            .find(|r| r.name == component)
+            .and_then(|r| r.model.clone())
     }
 
     /// Sends `request`, a JSON object, to the `DoCommand` method of the component called
@@ -968,6 +1067,19 @@ impl Connector {
         component: &str,
         request: &serde_json::Value,
     ) -> impl Future<Output = Result<serde_json::Value, MachineError>> + Send + 'static {
+        self.do_command_confirmed(component, request, false)
+    }
+
+    /// [`Connector::do_command`], saying whether the person or operator has confirmed a
+    /// request known to drop a robot (see [`drops`](crate::drops)). Unconfirmed, such a
+    /// request is not sent, and ends with [`MachineError::NeedsConfirmation`].
+    pub fn do_command_confirmed(
+        &self,
+        component: &str,
+        request: &serde_json::Value,
+        confirmed: bool,
+    ) -> impl Future<Output = Result<serde_json::Value, MachineError>> + Send + 'static {
+        let model = self.model_of(component);
         let prepared = self
             .prepare(component, command::DO_COMMAND)
             .and_then(|prepared| {
@@ -979,6 +1091,14 @@ impl Connector {
                         ),
                     }
                 })?;
+                if !confirmed
+                    && let Some(says) =
+                        drivers::drops(model.as_deref(), &prepared.api, Asked::DoCommand(request))
+                {
+                    return Err(MachineError::NeedsConfirmation {
+                        says: says.to_owned(),
+                    });
+                }
                 let request = command::to_struct(request)?;
                 Ok((prepared.placed(&self.shared), service, request))
             });
@@ -1382,6 +1502,63 @@ fn component_in(inner: &Inner, component: &str) -> Result<(Client, String), Mach
     Ok((client, api))
 }
 
+/// What is asked of a component, to find whether it drops a robot.
+#[derive(Debug, Clone)]
+pub enum Asking {
+    /// One of the commands this app sends.
+    Command(Command),
+    /// A DoCommand, with its request.
+    DoCommand(serde_json::Value),
+}
+
+/// Refuses a move of an arm that only says where its joints are, and an end pose for an
+/// arm this app paces, which its driver would reach at whatever speed it likes.
+fn check_arm_move(
+    component: &str,
+    api: &str,
+    model: Option<&str>,
+    command: &Command,
+) -> Result<(), MachineError> {
+    if !drivers::is_arm(api)
+        || !matches!(command, Command::ArmJoints { .. } | Command::ArmPose { .. })
+    {
+        return Ok(());
+    }
+    if drivers::read_only(model) {
+        return Err(MachineError::ReadOnly {
+            component: component.to_owned(),
+        });
+    }
+    if matches!(command, Command::ArmPose { .. }) && drivers::pacing(model) == Pacing::Paced {
+        return Err(MachineError::InvalidCommand {
+            reason: format!(
+                "{component}'s driver ignores the speed limit, so its end is moved only by a plan, which this app paces; move it by its joints, or plan the move in the Scene"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// What setting the switch `component` to `position` does to a robot, when its model
+/// has positions known to drop one: read from the switch's own labels.
+async fn switch_drops(
+    client: &Client,
+    component: &str,
+    api: &str,
+    model: Option<&str>,
+    position: u32,
+) -> Result<Option<&'static str>, MachineError> {
+    if !drivers::has_dropping_positions(model) {
+        return Ok(None);
+    }
+    let labels = client.switch_labels(component).await?;
+    let label = usize::try_from(position)
+        .ok()
+        .and_then(|i| labels.get(i))
+        .map_or("", String::as_str);
+    Ok(drivers::drops(model, api, Asked::SwitchTo(label)))
+}
+
 /// A call checked and placed among stops, ready to send.
 pub(crate) struct Prepared {
     pub(crate) client: Client,
@@ -1396,6 +1573,15 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    /// Whether a stop has overtaken the call since it was placed: for a call that
+    /// sends many requests, to send no more once one has.
+    pub(crate) fn halted(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let stops = self.stops.clone();
+        let component = self.component.clone();
+        let sent = self.sent;
+        move || stops.borrow().of(&component) != sent
+    }
+
     /// Takes the call's place among stops again, after a stop the call itself asked
     /// for has been counted, so that stop does not count as overtaking it.
     fn placed(mut self, shared: &Shared) -> Self {
@@ -1743,6 +1929,9 @@ async fn keep_frames(
     let mut read_for = None;
     let mut read: Option<FrameSystem> = None;
     let mut configured = Vec::new();
+    // Whether the configuration could be read for the parts read: it may only become
+    // readable once the access service is found.
+    let mut config_read = false;
     loop {
         let (key, resources, target) = {
             let inner = shared.lock();
@@ -1761,21 +1950,38 @@ async fn keep_frames(
                 config_target_of(&inner).ok(),
             )
         };
-        if read_for != Some(key) {
+        let parts_changed = read_for != Some(key);
+        if parts_changed {
             match client.frame_system(&resources).await {
                 Ok(system) => {
                     read_for = Some(key);
                     read = Some(system);
-                    configured = match target {
-                        Some(target) => config_text(&target)
-                            .await
-                            .map(|text| rover::configured_pairs(&text))
-                            .unwrap_or_default(),
-                        None => Vec::new(),
-                    };
+                    config_read = false;
                 }
                 Err(error) => tracing::debug!(%error, "could not read the frame system"),
             }
+        }
+        if read_for == Some(key) && !config_read {
+            let text = match target {
+                Some(target) => config_text(&target).await,
+                None => None,
+            };
+            config_read = text.is_some();
+            configured = text
+                .as_deref()
+                .map(rover::configured_pairs)
+                .unwrap_or_default();
+            // Each component's model: viam-server's API does not say.
+            let models = text.as_deref().map(drivers::models_in).unwrap_or_default();
+            let models = &models;
+            shared.update(generation, |inner| {
+                for resource in &mut inner.status.resources {
+                    resource.model = models
+                        .iter()
+                        .find(|(name, _)| *name == resource.name)
+                        .map(|(_, model)| model.clone());
+                }
+            });
         }
         if let Some(read) = &read {
             let mut system = read.clone();
@@ -2084,6 +2290,10 @@ fn described(resources: &[ResourceName], before: &[Resource]) -> Vec<Resource> {
                 .iter()
                 .find(|b| b.api == resource.api && b.name == resource.name)
                 .and_then(|b| b.problem.clone()),
+            model: before
+                .iter()
+                .find(|b| b.api == resource.api && b.name == resource.name)
+                .and_then(|b| b.model.clone()),
         })
         .collect();
     described.sort_by(|a, b| {
@@ -2337,11 +2547,94 @@ mod tests {
             name: "m".to_owned(),
             plotted: true,
             problem: Some("driver fault".to_owned()),
+            model: Some("rdk:builtin:fake".to_owned()),
         }];
 
         let shown = described(&[name("rdk:component:motor", "m")], &before);
 
         assert_eq!(shown[0].problem.as_deref(), Some("driver fault"));
+    }
+
+    #[test]
+    fn described_should_keep_the_model_the_configuration_gave() {
+        let before = [Resource {
+            api: "rdk:component:arm".to_owned(),
+            name: "left-arm".to_owned(),
+            plotted: true,
+            problem: None,
+            model: Some("erh:viam-unitree:g1-left-arm".to_owned()),
+        }];
+
+        let shown = described(&[name("rdk:component:arm", "left-arm")], &before);
+
+        assert_eq!(
+            shown[0].model.as_deref(),
+            Some("erh:viam-unitree:g1-left-arm")
+        );
+    }
+
+    #[test]
+    fn check_arm_move_should_refuse_any_move_of_a_read_only_arm() {
+        let joints = Command::ArmJoints {
+            positions: vec![0.0; 15],
+        };
+        assert_eq!(
+            check_arm_move(
+                "body",
+                "rdk:component:arm",
+                Some("erh:viam-unitree:g1-body"),
+                &joints
+            ),
+            Err(MachineError::ReadOnly {
+                component: "body".to_owned()
+            })
+        );
+        assert_eq!(
+            check_arm_move(
+                "body",
+                "rdk:component:arm",
+                Some("erh:viam-unitree:g1-body"),
+                &Command::Stop
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn check_arm_move_should_refuse_an_end_pose_for_a_paced_arm_and_take_joints() {
+        let pose = Command::ArmPose {
+            pose: crate::Pose {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+                o_x: 0.0,
+                o_y: 0.0,
+                o_z: 1.0,
+                theta: 0.0,
+            },
+        };
+        let joints = Command::ArmJoints {
+            positions: vec![0.0; 7],
+        };
+        let g1 = Some("erh:viam-unitree:g1-left-arm");
+        assert!(check_arm_move("left-arm", "rdk:component:arm", g1, &pose).is_err());
+        assert_eq!(
+            check_arm_move("left-arm", "rdk:component:arm", g1, &joints),
+            Ok(())
+        );
+        assert_eq!(
+            check_arm_move(
+                "arm",
+                "rdk:component:arm",
+                Some("viam:universal-robots:ur5e"),
+                &pose
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_arm_move("arm", "rdk:component:arm", None, &pose),
+            Ok(())
+        );
     }
 
     #[test]

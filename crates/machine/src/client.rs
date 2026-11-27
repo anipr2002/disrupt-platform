@@ -491,6 +491,40 @@ impl Client {
         Ok(reply.positions_mm)
     }
 
+    /// The label of each of a switch's positions, in order; empty when it has none.
+    pub(crate) async fn switch_labels(&self, name: &str) -> Result<Vec<String>, MachineError> {
+        let reply: switch::v1::GetNumberOfPositionsResponse = self
+            .call(
+                "/viam.component.switch.v1.SwitchService/GetNumberOfPositions",
+                switch::v1::GetNumberOfPositionsRequest {
+                    name: name.to_owned(),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(reply.labels)
+    }
+
+    /// Sets an arm's joints at once, in the arm's own units, and is answered when its
+    /// driver says so, which may be before they get there.
+    pub(crate) async fn arm_move_to(
+        &self,
+        name: &str,
+        joints: Vec<f64>,
+    ) -> Result<(), MachineError> {
+        let _: arm::v1::MoveToJointPositionsResponse = self
+            .call(
+                "/viam.component.arm.v1.ArmService/MoveToJointPositions",
+                arm::v1::MoveToJointPositionsRequest {
+                    name: name.to_owned(),
+                    positions: Some(arm::v1::JointPositions { values: joints }),
+                    extra: None,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Which position a switch is in, counted from 0.
     pub(crate) async fn switch_position(&self, name: &str) -> Result<u32, MachineError> {
         let reply: switch::v1::GetPositionResponse = self

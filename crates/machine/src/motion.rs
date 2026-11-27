@@ -44,10 +44,12 @@ use crate::client::Client;
 use crate::collide::{solid, touch};
 use crate::command::{self, Pose};
 use crate::connector::Connector;
+use crate::drivers::Pacing;
 use crate::frames::{FrameSystem, Model};
 use crate::kinematics::{hangs_below, joint_order, place, unit_of};
 use crate::limit::MoveLimit;
 use crate::obstacles::{Obstacle, world_state};
+use crate::pace::{self, Paced};
 use crate::plan_log::{OPERATOR, PlanEvent, PlanHappened, PlanLog, PlanRun, RunState};
 use crate::proto::viam::component::arm;
 
@@ -596,6 +598,7 @@ impl Connector {
     ///
     /// Fails with viam-server's reason when there is no way there, and when the plan
     /// would move any other part, which this app does not run. Fails, planning nothing,
+    /// for an arm that only says where its joints are ([`MachineError::ReadOnly`]), and
     /// when a world state store on the machine cannot say what it holds
     /// ([`MachineError::ObstaclesUnknown`]).
     pub fn plan_by(
@@ -612,6 +615,11 @@ impl Connector {
             if !is_arm {
                 return Err(MachineError::InvalidCommand {
                     reason: format!("{component} is not an arm on the machine"),
+                });
+            }
+            if crate::drivers::read_only(self.model_of(component).as_deref()) {
+                return Err(MachineError::ReadOnly {
+                    component: component.to_owned(),
                 });
             }
             let mut services: Vec<String> = current
@@ -754,6 +762,7 @@ impl Connector {
             .ok_or(MachineError::NoSuchPlan { plan })
             .and_then(|plan| {
                 let limit = self.run_limit(slower)?;
+                let pacing = crate::drivers::pacing(self.model_of(&plan.component).as_deref());
                 let prepared = self.prepare(&plan.component, METHOD)?;
                 let kinds: HashMap<String, String> = self
                     .status()
@@ -761,14 +770,14 @@ impl Connector {
                     .into_iter()
                     .map(|r| (r.name, r.api))
                     .collect();
-                Ok((plan, limit, prepared, kinds))
+                Ok((plan, limit, pacing, prepared, kinds))
             });
         let book = self.plans_handle();
         let generation = self.generation();
         let by = by.to_owned();
         async move {
-            let (plan, limit, prepared, kinds) = found?;
-            let outcome = checked_and_run(plan.as_ref(), limit, prepared, &kinds, || {
+            let (plan, limit, pacing, prepared, kinds) = found?;
+            let outcome = checked_and_run(plan.as_ref(), limit, pacing, prepared, &kinds, || {
                 book.log(
                     generation,
                     PlanHappened::Run(PlanRun {
@@ -794,6 +803,7 @@ impl Connector {
 async fn checked_and_run(
     plan: &Plan,
     limit: MoveLimit,
+    pacing: Pacing,
     prepared: crate::connector::Prepared,
     kinds: &HashMap<String, String>,
     started: impl FnOnce(),
@@ -826,6 +836,21 @@ async fn checked_and_run(
     }
     let long = client.with_timeout(crate::connector::COMMAND_TIMEOUT);
     started();
+    if pacing == Pacing::Paced {
+        // The driver would take every step at once whatever the limit, so the steps
+        // are sent as setpoints no faster than it, the plan's own waypoints among them.
+        let paced = Paced::new(&plan.steps, limit);
+        let halted = prepared.halted();
+        let component = plan.component.clone();
+        return prepared
+            .run(async move {
+                pace::run(&paced, "MoveThroughJointPositions", halted, |step| {
+                    long.arm_move_to(&component, step)
+                })
+                .await
+            })
+            .await;
+    }
     let request = through_request(plan, limit);
     prepared
         .run(async move {
@@ -991,6 +1016,7 @@ mod tests {
                 },
                 revolute("turn", "rail"),
             ],
+            output: None,
         }
     }
 
@@ -1171,6 +1197,7 @@ mod tests {
                     },
                 ],
                 joints: vec![revolute("j0", "base")],
+                output: None,
             }),
             inputs: Vec::new(),
             placed_by: None,
