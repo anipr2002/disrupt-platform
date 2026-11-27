@@ -189,8 +189,8 @@ connecting.
 
 ## Known gaps
 
-- **Registry modules.** Not downloaded without Viam's cloud; see below. The ABB arm has
-  no Viam driver at all.
+- **Registry modules.** Not downloaded without Viam's cloud; see below. A G1's module
+  is built on the robot and run as a local tarball (see "A Unitree G1 humanoid").
 - **Readings are one call at a time per component**, so a component the app reads
   itself is read once a round trip: 50 a second on the bench, 13 to 15 over a 30 ms
   link. Put motors and encoders under the sampler, which batches (420 to 510 a second
@@ -259,30 +259,157 @@ What works, each tried with a stand-in module:
    (`~/.viam/packages/data/module/<dir>`), named by its absolute path. The no-op package
    manager leaves it alone.
 
-### The ABB arm
+## A Unitree G1 humanoid
 
-There is no Viam module that moves an ABB arm (searched on 2026-11-23: GitHub, the
-repositories of viamrobotics, viam-soleng, viam-modules, viam-devrel and viam-labs, and
-Viam's list of arm modules, which has UFactory, Universal Robots and Yaskawa only). The
-one ABB module in the registry, `ezrobotix:abb`, is for fleet management over Robot Web
-Services (backups, files, event logs), not motion, and its source is not public.
+For the G1 EDU under the community module
+[erh/viam-unitree](https://github.com/erh/viam-unitree) (Eliot Horowitz's; read at
+commit `3e38c75`, 2026-11-23; it has no licence file, so nothing of it is copied into
+Disrupt). Read from its source and Unitree's documentation, and tried against
+Disrupt's simulated G1 (`disrupt:sim:humanoid-*`, `modules/robot/README.md`) on
+2026-11-27. **Nothing here has met a real G1 yet.**
 
-Open-source drivers one could wrap in a module:
+### Where things run
 
-| Driver | How it moves the arm | Controller | Needs on the controller |
-|---|---|---|---|
-| ros-industrial/abb_libegm (C++, active) | EGM: joint or pose targets over UDP at up to 250 Hz | IRC5, RobotWare 6.07.01 or later | Option 689-1 EGM, a RAPID program calling `EGMRunJoint`/`EGMRunPose`, a UDP port set in the controller |
-| ros-industrial/abb_librws (C++, BSD-3) | RWS 1.0 over HTTP: state, I/O, RAPID variables, start and stop | IRC5, RobotWare 6 only; not RobotWare 7 / OmniCore (RWS 2.0) | Option 616-1 PC Interface |
-| PickNikRobotics/abb_ros2 (Apache-2.0, 2026-09) | ros2_control on libegm and librws | as those two | EGM and RWS as above |
-| rpiRobotics/abb_robot_client (Python) | RWS and EGM, UDP 6510 by default | IRC5, RobotWare 6 only | 689-1 for EGM |
-| rpiRobotics/abb_motion_program_exec (Python, Apache-2.0) | sends whole motion programs over RWS to a RAPID interpreter | IRC5, in Auto mode | its RAPID module loaded |
-| ros-industrial/abb_driver (RAPID sockets) | joint trajectories over TCP 11000, state on 11002 | IRC5 | its RAPID modules loaded |
+| Computer | Address | What runs there |
+|---|---|---|
+| Motion control unit (PC1) | 192.168.123.161 | Unitree's balance and gait controller. Closed; nothing of ours goes on it |
+| Development unit (PC2), a Jetson Orin NX | 192.168.123.164 | viam-server, erh's module and Disrupt's module |
+| The Mac | 192.168.123.x on the robot's Ethernet port (Unitree's guides use .222), or the Orin's Wi-Fi | Disrupt |
 
-So the first thing to find out on the arm is the controller (IRC5 or OmniCore) and its
-RobotWare version and options, above all 689-1 EGM and 616-1 PC Interface. Everything
-open above is for IRC5 on RobotWare 6. For an OmniCore controller none of it applies,
-and the way in is RWS 2.0 (HTTPS on 443) or EGM on RobotWare 7, which none of these
-speak.
+The module talks to PC1 by DDS on the Orin's `eth0`, the robot's own network
+(192.168.123.0/24), which is its default (`network_interface`). Check the address of
+your Orin before trusting the table: community guides report it changing on some units.
+
+### Build erh/viam-unitree on the Orin
+
+It uses cgo and C++ (CycloneDDS for DDS, Livox-SDK2 for the lidar), so build it on the
+Orin itself rather than cross-compiling from the Mac:
+
+```sh
+sudo apt install build-essential git
+# CMake 3.25 or later: Ubuntu 22.04's is 3.22. Kitware's apt repository, or:
+pip3 install --user 'cmake>=3.25' && export PATH="$HOME/.local/bin:$PATH"
+# Go 1.26.10 or later (its go.mod), from go.dev for linux-arm64.
+git clone https://github.com/erh/viam-unitree && cd viam-unitree
+make module        # fetches CycloneDDS 0.10.2 and Livox-SDK2 v1.3.1: needs the internet once
+sudo install -D -m 644 build/module.tar.gz /opt/modules/viam-unitree.tar.gz
+```
+
+`build/module.tar.gz` holds `bin/viam-unitree`, `bin/lib/libddsc.so*` and `meta.json`,
+whose `entrypoint` viam-server reads when given the tarball as a local module (see
+"Modules from Viam's registry" above). Build Disrupt's module for `arm64` as in step 1.
+
+### Which viam-server
+
+erh's module is built against an RDK pre-release (`v1.17.1-0.20261123192418-7c1886fc0196`
+in its `go.mod`); Disrupt's against 1.16.0. Use viam-server 1.17.0 or later on the Orin
+(step 2, with the version changed). What was found with 1.16.0 and the simulated body:
+
+- **The body's tree reaches the frame system.** viam-server 1.16.0 takes a branching
+  kinematic model from a module when it names its output frame: the body ends at
+  `torso_link`, 44 mm above the pelvis, and both arms hang from it.
+- **A plan with the body in the frame system fails or moves the body.** For any move
+  not tiny, viam-server panics while seeding the planner (`makeslice: cap out of
+  range`): it caches 10^n poses for every frame with joints, and the body has 15
+  (`motionplan/armplanning/smart_seed.go`, the same in 1.17.0 and in RDK's main branch
+  on 2026-11-27). For a tiny move it plans, but turns the body's waist joints too, by
+  up to 0.8°, whatever frame the goal is in, `world`, `body` or the arm's own; erh's
+  advice to plan in the body frame did not keep the waist still here. Disrupt refuses
+  such a plan (it moves another part). So on a G1, move the arms by their joints from
+  Control, or by gestures; a pose plan needs a viam-server that leaves frames out of
+  its seed cache, or a configuration without the body.
+
+### The configuration
+
+The fragment from erh's `g1_fragment_example.json`, with both modules local, and
+Disrupt's access service. **The access service is what tells Disrupt each component's
+model.** Without it Disrupt cannot tell the arms ignore the speed limit, nor that the
+body refuses moves, nor which modes drop the robot, and treats the G1 like any arm.
+
+```json
+{
+  "network": { "bind_address": "0.0.0.0:8080" },
+  "modules": [
+    { "type": "local", "name": "unitree", "executable_path": "/opt/modules/viam-unitree.tar.gz" },
+    { "type": "local", "name": "disrupt", "executable_path": "/opt/disrupt/disrupt-robot" }
+  ],
+  "services": [
+    { "name": "disrupt", "api": "rdk:service:generic", "model": "disrupt:robot:access" }
+  ],
+  "components": [
+    { "name": "g1", "api": "rdk:component:generic", "model": "erh:viam-unitree:g1" },
+    { "name": "mode", "api": "rdk:component:switch", "model": "erh:viam-unitree:g1-mode" },
+    { "name": "base", "api": "rdk:component:base", "model": "erh:viam-unitree:g1-base",
+      "frame": { "parent": "world" } },
+    { "name": "body", "api": "rdk:component:arm", "model": "erh:viam-unitree:g1-body",
+      "frame": { "parent": "base", "translation": { "x": 0, "y": 0, "z": 793 } } },
+    { "name": "left-arm", "api": "rdk:component:arm", "model": "erh:viam-unitree:g1-left-arm",
+      "frame": { "parent": "body" } },
+    { "name": "right-arm", "api": "rdk:component:arm", "model": "erh:viam-unitree:g1-right-arm",
+      "frame": { "parent": "body" } }
+  ]
+}
+```
+
+Add the camera, depth camera, lidar, odometry, hands, battery and speaker from the
+same fragment as they are needed. Run it as a service as in step 4.
+
+### The first session
+
+- **Hang the robot on a gantry or harness** for everything until the arms are known
+  to behave. Zero torque and damp (the `mode` switch's first two positions,
+  `set_fsm_id` 0 or 1, `try_fsm`, a forced `ready_to_move`) take the torque away and
+  drop a standing robot. Disrupt asks before sending any of them, saying so, from
+  Control and from agents whatever their rule; it cannot stop the remote doing it.
+- **Gravity compensation at half first:** send the arm
+  `{"command": "gravity_compensation", "scale": 0.5}` before moving an arm, check on
+  the gantry that the torso and arms hold better rather than worse, then 1. It goes
+  back to 1 whenever the module restarts.
+- `ready_to_move` on the `g1` component stands it up and enters walk mode; the arms
+  take arm_sdk on their first move, ramping over a second.
+
+### What Disrupt does differently for a G1
+
+- **It paces the arms.** erh's arms take a joint target as a position setpoint at once
+  (PD, kp 60) and answer at once; `MoveThroughJointPositions` writes each waypoint and
+  waits 100 ms; both ignore `MoveOptions`. So the speed limit sent with a run would do
+  nothing, and a 30° jog would snap in about a tenth of a second. For an arm whose
+  model is not known to keep to the limit, Disrupt sends the move itself:
+  `MoveToJointPositions` every 20 ms, each no further on than the limit allows, the
+  plan's own waypoints among them, for jogs from Control, plans from the Scene and
+  move mode, and agents' runs. On the simulated arm at the default 10 °/s, no joint
+  went faster than 9.98 °/s over any 100 ms (five runs, loopback, load 7 to 9). Over
+  a slow link each step waits for the last, so a move goes slower, never faster.
+- **It moves nothing of the body.** `g1-body` is an arm only to put the pelvis, legs
+  and waist in the frame system; it refuses every move. Control shows where its
+  joints are and offers no move or Stop; the Scene offers no plan or move mode for it,
+  nor for what hangs from it; agents are told it is read-only and refused.
+- **It asks before dropping the robot**, as above.
+
+### What Stop does on a G1, and what it does not
+
+- **Stop ends Disrupt's pacing before the next step**, and calls viam-server's
+  `StopAll`, which cancels every call in progress and calls `Stop` on everything that
+  moves. On the simulated arm the paced move ended 1.6 to 21 ms after Stop, and the arm
+  held where the last step left it: at most one step on, 0.2° at 10 °/s, plus what the
+  motors' PD loop still had to close.
+- **The arms' own Stop does nothing** in erh's driver but lower their moving flag. The
+  arm goes on to its last setpoint. That is harmless with Disrupt pacing, since the
+  last setpoint is a step away, but a move sent whole by another program
+  (`MoveThroughJointPositions`) is cancelled within 100 ms by `StopAll` and still
+  finishes the waypoint already written, which may be far.
+- **The base stops walking** (`StopMove`).
+- **Stop does not damp or release anything.** The robot keeps standing and the arms
+  keep holding, as they should: taking torque away is what drops it.
+- **A gesture** (the `g1` component's `wave_hand` and the like) runs in Unitree's own
+  controller; whether `StopAll` ends one is not known.
+- **A lost link**: the steps stop arriving, so the arms hold where they are; after the
+  heartbeat window viam-server calls `Stop` on the arms (nothing) and the base (stops
+  walking).
+- Not measured: anything on the real robot. Measure there, from the Mac: the time from
+  Stop to the joints still (from `rt/lowstate`, through `motor_status` or the joint
+  readings), how far a joint travels after Stop at 10 °/s, and the fastest joint speed
+  of a paced 30° jog.
 
 ## Measured over a link like Wi-Fi
 
@@ -321,3 +448,30 @@ runs each on wifi and bad and one on the clear link, by `measure.mjs` with
 | Bytes a second the robot sends, nothing shown | | 160 KB (650 KB before 2026-11-27) | 89 to 94 KB (520 to 540 KB before) | |
 | Bytes a second the robot sends, one camera shown | | 940 KB (1170 KB before) | 330 to 360 KB (540 to 560 KB before) | |
 | Lost, in a minute | 0 | 0 | 0 | 3 to 7 (0 with a 5 s heartbeat window) |
+
+## Note: the ABB arm
+
+Researched on 2026-11-23 for an ABB arm, since replaced by the G1 for the first sessions; kept in case it comes back.
+
+There is no Viam module that moves an ABB arm (searched on 2026-11-23: GitHub, the
+repositories of viamrobotics, viam-soleng, viam-modules, viam-devrel and viam-labs, and
+Viam's list of arm modules, which has UFactory, Universal Robots and Yaskawa only). The
+one ABB module in the registry, `ezrobotix:abb`, is for fleet management over Robot Web
+Services (backups, files, event logs), not motion, and its source is not public.
+
+Open-source drivers one could wrap in a module:
+
+| Driver | How it moves the arm | Controller | Needs on the controller |
+|---|---|---|---|
+| ros-industrial/abb_libegm (C++, active) | EGM: joint or pose targets over UDP at up to 250 Hz | IRC5, RobotWare 6.07.01 or later | Option 689-1 EGM, a RAPID program calling `EGMRunJoint`/`EGMRunPose`, a UDP port set in the controller |
+| ros-industrial/abb_librws (C++, BSD-3) | RWS 1.0 over HTTP: state, I/O, RAPID variables, start and stop | IRC5, RobotWare 6 only; not RobotWare 7 / OmniCore (RWS 2.0) | Option 616-1 PC Interface |
+| PickNikRobotics/abb_ros2 (Apache-2.0, 2026-09) | ros2_control on libegm and librws | as those two | EGM and RWS as above |
+| rpiRobotics/abb_robot_client (Python) | RWS and EGM, UDP 6510 by default | IRC5, RobotWare 6 only | 689-1 for EGM |
+| rpiRobotics/abb_motion_program_exec (Python, Apache-2.0) | sends whole motion programs over RWS to a RAPID interpreter | IRC5, in Auto mode | its RAPID module loaded |
+| ros-industrial/abb_driver (RAPID sockets) | joint trajectories over TCP 11000, state on 11002 | IRC5 | its RAPID modules loaded |
+
+So the first thing to find out on the arm is the controller (IRC5 or OmniCore) and its
+RobotWare version and options, above all 689-1 EGM and 616-1 PC Interface. Everything
+open above is for IRC5 on RobotWare 6. For an OmniCore controller none of it applies,
+and the way in is RWS 2.0 (HTTPS on 443) or EGM on RobotWare 7, which none of these
+speak.

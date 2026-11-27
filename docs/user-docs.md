@@ -240,6 +240,17 @@ Also owed to pages that exist:
   authorised in the session that built it; the text to put in is in
   `/tmp/t3-control-link-cameras-userdocs.md` and that work's report.
 
+- **A Unitree G1: pacing, read-only arms, commands that drop the robot** (2026-11-27).
+  `workbench/control`, `workbench/scene`, `machines/stop`, `machines/robot-module`,
+  `agents/rules-and-approval` and `agents/tools` do not yet say that Disrupt paces arms
+  whose drivers ignore the speed limit, offers no move of an arm that refuses every
+  move, and asks before a command that drops a robot. The Mintlify server was not
+  authorised in the session that built it; the text is in
+  `/tmp/t3-g1-humanoid-userdocs.md` and that work's report. Check it against
+  `crates/machine/src/drivers.rs`, `pace.rs`, `control-panel.tsx`, `plan-panel.tsx`,
+  `crates/agent/src/desk.rs` and `modules/robot/README.md`. The end-to-end tests save
+  its pictures (`test-results/humanoid-*.png`).
+
 - **A picture of the Scene page.** `workbench/scene` has none yet; the docs-shots
   machine has no frames, so the script needs a configuration that gives parts some.
   The end-to-end tests save pictures of the new page (`test-results/scene-page*.png`)

@@ -700,19 +700,30 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   around an obstacle differ from one request to the next, and planning took tens of
   milliseconds, a few hundred around an obstacle, at loads near 100 on 8 cores. Nothing
   has been tried on a real arm.
-- Every run of a plan, the operator's or an agent's, is sent with a speed limit for
-  the machine (10 °/s a joint, and twice that a second for acceleration, until the
-  operator changes it; kept only while the app runs), and an agent may ask only for
-  slower. The limit is a request in `MoveOptions` that the arm's driver may ignore:
-  viam-server's own fake and simulated arms do, the Universal Robots driver honours
-  it, and no viam-server driver for ABB arms was found (2026-11-23). Which driver the
-  ABB arm runs under, and whether it honours the limit, is unknown until it is tried;
-  nothing in the app can tell. The first run on each machine is asked about once in
-  the page, and an agent's first run on each machine is put to the operator whatever
-  the rule; both are forgotten when the app (or, for the operator's, the page) starts
-  again. Stop was measured only against simulated arms over loopback; the time an
-  ABB controller takes to brake, and Stop over the network to the robot's computer,
-  are not measured yet.
+- Every run of a plan, the operator's or an agent's, and every jog of an arm's joints,
+  goes no faster than a speed limit for the machine (10 °/s a joint, and twice that a
+  second for acceleration, until the operator changes it; kept only while the app
+  runs), and an agent may ask only for slower. How depends on the arm's driver, known
+  from its model when the configuration can be read (a machine the app runs, or one
+  with Disrupt's access service). A driver known to take `MoveOptions` as a ceiling
+  (Universal Robots', Disrupt's simulated arm) is handed the run whole with the limit.
+  Any other known model is paced by the app: small joint setpoints every 20 ms, none
+  further on than the limit allows, the plan's own waypoints among them, a stop ending
+  them before the next; the Unitree G1's arms need it, since their driver snaps to
+  whatever it is sent (owner's decision to confirm, 2026-11-27: pace by default rather
+  than list the drivers that need it). viam-server's own fake and simulated arms are
+  handed runs whole, as are arms whose model is unknown, which the app says may ignore
+  the limit. An arm whose driver refuses every move, such as the G1's body, is offered
+  no move anywhere. Commands known to drop a robot (the G1's zero torque and damp, by
+  switch or DoCommand) are sent only once the person confirms what they do, and are
+  put to the operator whatever the agents' rule. The first run on each machine is
+  asked about once in the page, and an agent's first run on each machine is put to the
+  operator whatever the rule; both are forgotten when the app (or, for the operator's,
+  the page) starts again. Stop and pacing were measured only against simulated arms
+  over loopback; the first sessions are on a G1 humanoid (`robot-setup.md`), where
+  Stop over the network, and how far a joint goes after it, are still to be measured.
+  viam-server's planner cannot plan with the G1's 15-joint body in the frame system
+  (`learnings.md`, 2026-11-27), so its arms are moved by their joints until it can.
 - Programs written for Viam's standalone visualizer draw in the Scene unchanged: the
   app takes their draw calls (Connect, protobuf over HTTP) on `localhost:3030` with no
   key, on this computer's loopback only, and says in the Scene when something else,

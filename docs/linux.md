@@ -219,10 +219,29 @@ tried only on macOS:
   a command answered while the Scene shows a point cloud takes tens of milliseconds
   (`ONLY=commands node scripts/robot-linux/measure.mjs`).
 
+## A Unitree G1 (Jetson Orin, Ubuntu, arm64)
+
+Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
+
+- **Building erh/viam-unitree on the Orin** (`robot-setup.md`, "A Unitree G1
+  humanoid"): CMake 3.25 or later from pip or Kitware, Go 1.26.10, `make module`.
+  Check it builds, that `build/module.tar.gz` runs as a local module (its `meta.json`
+  entrypoint), and that `libddsc.so` is found beside the binary (`-rpath $ORIGIN/lib`).
+- **Disrupt's module beside it**, built with `-tags no_cgo` for arm64 on the Mac: check
+  the access service finds viam-server's `-config` through `/proc/<parent>/cmdline` when
+  viam-server runs both modules, so Disrupt learns each model.
+- **DDS on `eth0`**: the module's default. Check the Orin's interface to PC1 is called
+  that, and that its address is 192.168.123.164.
+- **viam-server 1.17.0's static build on the Orin**, with both modules, and whether
+  Disrupt's module (built against RDK 1.16.0) runs under it.
+- **Pacing over the robot's network**: the steps go one call at a time, so a link with a
+  longer round trip than 20 ms slows a paced move. Measure a 30° jog's time and its
+  fastest joint speed from the Mac on the robot's Ethernet and on the Orin's Wi-Fi.
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec
 playwright install --with-deps webkit`, `viam-server` and `go` on the `PATH`, and the
-ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4806 and 4808, 13030
-to 13034 for draw calls, 18080 to 18128 and 18131 (on this computer's network
-address), and 8080 upwards for machines made in the tests.
+ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4808, 13030 to 13034
+for draw calls, 18080 to 18129 and 18131 (on this computer's network address), and
+8080 upwards for machines made in the tests.

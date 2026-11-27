@@ -3965,3 +3965,80 @@ encodes each picture too; the cost is that the auto recording no longer holds ca
 nobody showed. Telling the two apart by address means a machine on this computer
 reached through its own network address counts as across a network, which is what the
 tests use to rehearse a robot (`Link::on_the_network`, `network-cameras.spec.ts`).
+
+---
+
+## 2026-11-27: a Unitree G1 under its community driver, pacing arms that ignore the limit
+
+The first hardware sessions are now on a Unitree G1 EDU humanoid (with the rover), not
+the ABB arm. The G1 runs under erh/viam-unitree (Go, no licence file; read at commit
+`3e38c75`). Code: `crates/machine/src/drivers.rs`, `pace.rs`, the connector's
+`command_confirmed` and `do_command_confirmed`, `kinematics.rs` (trees),
+`crates/agent/src/desk.rs` (`permit_dropping`), `modules/robot/simhumanoid`. Tests:
+`crates/machine/tests/humanoid.rs`, `crates/agent/tests/tools.rs`,
+`apps/desktop/e2e/humanoid.spec.ts`.
+
+**Trust level.** Read from the driver's and RDK's source, and run against Disrupt's
+simulated G1 on viam-server 1.16.0 over loopback, M1 Pro, load 7 to 10. Nothing ran on
+a G1. The simulated arm follows its setpoint as a first-order lag of 50 ms capped at
+360 °/s, a guess at the real PD loop (kp 60), not a measurement.
+
+- **The G1's arms ignore the limit, and their Stop does nothing.** `MoveToJointPositions`
+  writes the target as a PD setpoint and answers at once; `MoveThroughJointPositions`
+  takes `MoveOptions` as `_`, writes each waypoint and waits 100 ms; `Stop` lowers a
+  moving flag and nothing else; `IsMoving` says yes for 500 ms after any command.
+  A publisher writes setpoints to the motors every 20 ms. So Disrupt's limit did
+  nothing for it: the simulated arm, sent a 20° jog unpaced, went over 100 °/s.
+- **viam-server's `StopAll` cancels a call in flight to a module.** It cancels every
+  operation and calls `Stop` on every actuator (`robot/impl/local_robot.go`); the call
+  to the module is cancelled with it. erh's `MoveThroughJointPositions` returns at its
+  next 100 ms wait, but the waypoint written stays the setpoint, so a two-step plan
+  sent whole runs to its end whatever Stop does. Read, not run on a G1.
+- **Pacing.** For an arm whose model is known and not on a short list of drivers that
+  keep to `MoveOptions` (Universal Robots, `disrupt:sim:arm`; viam-server's fake and
+  simulated arms are left alone), the engine lays the move out as a trapezoid per
+  segment at the limit and sends where it puts the joints every 20 ms, one call at a
+  time. First built, the arm went 11.8 °/s over 100 ms against a 10 °/s limit: the
+  setpoint kept to the limit as sent, but steps reached the arm unevenly under load,
+  one late and the next on time. Each step now gives up as much time as the last
+  round trip took beyond the quickest of the move. Then, five runs at load 7 to 9: a
+  20° jog went at most 9.80 to 9.98 °/s over 100 ms and took 2.55 to 3.08 s (the
+  layout says 2.5 s); a plan run went at most 9.63 to 9.95 °/s. Stop ended the paced
+  move 1.6 to 21.4 ms after it was asked for, the setpoint did not change afterwards,
+  and 400 ms later the arm was still (under 0.05 °/s).
+- **Models come from the configuration.** viam-server's API does not say what drives a
+  component (`ResourceStatus` has no model, in 1.16 or 1.17), so the engine reads the
+  configuration when it can: a machine it runs, or one with the access service. With
+  neither, the G1 is treated like any arm. The G1 setup in `robot-setup.md` therefore
+  includes the access service.
+- **Tree-shaped kinematics.** viam-server 1.16.0 takes a branching model from a module
+  that names its output frame (`output_frames`), and orders its inputs breadth first,
+  each frame's children by name (`bfsFrameNames`). Disrupt walked models depth first
+  in the order listed and ended them at the last leaf, which put a tree's joint values
+  on the wrong joints and hung the arms from a foot. Both the engine and the Scene now
+  order joints as viam-server does and end a model at its output frame. For the G1's
+  body that order is the driver's own (left_hip_pitch, right_hip_pitch, waist_yaw,
+  ...), checked by a test of the simulated body's model.
+- **viam-server cannot plan with the body in the frame system.** Any move not tiny made
+  the motion service panic (`makeslice: cap out of range`): its seed cache sizes itself
+  as 10^n for every frame with joints, and the body has 15
+  (`motionplan/armplanning/smart_seed.go`, unchanged in 1.17.0 and on RDK's main branch
+  on 2026-11-27). A move of 10 mm planned, but turned the body's waist joints by up to
+  0.8° with the goal in `world`, in `body` or in the arm's own base alike, so the
+  driver's advice to plan in the body frame did not hold here, and Disrupt refuses the
+  plan as one that moves another part. A goal can carry a configuration or poses, not
+  both, so the body cannot be pinned in the request. Until viam-server leaves frames out
+  of its seed cache, the G1's arms are moved by their joints.
+- **Commands that drop the robot.** Zero torque and damp (the `g1-mode` switch's first
+  two positions; `set_fsm_id` 0 or 1), `try_fsm`, which passes through both, and a
+  forced `ready_to_move`, which damps before standing up. The engine sends none of
+  them unconfirmed; a switch's position is matched by its own label, read before it is
+  set. An agent's is put to the operator whatever the rule.
+
+**Proposed to erh/viam-unitree, not filed:** take `MoveOptions` in
+`MoveThroughJointPositions` and step the setpoint at that speed in the publisher, so
+any client gets a limited run; make `Stop` set the setpoint to the measured joints, so
+a stop holds where the arm is rather than going on to the last target; have
+`MoveToJointPositions` say it is not done until the joints are near the target, or
+document that it answers at once. And to Viam: build the planner's seed cache only for
+the frames being moved, or cap it.

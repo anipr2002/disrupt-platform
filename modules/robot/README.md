@@ -342,3 +342,30 @@ a C library the module is built without; plan with the motion service instead.
 (`asked_speed_degs_per_sec`, `asked_acceleration_degs_per_sec2`, null when it asked for
 none), what it went at (`speed_degs_per_sec`, `acceleration_degs_per_sec2`) and how long
 it takes unstopped (`seconds`).
+
+## `disrupt:sim:humanoid-arm`, `disrupt:sim:humanoid-body`, `disrupt:sim:humanoid-mode`, `disrupt:sim:humanoid`
+
+A humanoid that behaves as a Unitree G1 does under its community driver
+(erh/viam-unitree, read on 2026-11-27; behaviour copied, not code), so Disrupt's pacing,
+read-only arms and confirmations can be tried with no robot:
+
+- **`humanoid-arm`** (`"side": "left"` or `"right"`): 7 joints from the torso to the palm.
+  A joint target is a setpoint taken at once; the call answers before the joints get
+  there, and they follow it as a 50 ms lag (`lag_ms`) capped at 360 °/s
+  (`follow_degs_per_sec`). `MoveThroughJointPositions` ignores `MoveOptions`, sets each
+  waypoint and waits 100 ms. `Stop` only lowers the moving flag, which is up for 500 ms
+  after each command. `MoveToPosition` is refused. `DoCommand {"fastest": {"since_unix_ms":
+  …, "window_ms": 100}}` gives the fastest any joint went over that span, from where the
+  joints were every 2 ms of the last minute; `{"setpoint": true}` gives the setpoint in
+  degrees.
+- **`humanoid-body`**: the pelvis, legs and waist, 15 joints in a tree from the pelvis
+  whose output frame is `torso_link`, where both arms hang (`"frame": {"parent":
+  "body"}`). Every move is refused. `joints` (15 degrees) sets where they stand.
+- **`humanoid-mode`**: a switch with the driver's positions `zero_torque`, `damp`, `sit`,
+  `stand`, `walk`, starting at `stand`. `DoCommand {"mode": true}` says which.
+- **`humanoid`**: a generic component that takes `set_fsm_id`, `try_fsm` and
+  `ready_to_move` and remembers each; `{"taken": true}` lists them.
+
+The kinematics come from Unitree's G1 description (`unitreerobotics/unitree_ros`,
+`g1_29dof_rev_1_0.urdf`, BSD-3-Clause, `simhumanoid/kinematics/NOTICE`), turned into
+Viam's form by `simhumanoid/kinematics/generate.py`; the shapes on the links are our own.
