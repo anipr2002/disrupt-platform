@@ -37,6 +37,8 @@ with a Rust core and a Next.js UI.
 | `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; a simulated 3D segmenter (`disrupt:sim:segments`), a vision service that finds the boxes its configuration gives it, since viam-server has none built in; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against; and a camera that sees a checkerboard through a lens and from a place it knows (`disrupt:sim:boardcamera`), to check a calibration against; and a simulated rover, a base that moves exactly where it is driven (`disrupt:sim:base`) and a movement sensor that says where it is as wheeled odometry or a GPS does (`disrupt:sim:odometry`), since viam-server's fakes move nothing; and an arm that moves no faster than a run asks (`disrupt:sim:arm`), as a real arm's driver should and viam-server's own fake and simulated arms do not; and a humanoid that behaves as a Unitree G1 does under its community driver (`disrupt:sim:humanoid-arm`, `-body`, `-mode` and `disrupt:sim:humanoid`): arms that snap to whatever they are sent and ignore the speed limit, a read-only body whose kinematics are a tree, and modes that would drop the robot |
 | `inspo/` | The owner's design references. Look at them before designing anything |
 | `scripts/robot-linux/` | A robot's Linux computer in a container, for rehearsing a machine on the network: its Dockerfile and configuration, `link.sh` to make the link behave like Wi-Fi or drop it, `measure.mjs` to measure what the app gets over it; and the starting configuration and systemd unit `docs/robot-setup.md` installs on a real robot |
+| `scripts/g1-sim/` | A Unitree G1 in MuJoCo (Unitree's own model) that answers on the robot's DDS topics, so erh/viam-unitree drives it unchanged under viam-server: `setup.sh` builds it all into `target/g1-sim/`, `run.sh` starts it with MuJoCo's window and a viam-server on 18140; `firmware.py` holds what stands in for the G1's own controller |
+| `scripts/robot-meshes/` | Builds the robot meshes the app ships in `apps/desktop/public/robots/` from their makers' own descriptions at pinned commits (so far Unitree's G1), simplified, with the makers' licences beside them. The built files are committed; run `build.sh` only to change them |
 | `spikes/` | Throwaway experiments, outside both workspaces. Do not build on them |
 
 Each crate's top-level doc comment explains its job and its interface. Start there.
@@ -67,6 +69,8 @@ internet the first time.
 | Rust format check | `cargo fmt --all --check` |
 | Go module tests, lint and format check | `cd modules/robot && go test ./... && go vet ./... && test -z "$(gofmt -l .)"` |
 | Go lint and format check of the drawing tests' program | `cd crates/draw/tests/program && go vet ./... && test -z "$(gofmt -l .)"` |
+| Simulated G1: build, then run (MuJoCo's window, viam-server on 18140) | `scripts/g1-sim/setup.sh`, then `scripts/g1-sim/run.sh` |
+| Simulated G1 tests (after setup) | `cd scripts/g1-sim && ../../target/g1-sim/venv/bin/python -m unittest` |
 | JS lint and format check | `pnpm lint` |
 | Type check | `pnpm typecheck` |
 | UI unit tests | `pnpm test` (with coverage: `pnpm --filter @disrupt/desktop test:coverage`) |

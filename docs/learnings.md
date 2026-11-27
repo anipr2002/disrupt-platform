@@ -4042,3 +4042,106 @@ a stop holds where the arm is rather than going on to the last target; have
 `MoveToJointPositions` say it is not done until the joints are near the target, or
 document that it answers at once. And to Viam: build the planner's seed cache only for
 the frames being moved, or cap it.
+
+## 2026-11-27: the real G1 driver against Unitree's own model in MuJoCo
+
+`scripts/g1-sim/` runs Unitree's MuJoCo model of the 29-joint G1 behind the robot's DDS
+topics, and erh/viam-unitree (`3e38c75`) drives it under viam-server, unchanged but
+for the two fixes below. Until
+now the G1 work ran only against `disrupt:sim:humanoid-*`, whose behaviour was read off
+the driver's source; this runs the driver's own code against physics.
+
+**Trust level.** M1 Pro, viam-server 1.16.0 (erh builds against a 1.17.1 pre-release;
+the module ran on 1.16.0 without complaint), DDS on `lo0`, one run each. Balance and
+walking are stand-ins (a weld at the pelvis), so nothing here says how the legs or a
+walk behave.
+
+- **The driver builds on macOS with one change.** Its BrainCo hand driver uses
+  Linux-only serial calls (`TCGETS`, `TCSETS`, `TCFLSH`, `B460800`); a two-file patch
+  gives it macOS's. CycloneDDS and Livox-SDK2 build as they are.
+- **Nothing else stood between the driver and the simulation.** It found
+  `rt/lowstate`, `rt/arm_sdk` and the `sport` and `motion_switcher` calls over
+  loopback multicast with no DDS configuration beyond its own `network_interface`.
+- **An unpaced jog overshoots.** A 40° shoulder and elbow jog sent to the left arm as
+  one `MoveToJointPositions` returned after 1.06 s (the driver ramping arm_sdk in), and
+  the shoulder went 7° past its target before settling within 0.02° about half a
+  second later, at the driver's own gains (kp 60, kd 1.5 on the arms). This is the
+  move Disrupt paces for a G1; the overshoot is the simulation's, with Unitree's masses
+  and motor limits, not a measurement on a robot.
+- **The G1's lidar looks down.** The Mid-360 sees from 7° below level to 52° above,
+  but the G1 carries it upside down in its head, so it sees from 52° below to 7°
+  above. Cast the right way up from 1.25 m, the simulated lidar missed a 0.6 m crate
+  1.3 m away entirely (its lowest ray met the floor 10 m out); turned over, a scan
+  returns 13,041 of 14,400 rays, 119 of them on the crate's near face. A scan costs
+  4.3 ms in MuJoCo; the driver hands a 13,041-point cloud to viam-server's client in
+  about 100 ms.
+- **The driver's lidar fails when asked twice at once, and says it timed out.** Each
+  read waits on the one DDS reader, so two reads waiting together are both woken by
+  the next scan; one takes it and the other finds nothing and returns `take
+  pointcloud2 timed out` at once, well inside its 2 s. A picture from the `lidar`
+  camera is drawn from a cloud, so a dashboard showing its cloud in the Scene and its
+  picture in a panel meets this all the time. Measured on the simulation: 4 of 60
+  pictures failed with only the Scene asking for clouds, and 21 of 60 (and 42 of 62
+  clouds) with a second loop asking for clouds; every failure came back in under a
+  second. The reader holds a lock that only `Close` took; `setup.sh` takes it for each
+  read too, and `robot-setup.md` has the same line for the Orin. Then 0 of 60 and 0 of
+  63 failed, and `test_driver.py` checks it. A read made while another waits now waits
+  for the scan after, 100 ms at ten a second. This is likely what the one unexplained
+  timeout right after `run.sh` was.
+
+## 2026-11-27: drawing the G1 from Unitree's own meshes
+
+The Scene drew a G1 as erh/viam-unitree's boxes. It now draws Unitree's meshes from
+`unitreerobotics/unitree_ros` (BSD-3, `robots/g1_description`, commit `ed38038`).
+Code: `scripts/robot-meshes/`, `src/lib/scene/robot-meshes.ts`, the Scene's renderer.
+
+- **The driver's G1 is Unitree's `g1_29dof.urdf`, joint for joint.** Of Unitree's 21
+  29-joint descriptions, only `g1_29dof.urdf` and its `_lock_waist` and `_with_hand`
+  variants have all 39 of erh's joints at the same origins; every `rev_1_0` and `mode_*`
+  file differs at the waist and the logo. So those are the meshes, whatever revision a
+  real robot is: they sit where the driver says its links are.
+- **Every link with a shape starts at zero from its joint**, fixed parts (head, logo,
+  rubber hands) included, as links of their own. So a link's start in the Scene is
+  exactly its URDF frame, and each mesh is drawn from there, by name, with no offset.
+  Checked by the meshes' bounds against the driver's boxes, which it sized to the same
+  meshes: within 6 mm for the pelvis, a shoulder, a hip, the torso and the head.
+- **Shipped, not fetched.** Rule 5 (offline first) rules out fetching meshes when a G1
+  connects. Unitree's 36 meshes are 382,618 triangles and 19 MB; each simplified to 15 %
+  of its triangles (no fewer than 400) by `fast-simplification` they are 62,075
+  triangles in one 747 KB file, fetched from the app's own files only when a Scene shows
+  a G1.
+- **Unitree's URDF names its colours once** (`dark`, `white`) and refers to them by
+  name; read naively every part came out white. The pelvis, hip pitch, ankle roll,
+  logo and head are dark, and are drawn a darker grey than the rest.
+- **A stale headless engine looks like a missing feature.** `target/debug/disrupt-headless`
+  built before the G1's tree kinematics never offered the Scene for the simulated G1,
+  with nothing in its log; rebuilt, it did. Rebuild it before judging a page by it.
+
+## 2026-11-28: the G1's head camera in the Scene
+
+The Scene drew a camera's view as lines only, and only for a camera that reports its
+lens. erh/viam-unitree's head camera reports none. Now a camera that reports no lens is
+given the one its configuration holds (`with_configured` in `crates/machine/src/lens.rs`),
+and every camera with a lens shows its newest picture over its view. The simulated G1
+renders its head camera in MuJoCo and serves it to the driver (`scripts/g1-sim/head_camera.py`).
+
+- **erh's G1 camera reports no lens, whatever its source.** Its `Properties` gives
+  neither intrinsics nor distortion, for V4L2 and `videohub` alike, so without this a
+  G1's head camera could never be drawn, calibrated or not. Calibrating writes Viam's
+  `intrinsic_parameters` into the configuration; viam-server's own cameras report
+  those back, a module's need not. The configuration is read only when the camera
+  reports no intrinsics, and a reported lens is never mixed with a configured one.
+- **The picture is traced back through the lens.** It is laid over a 16 × 12 grid
+  whose corners are found from their pixels as the view's outline is, so a bending lens
+  puts what it shows where it is.
+- **Rendering costs more than a physics step.** One 640 × 360 picture of the G1's
+  scene took 31 ms in MuJoCo 4.0.1 (M1 Pro, CGL), 18.5 ms without the floor's
+  reflection and 8.8 ms without shadows as well. So it renders on a thread of its own
+  from a copy of the robot's pose, without the reflection. With it running at 15
+  pictures a second, `rt/lowstate` still came 498 times a second, half the gaps under
+  1.8 ms, 99 % under 8 ms, the longest 30 ms: the render and JPEG threads share Python's
+  lock with the physics. One run of six seconds.
+- **On a real G1** the head camera is read on the robot as a video device; calibrate it
+  from the Scene and save, and its picture shows in its view the same way. Not tried on
+  a robot.
+

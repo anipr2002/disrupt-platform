@@ -227,6 +227,10 @@ Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
   humanoid"): CMake 3.25 or later from pip or Kitware, Go 1.26.10, `make module`.
   Check it builds, that `build/module.tar.gz` runs as a local module (its `meta.json`
   entrypoint), and that `libddsc.so` is found beside the binary (`-rpath $ORIGIN/lib`).
+- **The lock on its lidar reader** (`perl` in `robot-setup.md` and `setup.sh`): check
+  that it takes on the Orin, and that `scripts/g1-sim/test_driver.py` passes on Linux,
+  where it publishes on `lo` and links the test with the Makefile's flags as written
+  for macOS.
 - **Disrupt's module beside it**, built with `-tags no_cgo` for arm64 on the Mac: check
   the access service finds viam-server's `-config` through `/proc/<parent>/cmdline` when
   viam-server runs both modules, so Disrupt learns each model.

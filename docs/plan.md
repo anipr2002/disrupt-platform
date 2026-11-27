@@ -388,8 +388,12 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   what the stores held at the moment under the cursor; a store that is polled is
   recorded as often as it is asked. A moment is rebuilt from every change before it, so
   scrubbing a long recording of a store that changes hundreds of times a second is
-  slow (about 140 ms a moment after an hour at 540 changes a second). Meshes are not
-  drawn, visual or collision, so an arm described only by meshes shows no links; nor
+  slow (about 140 ms a moment after an hour at 540 changes a second). Meshes a machine
+  sends are not drawn, visual or collision, so an arm described only by meshes shows no
+  links. A robot whose maker publishes its meshes, and whose driver names its links as
+  the maker does, is drawn from them instead of its driver's boxes, which stay what is
+  planned with: so far the Unitree G1 under erh/viam-unitree, from Unitree's own
+  description, shipped with the app (`public/robots/`), and only on the Scene page; nor
   are frames of a remote part, or a gripper's fingers. A gizmo moves and turns a
   selected frame and proposes the pose, in the world and in its parent. Move mode (E)
   drags an arm's end, or a part mounted on the arm such as its gripper, to a goal,
@@ -801,10 +805,15 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   two counts are both odd or both even (such as Viam's printed 8 × 6) can find a lens
   but not place a camera, which the panel says. rk3 is held at zero unless the
   pictures pin it down. Not built: hand-eye calibration where the board's place is not
-  known, ChArUco or other boards that need not show whole, a picture shown in the
-  camera's view in the Scene, calibrating from a recording, and checking a lens over
+  known, ChArUco or other boards that need not show whole, calibrating from a
+  recording, and checking a lens over
   the parts of the view the board never reached. Tried only with Disrupt's simulated
-  board camera, never a real camera or printed board.
+  board camera, never a real camera or printed board. A camera that reports no lens
+  (a module's, such as the G1's head camera under erh/viam-unitree) is given the one
+  its configuration holds, when the app can read the configuration, so calibrating it
+  works the same. Each camera with a lens shows its newest picture over its view in
+  the Scene, live only, traced back through the lens; on the Scene page, not the
+  dashboards' Scene panel.
 - What we know about Viam's harness comes from reading their site and documentation,
   not from using it. Their home page describes memory and skills in more detail than
   their documentation supports.

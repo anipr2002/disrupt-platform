@@ -268,6 +268,10 @@ Disrupt). Read from its source and Unitree's documentation, and tried against
 Disrupt's simulated G1 (`disrupt:sim:humanoid-*`, `modules/robot/README.md`) on
 2026-11-27. **Nothing here has met a real G1 yet.**
 
+To try any of it first without a robot, `scripts/g1-sim/` runs this driver against
+Unitree's own model of the G1 in MuJoCo, on the robot's DDS topics (its README says what
+is real there and what stands in).
+
 ### Where things run
 
 | Computer | Address | What runs there |
@@ -291,6 +295,11 @@ sudo apt install build-essential git
 pip3 install --user 'cmake>=3.25' && export PATH="$HOME/.local/bin:$PATH"
 # Go 1.26.10 or later (its go.mod), from go.dev for linux-arm64.
 git clone https://github.com/erh/viam-unitree && cd viam-unitree
+# Lock its lidar reader for each read, as scripts/g1-sim/setup.sh does: without it, a
+# lidar's cloud and its picture asked for at once (a dashboard showing both) fail with
+# "take pointcloud2 timed out". The grep says nothing when it took.
+perl -0pi -e 's/(\nfunc \(l \*LidarClient\) Read\(timeoutMs int\) \(\*PointCloud2, error\) \{\n)/$1\tl.mu.Lock()\n\tdefer l.mu.Unlock()\n/' unitree.go
+grep -A1 '^func (l \*LidarClient) Read(' unitree.go | grep -q 'l\.mu\.Lock()' || echo 'not patched: fix it by hand'
 make module        # fetches CycloneDDS 0.10.2 and Livox-SDK2 v1.3.1: needs the internet once
 sudo install -D -m 644 build/module.tar.gz /opt/modules/viam-unitree.tar.gz
 ```
