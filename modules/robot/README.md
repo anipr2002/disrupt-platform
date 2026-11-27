@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
 Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
-eleven models.
+fifteen models.
 
 ## `disrupt:sim:encoder`
 

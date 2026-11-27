@@ -1,0 +1,590 @@
+{
+ "name": "g1_body",
+ "kinematic_param_type": "SVA",
+ "links": [
+  {
+   "id": "pelvis",
+   "parent": "world",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "geometry": {
+    "type": "box",
+    "x": 120,
+    "y": 190,
+    "z": 110,
+    "translation": {
+     "x": 0,
+     "y": 0,
+     "z": -40
+    }
+   }
+  },
+  {
+   "id": "left_hip_pitch_joint_origin",
+   "parent": "pelvis",
+   "translation": {
+    "x": 0.0,
+    "y": 64.452,
+    "z": -102.7
+   }
+  },
+  {
+   "id": "left_hip_pitch_link",
+   "parent": "left_hip_pitch_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   }
+  },
+  {
+   "id": "left_hip_roll_joint_origin",
+   "parent": "left_hip_pitch_link",
+   "translation": {
+    "x": 0.0,
+    "y": 52.0,
+    "z": -30.465
+   },
+   "orientation": {
+    "type": "quaternion",
+    "value": {
+     "w": 0.9961786849744957,
+     "x": 0.0,
+     "y": -0.08733858026373247,
+     "z": 0.0
+    }
+   }
+  },
+  {
+   "id": "left_hip_roll_link",
+   "parent": "left_hip_roll_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   }
+  },
+  {
+   "id": "left_hip_yaw_joint_origin",
+   "parent": "left_hip_roll_link",
+   "translation": {
+    "x": 25.001,
+    "y": 0.0,
+    "z": -124.12
+   }
+  },
+  {
+   "id": "left_hip_yaw_link",
+   "parent": "left_hip_yaw_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "geometry": {
+    "type": "capsule",
+    "r": 45,
+    "l": 260,
+    "translation": {
+     "x": -40,
+     "y": 0,
+     "z": -90
+    }
+   }
+  },
+  {
+   "id": "left_knee_joint_origin",
+   "parent": "left_hip_yaw_link",
+   "translation": {
+    "x": -78.273,
+    "y": 2.1489,
+    "z": -177.34
+   },
+   "orientation": {
+    "type": "quaternion",
+    "value": {
+     "w": 0.9961786849744957,
+     "x": 0.0,
+     "y": 0.08733858026373247,
+     "z": 0.0
+    }
+   }
+  },
+  {
+   "id": "left_knee_link",
+   "parent": "left_knee_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "geometry": {
+    "type": "capsule",
+    "r": 40,
+    "l": 320,
+    "translation": {
+     "x": 0,
+     "y": 0,
+     "z": -150
+    }
+   }
+  },
+  {
+   "id": "left_ankle_pitch_joint_origin",
+   "parent": "left_knee_link",
+   "translation": {
+    "x": 0.0,
+    "y": -0.0944,
+    "z": -300.01
+   }
+  },
+  {
+   "id": "left_ankle_pitch_link",
+   "parent": "left_ankle_pitch_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   }
+  },
+  {
+   "id": "left_ankle_roll_joint_origin",
+   "parent": "left_ankle_pitch_link",
+   "translation": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": -17.558
+   }
+  },
+  {
+   "id": "left_ankle_roll_link",
+   "parent": "left_ankle_roll_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "geometry": {
+    "type": "box",
+    "x": 220,
+    "y": 80,
+    "z": 40,
+    "translation": {
+     "x": 35,
+     "y": 0,
+     "z": -25
+    }
+   }
+  },
+  {
+   "id": "right_hip_pitch_joint_origin",
+   "parent": "pelvis",
+   "translation": {
+    "x": 0.0,
+    "y": -64.452,
+    "z": -102.7
+   }
+  },
+  {
+   "id": "right_hip_pitch_link",
+   "parent": "right_hip_pitch_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   }
+  },
+  {
+   "id": "right_hip_roll_joint_origin",
+   "parent": "right_hip_pitch_link",
+   "translation": {
+    "x": 0.0,
+    "y": -52.0,
+    "z": -30.465
+   },
+   "orientation": {
+    "type": "quaternion",
+    "value": {
+     "w": 0.9961786849744957,
+     "x": 0.0,
+     "y": -0.08733858026373247,
+     "z": 0.0
+    }
+   }
+  },
+  {
+   "id": "right_hip_roll_link",
+   "parent": "right_hip_roll_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   }
+  },
+  {
+   "id": "right_hip_yaw_joint_origin",
+   "parent": "right_hip_roll_link",
+   "translation": {
+    "x": 25.001,
+    "y": 0.0,
+    "z": -124.12
+   }
+  },
+  {
+   "id": "right_hip_yaw_link",
+   "parent": "right_hip_yaw_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "geometry": {
+    "type": "capsule",
+    "r": 45,
+    "l": 260,
+    "translation": {
+     "x": -40,
+     "y": 0,
+     "z": -90
+    }
+   }
+  },
+  {
+   "id": "right_knee_joint_origin",
+   "parent": "right_hip_yaw_link",
+   "translation": {
+    "x": -78.273,
+    "y": -2.1489,
+    "z": -177.34
+   },
+   "orientation": {
+    "type": "quaternion",
+    "value": {
+     "w": 0.9961786849744957,
+     "x": 0.0,
+     "y": 0.08733858026373247,
+     "z": 0.0
+    }
+   }
+  },
+  {
+   "id": "right_knee_link",
+   "parent": "right_knee_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "geometry": {
+    "type": "capsule",
+    "r": 40,
+    "l": 320,
+    "translation": {
+     "x": 0,
+     "y": 0,
+     "z": -150
+    }
+   }
+  },
+  {
+   "id": "right_ankle_pitch_joint_origin",
+   "parent": "right_knee_link",
+   "translation": {
+    "x": 0.0,
+    "y": 0.0944,
+    "z": -300.01
+   }
+  },
+  {
+   "id": "right_ankle_pitch_link",
+   "parent": "right_ankle_pitch_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   }
+  },
+  {
+   "id": "right_ankle_roll_joint_origin",
+   "parent": "right_ankle_pitch_link",
+   "translation": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": -17.558
+   }
+  },
+  {
+   "id": "right_ankle_roll_link",
+   "parent": "right_ankle_roll_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "geometry": {
+    "type": "box",
+    "x": 220,
+    "y": 80,
+    "z": 40,
+    "translation": {
+     "x": 35,
+     "y": 0,
+     "z": -25
+    }
+   }
+  },
+  {
+   "id": "waist_yaw_joint_origin",
+   "parent": "pelvis",
+   "translation": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0
+   }
+  },
+  {
+   "id": "waist_yaw_link",
+   "parent": "waist_yaw_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   }
+  },
+  {
+   "id": "waist_roll_joint_origin",
+   "parent": "waist_yaw_link",
+   "translation": {
+    "x": -3.9635,
+    "y": 0.0,
+    "z": 44.0
+   }
+  },
+  {
+   "id": "waist_roll_link",
+   "parent": "waist_roll_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   }
+  },
+  {
+   "id": "waist_pitch_joint_origin",
+   "parent": "waist_roll_link",
+   "translation": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0
+   }
+  },
+  {
+   "id": "torso_link",
+   "parent": "waist_pitch_joint",
+   "translation": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+   },
+   "geometry": {
+    "type": "box",
+    "x": 130,
+    "y": 170,
+    "z": 300,
+    "translation": {
+     "x": 0,
+     "y": 0,
+     "z": 160
+    }
+   }
+  }
+ ],
+ "joints": [
+  {
+   "id": "left_hip_pitch_joint",
+   "type": "revolute",
+   "parent": "left_hip_pitch_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 1.0,
+    "z": 0.0
+   },
+   "min": -144.9984,
+   "max": 165.0004
+  },
+  {
+   "id": "left_hip_roll_joint",
+   "type": "revolute",
+   "parent": "left_hip_roll_joint_origin",
+   "axis": {
+    "x": 1.0,
+    "y": 0.0,
+    "z": 0.0
+   },
+   "min": -30.0001,
+   "max": 170.0023
+  },
+  {
+   "id": "left_hip_yaw_joint",
+   "type": "revolute",
+   "parent": "left_hip_yaw_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 1.0
+   },
+   "min": -157.9988,
+   "max": 157.9988
+  },
+  {
+   "id": "left_knee_joint",
+   "type": "revolute",
+   "parent": "left_knee_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 1.0,
+    "z": 0.0
+   },
+   "min": -5.0,
+   "max": 165.0004
+  },
+  {
+   "id": "left_ankle_pitch_joint",
+   "type": "revolute",
+   "parent": "left_ankle_pitch_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 1.0,
+    "z": 0.0
+   },
+   "min": -50.0003,
+   "max": 30.0001
+  },
+  {
+   "id": "left_ankle_roll_joint",
+   "type": "revolute",
+   "parent": "left_ankle_roll_joint_origin",
+   "axis": {
+    "x": 1.0,
+    "y": 0.0,
+    "z": 0.0
+   },
+   "min": -15.0,
+   "max": 15.0
+  },
+  {
+   "id": "right_hip_pitch_joint",
+   "type": "revolute",
+   "parent": "right_hip_pitch_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 1.0,
+    "z": 0.0
+   },
+   "min": -144.9984,
+   "max": 165.0004
+  },
+  {
+   "id": "right_hip_roll_joint",
+   "type": "revolute",
+   "parent": "right_hip_roll_joint_origin",
+   "axis": {
+    "x": 1.0,
+    "y": 0.0,
+    "z": 0.0
+   },
+   "min": -170.0023,
+   "max": 30.0001
+  },
+  {
+   "id": "right_hip_yaw_joint",
+   "type": "revolute",
+   "parent": "right_hip_yaw_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 1.0
+   },
+   "min": -157.9988,
+   "max": 157.9988
+  },
+  {
+   "id": "right_knee_joint",
+   "type": "revolute",
+   "parent": "right_knee_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 1.0,
+    "z": 0.0
+   },
+   "min": -5.0,
+   "max": 165.0004
+  },
+  {
+   "id": "right_ankle_pitch_joint",
+   "type": "revolute",
+   "parent": "right_ankle_pitch_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 1.0,
+    "z": 0.0
+   },
+   "min": -50.0003,
+   "max": 30.0001
+  },
+  {
+   "id": "right_ankle_roll_joint",
+   "type": "revolute",
+   "parent": "right_ankle_roll_joint_origin",
+   "axis": {
+    "x": 1.0,
+    "y": 0.0,
+    "z": 0.0
+   },
+   "min": -15.0,
+   "max": 15.0
+  },
+  {
+   "id": "waist_yaw_joint",
+   "type": "revolute",
+   "parent": "waist_yaw_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 1.0
+   },
+   "min": -150.0004,
+   "max": 150.0004
+  },
+  {
+   "id": "waist_roll_joint",
+   "type": "revolute",
+   "parent": "waist_roll_joint_origin",
+   "axis": {
+    "x": 1.0,
+    "y": 0.0,
+    "z": 0.0
+   },
+   "min": -29.7938,
+   "max": 29.7938
+  },
+  {
+   "id": "waist_pitch_joint",
+   "type": "revolute",
+   "parent": "waist_pitch_joint_origin",
+   "axis": {
+    "x": 0.0,
+    "y": 1.0,
+    "z": 0.0
+   },
+   "min": -29.7938,
+   "max": 29.7938
+  }
+ ],
+ "output_frames": [
+  "torso_link"
+ ]
+}

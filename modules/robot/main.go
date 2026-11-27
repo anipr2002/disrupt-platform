@@ -1,6 +1,6 @@
 // Command disrupt-robot is Disrupt's module for viam-server.
 //
-// It holds eleven models: disrupt:sim:encoder (see package simencoder), an encoder on a
+// It holds fifteen models: disrupt:sim:encoder (see package simencoder), an encoder on a
 // simulated motor, so viam-server's control loops can be run and tuned with no
 // hardware; disrupt:robot:access (see package access), which serves the machine's log
 // and configuration file to Disrupt, as viam-server's own API cannot;
@@ -17,7 +17,10 @@
 // disrupt:sim:base and disrupt:sim:odometry (see package simrover), a rover that
 // moves where it is driven and a movement sensor that says where it is; and
 // disrupt:sim:arm (see package simarm), an arm that moves no faster than a run asks, as
-// a real arm's driver should and viam-server's own simulated arm does not.
+// a real arm's driver should and viam-server's own simulated arm does not; and
+// disrupt:sim:humanoid-arm, disrupt:sim:humanoid-body, disrupt:sim:humanoid-mode and
+// disrupt:sim:humanoid (see package simhumanoid), a humanoid that behaves as a Unitree
+// G1 does under its community driver.
 package main
 
 import (
@@ -25,8 +28,10 @@ import (
 	"go.viam.com/rdk/components/base"
 	"go.viam.com/rdk/components/camera"
 	"go.viam.com/rdk/components/encoder"
+	genericcomponent "go.viam.com/rdk/components/generic"
 	"go.viam.com/rdk/components/movementsensor"
 	"go.viam.com/rdk/components/sensor"
+	toggleswitch "go.viam.com/rdk/components/switch"
 	"go.viam.com/rdk/module"
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/services/generic"
@@ -40,6 +45,7 @@ import (
 	"disrupt/robot/simarm"
 	"disrupt/robot/simclock"
 	"disrupt/robot/simencoder"
+	"disrupt/robot/simhumanoid"
 	"disrupt/robot/simobstacles"
 	"disrupt/robot/simrover"
 	"disrupt/robot/simsegments"
@@ -58,5 +64,9 @@ func main() {
 		resource.APIModel{API: base.API, Model: simrover.BaseModel},
 		resource.APIModel{API: movementsensor.API, Model: simrover.OdometryModel},
 		resource.APIModel{API: arm.API, Model: simarm.Model},
+		resource.APIModel{API: arm.API, Model: simhumanoid.ArmModel},
+		resource.APIModel{API: arm.API, Model: simhumanoid.BodyModel},
+		resource.APIModel{API: toggleswitch.API, Model: simhumanoid.ModeModel},
+		resource.APIModel{API: genericcomponent.API, Model: simhumanoid.GenericModel},
 	)
 }
