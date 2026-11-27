@@ -79,6 +79,67 @@ fn lens_of(reply: &camera::v1::GetPropertiesResponse) -> CameraLens {
     }
 }
 
+/// `lens`, with the intrinsics and distortion the configuration `config` holds for the
+/// camera called `camera` where the camera reported none. viam-server's own cameras
+/// report what their configuration holds; a module's camera, such as the Unitree G1's
+/// head camera under erh/viam-unitree, may report nothing while its configuration
+/// holds a lens, as Disrupt's calibration saves it there. A distortion is taken only
+/// with intrinsics from the same place, so a reported lens is never mixed with a
+/// configured one. A configuration that cannot be read changes nothing.
+pub(crate) fn with_configured(lens: CameraLens, config: &str, camera: &str) -> CameraLens {
+    if lens.intrinsics.is_some() {
+        return lens;
+    }
+    let Ok(config) = serde_json::from_str::<serde_json::Value>(config) else {
+        return lens;
+    };
+    let attributes = config["components"]
+        .as_array()
+        .and_then(|components| components.iter().find(|c| c["name"] == camera))
+        .map(|component| &component["attributes"]);
+    let Some(attributes) = attributes else {
+        return lens;
+    };
+    let intrinsics = &attributes["intrinsic_parameters"];
+    let number = |key: &str| intrinsics[key].as_f64();
+    let size = |key: &str| intrinsics[key].as_u64().and_then(|v| u32::try_from(v).ok());
+    let configured = match (
+        size("width_px"),
+        size("height_px"),
+        number("fx"),
+        number("fy"),
+        number("ppx"),
+        number("ppy"),
+    ) {
+        (Some(width_px), Some(height_px), Some(fx), Some(fy), Some(ppx), Some(ppy))
+            if fx > 0.0 && fy > 0.0 =>
+        {
+            LensIntrinsics {
+                width_px,
+                height_px,
+                fx,
+                fy,
+                ppx,
+                ppy,
+            }
+        }
+        _ => return lens,
+    };
+    let distortion = attributes["distortion_parameters"]
+        .as_object()
+        .map(|terms| LensDistortion {
+            model: "brown_conrady".to_owned(),
+            parameters: ["rk1", "rk2", "rk3", "tp1", "tp2"]
+                .iter()
+                .map(|term| terms.get(*term).and_then(|v| v.as_f64()).unwrap_or(0.0))
+                .collect(),
+        });
+    CameraLens {
+        intrinsics: Some(configured),
+        distortion: lens.distortion.or(distortion),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,5 +196,114 @@ mod tests {
             })
         );
         assert_eq!(lens.distortion.map(|d| d.parameters.len()), Some(5));
+    }
+    const CONFIG: &str = r#"{"components": [
+        {"name": "head", "api": "rdk:component:camera", "model": "erh:viam-unitree:g1-camera",
+         "attributes": {"source": "videohub",
+            "intrinsic_parameters": {"width_px": 640, "height_px": 360, "fx": 468.9, "fy": 468.9, "ppx": 319.5, "ppy": 179.5},
+            "distortion_parameters": {"rk1": -0.1, "tp2": 0.002}}},
+        {"name": "other", "api": "rdk:component:camera", "model": "rdk:builtin:fake", "attributes": {}}
+    ]}"#;
+
+    #[test]
+    fn with_configured_should_take_intrinsics_from_the_configuration_when_the_camera_gives_none() {
+        let lens = with_configured(
+            CameraLens {
+                intrinsics: None,
+                distortion: None,
+            },
+            CONFIG,
+            "head",
+        );
+        assert_eq!(
+            lens.intrinsics,
+            Some(LensIntrinsics {
+                width_px: 640,
+                height_px: 360,
+                fx: 468.9,
+                fy: 468.9,
+                ppx: 319.5,
+                ppy: 179.5
+            })
+        );
+    }
+
+    #[test]
+    fn with_configured_should_take_distortion_terms_left_out_as_zero() {
+        let lens = with_configured(
+            CameraLens {
+                intrinsics: None,
+                distortion: None,
+            },
+            CONFIG,
+            "head",
+        );
+        assert_eq!(
+            lens.distortion,
+            Some(LensDistortion {
+                model: "brown_conrady".to_owned(),
+                parameters: vec![-0.1, 0.0, 0.0, 0.0, 0.002]
+            })
+        );
+    }
+
+    #[test]
+    fn with_configured_should_keep_what_the_camera_reports() {
+        let reported = CameraLens {
+            intrinsics: Some(LensIntrinsics {
+                width_px: 1280,
+                height_px: 720,
+                fx: 900.0,
+                fy: 900.0,
+                ppx: 640.0,
+                ppy: 360.0,
+            }),
+            distortion: None,
+        };
+        assert_eq!(
+            with_configured(reported.clone(), CONFIG, "head").intrinsics,
+            reported.intrinsics
+        );
+    }
+
+    #[test]
+    fn with_configured_should_add_no_distortion_to_a_lens_the_camera_reports() {
+        let reported = CameraLens {
+            intrinsics: Some(LensIntrinsics {
+                width_px: 1280,
+                height_px: 720,
+                fx: 900.0,
+                fy: 900.0,
+                ppx: 640.0,
+                ppy: 360.0,
+            }),
+            distortion: None,
+        };
+        assert_eq!(with_configured(reported, CONFIG, "head").distortion, None);
+    }
+
+    #[test]
+    fn with_configured_should_leave_a_camera_the_configuration_gives_no_lens() {
+        let none = CameraLens {
+            intrinsics: None,
+            distortion: None,
+        };
+        assert_eq!(with_configured(none.clone(), CONFIG, "other"), none);
+        assert_eq!(with_configured(none.clone(), CONFIG, "missing"), none);
+        assert_eq!(with_configured(none.clone(), "not json", "head"), none);
+    }
+
+    #[test]
+    fn with_configured_should_refuse_focal_lengths_of_zero() {
+        let config = r#"{"components": [{"name": "head", "attributes": {"intrinsic_parameters":
+            {"width_px": 640, "height_px": 360, "fx": 0, "fy": 0, "ppx": 319.5, "ppy": 179.5}}}]}"#;
+        let none = CameraLens {
+            intrinsics: None,
+            distortion: None,
+        };
+        assert_eq!(
+            with_configured(none.clone(), config, "head").intrinsics,
+            None
+        );
     }
 }

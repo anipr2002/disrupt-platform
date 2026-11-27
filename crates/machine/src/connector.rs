@@ -1216,14 +1216,30 @@ impl Connector {
     }
 
     /// What the camera called `camera` reports of its lens: the intrinsics and
-    /// distortion its configuration holds, which calibrating it writes.
+    /// distortion its configuration holds, which calibrating it writes. A camera that
+    /// reports no intrinsics is given those its configuration holds, when this app can
+    /// read the configuration (a machine it runs, or one with the access service).
     pub fn camera_lens(
         &self,
         camera: &str,
     ) -> impl Future<Output = Result<crate::CameraLens, MachineError>> + Send + 'static {
         let current = self.camera(camera);
+        let target = config_target_of(&self.shared.lock()).ok();
         let camera = camera.to_owned();
-        async move { current?.client.camera_lens(&camera).await }
+        async move {
+            let lens = current?.client.camera_lens(&camera).await?;
+            if lens.intrinsics.is_some() {
+                return Ok(lens);
+            }
+            let text = match &target {
+                Some(target) => config_text(target).await,
+                None => None,
+            };
+            Ok(match text {
+                Some(text) => crate::lens::with_configured(lens, &text, &camera),
+                None => lens,
+            })
+        }
     }
 
     /// The newest picture `camera` took at or before `at_ns` that is still kept, from
