@@ -231,6 +231,31 @@ async fn stop_should_not_wait_behind_a_point_cloud_on_its_way() {
     cloud.abort();
 }
 
+/// The same for a command: a motor told to run must not wait seconds behind a cloud.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_should_not_wait_behind_a_point_cloud_on_its_way() {
+    let rig = connected_to(FakeMachine::start(WITH_CAMERA)).await;
+    rig.link.limit(WIFI_BYTES_PER_SECOND).await;
+    let cloud = tokio::spawn(rig.connector.cloud("cam1"));
+    // Well into the cloud, which takes about five seconds at this rate.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !cloud.is_finished(),
+        "the cloud came too soon to stand in the way"
+    );
+
+    let asked = Instant::now();
+    let commanded = rig
+        .connector
+        .command("motor1", &Command::MotorPower { power: 0.5 })
+        .await;
+
+    let took = asked.elapsed();
+    assert!(commanded.is_ok(), "{commanded:?} after {took:?}");
+    assert!(took < Duration::from_millis(500), "took {took:?}");
+    cloud.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_with_the_machine_lost_should_say_it_is_out_of_reach() {
     let rig = connected().await;

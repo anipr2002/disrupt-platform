@@ -225,8 +225,9 @@ struct Inner {
     /// What the person chose places each base, by base: a source, or nothing. Kept for
     /// as long as this machine is connected to.
     base_chosen: HashMap<String, Option<String>>,
-    /// A second connection to the machine, in the same session, for stops and
-    /// heartbeats alone, so they never wait behind pictures and point clouds on the
+    /// A second connection to the machine, in the same session, for everything that
+    /// can make it move or stop (commands, DoCommand, plans run, stops) and the
+    /// heartbeats, so none of them waits behind pictures and point clouds on the
     /// first: over Wi-Fi a point cloud holds a connection for seconds. The first
     /// connection itself when a second could not be made.
     control: Option<Client>,
@@ -916,7 +917,8 @@ impl Connector {
     ///
     /// Runs in the connector's session, so viam-server stops what it started if this
     /// app goes quiet. Gives up with [`MachineError::Lost`] if the connection is lost or
-    /// dropped first.
+    /// dropped first. Sent over the connection kept for moves and stops, so a picture
+    /// or point cloud on its way does not hold it up.
     ///
     /// A stop always wins. viam-server may handle a stop sent a moment after a command
     /// before the command itself, which would then start once the stop is done. So
@@ -1170,14 +1172,20 @@ impl Connector {
         }
     }
 
-    /// The client and kind of `component`, taken now. `method` names the call in errors.
+    /// The client to tell `component` to move through, and its kind, taken now.
+    /// `method` names the call in errors.
+    ///
+    /// The client is the connection kept for moves and stops, not the one pictures and
+    /// point clouds travel on: over Wi-Fi a point cloud fills a connection for seconds,
+    /// and a command behind it would wait as long.
     pub(crate) fn prepare(
         &self,
         component: &str,
         method: &'static str,
     ) -> Result<Prepared, MachineError> {
         let inner = self.shared.lock();
-        let (client, api) = component_in(&inner, component)?;
+        let (data, api) = component_in(&inner, component)?;
+        let client = inner.control.clone().unwrap_or(data);
         // Subscribed under the lock, so a loss after this point cannot be missed.
         let connection = self.shared.connection.subscribe();
         let mut stops = self.shared.stops.subscribe();
