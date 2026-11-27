@@ -7,6 +7,9 @@
 
 mod support;
 
+#[path = "support/link.rs"]
+mod link;
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +17,7 @@ use disrupt_engine::Engine;
 use disrupt_machine::{
     Client, Connector, KEPT_PER_SECOND, LIVE_PATIENCE, MachineError, SHOWN_PER_SECOND, State,
 };
+use link::Link;
 use support::{COMPONENTS, FakeMachine, eventually};
 
 const SOON: Duration = Duration::from_secs(10);
@@ -140,8 +144,10 @@ fn kept_between(connector: &Connector, camera: &str, t0_ns: i64, t1_ns: i64) -> 
         .count()
 }
 
+/// A machine on this computer has no link to fill, so its cameras are recorded whether
+/// shown or not.
 #[tokio::test(flavor = "multi_thread")]
-async fn every_camera_should_be_taken_on_its_own_while_connected() {
+async fn every_camera_of_a_machine_on_this_computer_should_be_taken_while_connected() {
     let machine = FakeMachine::start(COMPONENTS);
     let connector = connected(&machine).await;
     // Room for the first picture, which waits on the camera starting up.
@@ -283,4 +289,132 @@ async fn a_picture_should_be_timed_when_the_camera_took_it_not_when_it_arrived()
         (arrived - snapshot.t_ns) / 1_000_000
     );
     assert!(snapshot.t_ns >= before);
+}
+
+/// A machine with a camera, reached across a network (through a link on this
+/// computer's own address on its network), and the link, kept for as long as the
+/// connector uses it.
+async fn over_a_network(machine: &FakeMachine) -> (Connector, Link) {
+    let link = Link::on_the_network(machine.port()).await;
+    let connector = Connector::new(Arc::new(Engine::new(1)), Duration::from_secs(60));
+    connector.connect(&link.address, None);
+    assert!(
+        eventually(SOON, || connector.status().state == State::Connected).await,
+        "status is {:?}",
+        connector.status()
+    );
+    (connector, link)
+}
+
+/// How many pictures of `camera` were kept over the next `span`.
+async fn kept_over(connector: &Connector, camera: &str, span: Duration) -> usize {
+    let from = now_ns();
+    tokio::time::sleep(span).await;
+    kept_between(connector, camera, from, now_ns())
+}
+
+/// Pictures cross the same radio as the commands, so a camera nobody shows is not taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_across_a_network_should_not_be_taken_while_nothing_wants_it() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let (connector, _link) = over_a_network(&machine).await;
+
+    let kept = kept_over(&connector, "cam1", Duration::from_secs(2)).await;
+
+    assert_eq!((kept, connector.last_picture()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_across_a_network_should_be_taken_while_on_screen() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let (connector, _link) = over_a_network(&machine).await;
+    let viewer = connector.viewer();
+
+    viewer.on_screen(["cam1".to_owned()]);
+    // Room for the first picture, which waits on the camera starting up.
+    assert!(eventually(SOON, || connector.last_picture() > 0).await);
+    let kept = kept_over(&connector, "cam1", Duration::from_secs(2)).await;
+
+    let expected = (2.0 * KEPT_PER_SECOND) as usize;
+    assert!(
+        (expected * 6 / 10..=expected + 2).contains(&kept),
+        "kept {kept} in 2 s"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_across_a_network_should_stop_being_taken_once_off_screen() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let (connector, _link) = over_a_network(&machine).await;
+    let viewer = connector.viewer();
+    viewer.on_screen(["cam1".to_owned()]);
+    assert!(eventually(SOON, || connector.last_picture() > 0).await);
+
+    viewer.on_screen([]);
+    // A picture on its way may still arrive.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(
+        kept_over(&connector, "cam1", Duration::from_secs(1)).await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_across_a_network_should_stop_being_taken_once_its_viewer_has_gone() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let (connector, _link) = over_a_network(&machine).await;
+    let viewer = connector.viewer();
+    viewer.on_screen(["cam1".to_owned()]);
+    assert!(eventually(SOON, || connector.last_picture() > 0).await);
+
+    drop(viewer);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(
+        kept_over(&connector, "cam1", Duration::from_secs(1)).await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_camera_across_a_network_should_be_taken_while_a_recording_by_hand_is_on() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let (connector, _link) = over_a_network(&machine).await;
+
+    connector.record_cameras(true);
+    assert!(eventually(SOON, || connector.last_picture() > 0).await);
+    let recording = kept_over(&connector, "cam1", Duration::from_secs(1)).await;
+    connector.record_cameras(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert!(recording >= 5, "kept {recording} in 1 s while recording");
+    assert_eq!(
+        kept_over(&connector, "cam1", Duration::from_secs(1)).await,
+        0
+    );
+}
+
+/// The renderer's first ask for a camera nothing wanted must not be answered with the
+/// picture left from the last time something did, perhaps minutes old.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_across_a_network_shown_again_should_give_a_new_picture() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let (connector, _link) = over_a_network(&machine).await;
+    let viewer = connector.viewer();
+    viewer.on_screen(["cam1".to_owned()]);
+    assert!(eventually(SOON, || connector.last_picture() > 0).await);
+    viewer.on_screen([]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let left = connector
+        .picture_at("cam1", None, now_ns())
+        .expect("a picture left")
+        .t_ns;
+
+    let shown = connector
+        .next_picture("cam1", None, None, None)
+        .await
+        .expect("a picture");
+
+    assert!(shown.t_ns > left, "given the picture left from before");
 }

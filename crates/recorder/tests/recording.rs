@@ -23,6 +23,8 @@ struct Bench {
     address: Mutex<Option<String>>,
     log: Mutex<Vec<LogEntry>>,
     frames: Mutex<Option<(u64, Arc<FrameSystem>)>>,
+    /// What it was told of recordings by hand, in order.
+    cameras_recorded: Mutex<Vec<bool>>,
 }
 
 impl Bench {
@@ -53,6 +55,10 @@ impl Machine for Bench {
 
     fn frame_system(&self) -> Option<(u64, Arc<FrameSystem>)> {
         self.frames.lock().expect("lock").clone()
+    }
+
+    fn record_cameras(&self, recording: bool) {
+        self.cameras_recorded.lock().expect("lock").push(recording);
     }
 }
 
@@ -364,6 +370,52 @@ fn a_recording_started_by_hand_should_end_when_the_machine_disconnects() {
     wait_for("the recording to end", || {
         rig.recordings.status().named.is_none()
     });
+}
+
+impl Rig {
+    /// What the machine was told of recordings by hand, in order.
+    fn cameras_recorded(&self) -> Vec<bool> {
+        self.bench.cameras_recorded.lock().expect("lock").clone()
+    }
+}
+
+#[test]
+fn a_recording_by_hand_should_have_every_camera_taken_while_it_runs() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.record("run").expect("starts");
+    wait_for("the machine to be told it is on", || {
+        rig.cameras_recorded() == [true]
+    });
+
+    rig.recordings.end().expect("ends");
+
+    wait_for("the machine to be told it is off", || {
+        rig.cameras_recorded() == [true, false]
+    });
+}
+
+#[test]
+fn a_recording_by_hand_ended_by_a_disconnect_should_stop_taking_every_camera() {
+    let rig = rig();
+    rig.connect();
+    rig.recordings.record("run").expect("starts");
+
+    rig.disconnect();
+
+    wait_for("the machine to be told", || {
+        rig.cameras_recorded() == [true, false]
+    });
+}
+
+#[test]
+fn recording_on_its_own_should_not_take_every_camera() {
+    let rig = rig();
+    rig.connect();
+
+    rig.disconnect();
+
+    assert_eq!(rig.cameras_recorded(), Vec::<bool>::new());
 }
 
 #[test]

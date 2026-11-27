@@ -236,7 +236,7 @@ export function CameraView({
  * hidden, and a camera nobody can see must not be asked for pictures: they would be
  * taken, run through a vision service and recorded for nothing.
  */
-function onScreen(element: HTMLElement | null): boolean {
+export function onScreen(element: HTMLElement | null): boolean {
   if (!element) return false;
   // WebKitGTK before 2.44 has no checkVisibility; there it keeps asking, as before.
   if (typeof element.checkVisibility !== "function") return true;

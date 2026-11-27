@@ -19,6 +19,7 @@ import {
   visionAsked,
 } from "@/lib/workbench/vision";
 import { FOCUS, NUMBER, PRESS } from "../ui/styles";
+import { onScreen } from "../workbench/camera-view";
 import { useVisionServices } from "../workbench/use-vision-services";
 import { drawVision, fitLayer } from "../workbench/vision-layer";
 import { clockTime } from "./axis";
@@ -49,8 +50,10 @@ const utcOffsetNs = () => -new Date().getTimezoneOffset() * 60e9;
  * pictures of every camera shown at once.
  *
  * The machine's first camera is shown until the operator picks others; any number
- * can be shown side by side. The engine takes every camera on its own, shown or not,
- * so a camera picked now still has what it saw a minute ago.
+ * can be shown side by side. The engine takes every camera of a machine on this
+ * computer on its own, shown or not, so a camera picked now still has what it saw a
+ * minute ago; a machine across a network has a camera taken only while something
+ * shows it or a recording by hand is on, so there it may have nothing from before.
  */
 export function CameraPanel({
   link,
@@ -200,10 +203,32 @@ export function CameraTile({
       bitmap.close();
     };
 
+    // Over a network the engine takes a camera only while something shows it. This
+    // tile may show a moment from a second ago, with the pointer over the plots or
+    // the plots paused, so for as long as it can be seen it says the camera is on
+    // screen, not only while it asks for live pictures. A tile in a dashboard's
+    // hidden tab, or in a hidden window, cannot be seen, and asks for nothing.
+    let release: (() => void) | undefined;
+    const seen = (visible: boolean) => {
+      if (!visible) {
+        release?.();
+        release = undefined;
+      } else {
+        release ??= link.showCamera(camera);
+      }
+    };
+    // Frames stop while the window is hidden, so this is heard from instead.
+    const windowSeen = () => {
+      if (document.hidden) seen(false);
+    };
+    document.addEventListener("visibilitychange", windowSeen);
+
     let animation = requestAnimationFrame(function look() {
       animation = requestAnimationFrame(look);
+      const visible = !document.hidden && onScreen(canvas.current);
+      seen(visible);
       const window = windowRef.current;
-      if (busy || !window || document.hidden) return;
+      if (busy || !window || !visible) return;
       const moment = cameraMoment(
         { following: window.following, t1Ns: window.t1Ns, playback },
         pointerRef.current,
@@ -278,6 +303,8 @@ export function CameraTile({
     return () => {
       live = false;
       cancelAnimationFrame(animation);
+      document.removeEventListener("visibilitychange", windowSeen);
+      release?.();
     };
   }, [link, camera, source, asked, playback, windowRef, pointerRef]);
 

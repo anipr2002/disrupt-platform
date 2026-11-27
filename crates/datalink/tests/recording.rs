@@ -268,7 +268,8 @@ async fn a_recording_should_hold_what_a_camera_saw_though_nobody_showed_it() {
         r["state"] == "connected"
     })
     .await;
-    // No picture is asked for: the camera is taken on its own.
+    // No picture is asked for: the camera of a machine on this computer is taken on
+    // its own.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let recording = exchange(&mut live, r#"{"type":"recording","id":4}"#).await;
     let file = recording["auto"]["file"]

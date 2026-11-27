@@ -10,7 +10,7 @@ use disrupt_machine::{
     ANSWER_WITHIN, ApiKey, Change, Command, ConfigVersion, Connector, Gains, Goal, Health,
     HealthChange, KeptPicture, KeyProblem, Level, LogEntry, LogFilter, MachineError, MadeMachine,
     MadeMachines, ModuleState, Outcome, PICTURE_MEMORY, PartState, Parts, Pose, State, Status,
-    StepRun, Subject, TermSize,
+    StepRun, Subject, TermSize, Viewer,
 };
 use disrupt_recorder::{
     Active, Episode, Found, Listing, OpenEpisode, RecordedSignal, Recordings, Replay, Search, Side,
@@ -43,9 +43,9 @@ pub struct Link {
 /// What one renderer connection shows: the machine as it is now, or a recording.
 #[derive(Clone)]
 pub(crate) enum View {
-    /// The live engine, machine and agents, and the shells this connection has open
-    /// on the machine.
-    Live(Shells),
+    /// The live engine, machine and agents, and what this connection has open and on
+    /// screen.
+    Live(Live),
     /// A recording, played back. Plots, logs, agent calls and pictures come from it;
     /// nothing that would change the machine is accepted, except Stop, which always
     /// reaches the live machine.
@@ -71,6 +71,24 @@ pub(crate) enum Reply {
     Text(String),
     /// An encoded frame or picture.
     Binary(Vec<u8>),
+}
+
+/// What one renderer connection to the live machine holds: the shells it has open, and
+/// the cameras it says it has on screen, both let go of when it ends.
+#[derive(Clone)]
+pub(crate) struct Live {
+    pub(crate) shells: Shells,
+    pub(crate) viewer: Arc<Viewer>,
+}
+
+impl Live {
+    /// A connection's own, with no shells open and no cameras on screen.
+    pub(crate) fn new(connector: &Connector) -> Self {
+        Self {
+            shells: Shells::default(),
+            viewer: Arc::new(connector.viewer()),
+        }
+    }
 }
 
 /// The most stretches given of each recording when a `find` request does not say.
@@ -318,6 +336,11 @@ pub(crate) enum Request {
         /// The reply is the camera's newest picture taken after it, waited for.
         #[serde(default)]
         after_ns: Option<String>,
+    },
+    /// The cameras this connection has on screen now, all of them, by name.
+    OnScreen {
+        id: u32,
+        cameras: Vec<String>,
     },
     /// The vision services whose own camera is `camera`.
     Vision {
@@ -1904,7 +1927,7 @@ pub(crate) fn parse(request_json: &str) -> Result<Request, Reply> {
 #[cfg(test)]
 pub(crate) async fn handle(link: &Link, request_json: &str) -> Reply {
     match parse(request_json) {
-        Ok(request) => answer(link, &View::Live(Shells::default()), request).await,
+        Ok(request) => answer(link, &View::Live(Live::new(&link.connector)), request).await,
         Err(reply) => reply,
     }
 }
@@ -2003,7 +2026,7 @@ pub(crate) fn start(
             })
         }
         (
-            View::Live(shells),
+            View::Live(Live { shells, .. }),
             Request::ShellOpen {
                 id,
                 service,
@@ -2026,7 +2049,7 @@ pub(crate) fn start(
                 }
             })
         }
-        (View::Live(shells), Request::ShellRead { id, shell }) => {
+        (View::Live(Live { shells, .. }), Request::ShellRead { id, shell }) => {
             let shells = shells.clone();
             Box::pin(async move {
                 let Some(open) = shells.get(shell) else {
@@ -2058,7 +2081,7 @@ fn no_shell(id: u32, shell: u32) -> Reply {
 /// The shell numbered `shell` this connection has open, if any.
 fn open_shell(view: &View, shell: u32) -> Option<Arc<disrupt_machine::Shell>> {
     match view {
-        View::Live(shells) => shells.get(shell),
+        View::Live(Live { shells, .. }) => shells.get(shell),
         View::Recording(_) => None,
     }
 }
@@ -2543,6 +2566,14 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             View::Live(_) => crate::calibration::lens(id, connector, &camera).await,
             View::Recording(_) => error(Some(id), CALIBRATE_LIVE),
         },
+
+        Request::OnScreen { id, cameras } => {
+            // A recording played back takes no pictures, so it has nothing to say.
+            if let View::Live(live) = view {
+                live.viewer.on_screen(cameras);
+            }
+            Reply::Text(serde_json::json!({ "type": "on_screen", "id": id }).to_string())
+        }
 
         Request::Vision { id, camera } => match view {
             View::Live(_) => {
@@ -4014,6 +4045,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn on_screen_should_be_answered_when_live() {
+        let reply = ask(
+            &engine(),
+            r#"{"type":"on_screen","id":14,"cameras":["cam1","cam2"]}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply,
+            Reply::Text(r#"{"type":"on_screen","id":14}"#.to_owned())
+        );
+    }
+
+    #[test]
+    fn on_screen_should_need_its_cameras() {
+        let refused = parse(r#"{"type":"on_screen","id":14}"#).err();
+
+        assert!(refused.is_some());
+    }
+
+    #[tokio::test]
     async fn place_base_should_be_answered_when_live() {
         let reply = ask(
             &engine(),
@@ -5050,7 +5102,7 @@ mod tests {
             parse(r#"{"type":"shell_open","id":6,"service":"shell","cols":80,"rows":24}"#)
                 .expect("a request");
 
-        let reply = start(&link, &View::Live(Shells::default()), request).await;
+        let reply = start(&link, &View::Live(Live::new(&link.connector)), request).await;
 
         assert_eq!(
             reply,

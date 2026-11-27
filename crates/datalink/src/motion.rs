@@ -191,7 +191,7 @@ mod tests {
 
         let reply = planned(
             9,
-            &View::Live(crate::shells::Shells::default()),
+            &View::Live(crate::protocol::Live::new(&connector)),
             &connector,
             3,
         );

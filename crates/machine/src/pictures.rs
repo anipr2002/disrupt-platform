@@ -1,7 +1,7 @@
 //! The pictures the machine's cameras took recently, kept in memory.
 //!
-//! Every camera is taken on its own while connected (see the `capture` module), and
-//! an agent may take one too. Each picture is kept here as it arrives, so a paused
+//! Each camera is taken on its own while connected and something wants it (see the
+//! `capture` module), and an agent may take one too. Each picture is kept here as it arrives, so a paused
 //! timeline can show what a camera saw a few seconds ago without waiting for the
 //! recording being written to be finished, and so the recorder can write every one.
 //! Once the pictures take more than a set amount of memory, the camera holding the

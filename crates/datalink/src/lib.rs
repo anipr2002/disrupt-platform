@@ -66,6 +66,7 @@
 //! | `{"type":"segments","id":72,"camera":"cam1","points":200000,"at_ns":"…"}` | binary segments: the newest found by then that are still kept, or that a recording holds |
 //! | `{"type":"vision","id":54,"camera":"cam1"}` | text: `{"type":"vision","id":54,"services":[{"name","detections","classifications","segments"}]}`, the vision services whose own camera this is, by name; none in a recording |
 //! | `{"type":"image","id":55,"component":"cam1","vision":"finder"}` | binary picture taken by that vision service, with what it found in the header's `vision` |
+//! | `{"type":"on_screen","id":69,"cameras":["cam1"]}` | text: `{"type":"on_screen","id":69}`; every camera this connection has on screen now, by name, replacing what it said before, so over a network they are taken while it shows them (see below) |
 //! | `{"type":"recording","id":19}` | text: `{"type":"recording","id":19,"folder","auto","named","problem","episode"}`; `auto` and `named` are `{"file","name","machine","started_ns"}` or null |
 //! | `{"type":"recordings","id":20}` | text: `{"type":"recordings","id":20,"files":[{"file","name","kept","machine","t0_ns","t1_ns","bytes","writing","problem","episodes"}]}`, newest first |
 //! | `{"type":"record","id":21,"name":"arm test"}` | text: a `recording` reply, once the file is started |
@@ -197,11 +198,22 @@
 //! Commands run in the machine connection's session, so viam-server stops what they
 //! started if the app goes quiet. See `disrupt_machine::Command`.
 //!
-//! Every camera of the machine connected is taken on its own, whether or not anything
-//! shows it: `disrupt_machine::KEPT_PER_SECOND` times a second, and while a renderer
-//! shows it live, as fast as it answers up to `disrupt_machine::SHOWN_PER_SECOND`. Each
-//! picture is timed when the camera says it took it (see `disrupt_machine::Connector::
-//! next_picture`), kept in memory, and written into the recordings.
+//! Every camera of a machine on this computer (reached at a loopback address) is taken
+//! on its own, whether or not anything shows it: `disrupt_machine::KEPT_PER_SECOND`
+//! times a second, and while a renderer shows it live, as fast as it answers up to
+//! `disrupt_machine::SHOWN_PER_SECOND`. A machine across a network has a camera taken
+//! only while something wants it, since its pictures cross the link the commands
+//! share: while a renderer shows it live, while any connection's last `on_screen`
+//! named it, or while a recording by hand (`record`) is on, which takes every camera.
+//! A connection's `on_screen` is forgotten when it closes. A renderer that may show a
+//! camera's picture of a moment past, not only live ones, says so with `on_screen` for
+//! as long as the camera is on screen. Each picture is timed when the camera says it
+//! took it (see `disrupt_machine::Connector::next_picture`), kept in memory, and
+//! written into the recordings.
+//!
+//! Commands, `do_command`, plans run, stops and the session's heartbeats travel on a
+//! connection to the machine of their own, in the same session, so a picture or point
+//! cloud on its way never holds one up.
 //!
 //! `image` gives a camera's newest picture and is answered out of order, like
 //! `control`, so a slow camera never holds up a frame. A renderer showing a camera live
@@ -228,7 +240,8 @@
 //! Every picture taken is kept in memory for a while, up to
 //! `disrupt_machine::PICTURE_MEMORY` and only of the machine connected now, so `image`
 //! with `"at_ns":"…"` gives the newest one taken by then instead of asking the camera,
-//! which is how a paused timeline shows what a camera saw, shown or not.
+//! which is how a paused timeline shows what a camera saw, shown or not, while it was
+//! taken.
 //! `cameras` names the machine's cameras, or a recording's.
 //!
 //! `cloud` asks a camera for its point cloud and is answered out of order, like
@@ -536,11 +549,12 @@ async fn handle_connection(
     let mut socket = tokio_tungstenite::accept_hdr_async(stream, authorise).await?;
     tracing::debug!(?peer, "renderer connected");
 
-    // Every shell this connection opens is closed when it ends, however it ends.
-    let shells = shells::Shells::default();
-    let _closing = shells::CloseOnDrop(shells.clone());
+    // Every shell this connection opens is closed when it ends, however it ends, and
+    // the cameras it has on screen are forgotten.
+    let live = protocol::Live::new(&link.connector);
+    let _closing = shells::CloseOnDrop(live.shells.clone());
     let view = match recording {
-        None => View::Live(shells),
+        None => View::Live(live),
         Some(file) => {
             let recordings = Arc::clone(&link.recordings);
             let opened = tokio::task::spawn_blocking(move || {

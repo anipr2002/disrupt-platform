@@ -1,8 +1,9 @@
 //! Every picture the machine connection keeps, written into the recordings.
 //!
-//! Each camera of the machine connected is taken on its own, whether or not anyone
-//! shows it (see `disrupt_machine::Connector::next_picture`), and so is every picture an
-//! agent asks for. This hands each one to the recorder as it is kept, with what a
+//! Each camera of the machine connected is taken on its own while something wants it,
+//! and always on a machine on this computer (see `disrupt_machine::Connector::
+//! next_picture` and `on_screen` in `lib.rs`), and so is every picture an agent asks
+//! for. This hands each one to the recorder as it is kept, with what a
 //! vision service found in it when one took it, so a recording holds what every camera
 //! saw at the rate it was kept. It lives here because the data link is what holds both
 //! the machine connection and the recordings.

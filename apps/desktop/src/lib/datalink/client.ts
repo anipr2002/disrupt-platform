@@ -1082,6 +1082,7 @@ type TextReply =
   | { type: "shell_resized"; id: number }
   | { type: "shell_output"; id: number; data: string; ended: string | null }
   | { type: "shell_closed"; id: number }
+  | { type: "on_screen"; id: number }
   | { type: "error"; id: number | null; message: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
@@ -1108,6 +1109,13 @@ export class DataLink {
     Pending<Record<string, unknown>>
   >();
   private readonly pictures = new Map<number, Pending<Picture>>();
+  private readonly onScreenSaid = new Map<number, Pending<void>>();
+  /** How many panels have each camera on screen, by name. */
+  private readonly onScreen = new Map<string, number>();
+  /** The cameras the engine was last told are on screen, so it is not told twice. */
+  private onScreenTold = "[]";
+  /** Set while telling the engine waits for the end of the current task. */
+  private onScreenTelling = false;
   private readonly cloudReplies = new Map<number, Pending<PointCloud>>();
   private readonly cloudLists = new Map<number, Pending<string[]>>();
   private readonly segmentReplies = new Map<number, Pending<Segments>>();
@@ -1240,6 +1248,7 @@ export class DataLink {
       this.configChanges.size +
       this.commandResults.size +
       this.pictures.size +
+      this.onScreenSaid.size +
       this.cloudReplies.size +
       this.cloudLists.size +
       this.segmentReplies.size +
@@ -1607,6 +1616,46 @@ export class DataLink {
       vision,
       // Live only: one newer than this, waited for.
       after_ns: afterNs?.toString(),
+    });
+  }
+
+  /**
+   * Says the camera called `camera` is on screen, until the function given back is
+   * called. Over a network the engine takes a camera only while something shows it or
+   * a recording asks for it, so a panel that may show the camera's pictures of a
+   * moment, not only live ones, says so for as long as it is open: its pictures are
+   * then still taken, and there are some to show when it looks. Any number of panels
+   * may say so of one camera; the engine hears only when the set of cameras changes,
+   * once per task however many panels open or close in it.
+   */
+  showCamera(camera: string): () => void {
+    this.onScreen.set(camera, (this.onScreen.get(camera) ?? 0) + 1);
+    this.tellOnScreen();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.onScreen.get(camera) ?? 1) - 1;
+      if (left > 0) this.onScreen.set(camera, left);
+      else this.onScreen.delete(camera);
+      this.tellOnScreen();
+    };
+  }
+
+  /** Tells the engine which cameras are on screen, once the current task ends. */
+  private tellOnScreen(): void {
+    if (this.onScreenTelling) return;
+    this.onScreenTelling = true;
+    queueMicrotask(() => {
+      this.onScreenTelling = false;
+      const cameras = [...this.onScreen.keys()].sort();
+      const told = JSON.stringify(cameras);
+      if (told === this.onScreenTold) return;
+      this.onScreenTold = told;
+      // Nothing to do if it fails: a link that closed has nothing on screen.
+      this.request(this.onScreenSaid, { type: "on_screen", cameras }).catch(
+        () => {},
+      );
     });
   }
 
@@ -2484,6 +2533,8 @@ export class DataLink {
       reply.type === "shell_closed"
     ) {
       settle(this.shellDones, reply.id, undefined);
+    } else if (reply.type === "on_screen") {
+      settle(this.onScreenSaid, reply.id, undefined);
     } else if (reply.type === "shell_output") {
       settle(this.shellReads, reply.id, {
         data: reply.data,
@@ -2533,6 +2584,7 @@ export class DataLink {
       this.configChanges,
       this.commandResults,
       this.pictures,
+      this.onScreenSaid,
       this.cloudReplies,
       this.cloudLists,
       this.segmentReplies,

@@ -114,6 +114,10 @@ pub trait Machine: Send + Sync + 'static {
     fn visual_events(&self, _after: u64) -> Vec<VisualEvent> {
         Vec::new()
     }
+    /// Told whether a recording by hand is on, which records every camera, so the
+    /// machine takes them all while it is, not only those shown (see
+    /// `Connector::record_cameras`).
+    fn record_cameras(&self, _recording: bool) {}
 }
 
 impl Machine for Connector {
@@ -148,6 +152,10 @@ impl Machine for Connector {
 
     fn visual_events(&self, after: u64) -> Vec<VisualEvent> {
         Connector::visuals(self).events_after(after)
+    }
+
+    fn record_cameras(&self, recording: bool) {
+        Connector::record_cameras(self, recording);
     }
 }
 

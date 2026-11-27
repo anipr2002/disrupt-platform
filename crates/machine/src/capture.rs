@@ -1,33 +1,26 @@
-//! Taking every camera's pictures on its own, while a machine is connected.
+//! Taking every camera's pictures on its own, while a machine is connected and
+//! something wants them.
 //!
 //! Each camera has a loop of its own that asks it for a picture over and over, keeps
-//! each one (see the `pictures` module) and so has it written into the recording. It
-//! runs whether or not anyone is looking, so a camera nobody was watching still shows
-//! what it saw when the operator scrolls back to the moment something went wrong.
+//! each one (see the `pictures` module) and so has it written into the recording.
 //!
-//! A camera nobody shows is taken [`KEPT_PER_SECOND`] times a second, enough to see
-//! what happened at a moment to a tenth of a second without loading the robot's
-//! computer or the disk with pictures nobody may look at. A camera shown live, on
-//! Control or under the plots, is taken as fast as it answers, up to
+//! A machine on this computer, reached at a loopback address, has every camera taken
+//! whether or not anyone is looking, so a camera nobody was watching still shows what
+//! it saw when the operator scrolls back to the moment something went wrong: there is
+//! no link to fill. Over a network a camera is taken only while something wants it,
+//! since each picture crosses the same radio as the commands and readings, and a
+//! robot's cameras can fill Wi-Fi by themselves: while a renderer shows it live, while a panel says it has
+//! it on screen ([`crate::Viewer`]), or while a recording by hand is on
+//! ([`crate::Connector::record_cameras`]), which records every camera. Otherwise its
+//! loop waits, asking nothing, until one of those wakes it.
+//!
+//! A camera taken but not shown live is taken [`KEPT_PER_SECOND`] times a second,
+//! enough to see what happened at a moment to a tenth of a second without loading the
+//! robot's computer or the disk with pictures nobody may look at. A camera shown live,
+//! on Control or under the plots, is taken as fast as it answers, up to
 //! [`SHOWN_PER_SECOND`]. Shown through a vision service, it is taken through that
 //! service instead, with what the service found in each picture.
-//!
-//! A renderer showing a camera live asks for the newest picture newer than the one it
-//! has ([`crate::Connector::next_picture`]) and is answered as soon as there is one, so
-//! a picture reaches the screen as soon after it was taken as the loop allows, and a
-//! renderer that falls behind skips pictures rather than queueing them.
-//!
-//! # When a picture was taken
-//!
-//! viam-server's cameras say when they took each picture (`captured_at`), by the
-//! machine's clock. That is used, put on this computer's clock with the offset the
-//! machine's sampler measured when it runs there, and otherwise as it is, since a
-//! machine on this computer, or one kept in time by NTP, shares this computer's
-//! clock. A time that cannot be right, later than the answer arrived or long before
-//! the picture was asked for, says the clocks differ, and then the picture is timed
-//! halfway between asking and hearing back, as every reading is.
-
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -36,7 +29,7 @@ use tokio::sync::Notify;
 use crate::MachineError;
 use crate::connector::Current;
 
-/// Pictures a second each camera is taken at while nothing shows it.
+/// Pictures a second each camera is taken at while it is wanted but not shown live.
 pub const KEPT_PER_SECOND: f64 = 10.0;
 /// Pictures a second a camera shown live is taken at, at most. A slower camera gives
 /// what it can.
@@ -77,12 +70,42 @@ pub(crate) fn taken_at(
     }
 }
 
-/// Which cameras are shown live, how each is taken, and why the last try failed.
+/// Which cameras are wanted and shown live, how each is taken, and why the last try
+/// failed.
 pub(crate) struct Watches {
-    cameras: Mutex<HashMap<String, Watch>>,
+    cameras: Mutex<Cameras>,
     /// Bumped whenever a picture is kept or a camera fails or recovers, so a request
     /// waiting for a picture, or the recorder, wakes.
     events: tokio::sync::watch::Sender<u64>,
+}
+
+/// What wants each camera taken.
+#[derive(Default)]
+struct Cameras {
+    each: HashMap<String, Watch>,
+    /// The cameras each viewer, such as one renderer's connection, has on screen.
+    on_screen: HashMap<u64, HashSet<String>>,
+    /// Set while the machine is on this computer: every camera is taken.
+    nearby: bool,
+    /// Set while a recording by hand is on: every camera is taken.
+    recording: bool,
+}
+
+impl Cameras {
+    /// Whether `camera` is to be taken at all at `now`.
+    fn wanted(&self, camera: &str, now: Instant) -> bool {
+        self.nearby
+            || self.recording
+            || self.on_screen.values().any(|shown| shown.contains(camera))
+            || self.each.get(camera).is_some_and(|watch| watch.shown(now))
+    }
+
+    /// Wakes the loop of every camera, to work out again how it is taken.
+    fn wake_all(&self) {
+        for watch in self.each.values() {
+            watch.wake.notify_one();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -92,49 +115,101 @@ struct Watch {
     through: Option<String>,
     /// Why the last try failed, until one succeeds.
     problem: Option<MachineError>,
-    /// Wakes the camera's loop when it is newly shown, to go faster at once.
+    /// Wakes the camera's loop when it is newly wanted or shown, to go at once.
     wake: Arc<Notify>,
+}
+
+impl Watch {
+    fn shown(&self, now: Instant) -> bool {
+        self.shown_until.is_some_and(|until| until > now)
+    }
 }
 
 /// How a camera's loop takes its next picture.
 pub(crate) struct Pace {
-    /// The time from one picture to the next.
-    pub(crate) every: Duration,
+    /// The time from one picture to the next; `None` while nothing wants the camera.
+    pub(crate) every: Option<Duration>,
     /// The vision service to take it through, if any.
     pub(crate) through: Option<String>,
-    /// Notified when the camera is newly shown.
+    /// Notified when the camera is newly wanted or shown.
     pub(crate) wake: Arc<Notify>,
 }
 
 impl Default for Watches {
     fn default() -> Self {
         Self {
-            cameras: Mutex::new(HashMap::new()),
+            cameras: Mutex::new(Cameras::default()),
             events: tokio::sync::watch::Sender::new(0),
         }
     }
 }
 
 impl Watches {
-    fn cameras(&self) -> std::sync::MutexGuard<'_, HashMap<String, Watch>> {
+    fn cameras(&self) -> std::sync::MutexGuard<'_, Cameras> {
         self.cameras.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Notes that `camera` is shown live now, through the vision service `through` if
-    /// one is named, and wakes its loop if that changes how it is taken.
-    pub(crate) fn show(&self, camera: &str, through: Option<&str>) {
-        self.show_at(camera, through, Instant::now());
+    /// one is named, and wakes its loop if that changes how it is taken. Says whether
+    /// the camera was being taken already.
+    pub(crate) fn show(&self, camera: &str, through: Option<&str>) -> bool {
+        self.show_at(camera, through, Instant::now())
     }
 
-    fn show_at(&self, camera: &str, through: Option<&str>, now: Instant) {
+    fn show_at(&self, camera: &str, through: Option<&str>, now: Instant) -> bool {
         let mut cameras = self.cameras();
-        let watch = cameras.entry(camera.to_owned()).or_default();
-        let was_shown = watch.shown_until.is_some_and(|until| until > now);
+        let was_wanted = cameras.wanted(camera, now);
+        let watch = cameras.each.entry(camera.to_owned()).or_default();
+        let was_shown = watch.shown(now);
         let changed = !was_shown || watch.through.as_deref() != through;
         watch.shown_until = Some(now + SHOWN_FOR);
         watch.through = through.map(str::to_owned);
         if changed {
             watch.wake.notify_one();
+        }
+        was_wanted
+    }
+
+    /// Notes that `viewer` has exactly `cameras` on screen, and wakes the loop of each
+    /// that was not wanted before.
+    pub(crate) fn on_screen(&self, viewer: u64, cameras: HashSet<String>) {
+        let mut all = self.cameras();
+        let now = Instant::now();
+        let newly: Vec<String> = cameras
+            .iter()
+            .filter(|camera| !all.wanted(camera, now))
+            .cloned()
+            .collect();
+        if cameras.is_empty() {
+            all.on_screen.remove(&viewer);
+        } else {
+            all.on_screen.insert(viewer, cameras);
+        }
+        for camera in newly {
+            all.each.entry(camera).or_default().wake.notify_one();
+        }
+    }
+
+    /// Forgets what `viewer` had on screen, as it has gone.
+    pub(crate) fn forget_viewer(&self, viewer: u64) {
+        self.cameras().on_screen.remove(&viewer);
+    }
+
+    /// Notes whether the machine is on this computer, where every camera is taken.
+    pub(crate) fn set_nearby(&self, nearby: bool) {
+        let mut cameras = self.cameras();
+        cameras.nearby = nearby;
+        if nearby {
+            cameras.wake_all();
+        }
+    }
+
+    /// Notes whether a recording by hand is on, which takes every camera.
+    pub(crate) fn set_recording(&self, recording: bool) {
+        let mut cameras = self.cameras();
+        cameras.recording = recording;
+        if recording {
+            cameras.wake_all();
         }
     }
 
@@ -145,16 +220,17 @@ impl Watches {
 
     fn pace_at(&self, camera: &str, now: Instant) -> Pace {
         let mut cameras = self.cameras();
-        let watch = cameras.entry(camera.to_owned()).or_default();
-        let shown = watch.shown_until.is_some_and(|until| until > now);
+        let wanted = cameras.wanted(camera, now);
+        let watch = cameras.each.entry(camera.to_owned()).or_default();
+        let shown = watch.shown(now);
         Pace {
-            every: Duration::from_secs_f64(
-                1.0 / if shown {
-                    SHOWN_PER_SECOND
-                } else {
-                    KEPT_PER_SECOND
-                },
-            ),
+            every: if shown {
+                Some(Duration::from_secs_f64(1.0 / SHOWN_PER_SECOND))
+            } else if wanted {
+                Some(Duration::from_secs_f64(1.0 / KEPT_PER_SECOND))
+            } else {
+                None
+            },
             through: if shown { watch.through.clone() } else { None },
             wake: Arc::clone(&watch.wake),
         }
@@ -164,7 +240,7 @@ impl Watches {
     pub(crate) fn tried(&self, camera: &str, problem: Option<MachineError>) {
         let changed = {
             let mut cameras = self.cameras();
-            let watch = cameras.entry(camera.to_owned()).or_default();
+            let watch = cameras.each.entry(camera.to_owned()).or_default();
             let changed = watch.problem != problem;
             watch.problem = problem;
             changed
@@ -176,7 +252,10 @@ impl Watches {
 
     /// Why the last try to take `camera` failed, until one succeeds.
     pub(crate) fn problem(&self, camera: &str) -> Option<MachineError> {
-        self.cameras().get(camera).and_then(|w| w.problem.clone())
+        self.cameras()
+            .each
+            .get(camera)
+            .and_then(|w| w.problem.clone())
     }
 
     /// Wakes everything waiting for a picture.
@@ -189,9 +268,15 @@ impl Watches {
         self.events.subscribe()
     }
 
-    /// Forgets every camera, as another machine is connected to.
+    /// Forgets every camera, as another machine is connected to. What viewers have on
+    /// screen and whether a recording by hand is on stay: they are of this app, by the
+    /// cameras' names, not of the machine.
     pub(crate) fn clear(&self) {
-        self.cameras().clear();
+        {
+            let mut cameras = self.cameras();
+            cameras.each.clear();
+            cameras.nearby = false;
+        }
         self.bump();
     }
 }
@@ -201,9 +286,14 @@ pub(crate) async fn capture_forever(current: Current, camera: String) {
     let mut last: Option<Instant> = None;
     loop {
         let pace = current.watches().pace(&camera);
+        let Some(every) = pace.every else {
+            // Nothing wants it: nothing is asked of the camera until something does.
+            pace.wake.notified().await;
+            continue;
+        };
         if let Some(last) = last {
             tokio::select! {
-                () = tokio::time::sleep_until((last + pace.every).into()) => {}
+                () = tokio::time::sleep_until((last + every).into()) => {}
                 // Shown now: how fast to go has changed, so it is worked out again.
                 () = pace.wake.notified() => continue,
             }
@@ -279,23 +369,116 @@ mod tests {
         );
     }
 
+    const KEPT: Option<Duration> = Some(Duration::from_millis(100));
+    const SHOWN: Option<Duration> = Some(Duration::from_nanos(33_333_333));
+
+    #[test]
+    fn a_camera_nothing_wants_should_not_be_taken() {
+        let watches = Watches::default();
+
+        assert_eq!(watches.pace("cam1").every, None);
+    }
+
     #[test]
     fn a_camera_should_go_faster_while_shown() {
         let watches = Watches::default();
+        watches.set_nearby(true);
         let before = watches.pace("cam1").every;
 
         watches.show("cam1", None);
 
+        assert_eq!((before, watches.pace("cam1").every), (KEPT, SHOWN));
+        assert_eq!(watches.pace("cam2").every, KEPT);
+    }
+
+    #[test]
+    fn a_camera_shown_should_be_taken_though_nothing_else_wants_it() {
+        let watches = Watches::default();
+
+        watches.show("cam1", None);
+
+        assert_eq!(watches.pace("cam1").every, SHOWN);
+    }
+
+    #[test]
+    fn every_camera_should_be_taken_on_this_computer() {
+        let watches = Watches::default();
+
+        watches.set_nearby(true);
+
+        assert_eq!(watches.pace("cam1").every, KEPT);
+    }
+
+    #[test]
+    fn a_camera_on_screen_should_be_taken_until_it_is_not() {
+        let watches = Watches::default();
+
+        watches.on_screen(1, HashSet::from(["cam1".to_owned()]));
+        let on = (watches.pace("cam1").every, watches.pace("cam2").every);
+        watches.on_screen(1, HashSet::new());
+
+        assert_eq!((on, watches.pace("cam1").every), ((KEPT, None), None));
+    }
+
+    #[test]
+    fn a_camera_should_stay_on_screen_while_another_viewer_has_it() {
+        let watches = Watches::default();
+        watches.on_screen(1, HashSet::from(["cam1".to_owned()]));
+        watches.on_screen(2, HashSet::from(["cam1".to_owned()]));
+
+        watches.forget_viewer(1);
+
+        assert_eq!(watches.pace("cam1").every, KEPT);
+    }
+
+    #[test]
+    fn a_camera_should_stop_being_taken_once_its_viewer_has_gone() {
+        let watches = Watches::default();
+        watches.on_screen(1, HashSet::from(["cam1".to_owned()]));
+
+        watches.forget_viewer(1);
+
+        assert_eq!(watches.pace("cam1").every, None);
+    }
+
+    #[test]
+    fn every_camera_should_be_taken_while_a_recording_by_hand_is_on() {
+        let watches = Watches::default();
+
+        watches.set_recording(true);
+        let recording = watches.pace("cam1").every;
+        watches.set_recording(false);
+
+        assert_eq!((recording, watches.pace("cam1").every), (KEPT, None));
+    }
+
+    #[test]
+    fn another_machine_should_keep_what_is_on_screen_and_recorded() {
+        let watches = Watches::default();
+        watches.on_screen(1, HashSet::from(["cam1".to_owned()]));
+        watches.set_recording(true);
+        watches.set_nearby(true);
+
+        watches.clear();
+        watches.set_recording(false);
+
         assert_eq!(
-            (before, watches.pace("cam1").every),
-            (
-                Duration::from_secs_f64(1.0 / KEPT_PER_SECOND),
-                Duration::from_secs_f64(1.0 / SHOWN_PER_SECOND)
-            )
+            (watches.pace("cam1").every, watches.pace("cam2").every),
+            (KEPT, None)
         );
+    }
+
+    #[test]
+    fn showing_a_camera_should_say_whether_it_was_taken_already() {
+        let watches = Watches::default();
+        watches.on_screen(1, HashSet::from(["cam2".to_owned()]));
+
+        let first = watches.show("cam1", None);
+        let again = watches.show("cam1", None);
+
         assert_eq!(
-            watches.pace("cam2").every,
-            Duration::from_secs_f64(1.0 / KEPT_PER_SECOND)
+            (first, again, watches.show("cam2", None)),
+            (false, true, true)
         );
     }
 
@@ -318,13 +501,20 @@ mod tests {
     #[test]
     fn a_camera_should_slow_down_once_no_longer_shown() {
         let watches = Watches::default();
+        watches.set_nearby(true);
         let start = Instant::now();
         watches.show_at("cam1", None, start);
 
-        assert_eq!(
-            watches.pace_at("cam1", start + SHOWN_FOR).every,
-            Duration::from_secs_f64(1.0 / KEPT_PER_SECOND)
-        );
+        assert_eq!(watches.pace_at("cam1", start + SHOWN_FOR).every, KEPT);
+    }
+
+    #[test]
+    fn a_camera_should_rest_once_no_longer_shown_and_not_wanted() {
+        let watches = Watches::default();
+        let start = Instant::now();
+        watches.show_at("cam1", None, start);
+
+        assert_eq!(watches.pace_at("cam1", start + SHOWN_FOR).every, None);
     }
 
     #[test]
@@ -341,6 +531,30 @@ mod tests {
         let through = futures_now(wake.notified());
 
         assert_eq!((first, again, through), (true, false, true));
+    }
+
+    #[test]
+    fn putting_a_camera_on_screen_should_wake_its_loop_once() {
+        let watches = Watches::default();
+        let wake = watches.pace("cam1").wake;
+
+        watches.on_screen(1, HashSet::from(["cam1".to_owned()]));
+        let first = futures_now(wake.notified());
+        // Already wanted: nothing about how it is taken changed.
+        watches.on_screen(2, HashSet::from(["cam1".to_owned()]));
+        let again = futures_now(wake.notified());
+
+        assert_eq!((first, again), (true, false));
+    }
+
+    #[test]
+    fn a_recording_by_hand_should_wake_every_loop() {
+        let watches = Watches::default();
+        let wakes = [watches.pace("cam1").wake, watches.pace("cam2").wake];
+
+        watches.set_recording(true);
+
+        assert!(wakes.iter().all(|wake| futures_now(wake.notified())));
     }
 
     #[test]

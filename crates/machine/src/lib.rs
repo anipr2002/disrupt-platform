@@ -125,7 +125,7 @@ pub use command::{Command, Outcome, Pose, can_move};
 pub use config_edit::{ConfigChange, change_config, with_attributes, with_frame};
 pub use connector::{
     Connector, KeyProblem, READS_PER_SECOND, Resource, RunStatus, SEGMENTS_PER_SECOND, Snapshot,
-    State, Status, TakenCloud, TakenSegments,
+    State, Status, TakenCloud, TakenSegments, Viewer,
 };
 pub use frames::{
     Frame, FrameSystem, FramesSeen, Geometry, Joint, JointKind, Link, Model, Placement, Rotation,

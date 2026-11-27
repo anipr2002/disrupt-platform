@@ -22,7 +22,11 @@ import {
 } from "./e2e/replay-engine";
 import { ROVER_RECORDINGS_FOLDER } from "./e2e/rover-folder";
 import { SEGMENTS_RECORDINGS_FOLDER } from "./e2e/segments-folder";
-import { VIDEO_RECORDINGS_FOLDER } from "./e2e/video-folder";
+import {
+  NETWORK_DASHBOARDS_FOLDER,
+  NETWORK_RECORDINGS_FOLDER,
+  VIDEO_RECORDINGS_FOLDER,
+} from "./e2e/video-folder";
 import { VISION_RECORDINGS_FOLDER } from "./e2e/vision-folder";
 import { VISUALS_RECORDINGS_FOLDER } from "./e2e/visuals-folder";
 
@@ -400,6 +404,25 @@ export default defineConfig({
         DISRUPT_SIGNALS: "4",
         DISRUPT_HISTORY_S: "60",
         DISRUPT_RECORDINGS: VIDEO_RECORDINGS_FOLDER,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      // An engine of its own for the tests of cameras over a network, which connect to
+      // a viam-server with Disrupt's clock cameras that they start on 18131, bound to
+      // this computer's address on its network, and record and keep dashboards in
+      // folders made fresh for each run. Pages reach it with
+      // `?port=4808&token=network`.
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4808",
+        DISRUPT_TOKEN: "network",
+        DISRUPT_SIGNALS: "4",
+        DISRUPT_HISTORY_S: "60",
+        DISRUPT_RECORDINGS: NETWORK_RECORDINGS_FOLDER,
+        DISRUPT_DASHBOARDS: NETWORK_DASHBOARDS_FOLDER,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

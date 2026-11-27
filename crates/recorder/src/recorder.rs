@@ -368,6 +368,8 @@ struct Recorder {
     problem: Option<String>,
     failed_at: Option<Instant>,
     pruned_at: Instant,
+    /// Whether the machine was last told a recording by hand is on.
+    told_recording: bool,
 }
 
 impl Recorder {
@@ -599,7 +601,14 @@ impl Recorder {
         Ok(library::file_of(&self.ctx.folder, &kept))
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
+        // A recording by hand records every camera, so the machine is told to take them
+        // all for as long as one is on, however it ends.
+        let recording = self.named.is_some();
+        if recording != self.told_recording {
+            self.told_recording = recording;
+            self.ctx.machine.record_cameras(recording);
+        }
         let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
         *now = Now {
             auto: self.auto.as_ref().map(|s| s.active.clone()),
@@ -619,6 +628,7 @@ pub(crate) fn run(ctx: Context, notes: &Receiver<Note>, now: Arc<Mutex<Now>>) {
         problem: None,
         failed_at: None,
         pruned_at: Instant::now(),
+        told_recording: false,
     };
     let mut next_tick = Instant::now();
     loop {

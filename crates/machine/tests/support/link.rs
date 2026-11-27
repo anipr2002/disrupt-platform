@@ -10,6 +10,12 @@
 //!
 //! It can also carry only so many bytes a second, shared by every connection through
 //! it, as one radio is: what is sent waits its turn in pieces of 16 KB.
+//!
+//! It listens on loopback, or, for a test of what the app does differently for a
+//! machine across a network, on this computer's own address on its network
+//! ([`Link::on_the_network`]): the app tells the two apart by the address alone.
+
+#![allow(dead_code, reason = "each test file uses a different part of this")]
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -55,14 +61,36 @@ impl Radio {
     }
 }
 
+/// This computer's address on the network its default route leads to. No packet is
+/// sent to find it.
+fn network_address() -> std::net::IpAddr {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").expect("a UDP socket");
+    // A documentation address: connecting a UDP socket only chooses a route.
+    socket
+        .connect("192.0.2.1:9")
+        .expect("this computer is on a network");
+    socket.local_addr().expect("a local address").ip()
+}
+
 impl Link {
-    /// A link to the machine listening on `port` on this computer, up.
+    /// A link to the machine listening on `port` on this computer, up, reached at a
+    /// loopback address.
     pub async fn to(port: u16) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0")
+        Self::at("127.0.0.1".parse().expect("an address"), port).await
+    }
+
+    /// The same, reached at this computer's own address on its network, as a machine
+    /// across a network would be.
+    pub async fn on_the_network(port: u16) -> Self {
+        Self::at(network_address(), port).await
+    }
+
+    async fn at(host: std::net::IpAddr, port: u16) -> Self {
+        let listener = TcpListener::bind((host, 0))
             .await
             .expect("a free port for the link");
         let address = format!(
-            "127.0.0.1:{}",
+            "{host}:{}",
             listener.local_addr().expect("a bound address").port()
         );
         let (up, _) = watch::channel(true);

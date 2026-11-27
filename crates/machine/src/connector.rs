@@ -256,8 +256,10 @@ struct Shared {
     clouds: Mutex<Clouds>,
     /// What vision services found in 3D, kept, and when each camera may next be asked.
     segments: Mutex<segments::SegmentBook>,
-    /// Which cameras are shown live, and how each camera's loop is doing.
+    /// Which cameras are wanted and shown live, and how each camera's loop is doing.
     watches: Watches,
+    /// The number of the next [`Viewer`].
+    viewers: std::sync::atomic::AtomicU64,
     /// Counts the stops asked for, so a command can tell whether one came after it
     /// was sent.
     stops: tokio::sync::watch::Sender<Stops>,
@@ -376,6 +378,7 @@ impl Connector {
                 clouds: Mutex::new(Clouds::default()),
                 segments: Mutex::new(segments::SegmentBook::default()),
                 watches: Watches::default(),
+                viewers: std::sync::atomic::AtomicU64::new(1),
                 stops: tokio::sync::watch::Sender::new(Stops::default()),
                 plans: Plans::default(),
                 limits: crate::limit::Limits::default(),
@@ -1032,6 +1035,10 @@ impl Connector {
     /// `through` when one is named, each picture then coming with what it found. Only
     /// a picture taken that way is given: through that service, or by the camera
     /// itself when none is named.
+    ///
+    /// A camera that nothing wanted until now (see the `capture` module) has only
+    /// pictures from the last time something did, so then the picture given is one
+    /// taken after every picture kept, not the newest kept.
     pub fn next_picture(
         &self,
         camera: &str,
@@ -1043,8 +1050,16 @@ impl Connector {
             Some(service) => crate::vision::check_look(&current.resources, camera, service),
             None => Ok(()),
         });
-        if checked.is_ok() {
-            self.shared.watches.show(camera, through);
+        let mut after_ns = after_ns;
+        if checked.is_ok() && !self.shared.watches.show(camera, through) {
+            let kept = self
+                .shared
+                .pictures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .newest_after(camera, source, None, through)
+                .map(|picture| picture.t_ns);
+            after_ns = after_ns.max(kept);
         }
         let mut events = self.shared.watches.events();
         let shared = Arc::clone(&self.shared);
@@ -1132,6 +1147,27 @@ impl Connector {
         self.shared.watches.events()
     }
 
+    /// One more viewer of the machine's cameras, such as a renderer's connection, to say
+    /// which cameras it has on screen (see [`Viewer::on_screen`]). What it says lasts
+    /// until it is dropped.
+    pub fn viewer(&self) -> Viewer {
+        Viewer {
+            id: self
+                .shared
+                .viewers
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Says whether a recording by hand is on. While one is, every camera of a machine
+    /// reached over a network is taken, as one on this computer always is, so the
+    /// recording holds them all; otherwise only those something shows are (see the
+    /// `capture` module).
+    pub fn record_cameras(&self, recording: bool) {
+        self.shared.watches.set_recording(recording);
+    }
+
     /// Opens a shell on the machine through its shell service called `service`, in a
     /// terminal of `size`. Answers once viam-server has started it. The shell ends by
     /// itself when the machine is lost or let go of.
@@ -1199,6 +1235,32 @@ impl Connector {
             stops,
             sent,
         })
+    }
+}
+
+/// One viewer of the machine's cameras, such as a renderer's connection, which says
+/// which of them it has on screen. Over a network a camera is taken only while
+/// something wants it, and one on screen is wanted though it is not shown live: a panel
+/// showing the picture of a moment a second ago needs that picture to have been taken.
+/// What it said is forgotten when it is dropped.
+pub struct Viewer {
+    id: u64,
+    shared: Arc<Shared>,
+}
+
+impl Viewer {
+    /// Says this viewer has exactly `cameras` on screen now, by name, of whichever
+    /// machine is connected.
+    pub fn on_screen(&self, cameras: impl IntoIterator<Item = String>) {
+        self.shared
+            .watches
+            .on_screen(self.id, cameras.into_iter().collect());
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.shared.watches.forget_viewer(self.id);
     }
 }
 
@@ -1520,6 +1582,9 @@ async fn connected(
         return (MachineError::NotConnected, false);
     }
 
+    // Before the cameras' loops start, so none waits needlessly for a viewer.
+    shared.watches.set_nearby(on_this_computer(address).await);
+
     // Dropping this set, when this function returns, stops every reader.
     let mut readers = JoinSet::new();
     let mut reading: HashMap<ResourceName, AbortHandle> = HashMap::new();
@@ -1616,6 +1681,29 @@ async fn connected(
         }) => match never {},
     };
     (lost, true)
+}
+
+/// Whether `address` (`host:port`) is on this computer: every address its host
+/// stands for is a loopback one. A machine reached any other way, even through one of
+/// this computer's own network addresses, is taken to be across a network, and one
+/// whose host cannot be looked up too.
+async fn on_this_computer(address: &str) -> bool {
+    match tokio::net::lookup_host(address).await {
+        Ok(found) => all_loopback(found.map(|at| at.ip())),
+        Err(_) => false,
+    }
+}
+
+/// Whether there is at least one of `addresses`, and every one is a loopback address.
+fn all_loopback(addresses: impl IntoIterator<Item = std::net::IpAddr>) -> bool {
+    let mut any = false;
+    for address in addresses {
+        if !address.is_loopback() {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// Asks the machine how each part stands and keeps the answer in the status, with what
@@ -2154,6 +2242,30 @@ mod tests {
             api: api.to_owned(),
             name: name.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_machine_at_loopback_addresses_should_be_on_this_computer() {
+        let addresses = ["127.0.0.1", "::1"].map(|a| a.parse().expect("an address"));
+
+        assert!(all_loopback(addresses));
+    }
+
+    #[test]
+    fn a_machine_at_any_other_address_should_be_across_a_network() {
+        let addresses = ["127.0.0.1", "192.168.1.42"].map(|a| a.parse().expect("an address"));
+
+        assert!(!all_loopback(addresses));
+    }
+
+    #[test]
+    fn a_machine_at_no_address_should_be_across_a_network() {
+        assert!(!all_loopback([]));
+    }
+
+    #[tokio::test]
+    async fn localhost_should_be_on_this_computer() {
+        assert!(on_this_computer("localhost:8080").await);
     }
 
     #[test]
