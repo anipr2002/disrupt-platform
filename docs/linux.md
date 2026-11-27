@@ -200,9 +200,29 @@ tried only on macOS:
   styles once a frame. Check a drag of the line between a Scene and two cameras keeps
   60 frames a second (`pnpm --filter @disrupt/desktop bench:dashboard`).
 
+## Cameras and commands over a network (`crates/machine/src/capture.rs`, `connector.rs`)
+
+- **Loopback or not.** A machine counts as on this computer only when every address
+  its host looks up to is a loopback one (`on_this_computer`); then every camera is
+  taken whether shown or not. On Linux, `localhost` can look up to `127.0.1.1` (Debian
+  puts the computer's own name there) and some resolvers give `::1` first; both are
+  loopback, but check `localhost:8080` and the computer's own name are treated the way
+  you expect, and that a robot's `.local` name through Avahi counts as across a network.
+- **The tests reach a machine through this computer's own network address**
+  (`Link::on_the_network` in `crates/machine/tests/support/link.rs`, found by
+  connecting a UDP socket, and `networkAddress()` in
+  `apps/desktop/e2e/network-cameras.spec.ts`), and bind viam-server and the link to it.
+  They need a default route and no firewall dropping connections to that address; a
+  Linux CI runner with no network, or `ufw` on, fails them.
+- **A second connection for moves.** Measured only through `tc netem` on Docker's
+  bridge, with the robot's container on the Mac. Check on a real robot over Wi-Fi that
+  a command answered while the Scene shows a point cloud takes tens of milliseconds
+  (`ONLY=commands node scripts/robot-linux/measure.mjs`).
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec
 playwright install --with-deps webkit`, `viam-server` and `go` on the `PATH`, and the
-ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4806, 13030 to 13034
-for draw calls, 18080 to 18128, and 8080 upwards for machines made in the tests.
+ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4806 and 4808, 13030
+to 13034 for draw calls, 18080 to 18128 and 18131 (on this computer's network
+address), and 8080 upwards for machines made in the tests.

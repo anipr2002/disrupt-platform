@@ -232,6 +232,14 @@ Also owed to pages that exist:
   `stop-button.tsx`, `crates/machine/src/limit.rs`, `crates/agent/src/desk.rs` and
   `tools.rs`.
 
+- **Cameras over a network, and commands on their own connection** (2026-11-27).
+  `workbench/timeline` still says every camera is recorded whether shown or not; over a
+  network only cameras shown, or every camera while a recording by hand is on, are.
+  `recordings/record-and-play-back` should say so too, and the page on connecting
+  that commands and Stop never wait behind a point cloud. The Mintlify server was not
+  authorised in the session that built it; the text to put in is in
+  `/tmp/t3-control-link-cameras-userdocs.md` and that work's report.
+
 - **A picture of the Scene page.** `workbench/scene` has none yet; the docs-shots
   machine has no frames, so the script needs a configuration that gives parts some.
   The end-to-end tests save pictures of the new page (`test-results/scene-page*.png`)

@@ -522,9 +522,15 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   the signal has stayed back for a second, so chatter around the value is one episode
   and the episode appears a second late. One signal against one value, as with
   finding; at most 50 alerts; agents cannot set them, though they see the episodes.
-- Every camera of the machine connected is taken on its own, shown or not: ten
-  pictures a second while nothing shows it, and as fast as it answers, up to thirty,
-  while it is shown live on Control or under the plots. Each picture is timed when the
+- Every camera of a machine on this computer (reached at a loopback address) is taken
+  on its own, shown or not: ten pictures a second while nothing shows it, and as fast
+  as it answers, up to thirty, while it is shown live on Control or under the plots. A
+  machine across a network has a camera taken only while something wants it: shown
+  live, on screen in a panel that can show a moment past (under the plots, or a
+  dashboard's camera in a tab that is showing), or while a recording by hand is on,
+  which takes every camera. Otherwise nothing is asked of it, and the recording made on
+  its own holds no pictures of it, since over Wi-Fi a robot's cameras can fill the link
+  by themselves. Each picture is timed when the
   camera says it took it, put on this computer's clock with the sampler's offset when
   the module runs there and otherwise taken as it is, so a machine whose clock is off
   by less than five seconds and has no sampler gives pictures off by that much. Every
@@ -622,9 +628,10 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   (`robot-setup.md`). While it is lost Stop stays on screen, and pressing it says the
   machine cannot be reached and may still be moving, and what viam-server stops by
   itself. A stop that could not be sent is not sent later, when the machine comes
-  back. Stops and heartbeats go over a connection of their own, so pictures and point
-  clouds never hold them up; commands share the connection the readings use and can
-  wait seconds behind a cloud over Wi-Fi. Each component the app reads itself is read
+  back. Everything that can make the machine move or stop (commands, DoCommand, plans
+  run, stops, an agent's moves) and the heartbeats go over a connection of their own,
+  in the same session, so pictures and point clouds never hold them up; readings,
+  pictures, clouds and planning share the other. Each component the app reads itself is read
   one call at a time, so over a link with a 30 ms round trip it gets 13 to 15
   readings a second, not 50; the sampler batches and is not limited this way.
 - A move started through viam-server's motion service is outside the session's safety

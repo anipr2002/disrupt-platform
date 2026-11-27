@@ -195,15 +195,18 @@ connecting.
   itself is read once a round trip: 50 a second on the bench, 13 to 15 over a 30 ms
   link. Put motors and encoders under the sampler, which batches (420 to 510 a second
   over the same link).
-- **Every camera is taken ten times a second, shown or not**, to be recorded. Two
-  small cameras (22 and 28 KB pictures) cost about 4 Mbit/s with nothing on screen; a
-  1080p or depth camera costs several times that and can fill a Wi-Fi link alone.
+- **A camera you are not showing is not recorded.** Over a network a camera is taken
+  only while something shows it, or while a recording by hand is on, so looking back
+  at a camera you were not watching shows nothing. Start a recording by hand (Record)
+  to have every camera kept: two small cameras (22 and 28 KB pictures) then cost about
+  4 Mbit/s, and a 1080p or depth camera several times that, enough to fill a Wi-Fi
+  link alone. A machine on the Mac itself has every camera taken, as before.
 - **Point clouds are big.** viam-server's fake camera sends 12.6 MB a cloud, which
   does not cross 20 Mbit/s inside the 10 s a cloud may take. A real 640 × 480 depth
   camera sends about 5 MB.
-- **Commands share their connection with pictures and clouds**, so over Wi-Fi a motor
-  command can wait seconds behind a point cloud. Stops and heartbeats have a
-  connection of their own and do not.
+- **Readings, pictures, clouds and planning share one connection**, so over Wi-Fi a
+  reading can wait behind a point cloud. Commands, DoCommand, plans run, stops and
+  heartbeats have a connection of their own and do not.
 - **Lost and found again.** A machine out of reach is said to be lost about 2 s after
   the link goes quiet (the heartbeat window), and is read again 3 to 5 s after the
   link comes back, since the app waits up to 5 s between attempts (`MOST_PATIENCE` in
@@ -301,7 +304,9 @@ Connect to the container's own address, not the published port: OrbStack's port
 forwarding ends TCP on the Mac, so a link dropped behind it never looks dropped.
 
 On 2026-11-23, on a busy M1 Pro (ranges over two or three runs; details and how far
-to trust them in `learnings.md`):
+to trust them in `learnings.md`); the rows of commands and bytes on 2026-11-27, two
+runs each on wifi and bad and one on the clear link, by `measure.mjs` with
+`ONLY=commands,bytes CONTAINER=disrupt-robot-1` set:
 
 | | Mac's own viam-server | container | wifi: 30 ms, 1 % loss, 20 Mbit/s | bad: 100 ms, 5 % loss |
 |---|---|---|---|---|
@@ -311,4 +316,8 @@ to trust them in `learnings.md`):
 | A picture's age on arrival, p50 | 15 ms | 16 ms | 78 to 81 ms | 410 to 1360 ms |
 | Stop reaching the motor, p50 | 1 to 3 ms | 5 ms | 25 to 28 ms | 79 to 102 ms |
 | Stop answered while a point cloud is on its way | | | 66 to 88 ms (1.7 to 2.1 s before stops had a connection of their own, 2 of 5 gave up) | |
+| A motor command answered, nothing else asked for | | | 40 to 45 ms (67 to 68 ms before 2026-11-27) | 132 to 156 ms (2.4 to 3.5 s before) |
+| A motor command answered while point clouds fill the link | | | 43 to 44 ms, max 66 (0.86 to 0.98 s, max 1.4 s, before 2026-11-27) | 132 to 136 ms, max 505 (3.6 to 3.9 s, max 6.2 s, before) |
+| Bytes a second the robot sends, nothing shown | | 160 KB (650 KB before 2026-11-27) | 89 to 94 KB (520 to 540 KB before) | |
+| Bytes a second the robot sends, one camera shown | | 940 KB (1170 KB before) | 330 to 360 KB (540 to 560 KB before) | |
 | Lost, in a minute | 0 | 0 | 0 | 3 to 7 (0 with a 5 s heartbeat window) |

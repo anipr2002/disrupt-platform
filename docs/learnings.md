@@ -3891,3 +3891,77 @@ the Scene take plain arrows, the strip of time leaves modified ones alone), and
 Cmd+Shift+Enter is iTerm's for filling the window with a pane. Where a horizontal and a
 vertical line between panels meet, the horizontal one takes the pointer; drag a line
 anywhere else along it.
+
+## 2026-11-27: commands on a connection of their own, and cameras taken only when wanted
+
+For the first real robot, a Unitree G1 over Wi-Fi with a Livox Mid-360 and a RealSense
+in its head: heavy clouds and pictures over a weak link. Measured with the rehearsal
+container of 2026-11-23 (`scripts/robot-linux/`, the same `wifi` and `bad` profiles,
+`measure.mjs` extended with `commands` and `bytes`), release engines built before and
+after this work, the auto recording on as in the app. Load average 5 to 15 on the M1
+Pro throughout; two runs each on wifi and bad, one on the clear link.
+
+**Commands waited behind clouds, and on a lossy link behind pictures.** Setting a
+motor's power ten times, with nothing else asked for and while the engine asked for
+the fake camera's point cloud one after another (each 12.6 MB, none of which crosses
+in its 10 s):
+
+| | wifi, alone | wifi, under clouds | bad, alone | bad, under clouds |
+|---|---|---|---|---|
+| Before, answered p50 (max) | 67 to 68 ms (113) | 855 to 982 ms (1.4 s) | 2.4 to 3.5 s (6.3 s) | 3.6 to 3.9 s (6.2 s), one failed |
+| After, answered p50 (max) | 40 to 45 ms (79) | 43 to 44 ms (66) | 132 to 156 ms (662) | 132 to 136 ms (505) |
+
+- Over wifi the command itself reached the motor in 20 to 29 ms before as after (the
+  sampler's first sample of the new power, on the Mac's clock): the request goes the
+  way the link is quiet. It was the answer that waited, behind the cloud coming back
+  on the same HTTP/2 connection, so the app, and an agent waiting on `control`, heard
+  a second late. With more than a motor's power in flight (a plan's joint positions,
+  a DoCommand) the request would wait too.
+- On the bad link a command waited seconds with nothing shown at all: the two
+  cameras taken in the background filled what a 5 %-loss link carries. One command
+  under clouds failed with `h2 protocol error: ... too_many_internal_resets`, the
+  HTTP/2 library giving up the shared connection after the clouds timed out and were
+  reset one after another; after, none failed.
+- Moved onto the second connection of 2026-11-23, in the same session: every
+  component command, DoCommand, a plan run (and its check of where the arm stands),
+  the restops a stop sends while a command it overtook is still running, and so the
+  agents' moves, driving a base and tuning steps, which all go through
+  `Connector::prepare`.
+  Readings, pictures, clouds, planning and the frame system stay on the first.
+  `tests/link.rs` limits its link to 2.5 MB/s and sends a motor command 1 s into a
+  cloud: 771 ms with the command on the data connection, under 0.5 s on its own.
+
+**Cameras were taken ten times a second whether shown or not**, so the auto recording
+held them. Bytes a second the robot sent (its `eth0`), nothing shown and one camera
+(`clockcam`, 1280 × 720) shown live:
+
+| | wifi, nothing shown | wifi, one camera | clear, nothing shown | clear, one camera |
+|---|---|---|---|---|
+| Before | 522 to 539 KB | 542 to 558 KB | 642 KB | 1169 KB |
+| After | 89 to 94 KB | 333 to 355 KB | 160 KB | 937 KB |
+
+What is left with nothing shown is readings: each component read as fast as the
+round trip allows, and the sampler's batches. On wifi one camera shown is capped near
+ten a second by the link, so before, showing it changed little: both cameras were
+already taken at ten.
+
+**What decides whether a camera is taken.** A machine across a network has a camera
+taken only while something wants it: a renderer showing it live (as before, `image`
+with `after_ns`), a panel saying it is on screen (`on_screen`, new: the camera strip
+under the plots and a dashboard's camera panel, which can show a moment past without
+asking for live pictures; a panel in a hidden dashboard tab or a hidden window says
+nothing, and no longer asks for live pictures either), or a recording by hand, which
+takes every camera, so starting one is how to record cameras nobody watches. Point
+clouds and 3D segments were already asked for only while the Scene shows them, and
+stay so. A camera wanted again answers its first live ask with a picture taken after
+it, not the one left from the last time.
+
+**Loopback differs, on purpose.** A machine whose address looks up only to loopback
+addresses (every machine the app runs, and `localhost`) keeps every camera taken at
+ten a second, shown or not. There the link costs nothing, and what the 2026-11-20 work
+chose, that scrolling back shows what a camera nobody watched saw, still holds. Over a
+network the link is the scarce thing, shared with the commands, and a robot computer
+encodes each picture too; the cost is that the auto recording no longer holds cameras
+nobody showed. Telling the two apart by address means a machine on this computer
+reached through its own network address counts as across a network, which is what the
+tests use to rehearse a robot (`Link::on_the_network`, `network-cameras.spec.ts`).
