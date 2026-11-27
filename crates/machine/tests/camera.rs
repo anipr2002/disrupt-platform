@@ -313,6 +313,22 @@ async fn kept_over(connector: &Connector, camera: &str, span: Duration) -> usize
     kept_between(connector, camera, from, now_ns())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_on_this_computer_should_have_every_camera_taken() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let connector = connected(&machine).await;
+
+    assert!(eventually(SOON, || connector.every_camera_taken()).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_across_a_network_should_not_have_every_camera_taken() {
+    let machine = FakeMachine::start(COMPONENTS);
+    let (connector, _link) = over_a_network(&machine).await;
+
+    assert!(!connector.every_camera_taken());
+}
+
 /// Pictures cross the same radio as the commands, so a camera nobody shows is not taken.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_camera_across_a_network_should_not_be_taken_while_nothing_wants_it() {

@@ -204,6 +204,11 @@ impl Watches {
         }
     }
 
+    /// Whether the machine is on this computer, where every camera is taken.
+    pub(crate) fn nearby(&self) -> bool {
+        self.cameras().nearby
+    }
+
     /// Notes whether a recording by hand is on, which takes every camera.
     pub(crate) fn set_recording(&self, recording: bool) {
         let mut cameras = self.cameras();

@@ -68,18 +68,23 @@ async function engine<T>(ask: (link: DataLink) => Promise<T>): Promise<T> {
   }
 }
 
-/**
- * How old the newest picture of `camera` the engine holds is, in ms, or null when it
- * holds none.
- */
-async function newestAge(camera: string): Promise<number | null> {
+/** When the newest picture of `camera` the engine holds was taken, or null for none. */
+async function newest(camera: string): Promise<bigint | null> {
   const now = BigInt(Date.now()) * 1_000_000n;
   try {
     const picture = await engine((link) => link.image(camera, undefined, now));
-    return Number((now - picture.tNs) / 1_000_000n);
+    return picture.tNs;
   } catch {
     return null;
   }
+}
+
+/** How old the newest picture of `camera` is, in ms, or null when there is none. */
+async function newestAge(camera: string): Promise<number | null> {
+  const taken = await newest(camera);
+  return taken === null
+    ? null
+    : Number((BigInt(Date.now()) * 1_000_000n - taken) / 1_000_000n);
 }
 
 /** Waits until `camera`'s newest picture is fresh, as while it is taken. */
@@ -92,11 +97,15 @@ async function expectTaken(camera: string) {
     .toBeLessThan(FRESH_MS);
 }
 
-/** Checks `camera` has stopped being taken: its newest picture, if any, is stale. */
+/**
+ * Checks `camera` has stopped being taken: once it has had time to stop, no newer
+ * picture of it arrives in a second, which at ten a second would hold ten.
+ */
 async function expectNotTaken(camera: string) {
   await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
-  const age = await newestAge(camera);
-  if (age !== null) expect(age).toBeGreaterThan(SETTLE_MS - 1000);
+  const before = await newest(camera);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  expect(await newest(camera)).toBe(before);
 }
 
 test.beforeAll(async () => {

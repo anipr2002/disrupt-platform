@@ -2139,11 +2139,23 @@ fn kept_picture(
         )),
         None => error(
             Some(id),
-            format!(
-                "no picture {camera} took by then is kept: pictures are kept from connecting, the newest {} MB",
-                PICTURE_MEMORY / (1024 * 1024)
-            ),
+            no_picture_kept(camera, connector.every_camera_taken()),
         ),
+    }
+}
+
+/// Why there is no picture of `camera` at a moment past, when every camera is taken
+/// whether shown or not (`every_camera_taken`) or only while something wants it.
+fn no_picture_kept(camera: &str, every_camera_taken: bool) -> String {
+    if every_camera_taken {
+        format!(
+            "no picture {camera} took by then is kept: pictures are kept from connecting, the newest {} MB",
+            PICTURE_MEMORY / (1024 * 1024)
+        )
+    } else {
+        format!(
+            "no picture {camera} took by then is kept: across a network a camera is taken only while it is shown or a recording by hand is on"
+        )
     }
 }
 
@@ -4041,6 +4053,24 @@ mod tests {
         assert!(
             matches!(&reply, Reply::Text(json) if json.starts_with(r#"{"type":"error","id":3"#)),
             "{reply:?}"
+        );
+    }
+
+    #[test]
+    fn no_picture_kept_should_say_a_camera_across_a_network_was_not_taken() {
+        assert_eq!(
+            no_picture_kept("cam1", false),
+            "no picture cam1 took by then is kept: across a network a camera is taken only \
+             while it is shown or a recording by hand is on"
+        );
+    }
+
+    #[test]
+    fn no_picture_kept_should_say_how_long_pictures_are_kept_when_all_are_taken() {
+        assert_eq!(
+            no_picture_kept("cam1", true),
+            "no picture cam1 took by then is kept: pictures are kept from connecting, the \
+             newest 128 MB"
         );
     }
 

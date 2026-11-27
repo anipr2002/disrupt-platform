@@ -1160,6 +1160,14 @@ impl Connector {
         }
     }
 
+    /// Whether every camera of the machine connected is taken whether or not anything
+    /// shows it, as on a machine on this computer; false across a network, where a
+    /// camera is taken only while something wants it, and before the machine is
+    /// reached. So a moment with no picture of a camera can be explained.
+    pub fn every_camera_taken(&self) -> bool {
+        self.shared.watches.nearby()
+    }
+
     /// Says whether a recording by hand is on. While one is, every camera of a machine
     /// reached over a network is taken, as one on this computer always is, so the
     /// recording holds them all; otherwise only those something shows are (see the
@@ -1565,7 +1573,11 @@ async fn connected(
         Ok(resources) => resources,
         Err(error) => return (error, false),
     };
+    // Before the machine is said to be connected and its cameras' loops start, so
+    // none waits needlessly for a viewer and nothing reads it unsettled.
+    let nearby = on_this_computer(address).await;
     let wanted = shared.update(generation, |inner| {
+        shared.watches.set_nearby(nearby);
         shared.set_client(inner, Some(client.clone()));
         inner.control = Some(control.clone());
         inner.status.state = State::Connected;
@@ -1581,9 +1593,6 @@ async fn connected(
     if !wanted {
         return (MachineError::NotConnected, false);
     }
-
-    // Before the cameras' loops start, so none waits needlessly for a viewer.
-    shared.watches.set_nearby(on_this_computer(address).await);
 
     // Dropping this set, when this function returns, stops every reader.
     let mut readers = JoinSet::new();
