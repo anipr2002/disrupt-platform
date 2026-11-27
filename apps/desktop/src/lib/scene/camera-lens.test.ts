@@ -6,6 +6,7 @@ import {
   frustum,
   inCamera,
   NO_DISTORTION,
+  pictureGrid,
   project,
   ray,
   sameNames,
@@ -152,5 +153,61 @@ describe("sameNames", () => {
     expect(sameNames(["a", "b"], ["a", "b"])).toBe(true);
     expect(sameNames([], ["cam"])).toBe(false);
     expect(sameNames(["b", "a"], ["a", "b"])).toBe(false);
+  });
+});
+
+describe("pictureGrid", () => {
+  const BENT: Distortion = { rk1: -0.2, rk2: 0.05, rk3: 0, tp1: 0.001, tp2: 0 };
+
+  it("puts every corner of the grid on the plane the view is drawn at", () => {
+    const grid = pictureGrid(CAMERA, BENT, 300, 4, 3);
+    for (let k = 2; k < grid.positions.length; k += 3) {
+      expect(grid.positions[k]).toBeCloseTo(300, 9);
+    }
+  });
+
+  it("puts each corner where its pixel looks, so the lens sends it back to that pixel", () => {
+    const grid = pictureGrid(CAMERA, BENT, 300, 4, 3);
+    for (let n = 0; n < grid.uvs.length / 2; n++) {
+      const point: [number, number, number] = [
+        grid.positions[n * 3],
+        grid.positions[n * 3 + 1],
+        grid.positions[n * 3 + 2],
+      ];
+      const pixel = project(CAMERA, BENT, point);
+      expect(pixel).not.toBeNull();
+      if (!pixel) continue;
+      // The picture's outer edges are half a pixel beyond the outermost centres.
+      expect((pixel[0] + 0.5) / CAMERA.width_px).toBeCloseTo(
+        grid.uvs[n * 2],
+        6,
+      );
+      expect((pixel[1] + 0.5) / CAMERA.height_px).toBeCloseTo(
+        grid.uvs[n * 2 + 1],
+        6,
+      );
+    }
+  });
+
+  it("reaches the corners the view's outline is drawn through", () => {
+    const grid = pictureGrid(CAMERA, BENT, 300, 4, 3);
+    const lines = frustum(CAMERA, BENT, 300);
+    // The outline's first corner is the picture's top left, the grid's first point.
+    expect(grid.positions[0]).toBeCloseTo(lines[3], 6);
+    expect(grid.positions[1]).toBeCloseTo(lines[4], 6);
+  });
+
+  it("joins the grid's corners into two triangles a cell", () => {
+    const grid = pictureGrid(CAMERA, NO_DISTORTION, 300, 4, 3);
+    expect(grid.positions.length).toBe(5 * 4 * 3);
+    expect(grid.indices.length).toBe(4 * 3 * 6);
+    expect(Math.max(...grid.indices)).toBe(5 * 4 - 1);
+  });
+
+  it("puts the picture's top at the top of the view, as the camera's y points down", () => {
+    const grid = pictureGrid(CAMERA, NO_DISTORTION, 300, 2, 2);
+    // The first row is the picture's top: v of zero, and above the axis (y < 0).
+    expect(grid.uvs[1]).toBe(0);
+    expect(grid.positions[1]).toBeLessThan(0);
   });
 });

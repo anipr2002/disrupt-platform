@@ -106,6 +106,57 @@ export function frustum(
   return new Float32Array(segments);
 }
 
+/** A camera's picture laid over its view: where each corner of a grid is, and its place in the picture. */
+export interface PictureGrid {
+  /** x, y, z of each corner in the camera's frame, millimetres, row by row from the top. */
+  positions: Float32Array;
+  /** Where each corner is in the picture, from 0 to 1 across and down from its top left. */
+  uvs: Float32Array;
+  /** Three corners a triangle, two triangles a cell. */
+  indices: Uint16Array;
+}
+
+/**
+ * The camera's picture spread over its view, `depth` millimetres out: a grid of
+ * `columns` by `rows` cells whose corners are traced back through the lens from their
+ * pixels, as the view's outline is, so a picture through a bending lens lies where
+ * what it shows is, not on a flat rectangle.
+ */
+export function pictureGrid(
+  i: Intrinsics,
+  d: Distortion,
+  depth = FRUSTUM_DEPTH,
+  columns = 16,
+  rows = 12,
+): PictureGrid {
+  const across = columns + 1;
+  const positions = new Float32Array(across * (rows + 1) * 3);
+  const uvs = new Float32Array(across * (rows + 1) * 2);
+  for (let r = 0; r <= rows; r++) {
+    for (let c = 0; c <= columns; c++) {
+      const s = c / columns;
+      const t = r / rows;
+      // The picture's outer edges are half a pixel beyond the outermost centres.
+      const [x, y] = ray(i, d, s * i.width_px - 0.5, t * i.height_px - 0.5);
+      const n = r * across + c;
+      positions.set([x * depth, y * depth, depth], n * 3);
+      uvs.set([s, t], n * 2);
+    }
+  }
+  const indices = new Uint16Array(columns * rows * 6);
+  let k = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < columns; c++) {
+      const a = r * across + c;
+      const b = a + 1;
+      const below = a + across;
+      indices.set([a, below, b, b, below, below + 1], k);
+      k += 6;
+    }
+  }
+  return { positions, uvs, indices };
+}
+
 /** Where a point in the world is in the frame of a camera placed at `camera`. */
 export function inCamera(camera: Placement, point: Vector): Vector {
   const back = invert(camera);
