@@ -140,6 +140,26 @@ describe("placeScene", () => {
     ).toHaveLength(1);
   });
 
+  it("gives each shape the place it is centred from: its link's start, or its frame's origin", () => {
+    const placed = placeScene(system, inputsOf([10, -20, 30, 0, 45, 0]));
+    expect(placed.geometries.length).toBeGreaterThan(0);
+    for (const geometry of placed.geometries) {
+      const frame = system.frames.find((f) => f.name === geometry.frame);
+      const centre =
+        geometry.link === null
+          ? frame?.geometry?.center
+          : frame?.model?.links
+              .find((l) => l.id === geometry.link)
+              ?.geometries.find((g) => g.label === geometry.label)?.center;
+      expect(centre).toBeDefined();
+      const world = compose(geometry.start, centre ?? ORIGIN);
+      expect(world.x).toBeCloseTo(geometry.world.x, 9);
+      expect(world.y).toBeCloseTo(geometry.world.y, 9);
+      expect(world.z).toBeCloseTo(geometry.world.z, 9);
+      expect(world.rotation.w).toBeCloseTo(geometry.world.rotation.w, 9);
+    }
+  });
+
   it("leaves out a frame whose parent is not in the frame system", () => {
     const orphan: FrameSystem = {
       frames: [

@@ -63,6 +63,12 @@ import { planRuns } from "@/lib/scene/plan-run";
 import { compose, NO_TURN, ORIGIN, type Placement } from "@/lib/scene/pose";
 import { POSE_WIDTH, poseRows } from "@/lib/scene/pose-text";
 import {
+  loadMeshSet,
+  type MeshPart,
+  type MeshSet,
+  meshLookup,
+} from "@/lib/scene/robot-meshes";
+import {
   NOTHING_PICKED,
   type Picking,
   picked,
@@ -149,10 +155,21 @@ interface Props {
   readOnly?: readonly string[];
   /** Arms this app sends small steps, since their drivers ignore the speed limit. */
   paced?: readonly string[];
+  /**
+   * Components whose links are drawn from their maker's meshes, with the set each
+   * takes (`meshSetsOf`). The same array while the components are the same.
+   */
+  meshes?: readonly (readonly [string, string])[];
 }
 
 /** No arm that refuses every move. */
 const NO_READ_ONLY: readonly string[] = [];
+
+/** No component drawn from its maker's meshes. */
+const NO_MESH_SETS: readonly (readonly [string, string])[] = [];
+
+/** No link has a maker's mesh yet. */
+const NO_MESH = (): MeshPart | null => null;
 
 /** The frame system of a machine whose configuration gives no part a frame. */
 const NO_FRAMES: FrameSystem = { frames: [] };
@@ -193,6 +210,7 @@ export function SceneView({
   machine,
   readOnly = NO_READ_ONLY,
   paced = NO_READ_ONLY,
+  meshes = NO_MESH_SETS,
 }: Props) {
   /** Holds the canvas and takes the pointer and the keys that move the view. */
   const canvasHolder = useRef<HTMLDivElement>(null);
@@ -202,6 +220,9 @@ export function SceneView({
   const homeRef = useRef<Orbit | null>(null);
   const placedRef = useRef<PlacedScene | null>(null);
   const dirtyRef = useRef(true);
+  /** Each link's maker's mesh, once its set has loaded; kept for a renderer made later. */
+  const meshForRef =
+    useRef<(frame: string, link: string) => MeshPart | null>(NO_MESH);
   const momentRef = useRef<HTMLSpanElement>(null);
   const poseRef = useRef<HTMLDListElement>(null);
   const proposedRef = useRef<HTMLDListElement>(null);
@@ -331,6 +352,28 @@ export function SceneView({
   /** Whether the selection is something move mode could move, for the toolbar. */
   const movable =
     !playback && moveTargetOf(system, picking.selected, readOnly) !== null;
+  // Each mesh set the components take, fetched once from the app's own files; a set
+  // that will not load leaves its links their shapes.
+  useEffect(() => {
+    let current = true;
+    const sets = [...new Set(meshes.map(([, set]) => set))];
+    void Promise.allSettled(
+      sets.map(async (set) => [set, await loadMeshSet(set)] as const),
+    ).then((results) => {
+      if (!current) return;
+      const loaded = new Map<string, MeshSet>();
+      for (const result of results) {
+        if (result.status === "fulfilled") loaded.set(...result.value);
+        else console.warn(result.reason);
+      }
+      meshForRef.current = meshLookup(meshes, loaded);
+      rendererRef.current?.setMeshes(meshForRef.current);
+      dirtyRef.current = true;
+    });
+    return () => {
+      current = false;
+    };
+  }, [meshes]);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const moveAllowedRef = useRef(moveAllowed);
@@ -556,6 +599,7 @@ export function SceneView({
     });
     const ghost = new GoalGhost();
     renderer.overlay.add(gizmo.object, ghost.object);
+    renderer.setMeshes(meshForRef.current);
     rendererRef.current = renderer;
     gizmoRef.current = gizmo;
     ghostRef.current = ghost;

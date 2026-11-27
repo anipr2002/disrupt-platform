@@ -37,6 +37,8 @@ interface Props {
   readOnly?: readonly string[];
   /** Arms this app sends small steps, since their drivers ignore the speed limit. */
   paced?: readonly string[];
+  /** Components drawn from their maker's meshes, with the set each takes. */
+  meshes?: readonly (readonly [string, string])[];
 }
 
 /**

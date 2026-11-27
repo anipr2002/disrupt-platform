@@ -17,6 +17,7 @@ import type {
 } from "@/lib/scene/frame-system";
 import type { Ray } from "@/lib/scene/gizmo";
 import { rotate, type Vector } from "@/lib/scene/pose";
+import { type MeshPart, partColour } from "@/lib/scene/robot-meshes";
 import { type Bounds, eyeOf, type Orbit } from "@/lib/scene/view";
 import { frameId, geometryIds, layerId } from "@/lib/scene/world-tree";
 import { placementMatrix } from "./layer";
@@ -51,7 +52,14 @@ interface Drawn {
   frame: string;
   mesh: THREE.Mesh;
   edges: THREE.LineSegments | null;
+  /** Its material while not selected: grey, or its part's shade for a robot's mesh. */
+  base: THREE.Material;
+  /** Drawn from its maker's mesh, from where its link starts, rather than its shape. */
+  real: boolean;
 }
+
+/** No link has a maker's mesh. */
+const NO_MESHES = (): MeshPart | null => null;
 
 /** Something a layer drew, by the id the World tree knows it by. */
 export interface PickableEntry {
@@ -124,6 +132,12 @@ export class SceneRenderer {
   /** A layer's thing selected, to draw a box round. */
   private selectedEntry: THREE.Object3D | null = null;
   private axisLength = 60;
+  /** A maker's mesh for a frame's link, where the app has one. */
+  private meshFor: (frame: string, link: string) => MeshPart | null = NO_MESHES;
+  /** Materials for robots' meshes, one per shade, made as needed. */
+  private readonly partMaterials = new Map<number, THREE.Material>();
+  /** The scene last placed, to draw again when meshes arrive. */
+  private lastPlaced: PlacedScene | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const ratio = Math.min(window.devicePixelRatio, 2);
@@ -276,23 +290,42 @@ export class SceneRenderer {
     this.axes.visible = shown;
   }
 
+  /**
+   * Draws each link `meshFor` has a maker's mesh for with that mesh, in place of its
+   * shape; every other link as before. The shape is still what is picked as the link.
+   */
+  setMeshes(
+    meshFor: (frame: string, link: string) => MeshPart | null = NO_MESHES,
+  ): void {
+    this.meshFor = meshFor;
+    if (this.lastPlaced) this.setScene(this.lastPlaced);
+  }
+
   /** Puts every frame and shape where `placed` says, adding and removing as needed. */
   setScene(placed: PlacedScene): void {
+    this.lastPlaced = placed;
     const seen = new Set<string>();
     const ids = geometryIds(placed.geometries);
     placed.geometries.forEach((geometry, i) => {
+      const part =
+        geometry.link === null
+          ? null
+          : this.meshFor(geometry.frame, geometry.link);
       // The id says which shape; its kind makes a reshaped one a new mesh.
-      const key = `${ids[i]}|${shapeKey(geometry.shape)}`;
+      const key = `${ids[i]}|${part ? "real" : shapeKey(geometry.shape)}`;
       seen.add(key);
       let drawn = this.drawn.get(key);
       if (!drawn) {
         // A frame's own shape is listed and picked as the frame itself.
         const id = geometry.link === null ? frameId(geometry.frame) : ids[i];
-        const made = this.make(key, id, geometry);
+        const made = this.make(key, id, geometry, part);
         if (!made) return;
         drawn = made;
       }
-      placementMatrix(geometry.world, drawn.mesh.matrix);
+      placementMatrix(
+        drawn.real ? geometry.start : geometry.world,
+        drawn.mesh.matrix,
+      );
       drawn.mesh.matrixWorldNeedsUpdate = true;
       if (drawn.edges) {
         drawn.edges.matrix.copy(drawn.mesh.matrix);
@@ -563,6 +596,7 @@ export class SceneRenderer {
       this.measureLine.material as THREE.Material,
       this.measureEnds.material as THREE.Material,
       this.entryBox.material as THREE.Material,
+      ...this.partMaterials.values(),
     ]) {
       material.dispose();
     }
@@ -625,16 +659,18 @@ export class SceneRenderer {
     key: string,
     id: string,
     geometry: PlacedGeometry,
+    part: MeshPart | null,
   ): Drawn | null {
-    const shape = shapeGeometry(geometry.shape);
+    const shape = part ? partGeometry(part) : shapeGeometry(geometry.shape);
     if (!shape) return null;
-    const mesh = new THREE.Mesh(shape, this.shapeMaterial);
+    const base = part ? this.partMaterial(part.shade) : this.shapeMaterial;
+    const mesh = new THREE.Mesh(shape, base);
     mesh.matrixAutoUpdate = false;
     this.shapes.add(mesh);
     // Boxes get their edges drawn, so a flat face reads against white; round shapes
-    // read by their shading alone.
+    // and robots' meshes read by their shading alone.
     let edges: THREE.LineSegments | null = null;
-    if (geometry.shape.kind === "box") {
+    if (!part && geometry.shape.kind === "box") {
       edges = new THREE.LineSegments(
         new THREE.EdgesGeometry(shape),
         this.edgeMaterial,
@@ -642,9 +678,32 @@ export class SceneRenderer {
       edges.matrixAutoUpdate = false;
       this.shapes.add(edges);
     }
-    const drawn = { id, frame: geometry.frame, mesh, edges };
+    const drawn = {
+      id,
+      frame: geometry.frame,
+      mesh,
+      edges,
+      base,
+      real: part !== null,
+    };
     this.drawn.set(key, drawn);
     return drawn;
+  }
+
+  /** The material for a robot's part of `shade`, faceted so a simplified mesh reads. */
+  private partMaterial(shade: number): THREE.Material {
+    const colour = partColour(shade);
+    let material = this.partMaterials.get(colour);
+    if (!material) {
+      material = new THREE.MeshStandardMaterial({
+        color: colour,
+        roughness: 0.85,
+        metalness: 0,
+        flatShading: true,
+      });
+      this.partMaterials.set(colour, material);
+    }
+    return material;
   }
 
   /** Colours and hides each shape for what is selected and hidden now. */
@@ -654,7 +713,7 @@ export class SceneRenderer {
         this.selected.has(drawn.id) || this.selected.has(frameId(drawn.frame));
       const shown = !this.hidden(drawn.id);
       drawn.mesh.visible = shown;
-      drawn.mesh.material = on ? this.selectedMaterial : this.shapeMaterial;
+      drawn.mesh.material = on ? this.selectedMaterial : drawn.base;
       if (drawn.edges) {
         drawn.edges.visible = shown;
         drawn.edges.material = on
@@ -716,4 +775,16 @@ export function shapeGeometry(shape: Shape): THREE.BufferGeometry | null {
     default:
       return null;
   }
+}
+
+/** A robot's part as three.js geometry, in its link's frame. */
+function partGeometry(part: MeshPart): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute(
+    "position",
+    new THREE.BufferAttribute(part.positions, 3),
+  );
+  geometry.setIndex(new THREE.BufferAttribute(part.indices, 1));
+  geometry.computeVertexNormals();
+  return geometry;
 }

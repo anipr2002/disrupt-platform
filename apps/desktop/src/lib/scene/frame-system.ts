@@ -123,6 +123,12 @@ export interface PlacedGeometry {
   label: string;
   shape: Shape;
   world: Placement;
+  /**
+   * What it is centred from, in the world: its link's start, or its frame's origin for
+   * a frame's own shape. A mesh of the part, drawn in the link's own frame as a
+   * robot's description gives it, is drawn from here.
+   */
+  start: Placement;
 }
 
 export interface PlacedScene {
@@ -303,6 +309,7 @@ export function placeScene(
             label: geometry.label,
             shape: geometry.shape,
             world: compose(start, geometry.center),
+            start,
           });
         }
       }
@@ -313,6 +320,7 @@ export function placeScene(
         label: frame.geometry.label,
         shape: frame.geometry.shape,
         world: compose(world, frame.geometry.center),
+        start: world,
       });
     }
     return result;

@@ -10,6 +10,7 @@ import {
 import type { View } from "@/components/trace-panel/view";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import type { PlotCursor } from "@/lib/scene/moment";
+import { meshSetsOf } from "@/lib/scene/robot-meshes";
 import { useBaseChoices } from "@/lib/scene/use-base-choices";
 import { useDrawnSomething } from "@/lib/scene/use-drawn";
 import { useRecordedFrames } from "@/lib/scene/use-recorded-frames";
@@ -171,6 +172,19 @@ export function Workbench() {
   const readOnly = useMemo(
     () => (readOnlyKey ? readOnlyKey.split("\n") : []),
     [readOnlyKey],
+  );
+  // Kept the same list while the components it names are, so sets are not fetched anew.
+  const meshesKey = meshSetsOf(status?.resources ?? [])
+    .map((pair) => pair.join("\t"))
+    .join("\n");
+  const meshes = useMemo(
+    () =>
+      meshesKey
+        ? meshesKey
+            .split("\n")
+            .map((line) => line.split("\t") as [string, string])
+        : [],
+    [meshesKey],
   );
   const pacedKey = pacedArms(status?.resources ?? []).join("\n");
   const paced = useMemo(
@@ -823,6 +837,7 @@ export function Workbench() {
             }
             readOnly={readOnly}
             paced={paced}
+            meshes={meshes}
           />
         )}
         {live &&
