@@ -1,12 +1,21 @@
 # Working in this repository
 
-Disrupt is a desktop workbench for robots running Viam's `viam-server`: a Tauri 2 app
-with a Rust core and a Next.js UI.
+Disrupt is an open-source desktop app that does everything Foxglove does with robot
+data, faster, and runs what Foxglove charges for on the user's own machines: a Tauri 2
+app with a Rust core and a Next.js UI. It began as a workbench for Viam's `viam-server`,
+whose machines remain one of its sources.
 
 ## Read first
 
 - [docs/plan.md](docs/plan.md): what we are building, the rules that do not change,
   and the milestones. Check your approach against the rules before you start.
+- [plan/](plan/README.md): the plan for doing everything Foxglove does: the
+  milestones F1 to F8, what "done" means for each, the architecture, the timeline,
+  the self-hosted platform, how speed is measured, and the decisions made. Read the
+  README and the file for the milestone you are working on.
+- [docs/foxglove.md](docs/foxglove.md): what Foxglove does, what it charges for, how
+  its data platform is built, what its live connections speak and where it is slow.
+  Read it before building any part of it.
 - [docs/learnings.md](docs/learnings.md): measurements and the decisions they forced.
   Read it before proposing a different transport, renderer or Viam client.
 - [docs/linux.md](docs/linux.md): everything built on macOS and not yet tried on
@@ -31,11 +40,13 @@ with a Rust core and a Next.js UI.
 | `crates/calibration` | Calibrating a camera from pictures of a checkerboard: finding its corners, solving for the camera's intrinsics and Brown–Conrady distortion, and where the camera is from a board at a known place; and drawing such pictures through a known lens for tests. No I/O, no async, no UI |
 | `crates/dashboards` | The dashboards a person arranges for each machine (panels tiled in splits and tab stacks), checked and kept as one file per machine address in the app's data folder, for the app and for agents. Files only: no async, no UI |
 | `crates/draw` | Takes the draw calls of Viam's standalone visualizer: a Connect server for `draw.v1.DrawService` on this computer's loopback, port 3030, which keeps what programs draw for the Scene and holds nothing that could move a machine |
+| `crates/foxglove-ws` | A client for the Foxglove WebSocket protocol, which foxglove_bridge (ROS 1 and 2) and programs on the Foxglove SDK serve, in all three versions in use: subscribe, publish, services, parameters, the connection graph, files, server time, playback control. Messages leave it as the bytes that arrived, with the channel and schema to decode them by. Not yet used by the app. Its tests run against the Foxglove SDK's own server |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, where a rover has driven by its movement sensors or SLAM and which of them places which base, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
-| `docs/` | Plan and learnings |
+| `docs/` | The rules and decisions that hold for the whole app (`plan.md`), learnings, Foxglove studied (`foxglove.md`), Linux checks, robot setup, user docs |
+| `plan/` | The plan for doing everything Foxglove does, milestone by milestone (F1 to F8), with its architecture and decisions |
 | `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; a simulated 3D segmenter (`disrupt:sim:segments`), a vision service that finds the boxes its configuration gives it, since viam-server has none built in; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against; and a camera that sees a checkerboard through a lens and from a place it knows (`disrupt:sim:boardcamera`), to check a calibration against; and a simulated rover, a base that moves exactly where it is driven (`disrupt:sim:base`) and a movement sensor that says where it is as wheeled odometry or a GPS does (`disrupt:sim:odometry`), since viam-server's fakes move nothing; and an arm that moves no faster than a run asks (`disrupt:sim:arm`), as a real arm's driver should and viam-server's own fake and simulated arms do not; and a humanoid that behaves as a Unitree G1 does under its community driver (`disrupt:sim:humanoid-arm`, `-body`, `-mode` and `disrupt:sim:humanoid`): arms that snap to whatever they are sent and ignore the speed limit, a read-only body whose kinematics are a tree, and modes that would drop the robot |
-| `inspo/` | The owner's design references. Look at them before designing anything |
+| `inspo/` | The owner's design references. Look at them before designing anything. `timeline-tracks-video-editor-dark.png` is the idea for the timeline (`plan/f5-timeline.md`), not its look |
 | `scripts/robot-linux/` | A robot's Linux computer in a container, for rehearsing a machine on the network: its Dockerfile and configuration, `link.sh` to make the link behave like Wi-Fi or drop it, `measure.mjs` to measure what the app gets over it; and the starting configuration and systemd unit `docs/robot-setup.md` installs on a real robot |
 | `scripts/g1-sim/` | A Unitree G1 in MuJoCo (Unitree's own model) that answers on the robot's DDS topics, so erh/viam-unitree drives it unchanged under viam-server: `setup.sh` builds it all into `target/g1-sim/`, `run.sh` starts it with MuJoCo's window and a viam-server on 18140; `firmware.py` holds what stands in for the G1's own controller |
 | `scripts/robot-meshes/` | Builds the robot meshes the app ships in `apps/desktop/public/robots/` from their makers' own descriptions at pinned commits (so far Unitree's G1), simplified, with the makers' licences beside them. The built files are committed; run `build.sh` only to change them |
@@ -77,6 +88,7 @@ internet the first time.
 | Build the UI | `pnpm build` |
 | Check what the built UI ships | `pnpm --filter @disrupt/desktop check:bundle` (after `pnpm build`) |
 | Query benchmark | `cargo run --release -p disrupt-engine --example query_bench` |
+| Foxglove WebSocket benchmark: messages a second and latency from a Foxglove SDK server to our client over loopback | `cargo run --release -p disrupt-foxglove-ws --example throughput` |
 | Ingest benchmark | `cargo run --release -p disrupt-engine --example ingest_bench` |
 | Point cloud benchmark | `cargo run --release -p disrupt-engine --example cloud_bench` |
 | Calibration benchmark: corner finding per picture, solving and placing | `cargo run --release -p disrupt-calibration --example calibration_bench` |

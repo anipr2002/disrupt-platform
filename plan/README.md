@@ -1,0 +1,56 @@
+# The plan: everything Foxglove does, faster, open source
+
+This folder is the plan for the direction the owner set on 2026-11-28: a desktop app that
+does everything Foxglove's app does with robot data, faster, and a platform the user
+runs that does everything Foxglove charges for. The work happens on the
+`foxglove-parity` branch. The Viam workbench it grew from is parked, whole, on
+`viam-workbench`.
+
+- **Functionality is Foxglove's; the interface is ours.** Every feature, data source,
+  panel, shortcut and file format Foxglove has, organised the way Foxglove organises
+  them, so a person who knows Foxglove finds everything where they expect it. The look
+  is this app's own: the design rules and references in `AGENTS.md` and `inspo/`. The
+  timeline takes its idea from a video editor's track view
+  (`inspo/timeline-tracks-video-editor-dark.png`); see [f5-timeline.md](f5-timeline.md).
+- **Faster, measured.** Foxglove runs in a browser engine with a 4 GB heap and decodes on
+  its main thread. Here data and decoding stay in Rust and the screen is sent only what
+  it can show. "Faster" is claimed only with numbers taken against Foxglove's own app,
+  on the same computer and data ([performance.md](performance.md)).
+- **Open source, self-hostable, offline first.** Nothing needs an account with us.
+
+What Foxglove does, charges for and is built from is in
+[docs/foxglove.md](../docs/foxglove.md). The rules every part must keep are in
+[docs/plan.md](../docs/plan.md), "Rules that do not change". Measurements go in
+[docs/learnings.md](../docs/learnings.md).
+
+## Milestones
+
+Each is an outcome someone would notice. The order is the current intent.
+
+| | Outcome | Detail | State |
+|---|---|---|---|
+| F1 | **Live data.** Connect to foxglove_bridge, a program on the Foxglove SDK, or rosbridge; see every topic with its schema and rate; plot any numeric field, read messages and the log; publish, call services, set parameters | [f1-live-data.md](f1-live-data.md) | In progress: the Foxglove WebSocket client is built and tested |
+| F2 | **Files.** Open MCAP, ROS 1 bags, ROS 2 `.db3` and PX4 ULog files, on disk or over HTTP, one or several, and play them back as Foxglove does, with large files as quick as small ones | [f2-files-and-playback.md](f2-files-and-playback.md) | |
+| F3 | **Every panel** Foxglove has, reading Foxglove's schemas and ROS's | [f3-panels.md](f3-panels.md) | |
+| F4 | **Layouts and logic.** Foxglove's layout files open here; message paths with functions; variables; user scripts; extensions | [f4-layouts-and-logic.md](f4-layouts-and-logic.md) | |
+| F5 | **The timeline.** Tracks of every topic under one playhead; events; comparing recordings; video export; problems and performance | [f5-timeline.md](f5-timeline.md) | |
+| F6 | **The self-hosted platform and teams.** Recordings in the user's own bucket, indexed and searchable; devices, sessions, events; an uploader on each robot; shared layouts and extensions; sign-in, roles, audit | [f6-data-platform.md](f6-data-platform.md) | |
+| F7 | **Remote access** to a robot behind NAT, through a relay the user runs | [f7-f8-later.md](f7-f8-later.md) | |
+| F8 | **Embedding, notebooks, Grafana** | [f7-f8-later.md](f7-f8-later.md) | |
+
+F1 and F2 can run side by side: both feed the same decoders and message store
+([architecture.md](architecture.md)). F3 needs them. F4's layouts need F3's panels to have
+something to arrange. F5 grows out of the playback bar F2 builds. F6 needs F2, since it
+stores and serves the files F2 reads. F7 and F8 come last.
+
+## How to use this folder
+
+- Read [architecture.md](architecture.md) and the milestone's file before starting work
+  on it, and check the plan against the rules in `docs/plan.md`.
+- Each milestone's file says what "done" means as things a person can do and numbers
+  that must hold. It is not a task list: whoever picks a milestone up breaks it down.
+- When work changes what a file says, change the file in the same branch. When a
+  measurement or a surprise changes direction, add a dated entry to `docs/learnings.md`
+  and update the file it affects.
+- Decisions, with their dates and reasons, are in [decisions.md](decisions.md). Open
+  questions are at its end.

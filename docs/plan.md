@@ -11,18 +11,28 @@ Evidence for the technical choices here is in [learnings.md](learnings.md).
 
 ## What this is
 
-Disrupt is a desktop workbench for robots that run Viam's open-source `viam-server`. It
-aims to cover everything Viam's own product does (see what is on a machine, control it,
-configure it, look at its data, let AI agents work on it, run a fleet) with a better
-interface and two things Viam does not offer:
+Disrupt is an open-source desktop app for looking at robot data, live and recorded,
+that does everything Foxglove does, faster. The owner set this direction on 2026-11-28,
+replacing a workbench built around Viam's `viam-server`. What Foxglove does, what it
+charges for and how it is built are in [foxglove.md](foxglove.md); the plan for it is the
+[`plan/`](../plan/README.md) folder. "Clone" means its functionality; the interface keeps
+this app's own design.
 
-- fast, detailed, live visualisation of high-rate data;
-- an agent harness that runs on your own computer with no account, and shows
-  everything an agent does next to the robot's data.
+- **Everything Foxglove's app does**: its live connections (the Foxglove WebSocket
+  protocol that foxglove_bridge and the Foxglove SDK serve, rosbridge, native ROS 1),
+  its files (MCAP, ROS bags, ULog, remote files), its panels, its message paths,
+  variables, user scripts, layouts and extensions.
+- **Everything Foxglove charges for, run on the user's own machines**: storing and
+  indexing recordings in their own bucket, devices, events, search, an agent on each
+  robot that uploads, shared layouts and extensions, sign-in through their own provider,
+  audit logs, remote access. Open source, documented, with nothing that reports to us.
+- **Faster**, because data and decoding live in Rust and the screen is sent only what it
+  can show. Foxglove runs everything in a browser engine, with its memory ceiling and
+  its main thread (see foxglove.md, "Where Foxglove is slow").
 
-The desktop app is free and works with no account and no internet. A paid cloud
-service will add what genuinely needs servers: remote access, sync, fleets, teams,
-training on hardware a person does not have.
+Viam machines stay, as one source among several: what is built for them keeps working,
+and the agent harness below applies to every source. The app works with no account and
+no internet.
 
 ## Rules that do not change
 
@@ -38,9 +48,10 @@ here first, with the reason.
    assumed.
 3. **The engine knows nothing about how it is used.** No sockets, no async runtime, no
    UI, no Tauri. It must stay testable and benchmarkable entirely on its own.
-4. **Work with unmodified viam-server.** Never fork it. It is AGPL-licensed, and a fork
-   would oblige us to publish our changes and maintain them forever. Talk to it over
-   its public API; put anything extra in our own module that runs beside it.
+4. **Work with unmodified robot software.** Never fork viam-server, foxglove_bridge,
+   rosbridge or ROS. Talk to them over their public protocols; put anything extra in
+   our own code that runs beside them. viam-server is AGPL-licensed, and a fork would
+   oblige us to publish our changes and maintain them forever.
 5. **Offline first.** Anything that can work on one machine or one local network must
    work with no account and no internet. Cloud features are additions, never
    prerequisites.
@@ -57,6 +68,13 @@ here first, with the reason.
 10. **Everything an agent does is recorded and visible.** Each call an agent makes,
     with its arguments, its result and its time, lands on the same timeline as the
     robot's data. If we cannot show an action, the agent may not take it.
+11. **Open formats in and out.** Read what Foxglove reads, speak what it speaks, and
+    write MCAP. A layout made in Foxglove opens here. Nothing a person records or
+    arranges is locked into this app.
+12. **What Foxglove charges for runs on the user's machines.** Every part of the data
+    platform runs on hardware and storage the user chooses, from open-source code we
+    publish, and works with no connection to us. We may also host it; hosting is never
+    the only way to have it.
 
 ## Shape of the system
 
@@ -76,6 +94,11 @@ here first, with the reason.
                               └──────────────────────────────────────────────┘
 ```
 
+- **Sources.** What data comes from, besides a Viam machine: live connections that speak
+  the Foxglove WebSocket protocol (foxglove_bridge, the Foxglove SDK), rosbridge and
+  ROS 1, and files. A source hands over messages as bytes with the schema that says how
+  to read them; decoding them into what panels show is separate, off any async thread.
+  The Foxglove WebSocket client exists (`crates/foxglove-ws`); the rest do not yet.
 - **Engine.** Holds recent samples in memory and answers viewport queries. Everything
   performance-critical about data lives here.
 - **Data link.** Carries queries and frames between the engine and a renderer. Because
@@ -104,8 +127,11 @@ here first, with the reason.
   says where it is, since viam-server's own fakes move nothing; and an
   access service that serves the machine's log and configuration file, which the
   stock API cannot.
-- **Cloud** (not built yet). Accounts and shared state, plus a gateway that robots and
-  desktops reach over the internet.
+- **Data platform** (not built yet). The open equivalent of Foxglove's paid platform:
+  a server the user runs, recordings in a bucket they choose, a catalogue in PostgreSQL
+  or SQLite, sign-in through Better Auth, an index read from each MCAP file's summary, and an agent on each robot that
+  uploads. Accounts and shared state for teams live here too, and a gateway that robots
+  and desktops reach over the internet. Planned in `plan/f6-data-platform.md`.
 
 ## The agent harness
 
@@ -137,10 +163,17 @@ Where ours should be better: it works with no account; an agent can ask the engi
 about high-rate data (bounded, already reduced, never a raw dump); and a person can
 scrub back through a session and see what the agent did at the moment a trace changed.
 
+## Foxglove's feature areas and where they land
+
+The plan for this direction, area by area with what "done" means for each, is the
+[`plan/`](../plan/README.md) folder at the root of the repository. What Foxglove does is
+[foxglove.md](foxglove.md). This document keeps only what holds for the whole app.
+
 ## Viam's feature areas and where they land
 
-"Everything Viam does" is large. This table is the whole surface, taken from Viam's
-documentation, with where each area runs for us. It is a map, not a schedule.
+Viam is one source now (see "What this is"). This table is the whole of Viam's surface,
+taken from Viam's documentation, as planned before the change of direction; it holds for
+Viam machines and is not the order of work. It is a map, not a schedule.
 
 | Area | What it covers | Runs in | Milestone |
 |---|---|---|---|
@@ -164,6 +197,17 @@ documentation, with where each area runs for us. It is a map, not a schedule.
 | Phone | Viam's mobile app: operate a machine and get alerts on a phone | Not for now (owner's decision, 2026-11-14): the app is Linux and macOS only. Revisit after milestone 8 | |
 
 ## Shape of the interface
+
+**Since 2026-11-28, confirmed by the owner:** a ROS or Foxglove source opens the way
+it does in Foxglove: a layout of panels over one playback bar, with topics, variables,
+problems and user scripts summoned from the sides, and the same keyboard shortcuts
+wherever Foxglove has one, so a person who knows Foxglove finds everything where they
+expect it. Structure and behaviour follow Foxglove; the look stays ours, under the
+design rules in `AGENTS.md`. The timeline under the layout is a video editor's track
+view of the data (`plan/f5-timeline.md`). Layouts are the Dashboards already built,
+made to read and write Foxglove's layout files. The home screen lists every source (connections, files,
+recordings, Viam machines) and opens on none of them. What follows describes the
+structure built for Viam machines, which they keep.
 
 The app is organised the way Viam's own app is, so a person who has used Viam finds
 each thing where they expect it. The structure and what each place does follow Viam;
@@ -235,12 +279,15 @@ The app's areas:
 | WebGL2 baseline renderer | Ample headroom (measured) and the only option on Linux |
 | Stock viam-server, never forked | AGPL; a fork is a permanent liability |
 | Robot module in Go, published as open source | Viam's Go module SDK is itself AGPL; the module is small and runs on customers' robots |
-| Desktop app and cloud are closed source for now | Owner's decision; may change |
+| ~~Desktop app and cloud are closed source for now~~ | Replaced 2026-11-28: the app and the data platform are open source. The licence is the owner's to choose and is not chosen yet |
+| Do everything Foxglove does, and run everything it charges for on the user's machines | Owner's decision, 2026-11-28: "an exact clone of Foxglove … a faster, open-source desktop version". We match what it does, not its name, logo or look, and build from public specifications and MIT code, not from its proprietary app |
+| Live ROS data comes through the Foxglove WebSocket protocol first, then rosbridge | foxglove_bridge sends each message in its own encoding behind a 13-byte header, where rosbridge re-encodes it; it is what Foxglove's users already run. Our client offers all three versions in use (see learnings.md, 2026-11-28) |
+| The Foxglove SDK is a dependency of our tests, not of the app | It is the server foxglove_bridge runs on, so testing against it tests against the real thing; the app needs only the client side, which is ours |
 | Linux and macOS only | Owner's decision |
 | Cloud is reached from the desktop app, not a browser | One fast code path; the browser build exists only for development |
-| Convex for cloud state, Convex Auth for sign-in | Owner's decision. Convex cannot accept viam-server's gRPC and is not a time-series store, so robot traffic and sample data need a separate Rust gateway |
+| ~~Convex for cloud state, Convex Auth for sign-in~~ | Replaced 2026-11-28 (owner): the platform users run themselves keeps its catalogue in PostgreSQL (SQLite on one machine) and signs people in with Better Auth, which runs in their own server; Clerk was offered and set aside because it exists only as a hosted service (`plan/decisions.md`) |
 | MCAP for recordings | The robotics standard; opens in existing tools |
-| Cover Viam's full feature surface, including the agent harness | Owner's decision |
+| Cover Viam's full feature surface, including the agent harness | Owner's decision. Since 2026-11-28 it holds for Viam machines as one source; Foxglove's surface comes first |
 | Agent access is a local tool server in the desktop app, speaking MCP | Follows from offline first; lets people bring the agent they already use, on the subscription they already pay for |
 | A simulated machine starts as viam-server's fake hardware on the user's computer | Owner's decision. Free and offline; physics simulation is revisited once the 3D scene exists |
 | For fleet features, our cloud speaks the interface Viam's cloud does, so an unmodified viam-server takes its configuration from us | Owner's decision. One system for the user instead of two accounts. Unproven; see known gaps |
@@ -299,10 +346,33 @@ drawn; the engine takes in about 100 M samples a second beside an open plot. Not
 measured: Linux, the desktop window rather than a browser, and an hour of history at
 the full aim, which does not fit in memory (see known gaps).
 
+For Foxglove's sources, "faster" is claimed only against Foxglove's own app, on the same
+computer, with the same file or stream. The aims:
+
+- **Files of any size:** a recording's topics on screen within a second of opening it,
+  whatever its size, from its index alone; scrubbing a 25 GB recording at 60 fps; a plot
+  of one field reading that topic's chunks and nothing else.
+- **Live:** everything foxglove_bridge sends taken without a drop on our side (it may
+  still drop on its own when the link is slow), and under 50 ms from the robot's socket
+  to the screen.
+- **3D:** a cloud of a million points arriving at 30 Hz drawn at 60 fps.
+
+Measured so far (see `learnings.md`, 2026-11-28): the protocol client takes about
+320,000 1 KiB messages a second from a Foxglove SDK server over loopback, and hands a
+message over 0.1 ms after it was logged at the median. Nothing has been compared with
+Foxglove's app yet.
+
 ## Milestones
 
 Each milestone is an outcome a user could notice. The order is the current intent and
 may change. Whoever picks one up decides how to break it down.
+
+The F milestones are the direction since 2026-11-28; their outcomes, order, state and
+detail are in [`plan/README.md`](../plan/README.md). The numbered ones below are the
+Viam work, kept with their states: it was built and still runs, and is parked whole on
+the `viam-workbench` branch.
+
+The Viam milestones:
 
 | | Outcome | State |
 |---|---|---|
