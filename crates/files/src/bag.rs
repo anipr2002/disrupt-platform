@@ -298,10 +298,7 @@ fn through(
                     if compression != Compression::None {
                         break through.left();
                     }
-                    let Some(rest) = through.take(through.left())? else {
-                        break through.left();
-                    };
-                    let rest = Bytes::from(rest);
+                    let rest = Bytes::from(through.take(through.left())?.unwrap_or_default());
                     let whole = whole_records(&rest).map_err(|damage| {
                         disk.damaged(data_at + len_of(&rest[..damage.at]), damage.what)
                     })?;

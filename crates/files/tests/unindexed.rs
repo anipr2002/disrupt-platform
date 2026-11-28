@@ -691,3 +691,89 @@ fn a_chunk_with_no_messages_should_hold_no_time() {
 
     assert_eq!((summary.time, summary.message_count), (None, Some(0)));
 }
+
+#[test]
+fn a_schema_and_channel_between_messages_outside_chunks_should_be_passed_over() {
+    let (_folder, path) = hand_written(&[
+        records::channel(1, 0, "/x", "json"),
+        message(1, 5, 5, b"first"),
+        records::schema(2, "S", "jsonschema", b"{}"),
+        records::channel(2, 2, "/y", "json"),
+        message(2, 6, 6, b"second"),
+    ]);
+
+    assert_eq!(
+        seen(open(&path).messages(&Topics::All, ..))
+            .iter()
+            .map(|s| (s.topic.clone(), s.data.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("/x".to_owned(), b"first".to_vec()),
+            ("/y".to_owned(), b"second".to_vec())
+        ]
+    );
+}
+
+#[test]
+fn records_of_other_kinds_in_a_chunk_should_be_passed_over() {
+    let (_folder, path) = hand_written(&[chunk(
+        "",
+        &[
+            records::channel(1, 0, "/x", "json"),
+            record(0x80, b"private"),
+            message(1, 5, 5, b"x"),
+        ]
+        .concat(),
+    )]);
+
+    assert_eq!(seen(open(&path).messages(&Topics::All, ..)).len(), 1);
+}
+
+#[test]
+fn an_empty_range_should_read_nothing() {
+    let file = written(chunked());
+
+    assert_eq!(
+        seen(open(&file.path).messages(&Topics::All, T0 + 5 * MS..T0 + 5 * MS)),
+        Vec::new()
+    );
+}
+
+#[test]
+fn a_range_between_two_messages_should_read_nothing() {
+    let file = written(chunked());
+
+    assert_eq!(
+        seen(open(&file.path).messages(&Topics::All, T0 + MS / 2..=T0 + MS * 3 / 4)),
+        Vec::new()
+    );
+}
+
+#[test]
+fn the_latest_on_a_topic_not_in_the_file_should_be_nothing() {
+    let file = written(chunked());
+
+    assert!(
+        open(&file.path)
+            .latest(&Topics::only(["/nowhere"]), u64::MAX)
+            .expect("reads")
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_recording_should_say_which_file_it_is() {
+    let file = written(chunked());
+
+    assert_eq!(open(&file.path).path(), file.path);
+}
+
+#[test]
+fn opening_a_folder_should_say_it_could_not_be_read() {
+    let folder = tempfile::tempdir().expect("folder");
+
+    assert!(matches!(
+        open_error(folder.path()),
+        FileError::Io { path, .. } if path == folder.path()
+    ));
+}

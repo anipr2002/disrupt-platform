@@ -641,3 +641,79 @@ fn an_index_position_inside_a_record_should_not_stop_reading_through() {
         (1, two_chunks_seen())
     );
 }
+
+/// A bag whose one chunk, of `records` after a connection to `/a`, is left open as
+/// rosbag leaves a chunk stored plain: sizes of zero, its records after it.
+fn left_open(records: &[u8]) -> Vec<u8> {
+    let bag = Bag {
+        compression: "none",
+        connections: vec![Connection::new(0, "/a")],
+        chunks: vec![vec![]],
+    };
+    let written = bag.write();
+    let mut bytes = written.bytes[..written.index_pos].to_vec();
+    set_field(&mut bytes, "index_pos", 0, &0u64.to_le_bytes());
+    bytes.extend(Connection::new(0, "/a").record());
+    bytes.extend(records);
+    bytes
+}
+
+#[test]
+fn an_open_chunk_holding_a_message_without_a_time_should_be_damage() {
+    let mut message = Sent::new(0, 1, 0, b"x").record();
+    let at = find(&message, b"time=", 0);
+    message[at..at + 5].copy_from_slice(b"tame=");
+
+    assert!(matches!(
+        open_error(&file_of(&left_open(&message))),
+        FileError::Damaged { .. }
+    ));
+}
+
+#[test]
+fn an_open_chunk_ending_inside_a_length_should_count_it_as_lost() {
+    let mut records = Sent::new(0, 1, 0, b"x").record();
+    records.extend([7, 0]);
+    let recording = open(&file_of(&left_open(&records)));
+
+    assert_eq!(
+        (
+            recording.summary().message_count,
+            recording.summary().read_through[0].unread
+        ),
+        (Some(1), 2)
+    );
+}
+
+#[test]
+fn records_of_other_kinds_in_a_chunk_should_be_passed_over() {
+    let mut records = record(&[("op", &[0x04])], b"index data");
+    records.extend(Sent::new(0, 1, 0, b"x").record());
+    let recording = open(&file_of(&left_open(&records)));
+
+    assert_eq!(
+        seen(recording.messages(&Topics::All, ..))
+            .iter()
+            .map(|s| s.data.clone())
+            .collect::<Vec<_>>(),
+        [b"x".to_vec()]
+    );
+}
+
+#[test]
+fn a_chunk_of_no_messages_should_add_its_connections_and_no_time() {
+    let recording = open(&file_of(&left_open(&[])));
+
+    assert_eq!(
+        (
+            recording
+                .summary()
+                .channels
+                .iter()
+                .map(|c| (c.channel.topic.as_str(), c.message_count))
+                .collect::<Vec<_>>(),
+            recording.summary().time.clone()
+        ),
+        (vec![("/a", Some(0))], None)
+    );
+}

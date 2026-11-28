@@ -249,3 +249,38 @@ pub enum FileError {
         compression: String,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn why_a_file_was_read_through_should_be_said_in_words() {
+        assert_eq!(
+            [
+                Unindexed::CutOff.to_string(),
+                Unindexed::NoIndex.to_string(),
+                Unindexed::BadIndex("it lists 2 of 5 chunks".into()).to_string(),
+            ],
+            [
+                "the file stops before its index, as when writing it was cut off",
+                "the file was written without an index of its messages",
+                "the file's index cannot be used: it lists 2 of 5 chunks",
+            ]
+        );
+    }
+
+    #[test]
+    fn topics_should_want_only_those_given() {
+        let topics = Topics::only(["/a"]);
+
+        assert_eq!(
+            [
+                topics.wants("/a"),
+                topics.wants("/b"),
+                Topics::All.wants("/b")
+            ],
+            [true, false, true]
+        );
+    }
+}

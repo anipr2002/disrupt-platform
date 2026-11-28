@@ -10,7 +10,6 @@ use std::io::SeekFrom;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ::mcap::McapError;
 use ::mcap::records::{Record, op};
 use ::mcap::sans_io::{SummaryReadEvent, SummaryReader, SummaryReaderOptions};
 use bytes::Bytes;
@@ -85,11 +84,7 @@ fn summary(disk: &Disk) -> Result<Result<::mcap::Summary, Unindexed>, FileError>
     while let Some(event) = reader.next_event() {
         match event {
             Ok(SummaryReadEvent::SeekRequest(to)) => {
-                pos = match to {
-                    SeekFrom::Start(at) => at,
-                    SeekFrom::End(back) => len.saturating_add_signed(back),
-                    SeekFrom::Current(step) => pos.saturating_add_signed(step),
-                };
+                pos = seek(pos, len, to);
                 reader.notify_seeked(pos);
             }
             Ok(SummaryReadEvent::ReadRequest(want)) => {
@@ -102,13 +97,12 @@ fn summary(disk: &Disk) -> Result<Result<::mcap::Summary, Unindexed>, FileError>
                 reader.notify_read(n);
                 pos += len_of(&available[..n]);
             }
-            Err(McapError::Io(source)) => return Err(disk.io(source)),
+            // It does no reading of its own, so this is what it made of the bytes.
             Err(error) => return Ok(Err(Unindexed::BadIndex(error.to_string()))),
         }
     }
-    let Some(summary) = reader.finish() else {
-        return Ok(Err(Unindexed::NoIndex));
-    };
+    // It has no summary to give only when the footer says there is none, as checked.
+    let summary = reader.finish().unwrap_or_default();
     if summary.chunk_indexes.is_empty()
         && summary
             .stats
@@ -476,11 +470,7 @@ fn records(
     mut each: impl FnMut(u8, usize, &[u8]) -> Result<(), Damage>,
 ) -> Result<(), Damage> {
     let mut at = 0;
-    while at < bytes.len() {
-        let rest = &bytes[at..];
-        let Some((&[opcode], rest)) = rest.split_first_chunk::<1>() else {
-            break;
-        };
+    while let Some((&opcode, rest)) = bytes[at..].split_first() {
         let Some((len, rest)) = rest.split_first_chunk::<8>() else {
             return Err(Damage {
                 at,
@@ -498,6 +488,16 @@ fn records(
         at += RECORD_HEAD as usize + body.len();
     }
     Ok(())
+}
+
+/// Where a seek the summary reader asks for lands, in a file of `len` bytes read up to
+/// `pos`.
+fn seek(pos: u64, len: u64, to: SeekFrom) -> u64 {
+    match to {
+        SeekFrom::Start(at) => at,
+        SeekFrom::End(back) => len.saturating_add_signed(back),
+        SeekFrom::Current(step) => pos.saturating_add_signed(step),
+    }
 }
 
 /// A message record's channel, log time and publish time, or `None` when it is too short
@@ -544,6 +544,19 @@ mod tests {
         let mut found = Vec::new();
         walk(&Bytes::from(bytes), |raw| found.push(raw))?;
         Ok(found)
+    }
+
+    #[test]
+    fn a_seek_should_land_from_the_start_the_end_or_where_it_is() {
+        assert_eq!(
+            [
+                seek(10, 100, SeekFrom::Start(3)),
+                seek(10, 100, SeekFrom::End(-37)),
+                seek(10, 100, SeekFrom::Current(5)),
+                seek(10, 100, SeekFrom::Current(-50)),
+            ],
+            [3, 63, 15, 0]
+        );
     }
 
     #[test]

@@ -132,15 +132,9 @@ impl Through<'_> {
     /// The next `len` bytes, or `None`, reading nothing, when fewer are left: the file
     /// was cut off there. Blocks.
     pub(crate) fn take(&mut self, len: u64) -> Result<Option<Vec<u8>>, FileError> {
-        if len > self.left() {
+        let Some(size) = usize::try_from(len).ok().filter(|_| len <= self.left()) else {
             return Ok(None);
-        }
-        let size = usize::try_from(len).map_err(|_| {
-            self.disk.damaged(
-                self.pos,
-                format!("a record of {len} bytes is too long to read"),
-            )
-        })?;
+        };
         let mut buf = vec![0; size];
         self.reader
             .read_exact(&mut buf)
@@ -160,15 +154,11 @@ impl Through<'_> {
     /// Skips `len` bytes, or returns `false`, skipping nothing, when fewer are left.
     /// Blocks.
     pub(crate) fn skip(&mut self, len: u64) -> Result<bool, FileError> {
-        if len > self.left() {
+        let Some(step) = i64::try_from(len).ok().filter(|_| len <= self.left()) else {
             return Ok(false);
-        }
-        let step = i64::try_from(len).map_err(|_| {
-            self.disk.damaged(
-                self.pos,
-                format!("a record of {len} bytes is too long to skip"),
-            )
-        })?;
+        };
+        // Within a file seeking forward never fails, even past its end; the length was
+        // checked against the file's above.
         self.reader
             .seek_relative(step)
             .map_err(|e| self.disk.io(e))?;
@@ -261,6 +251,33 @@ mod tests {
         let skipped = through.skip(3).expect("no error");
 
         assert_eq!((skipped, through.pos()), (false, 8));
+    }
+
+    #[test]
+    fn through_should_say_which_file_shrank_under_it() {
+        let (file, disk) = disk_of(b"0123456789");
+        let mut through = disk.through(0).expect("reader");
+        std::fs::write(file.path(), b"01").expect("shrunk");
+
+        let error = through.take(5).expect_err("shrank");
+
+        assert!(
+            matches!(&error, FileError::Io { path, .. } if path == file.path()),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn read_should_say_which_file_could_not_be_read() {
+        let folder = tempfile::tempdir().expect("folder");
+        let disk = Disk::open(folder.path()).expect("a folder opens");
+
+        let error = disk.read(0, disk.len().min(1)).expect_err("not a file");
+
+        assert!(
+            matches!(&error, FileError::Io { path, .. } if path == folder.path()),
+            "{error:?}"
+        );
     }
 
     #[test]
