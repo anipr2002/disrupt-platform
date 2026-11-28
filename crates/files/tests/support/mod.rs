@@ -4,6 +4,7 @@
 #![expect(clippy::expect_used, reason = "tests")]
 
 pub mod bag;
+pub mod records;
 
 use std::path::{Path, PathBuf};
 

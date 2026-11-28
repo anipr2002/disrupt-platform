@@ -44,9 +44,9 @@ pub(crate) fn open(disk: &Disk) -> Result<Opened, FileError> {
     match head(disk)? {
         Ok(head) => match indexed(disk, &head)? {
             Ok(opened) => Ok(opened),
-            Err(why) => through(disk, why, started),
+            Err(why) => through(disk, why, Some(head.index_pos), started),
         },
-        Err(why) => through(disk, why, started),
+        Err(why) => through(disk, why, None, started),
     }
 }
 
@@ -254,12 +254,23 @@ pub(crate) fn load_chunk(disk: &Disk, pos: u64) -> Result<Bytes, FileError> {
 /// Reads the whole bag in order and indexes what it holds, as far as it holds whole
 /// records. A chunk left open when the recording stopped is read too, if it was stored
 /// plain. Decompresses every chunk once. Blocks.
-fn through(disk: &Disk, why: Unindexed, started: Instant) -> Result<Opened, FileError> {
+///
+/// Stops where the bag's header says its index starts, when a record starts exactly
+/// there: the index repeats what the chunks hold, and may be what was found damaged.
+fn through(
+    disk: &Disk,
+    why: Unindexed,
+    index_pos: Option<u64>,
+    started: Instant,
+) -> Result<Opened, FileError> {
     let mut through = disk.through(len_of(MAGIC))?;
     let mut tally = Tally::default();
     let mut schemas = HashMap::new();
     let unread = loop {
         let at = through.pos();
+        if index_pos == Some(at) {
+            break 0;
+        }
         let cut = disk.len() - at;
         let Some(header_len) = through.u32()? else {
             break cut;
