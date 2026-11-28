@@ -1643,10 +1643,13 @@ dependencies = [
 name = "disrupt-decode"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "foxglove",
  "prost 0.14.6",
  "prost-reflect 0.16.5",
  "prost-types 0.14.6",
+ "schemars 1.2.3",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -2178,6 +2181,7 @@ dependencies = [
  "parking_lot",
  "prost 0.14.6",
  "prost-types 0.14.6",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "serde_repr",
