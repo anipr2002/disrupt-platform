@@ -41,6 +41,7 @@ whose machines remain one of its sources.
 | `crates/dashboards` | The dashboards a person arranges for each machine (panels tiled in splits and tab stacks), checked and kept as one file per machine address in the app's data folder, for the app and for agents. Files only: no async, no UI |
 | `crates/draw` | Takes the draw calls of Viam's standalone visualizer: a Connect server for `draw.v1.DrawService` on this computer's loopback, port 3030, which keeps what programs draw for the Scene and holds nothing that could move a machine |
 | `crates/foxglove-ws` | A client for the Foxglove WebSocket protocol, which foxglove_bridge (ROS 1 and 2) and programs on the Foxglove SDK serve, in all three versions in use: subscribe, publish, services, parameters, the connection graph, files, server time, playback control. Messages leave it as the bytes that arrived, with the channel and schema to decode them by. Not yet used by the app. Its tests run against the Foxglove SDK's own server |
+| `crates/decode` | Reads robot messages from schemas known only at run time: ROS 1 and ROS 2 (CDR) so far, from the message definitions bridges send, into a value tree. Tested against messages captured from real bridges (`fixtures/`). No I/O, no async |
 | `crates/ledger` | Where each topic of a source went quiet against its usual rate (the timeline's gaps), and what is missing where messages carry sequence numbers (late arrivals taken back, restarts and shared topics recognised). The app does not promise exact counts of loss (`docs/plan.md`, rule 13). No I/O, no async |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, where a rover has driven by its movement sensors or SLAM and which of them places which base, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
@@ -82,6 +83,7 @@ cannot run containers.
 | Run the desktop app | `pnpm dev` |
 | Run the UI in a browser | `pnpm --filter @disrupt/desktop engine`, then in another terminal `pnpm --filter @disrupt/desktop dev:web` |
 | Rust tests | `cargo test --workspace` |
+| Check the turn-taking script agents share | `scripts/agents/slot_test.sh` |
 | Tests against real ROS only (starts the containers in `scripts/ros/` and leaves them running) | `cargo test -p disrupt-foxglove-ws --test ros` |
 | Real ROS by hand: start, list what a bridge offers, stop | `docker compose -f scripts/ros/compose.yaml up -d --build --wait`, then `cargo run -p disrupt-foxglove-ws --example topics -- ws://127.0.0.1:18765`; `docker compose -f scripts/ros/compose.yaml down` |
 | Rust test coverage | `cargo llvm-cov --workspace --summary-only` (first time: `cargo install cargo-llvm-cov`) |
@@ -125,6 +127,25 @@ real UI in WebKit, and need no Tauri window.
   is in `apps/desktop/src-tauri/tauri.conf.json`.
 - For anything about speed, measure it. Do not report a performance improvement
   without numbers from before and after.
+
+## Working alongside other agents
+
+Several agents may be at work at once, each in a checkout of its own made with Twig
+(`git twig new`), on a branch the main thread merges. `plan/parallel-work.md` is the whole
+of it; the rules that matter while working:
+
+- Edit only the folders your task gives you. `AGENTS.md`, `docs/`, `plan/` and merging
+  belong to the main thread: put what you learned and what the docs should say in your
+  final report instead.
+- Build only your own crates: `CARGO_BUILD_JOBS=2 cargo test -p <crate>`, never
+  `--workspace`.
+- Take a turn for heavy work: `scripts/agents/slot.sh heavy -- <command>` for anything
+  that builds the engine, data link, machine connection or desktop shell, workspace-wide
+  checks and benchmarks; `e2e` for the end-to-end tests or anything else on their fixed
+  ports; `ros` for `--test ros_loss` or rebuilding the ROS containers. It waits for its
+  turn and says so.
+- Only the agent given `scripts/ros/` may change it: the tests start the shared containers
+  from their checkout's copy.
 
 ## Conventions
 

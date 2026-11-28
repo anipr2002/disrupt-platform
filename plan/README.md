@@ -54,3 +54,5 @@ stores and serves the files F2 reads. F7 and F8 come last.
   and update the file it affects.
 - Decisions, with their dates and reasons, are in [decisions.md](decisions.md). Open
   questions are at its end.
+- Several agents work at once under [parallel-work.md](parallel-work.md): who owns what,
+  and how they share this Mac's memory, disk and the ROS containers.

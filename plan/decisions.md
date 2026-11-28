@@ -18,6 +18,7 @@ old one through; do not rewrite history.
 | 2026-11-28 | The platform's catalogue is PostgreSQL (SQLite on one machine), not Convex | Owner agreed. A platform a team runs itself needs a database they can run; Convex was chosen for a cloud we would host |
 | 2026-11-28 | No exact count of what a source dropped, and no program of ours on the robot to count with; the app says what it can see (a bridge's warnings, a bridge set to keep one message, when it held a bridge back, where a topic went quiet) | Owner: Foxglove does not count either. ROS 2 messages carry no sequence numbers, so an exact count would have needed a counter of ours on every robot. The ledger already built stays for the timeline's gaps |
 | 2026-11-28 | Sign-in is Better Auth, not Clerk | Owner offered either. Clerk exists only as a hosted service, so every self-hosting team would need a Clerk account and the internet (rule 12); Better Auth runs in the team's server with users in their database, and has OIDC and SAML SSO, organisations and roles, API keys, signed tokens and device sign-in (`f6-data-platform.md`) |
+| 2026-11-29 | Agents' checkouts are made with Twig (`git twig new`), not T3 Code's worktrees | Owner's choice. Ordinary linked Git worktrees, but with files copied by APFS copy-on-write: 1.6 MB of disk instead of 16 MB per checkout here, in about a second. Build folders are not covered (`plan/parallel-work.md`) |
 
 ## Open
 
