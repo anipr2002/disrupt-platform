@@ -1,0 +1,6 @@
+{
+  "topic": "/parameter_events",
+  "encoding": "cdr",
+  "schema_name": "rcl_interfaces/msg/ParameterEvent",
+  "schema_encoding": "ros2msg"
+}

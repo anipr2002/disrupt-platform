@@ -1,0 +1,6 @@
+{
+  "topic": "/fixture/greeting",
+  "encoding": "cdr",
+  "schema_name": "std_msgs/msg/String",
+  "schema_encoding": "ros2msg"
+}

@@ -1,0 +1,6 @@
+{
+  "topic": "/fixture/greeting",
+  "encoding": "ros1",
+  "schema_name": "std_msgs/String",
+  "schema_encoding": "ros1msg"
+}

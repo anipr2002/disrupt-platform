@@ -1,0 +1,6 @@
+{
+  "topic": "/fixture/pose",
+  "encoding": "cdr",
+  "schema_name": "geometry_msgs/msg/PoseStamped",
+  "schema_encoding": "ros2msg"
+}

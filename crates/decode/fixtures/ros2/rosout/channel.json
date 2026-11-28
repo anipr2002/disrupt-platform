@@ -1,0 +1,6 @@
+{
+  "topic": "/rosout",
+  "encoding": "cdr",
+  "schema_name": "rcl_interfaces/msg/Log",
+  "schema_encoding": "ros2msg"
+}

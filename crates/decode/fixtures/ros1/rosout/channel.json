@@ -1,0 +1,6 @@
+{
+  "topic": "/rosout",
+  "encoding": "ros1",
+  "schema_name": "rosgraph_msgs/Log",
+  "schema_encoding": "ros1msg"
+}

@@ -4315,3 +4315,26 @@ each figure below held across three to five runs, within about 10%.
   ROS 2, something of ours must count on the robot. And the app reads the bridge's depth
   when it connects and says what a depth of one will do, with the fix.
 - **Not measured:** Linux, a real robot over Wi-Fi, C++ publishers, rosbridge.
+
+## 2026-11-28: decoding ROS 1 and ROS 2 messages from the definitions bridges send
+
+`crates/decode` reads `ros1` and `cdr` messages from `ros1msg` and `ros2msg` definitions
+known only at run time, into a value tree. Tested against messages captured from both
+bridges in `scripts/ros/` (`crates/decode/fixtures/`).
+
+- **What the definitions look like on the wire.** Both bridges send the type's text, then
+  each dependency after a line of 80 `=` and `MSG: package/Type`, without `/msg/` even on
+  ROS 2. Field types are full (`std_msgs/Header`) or bare (`Pose`, meaning the same
+  package); ROS 1's bare `Header` means `std_msgs/Header`. ROS 2 definitions carry
+  defaults after field names (`float64 w 1`) and constants (`uint8 DEBUG=10`); neither
+  takes bytes.
+- **Every byte accounted for.** Decoding each captured message consumed all of it in
+  ROS 1 and all but the closing padding in ROS 2, including a real `ParameterEvent`
+  (nested sequences of mixed types), both `/rosout` log types, and `PoseStamped`.
+- **The captured messages do not exercise 8-byte alignment.** In each, every 64-bit
+  value happens to fall where 4- and 8-byte alignment agree, so a reader aligning to 4
+  still passed them; only hand-built messages caught it. Real fixtures are necessary, not
+  sufficient.
+- **Counts are checked before anything is reserved.** A sequence claiming more elements
+  than the bytes left could hold is refused at once, so a corrupt count cannot make the
+  decoder allocate gigabytes.

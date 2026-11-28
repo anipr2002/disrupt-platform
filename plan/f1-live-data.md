@@ -29,8 +29,8 @@ Every encoding Foxglove reads, from a schema known only at run time:
 
 | Encoding | Schema | How |
 |---|---|---|
-| `ros1` | `ros1msg` | Our own reader: little-endian, packed, length-prefixed strings and arrays |
-| `cdr` | `ros2msg`, `ros2idl` | Our own reader: XCDR1 as all ROS 2 middleware write it, and XCDR2 with its headers |
+| `ros1` | `ros1msg` | Our own reader: little-endian, packed, length-prefixed strings and arrays. *Built* (`crates/decode`) |
+| `cdr` | `ros2msg`, `ros2idl` | Our own reader: XCDR1 as all ROS 2 middleware write it, and XCDR2 with its headers. *Built for `ros2msg`*; `ros2idl` to come |
 | `cdr` | `omgidl` | Our own IDL parser and the same CDR reader, with `@appendable` and `@mutable` |
 | `protobuf` | `protobuf` | `prost-reflect` over the `FileDescriptorSet` |
 | `flatbuffer` | `flatbuffer` | Our own reader of the `.bfbs` reflection schema; Google's crate needs `unsafe` |

@@ -1640,6 +1640,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "disrupt-decode"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "disrupt-desktop"
 version = "0.1.0"
 dependencies = [
