@@ -1743,6 +1743,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "disrupt-paths"
+version = "0.1.0"
+dependencies = [
+ "disrupt-decode",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "disrupt-recorder"
 version = "0.1.0"
 dependencies = [
