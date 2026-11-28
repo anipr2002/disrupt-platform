@@ -68,6 +68,7 @@ pub(crate) fn whole(decoder: &Decoder, data: &[u8]) -> Value {
     match &*decoder.format {
         Format::Cdr { ros1: true, .. } => assert_eq!(left, 0, "{left} bytes left unread"),
         Format::Cdr { ros1: false, .. } => assert!(left < 4, "{left} bytes left unread"),
+        _ => assert_eq!(left, 0, "{left} bytes left unread"),
     }
     value
 }

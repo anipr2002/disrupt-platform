@@ -1643,6 +1643,10 @@ dependencies = [
 name = "disrupt-decode"
 version = "0.1.0"
 dependencies = [
+ "foxglove",
+ "prost 0.14.6",
+ "prost-reflect 0.16.5",
+ "prost-types 0.14.6",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -4839,6 +4843,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prost-reflect"
+version = "0.16.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01b80ea363c31af2de2b92e3c07ed1156628f7838c4afb4df75ee78a37fedbd1"
+dependencies = [
+ "prost 0.14.6",
+ "prost-types 0.14.6",
+]
+
+[[package]]
 name = "prost-types"
 version = "0.11.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4865,7 +4879,7 @@ dependencies = [
  "bytes",
  "miette",
  "prost 0.11.9",
- "prost-reflect",
+ "prost-reflect 0.11.5",
  "prost-types 0.11.9",
  "protox-parse",
  "thiserror 1.0.69",

@@ -13,6 +13,7 @@
 //! |---|---|---|
 //! | `ros1` | `ros1msg` | Packed, little-endian, strings and sequences after a 32-bit length |
 //! | `cdr` | `ros2msg`, `ros2idl`, `omgidl` | CDR: XCDR1 as every ROS 2 middleware writes it, and XCDR2 with its delimiter and member headers |
+//! | `protobuf` | `protobuf` | A `FileDescriptorSet`, through `prost-reflect`; times as `{sec, nsec}` |
 //!
 //! Every CDR-family schema becomes the same internal types, read by one reader: ROS
 //! message definitions are parsed as [`Definitions`]; ROS 2 IDL and OMG IDL by a parser of
@@ -32,6 +33,7 @@
 mod cdr;
 mod definition;
 mod idl;
+mod protobuf;
 mod schema;
 #[cfg(test)]
 mod testing;
@@ -98,13 +100,20 @@ pub enum DecodeError {
     /// The schema and message are valid, but use something this reader does not read yet.
     #[error("{0} cannot be read yet")]
     Unreadable(String),
+    /// A binary or JSON schema could not be read, or does not declare the type named.
+    #[error("the schema cannot be read: {0}")]
+    Schema(String),
 }
 
 /// How a channel's messages are read.
 #[derive(Debug)]
 enum Format {
     /// ROS 1, or CDR.
-    Cdr { schema: Schema, ros1: bool },
+    Cdr {
+        schema: Schema,
+        ros1: bool,
+    },
+    Protobuf(protobuf::Protobuf),
 }
 
 /// Reads the messages of one channel.
@@ -146,6 +155,10 @@ impl Decoder {
                     },
                 )
             }
+            ("protobuf", "protobuf") => {
+                let (reader, definitions) = protobuf::Protobuf::new(schema_name, schema)?;
+                (definitions, Format::Protobuf(reader))
+            }
             _ => return Err(unsupported()),
         };
         Ok(Self {
@@ -169,6 +182,8 @@ impl Decoder {
     pub fn decode_counting(&self, data: &[u8]) -> Result<(Value, usize), DecodeError> {
         match &*self.format {
             Format::Cdr { schema, ros1 } => cdr::decode(schema, *ros1, data),
+            // Read whole or not at all.
+            Format::Protobuf(reader) => reader.decode(data).map(|value| (value, data.len())),
         }
     }
 }
@@ -381,12 +396,12 @@ mod tests {
 
     #[test]
     fn new_should_say_which_encodings_it_cannot_read_yet() {
-        let error = Decoder::new("protobuf", "foxglove.Pose", "protobuf", b"").unwrap_err();
+        let error = Decoder::new("cbor", "pkg/T", "ros2msg", b"").unwrap_err();
         assert_eq!(
             error,
             DecodeError::Unsupported {
-                encoding: "protobuf".into(),
-                schema_encoding: "protobuf".into()
+                encoding: "cbor".into(),
+                schema_encoding: "ros2msg".into()
             }
         );
     }
