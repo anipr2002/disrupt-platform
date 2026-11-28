@@ -140,6 +140,12 @@ pub struct Plan {
     /// plans recorded before it was kept.
     #[serde(default)]
     pub by: String,
+    /// Whether this app worked out the joints itself (`solve.rs`), for an arm the
+    /// motion service cannot plan for. Such a plan goes straight to them in joint
+    /// space, and what keeps it clear of obstacles is only this app's check of that
+    /// path, not a planner's search. Absent from plans recorded before it was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solved: bool,
     /// Every part's inputs where the plan starts, in the part's own units, for parts
     /// other than the arm: where they must still be for the plan to hold.
     #[serde(skip)]
@@ -488,10 +494,38 @@ fn make_plan(
             what: format!("a plan of {} steps", steps.len()),
         });
     }
-    let mut inputs: HashMap<String, Vec<f64>> = raw[0]
+    let inputs: HashMap<String, Vec<f64>> = raw[0]
         .iter()
         .map(|(part, values)| (part.clone(), in_part_units(model_of(part), values)))
         .collect();
+    plan_of(system, component, goal, inputs, steps, planned_ms, reported)
+}
+
+/// A plan of the arm `component` through `steps`, in its own units, with every part's
+/// inputs where it starts as `inputs` has them: what it touches there, how far its end
+/// goes, and how far each joint does.
+fn plan_of(
+    system: &FrameSystem,
+    component: &str,
+    goal: &Goal,
+    mut inputs: HashMap<String, Vec<f64>>,
+    steps: Vec<Vec<f64>>,
+    planned_ms: f64,
+    reported: &[Obstacle],
+) -> Result<Plan, MachineError> {
+    let arm = system
+        .frames
+        .iter()
+        .find(|f| f.name == component)
+        .and_then(|f| f.model.as_ref())
+        .ok_or_else(|| MachineError::InvalidCommand {
+            reason: format!("{component} has no kinematic model in the frame system"),
+        })?;
+    if steps.len() < 2 {
+        return Err(MachineError::Protocol {
+            what: format!("a plan of {} steps", steps.len()),
+        });
+    }
     let (touching, unchecked) = touching(system, component, &inputs, reported);
     let path_mm = path_length(system, component, goal.part.as_deref(), &inputs, &steps);
     inputs.remove(component);
@@ -508,8 +542,93 @@ fn make_plan(
         planned_ms,
         t_ns: now_ns(),
         by: String::new(),
+        solved: false,
         others: inputs,
     })
+}
+
+/// A plan this app works out itself (`solve.rs`): the joints that put the arm's end, or
+/// the part named, at `goal`, with every other part where `inputs` has it, reached in a
+/// straight line in joint space. Refused when no joints reach the goal, and when the
+/// arm would touch on the way anything it does not already touch where it starts, the
+/// rule viam-server's planner keeps too.
+fn solved_plan(
+    system: &FrameSystem,
+    component: &str,
+    goal: &Goal,
+    inputs: HashMap<String, Vec<f64>>,
+    reported: &[Obstacle],
+) -> Result<Plan, MachineError> {
+    let started = Instant::now();
+    let end = goal.part.as_deref().unwrap_or(component);
+    let pose = &goal.pose;
+    let wanted = crate::frames::Placement {
+        x: pose.x,
+        y: pose.y,
+        z: pose.z,
+        rotation: crate::frames::Rotation::from_orientation_vector(
+            pose.o_x, pose.o_y, pose.o_z, pose.theta,
+        ),
+    };
+    let target = crate::solve::in_world(system, component, goal.frame.as_deref(), wanted, &inputs)
+        .ok_or_else(|| MachineError::InvalidCommand {
+            reason: format!(
+                "the goal is in {}, which cannot be placed",
+                goal.frame.as_deref().unwrap_or(component)
+            ),
+        })?;
+    let from = inputs
+        .get(component)
+        .cloned()
+        .ok_or_else(|| MachineError::InvalidCommand {
+            reason: format!("where {component}'s joints are is not known"),
+        })?;
+    let to = crate::solve::solve(system, component, end, target, &inputs).map_err(|missed| {
+        MachineError::InvalidCommand {
+            reason: format!(
+                "no joints of {component} put {end} there: the closest come {:.0} mm and {:.1}° away",
+                missed.mm, missed.deg
+            ),
+        }
+    })?;
+    let (before, _) = touching(system, component, &inputs, reported);
+    let already = |obstacle: &str, part: &str| {
+        before
+            .iter()
+            .any(|t| t.obstacle == obstacle && t.parts.iter().any(|p| p == part))
+    };
+    for k in 1..=PATH_SAMPLES {
+        #[expect(clippy::cast_precision_loss, reason = "a count of twenty")]
+        let f = k as f64 / PATH_SAMPLES as f64;
+        let mut on_the_way = inputs.clone();
+        on_the_way.insert(
+            component.to_owned(),
+            from.iter().zip(&to).map(|(a, b)| a + (b - a) * f).collect(),
+        );
+        let (now, _) = touching(system, component, &on_the_way, reported);
+        for found in &now {
+            if let Some(part) = found.parts.iter().find(|p| !already(&found.obstacle, p)) {
+                return Err(MachineError::InvalidCommand {
+                    reason: format!(
+                        "moving {component} straight there, {part} would hit {}",
+                        found.obstacle
+                    ),
+                });
+            }
+        }
+    }
+    let planned_ms = started.elapsed().as_secs_f64() * 1e3;
+    let mut plan = plan_of(
+        system,
+        component,
+        goal,
+        inputs,
+        vec![from, to],
+        planned_ms,
+        reported,
+    )?;
+    plan.solved = true;
+    Ok(plan)
 }
 
 /// What the arm is handed to run `plan`: every step, exactly as planned, no faster
@@ -622,6 +741,15 @@ impl Connector {
                     component: component.to_owned(),
                 });
             }
+            // Parts that refuse every move, to tell whether the arm hangs from one.
+            let held: Vec<String> = current
+                .resources
+                .iter()
+                .filter(|r| {
+                    r.api == ARM && crate::drivers::read_only(self.model_of(&r.name).as_deref())
+                })
+                .map(|r| r.name.clone())
+                .collect();
             let mut services: Vec<String> = current
                 .resources
                 .iter()
@@ -636,7 +764,7 @@ impl Connector {
                     .ok_or_else(|| MachineError::InvalidCommand {
                         reason: "the machine has no motion service".to_owned(),
                     })?;
-            Ok((current, service))
+            Ok((current, service, held))
         });
         let kept = self.frame_system();
         let generation = self.generation();
@@ -646,7 +774,7 @@ impl Connector {
         let goal = goal.clone();
         let by = by.to_owned();
         async move {
-            let (current, service) = checked?;
+            let (current, service, held) = checked?;
             let system = match kept {
                 Some((_, system)) => system,
                 None => {
@@ -678,13 +806,46 @@ impl Connector {
                     ),
                 });
             }
-            let held = reported.await?;
-            let (reply, planned_ms) = current
-                .client
-                .plan_move(&service, &component, &goal, &world_state(&held))
-                .await?;
-            let obstacles: Vec<Obstacle> = held.iter().map(|h| h.obstacle()).collect();
-            let mut plan = make_plan(&system, &component, &goal, &reply, planned_ms, &obstacles)?;
+            let stores = reported.await?;
+            let obstacles: Vec<Obstacle> = stores.iter().map(|h| h.obstacle()).collect();
+            // viam-server's planner panics for an arm hanging from a part with many
+            // joints that never moves, such as a G1's arm from its body; this app works
+            // such an arm's joints out itself.
+            let mut plan = if held
+                .iter()
+                .any(|part| hangs_below(&system, &component, part))
+            {
+                let mut inputs = HashMap::new();
+                for frame in system.frames.iter().filter(|f| f.model.is_some()) {
+                    let Some(api) = current
+                        .resources
+                        .iter()
+                        .find(|r| r.name == frame.name)
+                        .map(|r| r.api.clone())
+                    else {
+                        continue;
+                    };
+                    if let Some(values) = current.client.inputs_now(&api, &frame.name).await? {
+                        inputs.insert(frame.name.clone(), values);
+                    }
+                }
+                let system = Arc::clone(&system);
+                let component = component.clone();
+                let goal = goal.clone();
+                tokio::task::spawn_blocking(move || {
+                    solved_plan(&system, &component, &goal, inputs, &obstacles)
+                })
+                .await
+                .map_err(|error| MachineError::InvalidCommand {
+                    reason: format!("working out the joints stopped: {error}"),
+                })??
+            } else {
+                let (reply, planned_ms) = current
+                    .client
+                    .plan_move(&service, &component, &goal, &world_state(&stores))
+                    .await?;
+                make_plan(&system, &component, &goal, &reply, planned_ms, &obstacles)?
+            };
             plan.by = by;
             Ok(shared.keep(generation, plan))
         }
@@ -1076,6 +1237,7 @@ mod tests {
             planned_ms: 0.0,
             t_ns,
             by: OPERATOR.to_owned(),
+            solved: false,
             others: HashMap::new(),
         }
     }
@@ -1419,6 +1581,103 @@ mod tests {
 
         let arc = std::f64::consts::FRAC_PI_2 * 200.0;
         assert!((length - arc).abs() < 0.5, "{length} is not about {arc}");
+    }
+
+    /// The scene machine: a UR5e on a table with a gripper, as the data link sends it.
+    fn scene() -> FrameSystem {
+        serde_json::from_str(include_str!(
+            "../../../apps/desktop/src/lib/scene/fixtures/scene-machine.frames.json"
+        ))
+        .expect("the fixture is a frame system")
+    }
+
+    const STANDING: [f64; 6] = [0.0, -90.0, 90.0, -90.0, -90.0, 0.0];
+
+    fn standing() -> HashMap<String, Vec<f64>> {
+        HashMap::from([("arm1".to_owned(), STANDING.to_vec())])
+    }
+
+    /// Where the arm's end is in the world with `joints`.
+    fn end_with(system: &FrameSystem, joints: &[f64]) -> Placement {
+        let inputs = HashMap::from([("arm1".to_owned(), joints.to_vec())]);
+        place(system, &|name| {
+            inputs.get(name).cloned().unwrap_or_default()
+        })
+        .frame("arm1")
+        .expect("placed")
+    }
+
+    /// A goal in the world at `at`.
+    fn goal_at(at: Placement) -> Goal {
+        let (o_x, o_y, o_z, theta) = at.rotation.orientation_vector();
+        Goal {
+            frame: Some(WORLD.to_owned()),
+            part: None,
+            pose: Pose {
+                x: at.x,
+                y: at.y,
+                z: at.z,
+                o_x,
+                o_y,
+                o_z,
+                theta,
+            },
+        }
+    }
+
+    const ELSEWHERE: [f64; 6] = [30.0, -75.0, 60.0, -100.0, -90.0, 20.0];
+
+    #[test]
+    fn solved_plan_should_go_from_where_the_arm_stands_to_joints_that_reach_the_goal() {
+        let system = scene();
+        let target = end_with(&system, &ELSEWHERE);
+
+        let plan = solved_plan(&system, "arm1", &goal_at(target), standing(), &[]).expect("a plan");
+
+        assert!(plan.solved);
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.steps[0], STANDING);
+        let reached = end_with(&system, &plan.steps[1]);
+        let off = ((reached.x - target.x).powi(2)
+            + (reached.y - target.y).powi(2)
+            + (reached.z - target.z).powi(2))
+        .sqrt();
+        assert!(off < crate::solve::WITHIN_MM, "{off} mm off");
+    }
+
+    #[test]
+    fn solved_plan_should_refuse_a_straight_path_through_something_the_arm_did_not_touch() {
+        let system = scene();
+        let goal = goal_at(end_with(&system, &ELSEWHERE));
+        let clear = solved_plan(&system, "arm1", &goal, standing(), &[]).expect("a plan");
+        let halfway: Vec<f64> = clear.steps[0]
+            .iter()
+            .zip(&clear.steps[1])
+            .map(|(a, b)| (a + b) / 2.0)
+            .collect();
+        let in_the_way = held_box("post", WORLD, end_with(&system, &halfway));
+
+        let refused = solved_plan(&system, "arm1", &goal, standing(), &[in_the_way])
+            .expect_err("it would hit the post");
+
+        assert!(refused.to_string().contains("would hit post"), "{refused}");
+    }
+
+    #[test]
+    fn solved_plan_should_say_how_close_it_came_to_a_goal_out_of_reach() {
+        let system = scene();
+        let far = Placement {
+            x: 6000.0,
+            ..end_with(&system, &STANDING)
+        };
+
+        let refused =
+            solved_plan(&system, "arm1", &goal_at(far), standing(), &[]).expect_err("too far");
+
+        assert!(
+            refused.to_string().contains("the closest come"),
+            "{refused}"
+        );
     }
 
     #[test]

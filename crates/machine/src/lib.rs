@@ -113,6 +113,7 @@ mod rover;
 mod sample;
 mod segments;
 mod shell;
+mod solve;
 mod teleop;
 mod tune;
 mod versions;

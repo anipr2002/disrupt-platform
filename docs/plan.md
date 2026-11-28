@@ -727,7 +727,11 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   over loopback; the first sessions are on a G1 humanoid (`robot-setup.md`), where
   Stop over the network, and how far a joint goes after it, are still to be measured.
   viam-server's planner cannot plan with the G1's 15-joint body in the frame system
-  (`learnings.md`, 2026-11-27), so its arms are moved by their joints until it can.
+  (`learnings.md`, 2026-11-27), so for an arm that hangs from a part that refuses every
+  move the engine works the joints out itself, holding every other part still, and the
+  plan goes straight to them in joint space, refused when the arm would touch on the
+  way something it did not touch where it started. Nothing searches around an obstacle
+  for such an arm: a move whose straight path is blocked must be given in steps.
 - Programs written for Viam's standalone visualizer draw in the Scene unchanged: the
   app takes their draw calls (Connect, protobuf over HTTP) on `localhost:3030` with no
   key, on this computer's loopback only, and says in the Scene when something else,

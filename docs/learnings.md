@@ -4145,3 +4145,27 @@ renders its head camera in MuJoCo and serves it to the driver (`scripts/g1-sim/h
   from the Scene and save, and its picture shows in its view the same way. Not tried on
   a robot.
 
+## 2026-11-28: working out a G1 arm's joints here, since viam-server's planner cannot
+
+viam-server's planner panics for an arm hanging from the G1's 15-joint body (2026-11-27).
+The engine now works out such an arm's joints itself (`crates/machine/src/solve.rs`) and
+keeps the result as an ordinary plan: two steps, straight in joint space, run paced.
+
+- **Damped least squares, with the damping adapted.** A first version that stopped at the
+  first step that made things worse missed a pose 80 mm ahead by 38 mm and 7.6°. Raising
+  the damping on a step that fails and lowering it on one that succeeds
+  (Levenberg–Marquardt) reaches what the arm can reach. On three poses read off the
+  simulated G1's left arm at known joints, it found joints for all three in 24 to 28 ms;
+  the one run went through the real driver in 3.8 s for a 31° largest joint move at
+  10 °/s. A turn counts as 200 mm of travel.
+- **Pose the arm alone.** Placing the whole machine for each step, the body's tree
+  included, took over a minute for a pose out of reach; where the arm's base is, and
+  where a part on it is from its end, change with no step, so they are found once and
+  each step poses the arm's own model: 28 ms against 391 ms for a reachable pose, the
+  first starting point taken when it gets there.
+- **The driver's boxes make the shoulder hit the torso.** A move of the left hand
+  120 mm up and 80 mm forward was refused: on the way, the upper arm's box (the bounds
+  of its mesh) overlaps the torso's. What the arm touches where it starts is ignored for
+  the whole move, as viam-server's planner does, but this pair did not touch at the
+  start. Boxes drawn round meshes are coarse near a joint; meshes, or tighter shapes at
+  the shoulder, would let more moves through. Not tried on a robot.

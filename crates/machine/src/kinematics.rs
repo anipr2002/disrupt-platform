@@ -141,6 +141,12 @@ fn pose_model(model: &Model, values: &[f64]) -> ModelPose {
     }
 }
 
+/// Where a model ends, relative to its base, for the joint positions `values`: where
+/// the frame's children hang.
+pub(crate) fn model_end(model: &Model, values: &[f64]) -> Placement {
+    walk(model, values).end
+}
+
 /// What walking a model from its base gives.
 struct Walked {
     starts: HashMap<String, (Placement, bool)>,

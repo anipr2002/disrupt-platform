@@ -324,9 +324,13 @@ in its `go.mod`); Disrupt's against 1.16.0. Use viam-server 1.17.0 or later on t
   on 2026-11-27). For a tiny move it plans, but turns the body's waist joints too, by
   up to 0.8°, whatever frame the goal is in, `world`, `body` or the arm's own; erh's
   advice to plan in the body frame did not keep the waist still here. Disrupt refuses
-  such a plan (it moves another part). So on a G1, move the arms by their joints from
-  Control, or by gestures; a pose plan needs a viam-server that leaves frames out of
-  its seed cache, or a configuration without the body.
+  such a plan (it moves another part). So for a G1's arm Disrupt does not ask
+  viam-server: it works the arm's joints out itself from the same kinematics, holding
+  the body still, and goes straight to them in joint space, paced, refusing a move that
+  would touch on the way anything the arm did not already touch. Drag the hand in the
+  Scene's move mode, or type a goal, as for any arm. Nothing plans around an obstacle
+  for it; a move whose straight path is blocked must be given in steps. Tried against
+  the simulated G1 (`scripts/g1-sim`), not a robot.
 
 ### The configuration
 

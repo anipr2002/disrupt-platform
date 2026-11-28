@@ -258,6 +258,48 @@ async fn a_plan_should_run_paced_through_its_own_waypoints() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_plan_for_an_arm_on_the_body_should_be_worked_out_here_and_run_paced() {
+    // The whole humanoid, whose 15-joint body makes viam-server's planner panic: this
+    // app works the arm's joints out itself instead.
+    let machine = FakeMachine::start_with_access(HUMANOID);
+    let (_engine, connector) = connected(&machine, "left-arm").await;
+    assert!(eventually(SOON, || connector.frame_system().is_some()).await);
+    // The palm 40 mm higher, in the arm's own base, as in the plan above.
+    let goal = Goal {
+        frame: None,
+        part: None,
+        pose: Pose {
+            x: 245.238,
+            y: 151.654,
+            z: 91.231,
+            o_x: 0.0,
+            o_y: 0.0,
+            o_z: 1.0,
+            theta: -0.011,
+        },
+    };
+
+    let plan = connector.plan("left-arm", &goal).await.expect("a plan");
+    eprintln!(
+        "worked out in {:.1} ms, the end moving {:.1} mm",
+        plan.planned_ms, plan.path_mm
+    );
+    let since = now_ms();
+    connector.run_plan(plan.plan).await.expect("the plan runs");
+
+    assert!(plan.solved, "the motion service was asked");
+    assert_eq!(plan.steps.len(), 2);
+    let speed = fastest(&connector, "left-arm", since).await;
+    assert!(speed <= 10.0 * 1.02, "went {speed:.2} °/s");
+    let last = plan.steps.last().expect("a last step");
+    let at = setpoint(&connector, "left-arm").await;
+    assert!(
+        at.iter().zip(last).all(|(a, b)| (a - b).abs() < 1e-6),
+        "ended at {at:?}, the plan at {last:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_body_should_be_sent_no_move_and_not_be_planned_for() {
     let machine = FakeMachine::start_with_access(HUMANOID);
     let (_engine, connector) = connected(&machine, "body").await;

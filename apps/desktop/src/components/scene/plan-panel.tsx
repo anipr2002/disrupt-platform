@@ -17,6 +17,7 @@ import {
   jointText,
   lastPosition,
   type Plan,
+  plannedHow,
   scrubKey,
   stepWords,
   touchingLine,
@@ -403,8 +404,15 @@ function PlanCard({
         {plan.goal.frame ?? `${plan.component}'s base`}.{" "}
         <Num>{String(plan.steps.length)}</Num>{" "}
         {plan.steps.length === 1 ? "step" : "steps"}, {plan.goal.part ?? "end"}{" "}
-        moves <Num>{fixed(plan.pathMm, 1)}</Num> mm, planned in{" "}
+        moves <Num>{fixed(plan.pathMm, 1)}</Num> mm, {plannedHow(plan)}{" "}
         <Num>{String(Math.round(plan.plannedMs))}</Num> ms.
+        {plan.solved && (
+          <span data-testid="plan-solved">
+            {" "}
+            The arm goes straight to them, checked against what it would touch
+            on the way.
+          </span>
+        )}
         {own && machine !== null && speed && (
           <span data-testid="plan-limit">
             {" "}

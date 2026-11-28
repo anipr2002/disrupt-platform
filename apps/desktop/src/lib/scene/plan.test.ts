@@ -69,6 +69,25 @@ describe("planFromWire", () => {
     });
     expect(read.tNs).toBe(1763000000123456789n);
     expect(read.pathMm).toBe(12.5);
+    expect(read.solved).toBeUndefined();
+  });
+
+  it("reads whether the engine worked the joints out itself", () => {
+    const read = planFromWire({
+      plan: 1,
+      component: "arm1",
+      goal: twoSteps.goal,
+      steps: [],
+      units: [],
+      travel: [],
+      path_mm: 12.5,
+      touching: [],
+      unchecked: [],
+      planned_ms: 3,
+      t_ns: "1",
+      solved: true,
+    });
+    expect(read.solved).toBe(true);
   });
 });
 
@@ -229,6 +248,12 @@ describe("the plan in words", () => {
   it("says how many steps, how far the end goes and how long planning took", () => {
     expect(planLine(twoSteps)).toBe(
       "2 steps · end moves 789.4 mm · planned in 21 ms",
+    );
+  });
+
+  it("says when this app worked the joints out rather than the planner", () => {
+    expect(planLine(plan(twoSteps.steps, { solved: true }))).toBe(
+      "2 steps · end moves 789.4 mm · joints worked out here in 21 ms",
     );
   });
 

@@ -68,6 +68,8 @@ export interface WirePlan {
   t_ns: string;
   /** Who asked for it: `operator`, or an agent's name. Absent from older engines. */
   by?: string;
+  /** Set when the engine worked the joints out itself. Absent from older engines. */
+  solved?: boolean;
 }
 
 /** A planned move of one arm, kept by the engine, to look at and then run exactly. */
@@ -95,6 +97,13 @@ export interface Plan {
   tNs: bigint;
   /** Who asked for it: `operator`, or the name an agent gave itself; empty if unknown. */
   by: string;
+  /**
+   * Whether the engine worked out the joints itself, for an arm viam-server's planner
+   * cannot plan for (a humanoid's, hanging from its body): then the move is straight in
+   * joint space, checked against what it would touch on the way, not searched around
+   * it. Absent means the motion service planned it.
+   */
+  solved?: boolean;
 }
 
 export function planFromWire(wire: WirePlan): Plan {
@@ -111,6 +120,7 @@ export function planFromWire(wire: WirePlan): Plan {
     plannedMs: wire.planned_ms,
     tNs: BigInt(wire.t_ns),
     by: wire.by ?? "",
+    ...(wire.solved ? { solved: true } : {}),
   };
 }
 
@@ -279,7 +289,12 @@ export const JOINT_WIDTH = "−000.00°".length;
 /** The plan in a line: how many steps, how far the end goes, how long it took to plan. */
 export function planLine(plan: Plan): string {
   const steps = plan.steps.length;
-  return `${steps} ${steps === 1 ? "step" : "steps"} · end moves ${fixed(plan.pathMm, 1)} mm · planned in ${Math.round(plan.plannedMs)} ms`;
+  return `${steps} ${steps === 1 ? "step" : "steps"} · end moves ${fixed(plan.pathMm, 1)} mm · ${plannedHow(plan)} ${Math.round(plan.plannedMs)} ms`;
+}
+
+/** Who made the plan, as the words before how long it took. */
+export function plannedHow(plan: Plan): string {
+  return plan.solved ? "joints worked out here in" : "planned in";
 }
 
 /** Where the plan is going, as numbers: `412.40, −20.10, 150.00 mm in world`. */
