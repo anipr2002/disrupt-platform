@@ -19,6 +19,8 @@ base64 = "0.22"
 bytes = "1"
 
 [dev-dependencies]
+# Counts what arrived and what was lost, in the tests against real ROS.
+disrupt-ledger.workspace = true
 # A real server to test against: Foxglove's own SDK, which foxglove_bridge now builds on.
 # Only its WebSocket server; its TLS and compression are not needed here.
 foxglove = { version = "0.31", default-features = false, features = ["websocket"] }

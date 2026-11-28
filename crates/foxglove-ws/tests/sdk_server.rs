@@ -615,3 +615,41 @@ async fn a_server_that_goes_away_should_close_the_connection_and_fail_what_waits
         Err(ClientError::Closed(_))
     ));
 }
+
+#[tokio::test]
+async fn a_reader_that_falls_behind_should_be_told_when_and_for_how_long() {
+    let mut server = server(|s| s).await;
+    let fast = server.channel("/fast", "json", None);
+    let small_queue = Options {
+        event_capacity: 1,
+        ..Options::default()
+    };
+    let (client, mut events) = connect(&server.url, small_queue).await.expect("connects");
+    let id = advertised(&mut events, "/fast").await.id;
+    client.subscribe(&[id]).await.expect("subscribes");
+    server.heard().await;
+
+    for _ in 0..100 {
+        fast.log(b"{}");
+    }
+    // Nobody reads for 300 ms, so the connection has to stop reading the socket.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut messages = 0u64;
+    let waited = next(&mut events, |event| match event {
+        Event::Message(_) => {
+            messages += 1;
+            None
+        }
+        Event::HeldBack { waited, .. } => Some(waited),
+        _ => None,
+    })
+    .await;
+
+    assert!(waited >= Duration::from_millis(200), "{waited:?}");
+    let stats = client.stats();
+    assert!(
+        stats.held_back >= 1 && stats.longest_hold >= waited,
+        "{stats:?}"
+    );
+    assert!(stats.messages >= messages, "{stats:?}");
+}

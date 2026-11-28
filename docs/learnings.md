@@ -4214,7 +4214,104 @@ serves (`crates/foxglove-ws`), read from the source of the Foxglove SDK (`foxglo
 - **What it means.** The connection is far from being the limit; decoding and drawing
   will be. Messages leave the client as slices of the frame they arrived in, with the
   channel that says how to decode them, so the decoders that come next pay for no copy.
+- **Against a real foxglove_bridge.** ROS 2 Jazzy in a container (OrbStack on an M1
+  Pro, `ros:jazzy-ros-base` with `ros-jazzy-foxglove-bridge` 3.6.3, `demo_nodes_cpp`
+  talker and turtlesim), reached on `ws://localhost:8765` (`cargo run -p
+  disrupt-foxglove-ws --example topics`). It chose `foxglove.sdk.v1`, as expected of
+  3.6.3 (SDK 0.30.2), sent an empty server name and its version in the metadata
+  (`fg-library`), offered `clientPublish`, `connectionGraph`, `parameters`,
+  `parametersSubscribe`, `services` and `assets`, and takes `cdr` and `json` from
+  clients. All seven topics came with `ros2msg` schemas (definitions with their
+  dependencies, 24 B to 2.7 kB), plus its own `/foxglove_bridge/sysinfo` as JSON; 28
+  services, every node's parameter services among them. `/turtle1/pose` arrived at 62 Hz.
+  ROS on a Mac therefore needs no ROS installation: the bridge runs beside the nodes in
+  the container and only its WebSocket crosses into macOS, so DDS discovery never has to.
 - **Decoders to write ourselves.** ROS 1 and CDR (all three ROS 2 middleware write
   XCDR1) have no maintained Rust crate that decodes from a schema read at run time;
   FlatBuffers' reflection crate is built on `unsafe`, which the workspace forbids.
   Protobuf has `prost-reflect`; JSON has `serde_json`.
+
+## 2026-11-28: real ROS in containers, and what its bytes look like
+
+ROS for tests runs in containers (`scripts/ros/`): foxglove_bridge 3.6.3 on ROS 2 Jazzy
+and 0.8.4 on ROS 1 Noetic, each beside a fixture node with fixed messages, a service and a
+parameter. On a Mac nothing but Docker is needed (OrbStack here, arm64 images): only the
+bridges' WebSockets cross into macOS, so ROS 2's discovery never has to. Eleven tests in
+`crates/foxglove-ws/tests/ros.rs` check what arrives against bytes worked out by hand;
+with the containers up they take 2.7 s. Building both images the first time took a few
+minutes.
+
+- **CDR padding is not zeros.** A `std_srvs/SetBool` response came back as
+  `00 01 00 00 | 01 | ff 00 00 | 08 00 00 00 "flag on\0"`: the three bytes that align the
+  string's length hold whatever was in the serializer's memory. A decoder skips padding
+  and never checks it; a test that compared it failed for that reason alone.
+- **CDR aligns from after the 4-byte encapsulation header.** `geometry_msgs/PoseStamped`
+  arrived as header, stamp (int32, uint32), `frame_id` with its NUL (ending at offset 12
+  of the body), then seven doubles at offset 16, aligned to 8 counted from the body. ROS 1
+  sends the same message packed, with `seq` first and no NUL after the string.
+- **The ROS 1 bridge speaks only `foxglove.websocket.v1` and leaves `schemaEncoding` out**;
+  `ros1msg` follows from the `ros1` encoding, as assumed. Its services use the old
+  `requestSchema`/`responseSchema` strings and take `ros1` requests.
+- **ROS 2 parameters are `/node.param` through the bridge.** Setting
+  `/fixture.greeting` changed the node's own parameter, as `ros2 param get` inside the
+  container showed.
+- **A message published right after advertising is lost.** The ROS 2 bridge makes a DDS
+  publisher when a client advertises, and DDS needs a moment to match it with the node's
+  subscriber; the tests publish until the echo comes back. Publishing from the app (Publish
+  and Teleop panels) must allow for this, or the first command is dropped.
+- **apt over plain HTTP breaks behind a Wi-Fi sign-in page.** On university Wi-Fi a lapsed
+  sign-in turned a request to `packages.ros.org` into the sign-in page, and the build
+  failed with "File has unexpected size … Mirror sync in progress?". It built a minute
+  later unchanged.
+
+## 2026-11-28: where messages from ROS are lost, and counting every one
+
+The owner asked that nothing from a source be lost, and that whatever is lost be reported.
+So the containers in `scripts/ros/` got a stress run: the fixture node publishes N
+numbered messages (`/stress/sequence`) and then says how many it sent, and a deep
+subscriber inside the container (`count.py`) gives ground truth. A ledger
+(`crates/ledger`) counts what arrived through each bridge by those numbers, and the
+client counts when it held a bridge back (`Event::HeldBack`, `Stats`). Tests:
+`crates/foxglove-ws/tests/ros_loss.rs`. One Mac, OrbStack with 8 CPUs, Python publishers;
+each figure below held across three to five runs, within about 10%.
+
+- **ROS delivers everything.** 3,000 messages of 1 KiB at a nominal 1 kHz reached a
+  10,000-deep subscriber in the same container, all of them, in order, on ROS 2 and ROS 1.
+- **foxglove_bridge on ROS 2, as installed, loses most of a burst and says nothing.**
+  The same run through it: 1,246 to 1,362 of 3,000 arrived, with this client never
+  holding it back and no status sent. It sizes each ROS subscription from the queue depth
+  publishers announce; DDS does not announce depth, so it takes its `min_qos_depth`, 1,
+  and keeps one message per topic. Python's sleeps overshoot, so the publisher sends in
+  bursts, as real drivers do, and a burst becomes its last message. Raising
+  `max_qos_depth` to 1,000 changed nothing; raising `min_qos_depth` to 1,000 delivered
+  3,000 of 3,000 every time.
+- **The app can tell before anything is lost.** A bridge leaves its own parameters out of
+  the protocol's `getParameters`, but answers ROS 2's `/<bridge>/get_parameters` service,
+  which it lists: `min_qos_depth` read 1 from the installed bridge and 1,000 from the other.
+- **The ROS 2 bridge reorders.** With nothing lost, 16 to 31 of 3,000 arrived after a later
+  one, and 114 to 174 of 20,000, some more than 64 places late; ROS delivered them in
+  order. Messages on different topics overtake each other too: the node's "sent N"
+  overtook its last numbered messages. The ledger takes a late message off the missing
+  count and says so (`Finding::Late`); a step back counts as a publisher restarting only
+  if the next message carries on from it.
+- **A reader that falls behind loses messages at the bridge, silently.** Through the
+  1,000-deep bridge, with the reader paused 3 s during 20,000 messages sent at full speed,
+  8,524 to 9,368 arrived. The bridge dropped the rest and said nothing; the client
+  reported holding it back for 3.0 s, from when.
+- **foxglove_bridge on ROS 1 keeps ten.** At 1 kHz it delivered 991 to 1,030 of 3,000; at
+  100 Hz, 500 of 500. Its subscriber queue is a constant, `SUBSCRIPTION_QUEUE_LENGTH =
+  10`, not a parameter. Its one warning, "Send buffer limit reached" (no count, at most
+  every 2.5 s), is for its 10 MB buffer to a client; even with the reader paused 3 s during
+  128 MB, the queue of ten dropped first and no warning came.
+- **Not the cause:** OrbStack's port forwarding (the same rate straight to the
+  container's address), and the SDK's throttler (it only spaces out log warnings).
+- **Every message was accounted for.** In every run, what arrived plus what the ledger
+  counted missing plus what was lost before the first or after the last message that
+  arrived equalled what the node sent. The findings add up to the count: what
+  `Missing` reported, less what `Late` took back, less what `SequenceUnusable` withdrew.
+- **What it means.** Exact loss needs numbers in the messages, and ROS 2 messages carry
+  none (ROS 1's `header.seq` does). Where there are none, the app can only say a topic
+  went quiet against its usual rate, and must say that is not a count. To count exactly on
+  ROS 2, something of ours must count on the robot. And the app reads the bridge's depth
+  when it connects and says what a depth of one will do, with the fix.
+- **Not measured:** Linux, a real robot over Wi-Fi, C++ publishers, rosbridge.

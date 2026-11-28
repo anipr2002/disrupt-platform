@@ -1697,6 +1697,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "disrupt-ledger",
  "foxglove",
  "futures-util",
  "serde",
@@ -1706,6 +1707,10 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
 ]
+
+[[package]]
+name = "disrupt-ledger"
+version = "0.1.0"
 
 [[package]]
 name = "disrupt-machine"

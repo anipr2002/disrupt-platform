@@ -9,7 +9,9 @@ a service and change a parameter, from the same connection Foxglove would use.
 
 1. **Foxglove WebSocket** (`ws://host:8765` by default), served by foxglove_bridge on ROS 1
    and ROS 2 and by any program on the Foxglove SDK. All three protocol versions.
-   *Built:* `crates/foxglove-ws`, tested against the SDK's own server; not yet in the app.
+   *Built:* `crates/foxglove-ws`, tested against the SDK's own server and against real
+   foxglove_bridge on ROS 2 Jazzy and ROS 1 Noetic in containers (`scripts/ros/`):
+   messages byte for byte, publishing, services and parameters. Not yet in the app.
 2. **rosbridge** (`ws://host:9090`), ROS 1 and ROS 2. Subscribe with `cbor-raw` so the
    message arrives as its own ROS bytes and takes the same decoders as the bridge; list
    topics and their full definitions with `/rosapi/topics_and_raw_types`, again every
@@ -56,14 +58,38 @@ is listed and said to be unreadable, with the reason.
   it can stop our own publishing at once and publish a zero `Twist` on the teleop topic;
   it says which it did and that it cannot stop anything else.
 
+## What is lost, and what the app says
+
+Rule 13 of `docs/plan.md`. What was measured is in `docs/learnings.md` (2026-11-28,
+"where messages from ROS are lost"): ROS delivers everything, the bridges lose bursts and
+say nothing. Foxglove does not count what is lost, and neither will we; the app says what
+it can see, without promising a count (`decisions.md`, 2026-11-28).
+
+| Where | What happens | What the app says |
+|---|---|---|
+| A ROS 2 bridge's subscription | foxglove_bridge keeps `min_qos_depth` messages per topic, 1 as installed, so a burst becomes its last message | On connecting, reads `min_qos_depth` through `/<bridge>/get_parameters`, and when it is 1 says that bursts will be lost and how to fix it (`min_qos_depth:=1000`). The biggest loss found, and one Foxglove's users meet too |
+| A ROS 1 bridge's subscription | A queue of ten, fixed in its code | Nothing to change, so nothing to say |
+| The bridge's buffer to this app | The SDK drops the oldest past 1,024 messages and says nothing; the ROS 1 bridge drops the newest past 10 MB and warns | The bridge's warning, as Foxglove shows it; and when and for how long the app held the bridge back (`Event::HeldBack`), the only time this happens |
+| The link | A dropped connection loses everything until it is back | The stretch without a connection |
+| Decoding | A message that cannot be read | The topic and the reason, in Problems |
+
+What the person sees: those warnings in Problems, and on the timeline (F5) the gaps where
+a topic went quiet and the stretches the app held a bridge back or had no connection.
+
+The client's queue of events is bounded by count (4,096), not by bytes: 4,096 raw 1080p
+pictures are 25 GB. It needs a bound in bytes before the app takes cameras through it.
+
 ## Done when
 
-- Against foxglove_bridge on ROS 2 (Jazzy) and ROS 1 (Noetic) in containers, and an SDK
-  server: every topic listed with its schema within a second of connecting; any numeric
-  field of any message plotted by message path; a message published, a service called
-  and a parameter set, each checked on the robot's side.
+- Against foxglove_bridge on ROS 2 (Jazzy) and ROS 1 (Noetic) in the containers of
+  `scripts/ros/`, and an SDK server: every topic listed with its schema within a second
+  of connecting; any numeric field of any message plotted by message path; a message
+  published, a service called and a parameter set, each checked on the robot's side.
 - The same against rosbridge on ROS 2.
-- Decoders proved against messages written by the real libraries for every encoding
-  (fixtures written by rclpy, rospy, protobuf and flatc, checked into the repository).
+- Decoders proved against messages written by the real libraries for every encoding:
+  the fixture nodes in `scripts/ros/` for ROS 1 and ROS 2, and files written by protobuf
+  and flatc, checked into the repository.
 - Numbers recorded: the largest message rate taken with no drop on our side, and the
   time from the bridge's socket to the screen; then the same in Foxglove's app.
+- A bridge keeping one message per topic named on connecting, with the fix; the stretches
+  the app held a bridge back shown in Problems and on the timeline.

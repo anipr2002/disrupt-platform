@@ -47,7 +47,10 @@
 pub mod client;
 pub mod protocol;
 
-pub use client::{Client, ClientError, Event, Message, Options, ServiceResponse, connect};
+pub use client::{
+    Client, ClientError, Event, HELD_BACK_REPORTED, Message, Options, ServiceResponse, Stats,
+    connect,
+};
 pub use protocol::{
     Capability, Channel, ChannelId, ClientChannelId, Level, Parameter, ParameterValue,
     PlaybackCommand, PlaybackState, PlaybackStatus, Schema, ServerInfo, Service, ServiceId, Status,

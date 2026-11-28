@@ -75,6 +75,11 @@ here first, with the reason.
     platform runs on hardware and storage the user chooses, from open-source code we
     publish, and works with no connection to us. We may also host it; hosting is never
     the only way to have it.
+13. **What the app knows is lost, it says.** A source's own warnings, the times the app
+    held a source back, a bridge set up in a way known to drop messages, and where a
+    topic went quiet are shown, never hidden. The app does not promise an exact count of
+    what a source dropped: Foxglove does not either, and ROS 2 messages carry nothing to
+    count by (owner's decision, 2026-11-28).
 
 ## Shape of the system
 

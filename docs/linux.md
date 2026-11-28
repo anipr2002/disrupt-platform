@@ -250,8 +250,22 @@ Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
   written for one system, but Linux's loopback and scheduler are not macOS's.
 - **Against a real foxglove_bridge on a robot**, ROS 2 (bridge 3.6.3 or later, which
   speaks `foxglove.sdk.v1`) and ROS 1 (0.8.5, `foxglove.websocket.v1`), over Wi-Fi as
-  `docs/robot-setup.md` describes. Neither has been tried; the tests use the Foxglove
-  SDK's server and a hand-written `foxglove.websocket.v1` one.
+  `docs/robot-setup.md` describes. The ROS 2 bridge has been tried only in a container
+  on a Mac, over its forwarded port (`learnings.md`, 2026-11-28); the ROS 1 bridge not at
+  all.
+
+## Real ROS in containers (`scripts/ros/`)
+
+- **Docker Engine instead of OrbStack.** The images are the official ROS ones, for amd64
+  and arm64, and the ports are bound to `127.0.0.1`. Run `cargo test -p
+  disrupt-foxglove-ws --test ros` on a Linux machine. Containers run natively there, so
+  ROS 2 discovery between the host and a container also works, which the tests do not
+  rely on.
+- **Where messages are lost.** Every figure in `learnings.md` (2026-11-28, "where
+  messages from ROS are lost") is from OrbStack's VM on a Mac. Run `cargo test -p
+  disrupt-foxglove-ws --test ros_loss -- --nocapture` and the ground-truth counters on
+  Linux and compare: how much the bridges lose as installed, how much reordering, and
+  whether a bridge set to keep 1,000 still delivers every message at 1 kHz.
 
 ## The end-to-end tests
 

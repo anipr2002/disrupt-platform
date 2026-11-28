@@ -13,6 +13,7 @@ publish = false
 disrupt-agent = { path = "crates/agent" }
 disrupt-calibration = { path = "crates/calibration" }
 disrupt-engine = { path = "crates/engine" }
+disrupt-ledger = { path = "crates/ledger" }
 disrupt-dashboards = { path = "crates/dashboards" }
 disrupt-datalink = { path = "crates/datalink" }
 disrupt-draw = { path = "crates/draw" }

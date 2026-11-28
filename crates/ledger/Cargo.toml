@@ -1,0 +1,11 @@
+[package]
+name = "disrupt-ledger"
+description = "Counts what each topic of a source delivered and what it lost, so nothing is lost silently."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

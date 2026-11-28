@@ -41,12 +41,14 @@ whose machines remain one of its sources.
 | `crates/dashboards` | The dashboards a person arranges for each machine (panels tiled in splits and tab stacks), checked and kept as one file per machine address in the app's data folder, for the app and for agents. Files only: no async, no UI |
 | `crates/draw` | Takes the draw calls of Viam's standalone visualizer: a Connect server for `draw.v1.DrawService` on this computer's loopback, port 3030, which keeps what programs draw for the Scene and holds nothing that could move a machine |
 | `crates/foxglove-ws` | A client for the Foxglove WebSocket protocol, which foxglove_bridge (ROS 1 and 2) and programs on the Foxglove SDK serve, in all three versions in use: subscribe, publish, services, parameters, the connection graph, files, server time, playback control. Messages leave it as the bytes that arrived, with the channel and schema to decode them by. Not yet used by the app. Its tests run against the Foxglove SDK's own server |
+| `crates/ledger` | Where each topic of a source went quiet against its usual rate (the timeline's gaps), and what is missing where messages carry sequence numbers (late arrivals taken back, restarts and shared topics recognised). The app does not promise exact counts of loss (`docs/plan.md`, rule 13). No I/O, no async |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, where a rover has driven by its movement sensors or SLAM and which of them places which base, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`) |
 | `docs/` | The rules and decisions that hold for the whole app (`plan.md`), learnings, Foxglove studied (`foxglove.md`), Linux checks, robot setup, user docs |
 | `plan/` | The plan for doing everything Foxglove does, milestone by milestone (F1 to F8), with its architecture and decisions |
 | `modules/robot` | Disrupt's module for viam-server, in Go: a simulated motor (`disrupt:sim:encoder`) that viam-server's own control loops can drive with no hardware; a simulated 3D segmenter (`disrupt:sim:segments`), a vision service that finds the boxes its configuration gives it, since viam-server has none built in; an access service (`disrupt:robot:access`) that serves the machine's log and configuration file, which viam-server's own API cannot; a sampler (`disrupt:robot:sampler`) that reads components on the machine many times a second and times each reading there; a sensor of the machine's clock (`disrupt:sim:clock`) to check those times against; and a camera that sees a checkerboard through a lens and from a place it knows (`disrupt:sim:boardcamera`), to check a calibration against; and a simulated rover, a base that moves exactly where it is driven (`disrupt:sim:base`) and a movement sensor that says where it is as wheeled odometry or a GPS does (`disrupt:sim:odometry`), since viam-server's fakes move nothing; and an arm that moves no faster than a run asks (`disrupt:sim:arm`), as a real arm's driver should and viam-server's own fake and simulated arms do not; and a humanoid that behaves as a Unitree G1 does under its community driver (`disrupt:sim:humanoid-arm`, `-body`, `-mode` and `disrupt:sim:humanoid`): arms that snap to whatever they are sent and ignore the speed limit, a read-only body whose kinematics are a tree, and modes that would drop the robot |
 | `inspo/` | The owner's design references. Look at them before designing anything. `timeline-tracks-video-editor-dark.png` is the idea for the timeline (`plan/f5-timeline.md`), not its look |
+| `scripts/ros/` | Real ROS in containers: foxglove_bridge on ROS 2 Jazzy as installed (`127.0.0.1:18765`) and keeping 1,000 messages per topic (`18767`), on ROS 1 Noetic (`18766`), rosbridge on Jazzy (`19090`), each beside a fixture node whose messages, service, parameter and numbered stress runs the tests know, and a ground-truth counter (`count.py`). Needs only Docker, also on a Mac. See its README |
 | `scripts/robot-linux/` | A robot's Linux computer in a container, for rehearsing a machine on the network: its Dockerfile and configuration, `link.sh` to make the link behave like Wi-Fi or drop it, `measure.mjs` to measure what the app gets over it; and the starting configuration and systemd unit `docs/robot-setup.md` installs on a real robot |
 | `scripts/g1-sim/` | A Unitree G1 in MuJoCo (Unitree's own model) that answers on the robot's DDS topics, so erh/viam-unitree drives it unchanged under viam-server: `setup.sh` builds it all into `target/g1-sim/`, `run.sh` starts it with MuJoCo's window and a viam-server on 18140; `firmware.py` holds what stands in for the G1's own controller |
 | `scripts/robot-meshes/` | Builds the robot meshes the app ships in `apps/desktop/public/robots/` from their makers' own descriptions at pinned commits (so far Unitree's G1), simplified, with the makers' licences beside them. The built files are committed; run `build.sh` only to change them |
@@ -68,6 +70,11 @@ needs the internet the first time. The end-to-end tests also run the code the Co
 shows: Go's against the same SDK as the module, and Python's in an environment they
 make under `target/python-sdk` with `uv` (macOS: `brew install uv`), which needs the
 internet the first time.
+And Docker must be running: the tests against real ROS build two images from
+`scripts/ros/` (foxglove_bridge on ROS 2 Jazzy and ROS 1 Noetic) and start them, which
+needs the internet and a few minutes the first time (macOS: OrbStack or Docker Desktop;
+Linux: Docker Engine). Set `DISRUPT_SKIP_ROS=1` to skip those tests on a computer that
+cannot run containers.
 
 | Purpose | Command |
 |---|---|
@@ -75,6 +82,8 @@ internet the first time.
 | Run the desktop app | `pnpm dev` |
 | Run the UI in a browser | `pnpm --filter @disrupt/desktop engine`, then in another terminal `pnpm --filter @disrupt/desktop dev:web` |
 | Rust tests | `cargo test --workspace` |
+| Tests against real ROS only (starts the containers in `scripts/ros/` and leaves them running) | `cargo test -p disrupt-foxglove-ws --test ros` |
+| Real ROS by hand: start, list what a bridge offers, stop | `docker compose -f scripts/ros/compose.yaml up -d --build --wait`, then `cargo run -p disrupt-foxglove-ws --example topics -- ws://127.0.0.1:18765`; `docker compose -f scripts/ros/compose.yaml down` |
 | Rust test coverage | `cargo llvm-cov --workspace --summary-only` (first time: `cargo install cargo-llvm-cov`) |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Rust format check | `cargo fmt --all --check` |
@@ -330,6 +339,9 @@ The references and house style:
   tests of machines the app runs itself have the engine start viam-server on 18085
   and 18086 from copies of a configuration in a temporary folder. Test
   against the robot when something depends on what real data looks like.
+- Rust tests that need ROS use the containers in `scripts/ros/`, started once and left
+  running, and check what arrives against bytes worked out by hand from what the fixture
+  nodes publish. A test that needs a new kind of message adds it to both fixture nodes.
 - Rust tests that need a machine start their own viam-server with fake components
   (`crates/machine/tests/support/`), on a free port, and stop it when they end.
 - Check that a test can fail. Break the code it covers on purpose once, see the test

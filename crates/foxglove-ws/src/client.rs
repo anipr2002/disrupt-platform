@@ -8,16 +8,24 @@
 //! Events go through a bounded queue. When whoever reads them falls behind, the reading
 //! task waits, the socket stops being read, and the server sees its own send buffer fill,
 //! which is where the protocol expects a slow client to be dealt with. Nothing is dropped
-//! here unseen.
+//! here. But servers drop then, and do not say so exactly: the Foxglove SDK (and so the
+//! ROS 2 bridge) drops the oldest messages for a slow client and tells it nothing, and the
+//! ROS 1 bridge sends one warning with no count at most every 2.5 s. So every time the
+//! reading task has to wait, it is counted in [`Stats`], and a wait long enough to matter
+//! is reported as [`Event::HeldBack`], with when it began, so a loss the server keeps to
+//! itself can be put at a time. Counting what each topic delivered and lost
+//! (`crates/ledger`) is the reader's job, since it needs sequence numbers from inside the
+//! messages.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -106,8 +114,44 @@ pub enum Event {
     PlaybackState(PlaybackState),
     /// Something the server sent that could not be read. The connection carries on.
     Problem(String),
+    /// Whoever reads these events fell behind, so the connection stopped reading the socket
+    /// for `waited`, starting at `from_ns` (this computer's clock, nanoseconds since 1970).
+    /// A server may have dropped messages in that time without saying so. Sent for waits of
+    /// [`HELD_BACK_REPORTED`] or more; every wait is counted in [`Stats`].
+    HeldBack {
+        /// When the wait began.
+        from_ns: u64,
+        /// How long it lasted.
+        waited: Duration,
+    },
     /// The connection ended, with why when that is known. Nothing follows it.
     Closed(Option<String>),
+}
+
+/// The shortest wait reported as [`Event::HeldBack`]. Shorter ones are only counted: the
+/// SDK's server holds 1,024 messages and the ROS 1 bridge 10 MB before dropping, which
+/// only a high-rate topic fills that quickly.
+pub const HELD_BACK_REPORTED: Duration = Duration::from_millis(10);
+
+/// Everything a connection received, and every time it had to stop reading.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Frames read from the socket.
+    pub frames: u64,
+    /// Messages handed on, on live subscriptions.
+    pub messages: u64,
+    /// Their bytes.
+    pub message_bytes: u64,
+    /// Messages for a subscription that had just ended, dropped here on purpose.
+    pub after_unsubscribe: u64,
+    /// Frames that could not be read, each also sent as [`Event::Problem`].
+    pub unreadable: u64,
+    /// Times the connection stopped reading because the events were not read fast enough.
+    pub held_back: u64,
+    /// How long, in all.
+    pub held_back_for: Duration,
+    /// The longest single wait.
+    pub longest_hold: Duration,
 }
 
 /// A service's answer.
@@ -185,6 +229,7 @@ struct State {
     assets: HashMap<u32, oneshot::Sender<Result<Bytes, ClientError>>>,
     next_id: u32,
     closed: Option<Option<String>>,
+    stats: Stats,
 }
 
 impl State {
@@ -297,7 +342,7 @@ async fn read(
 ) {
     for message in early {
         if let Some(event) = inner.take(message) {
-            let _ = events.send(event).await;
+            hand_on(&inner, &events, event).await;
         }
     }
     let why = loop {
@@ -318,17 +363,44 @@ async fn read(
             Ok(_) => continue,
             Err(error) => break Some(error.to_string()),
         };
+        inner.state().stats.frames += 1;
         let event = match message {
             Ok(message) => inner.take(message),
-            Err(error) => Some(Event::Problem(error.to_string())),
+            Err(error) => {
+                inner.state().stats.unreadable += 1;
+                Some(Event::Problem(error.to_string()))
+            }
         };
         if let Some(event) = event {
-            // A receiver that has gone away still leaves calls to answer, so reading goes on.
-            let _ = events.send(event).await;
+            hand_on(&inner, &events, event).await;
         }
     };
     inner.end(why.clone());
     let _ = events.send(Event::Closed(why)).await;
+}
+
+/// Hands an event on, counting any wait for room. A receiver that has gone away still
+/// leaves calls to answer, so reading goes on without it.
+async fn hand_on(inner: &Inner, events: &mpsc::Sender<Event>, event: Event) {
+    let event = match events.try_send(event) {
+        Ok(()) | Err(TrySendError::Closed(_)) => return,
+        Err(TrySendError::Full(event)) => event,
+    };
+    let from_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    let started = Instant::now();
+    let _ = events.send(event).await;
+    let waited = started.elapsed();
+    {
+        let mut state = inner.state();
+        state.stats.held_back += 1;
+        state.stats.held_back_for += waited;
+        state.stats.longest_hold = state.stats.longest_hold.max(waited);
+    }
+    if waited >= HELD_BACK_REPORTED {
+        let _ = events.send(Event::HeldBack { from_ns, waited }).await;
+    }
 }
 
 impl Inner {
@@ -347,7 +419,12 @@ impl Inner {
                 data,
             } => {
                 // A message for a subscription just ended can still be on its way.
-                let channel = Arc::clone(state.subscriptions.get(&subscription_id)?);
+                let Some(channel) = state.subscriptions.get(&subscription_id).cloned() else {
+                    state.stats.after_unsubscribe += 1;
+                    return None;
+                };
+                state.stats.messages += 1;
+                state.stats.message_bytes += data.len() as u64;
                 Some(Event::Message(Message {
                     channel,
                     subscription: subscription_id,
@@ -512,6 +589,11 @@ impl Client {
         let mut services: Vec<_> = self.inner.state().services.values().cloned().collect();
         services.sort_by_key(|service| service.id);
         services
+    }
+
+    /// Everything this connection has received, and every time it had to stop reading.
+    pub fn stats(&self) -> Stats {
+        self.inner.state().stats.clone()
     }
 
     /// Whether the connection has ended.

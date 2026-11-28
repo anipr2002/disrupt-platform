@@ -1,0 +1,36 @@
+# Real ROS for tests and for trying the app by hand: foxglove_bridge on ROS 2 Jazzy and on
+# ROS 1 Noetic, each beside a fixture node, and rosbridge on Jazzy. Ports are bound to
+# loopback only, and chosen not to collide with a bridge of the person's own on 8765.
+#
+#   docker compose -f scripts/ros/compose.yaml up -d --build --wait
+#   docker compose -f scripts/ros/compose.yaml down
+name: disrupt-ros
+
+services:
+  jazzy:
+    build:
+      context: .
+      dockerfile: jazzy.Dockerfile
+    image: disrupt-ros:jazzy
+    ports:
+      - "127.0.0.1:18765:8765" # foxglove_bridge, as installed
+      - "127.0.0.1:18767:8766" # foxglove_bridge keeping 1,000 messages per topic (min_qos_depth)
+      - "127.0.0.1:19090:9090" # rosbridge
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8765"]
+      interval: 1s
+      timeout: 2s
+      retries: 90
+
+  noetic:
+    build:
+      context: .
+      dockerfile: noetic.Dockerfile
+    image: disrupt-ros:noetic
+    ports:
+      - "127.0.0.1:18766:8765" # foxglove_bridge
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8765"]
+      interval: 1s
+      timeout: 2s
+      retries: 90
