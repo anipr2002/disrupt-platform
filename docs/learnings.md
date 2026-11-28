@@ -4169,3 +4169,52 @@ keeps the result as an ordinary plan: two steps, straight in joint space, run pa
   the whole move, as viam-server's planner does, but this pair did not touch at the
   start. Boxes drawn round meshes are coarse near a joint; meshes, or tighter shapes at
   the shoulder, would let more moves through. Not tried on a robot.
+
+## 2026-11-28: what Foxglove's live connections speak, and a client for it
+
+The owner changed direction: everything Foxglove does, faster, open source
+(`plan.md`). What Foxglove is and charges for is in `foxglove.md`. This entry is what
+was found while building the first piece, a client for the protocol foxglove_bridge
+serves (`crates/foxglove-ws`), read from the source of the Foxglove SDK (`foxglove` crate
+0.31.0) and tested against it.
+
+- **It is not rosbridge.** foxglove_bridge speaks Foxglove's own WebSocket protocol:
+  each message in the encoding it was written in, after its schema has been advertised
+  once, behind a 13-byte binary header (opcode, subscription, log time). rosbridge
+  re-encodes into JSON or CBOR and a client must ask `rosapi` to describe the types. So
+  "a layer that understands Foxglove's C++ bridge" is a client for this protocol;
+  rosbridge is a second, slower source for compatibility. The only published
+  comparison of the two is Foxglove's own (rosbridge dropped about 36% of 720p frames on
+  a Jetson TX2); no independent one was found.
+- **Three versions are in use, and the newest servers refuse the oldest.** The ROS 1
+  bridge speaks `foxglove.websocket.v1`; the ROS 2 bridge since 3.2.0 is built on the
+  SDK and speaks `foxglove.sdk.v1`; SDK servers since 0.30.3 also offer
+  `foxglove.sdk.v1.1` and answer HTTP 400 to a client offering only the first. A client
+  must offer all three and read the one chosen.
+- **`foxglove.sdk.v1.1` sends a schema once per connection.** A later advertisement
+  names it by id, and the ids start again whenever the server sends `serverInfo`. A
+  client that reads advertisements one at a time loses the schema of every channel after
+  the first that shares it; the test of two channels sharing a schema failed that way
+  when the table was broken on purpose.
+- **Older servers leave `schemaEncoding` out.** It is implied by the message encoding
+  (`ros1` → `ros1msg`, `cdr` → `ros2msg`, `json` → `jsonschema`, `protobuf` and
+  `flatbuffer` → themselves), as Foxglove's app assumes. Binary schemas travel as
+  base64 inside the JSON; text schemas as themselves.
+- **An SDK channel logs only while its `Context` lives.** A benchmark that let the
+  context go out of scope received nothing, with no error anywhere. Tests keep the
+  context beside the server.
+- **Throughput, this client and an SDK server over loopback** (release build, one Mac on
+  mains power, one run of 3 s each): 481,000 messages a second at 64 B, 322,000 at
+  1 KiB (330 MB/s), 43,000 at 64 KiB (2.8 GB/s), 1,570 at 1 MiB, 144 raw 1080p pictures
+  (6.2 MB) a second. The server logged faster than that and dropped the oldest, as the
+  SDK does for a slow client, so these are the pair's ceiling. At 1 kHz with 1 KiB, a
+  message reached the reader of events 0.10 ms after it was logged at the median,
+  2.5 ms at the 99th percentile, 5.2 ms at worst. Not compared with Foxglove's app,
+  and not measured on Linux.
+- **What it means.** The connection is far from being the limit; decoding and drawing
+  will be. Messages leave the client as slices of the frame they arrived in, with the
+  channel that says how to decode them, so the decoders that come next pay for no copy.
+- **Decoders to write ourselves.** ROS 1 and CDR (all three ROS 2 middleware write
+  XCDR1) have no maintained Rust crate that decodes from a schema read at run time;
+  FlatBuffers' reflection crate is built on `unsafe`, which the workspace forbids.
+  Protobuf has `prost-reflect`; JSON has `serde_json`.

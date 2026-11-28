@@ -242,6 +242,17 @@ Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
   longer round trip than 20 ms slows a paced move. Measure a 30° jog's time and its
   fastest joint speed from the Mac on the robot's Ethernet and on the Orin's Wi-Fi.
 
+## The Foxglove WebSocket client (`crates/foxglove-ws`)
+
+- **Its tests and its numbers.** `cargo test -p disrupt-foxglove-ws` and `cargo run
+  --release -p disrupt-foxglove-ws --example throughput`. Every number in
+  `learnings.md` (2026-11-28) is from one Mac over loopback. Nothing in the crate is
+  written for one system, but Linux's loopback and scheduler are not macOS's.
+- **Against a real foxglove_bridge on a robot**, ROS 2 (bridge 3.6.3 or later, which
+  speaks `foxglove.sdk.v1`) and ROS 1 (0.8.5, `foxglove.websocket.v1`), over Wi-Fi as
+  `docs/robot-setup.md` describes. Neither has been tried; the tests use the Foxglove
+  SDK's server and a hand-written `foxglove.websocket.v1` one.
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec
