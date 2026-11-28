@@ -57,6 +57,21 @@ How robot data maps onto it:
   kept, so scrubbing a 25 GB file costs what scrubbing a small one does.
 - Target: 60 fps while scrubbing, zooming and live, with 50 tracks open.
 
+## The mock-up
+
+`/design/timeline` (`apps/desktop/src/app/design/timeline/`, 2026-11-29) shows the idea
+with made-up data: a rover's run compared with a second slid 1.5 s, twelve topics, a
+camera's dropout as a gap, a stretch the app held a bridge back (hatched) and one with no
+connection (dashed edges). It added two things to the design above: the connection gets a
+row of its own, saying how long each such stretch lasted; and each field's value at the
+playhead sits beside its name. Open with the owner:
+
+- A live mode: the right edge as now, tracks growing, a way back to live after scrubbing.
+- Whether hovering a log tick shows the entry.
+- Whether comparison shows each topic's runs side by side, rather than one group of
+  tracks per recording as now.
+- TanStack Virtual for the track names once there are more than the twenty rows drawn.
+
 ## The rest of F5
 
 - **Events**: spans with a type, a colour from the palette and typed properties, made

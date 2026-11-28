@@ -8,6 +8,7 @@ const SCREENS = [
   ["agent", "An agent at work"],
   ["charts", "Charts"],
   ["icons", "Icons"],
+  ["timeline", "Timeline"],
 ];
 
 for (const [path, heading] of SCREENS) {

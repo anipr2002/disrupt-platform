@@ -16,6 +16,7 @@ const SCREENS = [
     "Every kind of chart: session, processes, flame graph, agent run, loop timing",
   ],
   ["icons", "Icons", "Every icon the app may use, with its name"],
+  ["timeline", "Timeline", "Every topic as a track under one playhead"],
 ];
 
 /** Index of the design mock-ups. */

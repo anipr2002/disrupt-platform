@@ -109,6 +109,7 @@ cannot run containers.
 | Dashboard benchmark: frame time of a dashboard with a Scene, four plots, two cameras and a control panel live, and while a divider and a panel are dragged, and time to switch dashboards (production build, own engine on 4806, viam-server on 18128; settings in `apps/desktop/playwright.dashboard-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:dashboard` |
 | Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
 | Pictures for the user documentation, into `apps/desktop/test-results/docs-shots/` (own engine and ports; see `docs/user-docs.md`) | `pnpm --filter @disrupt/desktop docs:shots` |
+| The design mock-ups' specs alone, with only the dev server (15 s instead of the full suite's thirty-five servers) | `pnpm --filter @disrupt/desktop test:design` |
 | End-to-end tests | `pnpm test:e2e` (first time: `pnpm --filter @disrupt/desktop exec playwright install webkit`; if another project's dev server holds port 3100, set `DISRUPT_E2E_PORT` to a free one) |
 
 The end-to-end tests start the headless engine and a dev server themselves, drive the

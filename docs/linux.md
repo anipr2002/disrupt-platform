@@ -267,6 +267,13 @@ Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
   Linux and compare: how much the bridges lose as installed, how much reordering, and
   whether a bridge set to keep 1,000 still delivers every message at 1 kHz.
 
+## The timeline mock-up (`apps/desktop/src/app/design/timeline/`)
+
+- **Scrollbars.** The track area and its canvas assume macOS's overlay scrollbars. A
+  classic scrollbar, as WebKitGTK may draw, would make the track cells narrower than the
+  canvas by its width. Open `/design/timeline` and check the tracks line up with their
+  names.
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec

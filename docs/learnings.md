@@ -4338,3 +4338,24 @@ bridges in `scripts/ros/` (`crates/decode/fixtures/`).
 - **Counts are checked before anything is reserved.** A sequence claiming more elements
   than the bytes left could hold is refused at once, so a corrupt count cannot make the
   decoder allocate gigabytes.
+
+## 2026-11-29: drawing the timeline mock-up
+
+From the Timeline agent's work on `apps/desktop/src/app/design/timeline/` (merged
+2026-11-29).
+
+- **A canvas sized by its position grows without end.** When a canvas's width comes from
+  `left` and `right`, from flex, or from `aspect-ratio` with `width: auto`, it takes its
+  width from its own pixel buffer, so setting `canvas.width = clientWidth ×
+  devicePixelRatio` doubles it every frame: the ruler showed 200 ms steps across a 92 s
+  view. Give a canvas a box of definite size (a wrapper with the canvas at `size-full`) or
+  an explicit CSS width and height.
+- **Density needs a window of time, not pixel bins.** At one bin per 2 px, a 10 Hz topic
+  gets one or two messages a bin and looks like a barcode. Messages a second over eight
+  of the topic's usual periods, counting only the part of the window inside the clip,
+  reads steadily and still dips where a bridge thinned messages.
+- **Filmstrip frames anchored at a clip's start** sit end to end and keep the same
+  pictures while panning; only zooming picks new ones.
+- **Design specs need no engine.** The full end-to-end config starts thirty-five servers
+  (a heavy Rust build in a fresh checkout); `playwright.design.config.ts` starts only the
+  dev server and runs every mock-up's spec in 15 s.
