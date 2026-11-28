@@ -1,0 +1,15 @@
+{
+  "flag": false,
+  "small": 7,
+  "octet_value": 1,
+  "short_value": 2,
+  "ushort_value": 3,
+  "long_value": 4,
+  "ulong_value": 5,
+  "llong_value": 6,
+  "ullong_value": 7,
+  "float_value": 0.5,
+  "double_value": 0.25,
+  "text": "",
+  "kind": 1
+}

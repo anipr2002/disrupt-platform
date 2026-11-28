@@ -1,0 +1,64 @@
+// The types fixtures/omgidl/generate.py writes, as a channel would describe them.
+module fixture {
+  enum Kind { RED, GREEN, BLUE };
+
+  @final
+  struct Inner {
+    string label;
+    long value;
+  };
+
+  union Either switch (long) {
+    case 0: double number;
+    case 1: string text;
+    default: octet other;
+  };
+
+  @final
+  struct Primitives {
+    boolean flag;
+    int8 small;
+    octet octet_value;
+    short short_value;
+    unsigned short ushort_value;
+    long long_value;
+    unsigned long ulong_value;
+    long long llong_value;
+    unsigned long long ullong_value;
+    float float_value;
+    double double_value;
+    string text;
+    Kind kind;
+  };
+
+  @appendable
+  struct Reading {
+    long stamp;
+    double position[3];
+    string name;
+    Kind kind;
+    sequence<float> samples;
+    sequence<string> tags;
+    sequence<Inner> inners;
+    Inner pair[2];
+    @optional string note;
+    @optional long missing;
+    unsigned long long big;
+    Either choice;
+  };
+
+  @mutable
+  struct Status {
+    unsigned short code;
+    string message;
+    Reading reading;
+    sequence<boolean> flags;
+    sequence<octet> raw;
+    sequence<double> wide;
+    sequence<string> words;
+    @optional double extra;
+    @optional string absent;
+    Inner inner;
+    int64 count;
+  };
+};

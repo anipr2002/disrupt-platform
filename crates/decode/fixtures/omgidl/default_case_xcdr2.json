@@ -1,0 +1,34 @@
+{
+  "stamp": 0,
+  "position": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "name": "d",
+  "kind": 2,
+  "samples": [
+    1.0
+  ],
+  "tags": [
+    "t"
+  ],
+  "inners": [],
+  "pair": [
+    {
+      "label": "a",
+      "value": 1
+    },
+    {
+      "label": "b",
+      "value": 2
+    }
+  ],
+  "note": null,
+  "missing": null,
+  "big": 0,
+  "choice": {
+    "$discriminator": 42,
+    "other": 9
+  }
+}
