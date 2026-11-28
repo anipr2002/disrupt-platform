@@ -335,3 +335,27 @@ fn a_bag_of_many_publishers_on_one_topic_should_keep_each_connection() {
         (2, vec![seen_of("/a", 1_000_000_001, b"second")])
     );
 }
+
+#[test]
+fn connections_of_one_type_in_a_bag_should_share_its_schema() {
+    let bag = Bag {
+        compression: "none",
+        connections: vec![Connection::new(0, "/a"), Connection::new(1, "/b")],
+        chunks: vec![vec![Sent::new(0, 1, 0, b"a"), Sent::new(1, 1, 1, b"b")]],
+    };
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("shared.bag");
+    std::fs::write(&path, bag.write().bytes).expect("written");
+    let source = Source::open([&path]).expect("opens");
+
+    let summary = source.summary();
+    let schema = |i: usize| {
+        summary.channels[i]
+            .channel
+            .schema
+            .clone()
+            .expect("a schema")
+    };
+
+    assert!(std::sync::Arc::ptr_eq(&schema(0), &schema(1)));
+}

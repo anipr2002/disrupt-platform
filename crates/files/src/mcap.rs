@@ -264,11 +264,8 @@ fn through(disk: &Disk, why: Unindexed, started: Instant) -> Result<Opened, File
             op::SCHEMA | op::CHANNEL => {
                 describe(&mut schemas, &mut tally.index, opcode, &body)
                     .map_err(|what| disk.damaged(at, what))?;
-                // Between messages outside chunks, these are part of the run, which the
-                // reader skips over.
-                if let Some(current) = &mut run {
-                    current.end = end;
-                }
+                // Between messages outside chunks, these become part of the run when a
+                // message follows, and the reader skips over them.
             }
             op::CHUNK => {
                 close(&mut run, &mut tally);

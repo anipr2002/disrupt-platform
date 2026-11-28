@@ -777,3 +777,57 @@ fn opening_a_folder_should_say_it_could_not_be_read() {
         FileError::Io { path, .. } if path == folder.path()
     ));
 }
+
+#[test]
+fn messages_logged_at_once_in_overlapping_chunks_should_keep_the_files_order() {
+    // The first chunk starts later than the second, which holds a message from before
+    // it and one logged at the same time as the first chunk's.
+    let (_folder, path) = hand_written(&[
+        records::channel(1, 0, "/x", "json"),
+        chunk("", &message(1, 20, 20, b"first at 20")),
+        chunk(
+            "",
+            &[
+                message(1, 10, 10, b"at 10"),
+                message(1, 20, 20, b"second at 20"),
+            ]
+            .concat(),
+        ),
+    ]);
+
+    assert_eq!(
+        seen(open(&path).messages(&Topics::All, ..))
+            .into_iter()
+            .map(|s| s.data)
+            .collect::<Vec<_>>(),
+        [
+            b"at 10".to_vec(),
+            b"first at 20".to_vec(),
+            b"second at 20".to_vec()
+        ]
+    );
+}
+
+#[test]
+fn a_chunk_index_just_past_the_end_of_the_file_should_be_read_through() {
+    let file = written(chunked().calculate_summary_section_crc(false));
+    let len = std::fs::metadata(&file.path).expect("there").len();
+    let chunk_start = summary_record(&file.path, 0x08) + 16;
+    patch(&file.path, chunk_start, &len.to_le_bytes());
+
+    assert!(matches!(
+        &why(&open(&file.path))[..],
+        [Unindexed::BadIndex(what)] if what.contains("does not fit")
+    ));
+}
+
+#[test]
+fn a_channel_read_through_without_a_schema_should_have_none() {
+    let (_folder, path) = hand_written(&[
+        records::schema(1, "S", "jsonschema", b"{}"),
+        records::channel(1, 0, "/x", "json"),
+        message(1, 5, 5, b"x"),
+    ]);
+
+    assert_eq!(open(&path).summary().channels[0].channel.schema, None);
+}

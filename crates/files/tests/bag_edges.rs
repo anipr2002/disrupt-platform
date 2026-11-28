@@ -717,3 +717,59 @@ fn a_chunk_of_no_messages_should_add_its_connections_and_no_time() {
         (vec![("/a", Some(0))], None)
     );
 }
+
+#[test]
+fn a_bag_whose_index_puts_a_chunk_at_its_very_end_should_be_read_through() {
+    let written = two_chunks("none").write();
+    let mut bytes = written.bytes;
+    let len = u64::try_from(bytes.len()).expect("fits");
+    set_field(
+        &mut bytes,
+        "chunk_pos",
+        written.index_pos,
+        &len.to_le_bytes(),
+    );
+
+    assert!(matches!(
+        &why(&open(&file_of(&bytes)))[..],
+        [Unindexed::BadIndex(what)] if what.contains("past the end")
+    ));
+}
+
+#[test]
+fn a_bag_read_through_should_read_a_range_that_starts_inside_a_chunk() {
+    let file = file_of(&unindexed());
+
+    // The second chunk holds `/a` at 2 s and `/b` at 3 s.
+    assert_eq!(
+        seen(open(&file).messages(&Topics::All, 2_500_000_000..)),
+        two_chunks_seen()[3..]
+    );
+}
+
+#[test]
+fn records_after_a_compressed_chunk_left_open_should_count_as_lost() {
+    let written = two_chunks("lz4").write();
+    let mut bytes = written.bytes[..written.chunk_positions[1]].to_vec();
+    bytes.extend(record(
+        &[
+            ("op", &[0x05]),
+            ("compression", b"lz4"),
+            ("size", &0u32.to_le_bytes()),
+        ],
+        b"",
+    ));
+    // A whole record after it, which a plain chunk would have held.
+    let after = Sent::new(0, 9, 0, b"z").record();
+    bytes.extend(&after);
+    set_field(&mut bytes, "index_pos", 0, &0u64.to_le_bytes());
+    let recording = open(&file_of(&bytes));
+
+    assert_eq!(
+        (
+            recording.summary().message_count,
+            recording.summary().read_through[0].unread
+        ),
+        (Some(2), after.len() as u64)
+    );
+}

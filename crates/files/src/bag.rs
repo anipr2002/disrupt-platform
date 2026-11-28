@@ -185,8 +185,8 @@ fn chunk_info(header: Header<'_>, data: &[u8]) -> Result<(Block, Vec<(Key, u32)>
 }
 
 /// Takes in a connection record: a topic and the type of message on it. Connections
-/// that share a type and definition share one schema. The first record of a connection
-/// is kept; a bag repeats them in its index.
+/// that share a type and definition share one schema. A bag repeats each connection in
+/// its index, the same as in the chunk where it was first used.
 fn connection(
     schemas: &mut HashMap<(String, Bytes), Arc<Schema>>,
     index: &mut Index,
@@ -194,9 +194,6 @@ fn connection(
     data: &[u8],
 ) -> Result<(), String> {
     let key = header.u32("conn")?;
-    if index.channels.contains_key(&key) {
-        return Ok(());
-    }
     let topic = header.string("topic")?;
     let fields = Header::parse(data)?;
     let name = fields.string("type")?;
