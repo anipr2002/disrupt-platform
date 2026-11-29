@@ -367,10 +367,9 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
         Request::Source { id } => status_reply(id, &sources.status()),
         Request::SourceTopics { id } => topics_reply(id, &sources.topics()),
         Request::SourceProblems { id } => problems_reply(id, &sources.problems()),
-        Request::SourceWant { id, .. } => error(
-            Some(id),
-            "a panel's wants are taken in as they are read",
-        ),
+        Request::SourceWant { id, .. } => {
+            error(Some(id), "a panel's wants are taken in as they are read")
+        }
         Request::SourceAsk {
             id,
             panel,
