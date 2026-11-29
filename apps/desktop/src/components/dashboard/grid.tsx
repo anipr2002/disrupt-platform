@@ -507,8 +507,7 @@ export function DashboardGrid({
           stack.panels.some((panel) => panel.id === id),
         )?.rect;
       if (!outline) return hideAim();
-      // From one target to the next the outline glides; shown afresh, it is there at once.
-      overlay.style.transition = overlay.hidden || still ? "none" : "";
+      // It jumps from one target to the next, as exact as the pointer.
       overlay.hidden = false;
       overlay.dataset.zone = zoneName(found.landing);
       overlay.dataset.target =
@@ -1042,7 +1041,7 @@ export function DashboardGrid({
         data-testid="dashboard-drop"
         hidden
         aria-hidden
-        className="pointer-events-none absolute z-40 bg-indigo-500/10 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.6)] transition-[left,top,width,height] duration-100 ease-out motion-reduce:transition-none"
+        className="pointer-events-none absolute z-40 bg-indigo-500/10 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.6)]"
       />
       {/* Between two tabs: the line where it will stand. */}
       <div
@@ -1059,7 +1058,7 @@ export function DashboardGrid({
             data-testid="dashboard-drag-preview"
             hidden
             aria-hidden
-            className={`pointer-events-none fixed top-0 left-0 z-[100] flex h-8 max-w-72 origin-top-left items-center gap-1.5 rounded-full bg-white px-3 text-[13px] tracking-tight whitespace-nowrap ${FLOATING}`}
+            className={`pointer-events-none fixed top-0 left-0 z-[100] flex h-8 max-w-72 origin-top-left items-center will-change-[translate] gap-1.5 rounded-full bg-white px-3 text-[13px] tracking-tight whitespace-nowrap ${FLOATING}`}
           >
             <span ref={previewTitleRef} className="truncate text-zinc-900" />
             <span ref={previewTypeRef} className="shrink-0 text-zinc-400" />
