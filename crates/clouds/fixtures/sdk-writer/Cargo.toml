@@ -1,0 +1,16 @@
+# Writes Draco clouds with the Foxglove SDK's own encoder. Its own workspace, outside the
+# repository's, so it can pin the draco-core the SDK's lockfile pins without that version
+# reaching the app. See ../README.md.
+[package]
+name = "sdk-writer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# foxglove-sdk a1f0d77's Cargo.lock: draco-core 2.0.0.
+draco-core = "=2.0.0"
+# The SDK's error type derives with it.
+thiserror = "2"
+
+[workspace]

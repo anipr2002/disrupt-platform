@@ -5,7 +5,9 @@ use draco_core::{
     PointCloud as DracoCloud, PointCloudEncoder,
 };
 
-use crate::PackedCloud;
+use std::path::{Path, PathBuf};
+
+use crate::{Field, NumericType, PackedCloud};
 
 /// Draco's two ways of coding a point cloud.
 #[derive(Debug, Clone, Copy)]
@@ -86,4 +88,73 @@ pub fn position_values(cloud: &PackedCloud) -> Vec<[f32; 3]> {
         .chunks_exact(cloud.point_stride as usize)
         .map(|point| offsets.map(|o| f32::from_le_bytes(point[o..o + 4].try_into().unwrap())))
         .collect()
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
+}
+
+/// A Draco payload from `fixtures/draco`.
+pub fn payload(name: &str) -> Vec<u8> {
+    std::fs::read(fixtures().join("draco").join(format!("{name}.drc"))).unwrap()
+}
+
+/// The names of every payload Google's decoder was run on.
+pub fn fixture_names() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(fixtures().join("expected"))
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(".json").map(str::to_string)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// What Foxglove's app makes of a payload, as `fixtures/expected.mjs` wrote it down: the
+/// cloud, or the error it refused the payload with.
+pub fn expected(name: &str) -> Result<PackedCloud, String> {
+    let folder = fixtures().join("expected");
+    let text = std::fs::read_to_string(folder.join(format!("{name}.json"))).unwrap();
+    let summary: serde_json::Value = serde_json::from_str(&text).unwrap();
+    if let Some(error) = summary.get("error") {
+        return Err(error.as_str().unwrap().to_string());
+    }
+    let fields = summary["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| Field {
+            name: field["name"].as_str().unwrap().to_string(),
+            offset: field["offset"].as_u64().unwrap() as u32,
+            numeric_type: numeric_type(field["type"].as_u64().unwrap()),
+        })
+        .collect();
+    Ok(PackedCloud {
+        point_stride: summary["point_stride"].as_u64().unwrap() as u32,
+        fields,
+        data: std::fs::read(folder.join(format!("{name}.bin"))).unwrap(),
+    })
+}
+
+/// The points that went into `sdk-lossless`.
+pub fn lossless_input() -> Vec<u8> {
+    std::fs::read(fixtures().join("draco/sdk-lossless.input.bin")).unwrap()
+}
+
+fn numeric_type(number: u64) -> NumericType {
+    [
+        NumericType::Uint8,
+        NumericType::Int8,
+        NumericType::Uint16,
+        NumericType::Int16,
+        NumericType::Uint32,
+        NumericType::Int32,
+        NumericType::Float32,
+        NumericType::Float64,
+    ]
+    .into_iter()
+    .find(|t| u64::from(t.number()) == number)
+    .unwrap()
 }

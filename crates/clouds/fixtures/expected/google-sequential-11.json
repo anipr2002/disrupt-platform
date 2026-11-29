@@ -1,0 +1,40 @@
+{
+  "point_stride": 17,
+  "fields": [
+    {
+      "name": "x",
+      "offset": 0,
+      "type": 7
+    },
+    {
+      "name": "y",
+      "offset": 4,
+      "type": 7
+    },
+    {
+      "name": "z",
+      "offset": 8,
+      "type": 7
+    },
+    {
+      "name": "red",
+      "offset": 12,
+      "type": 1
+    },
+    {
+      "name": "green",
+      "offset": 13,
+      "type": 1
+    },
+    {
+      "name": "blue",
+      "offset": 14,
+      "type": 1
+    },
+    {
+      "name": "intensity",
+      "offset": 15,
+      "type": 3
+    }
+  ]
+}

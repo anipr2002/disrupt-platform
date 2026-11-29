@@ -279,8 +279,12 @@ fn copy_column(
 mod tests {
     use super::*;
     use crate::testing::{
-        Method, attribute_with, cloud_with_position, encode, generic, named, position_values,
+        Method, attribute_with, cloud_with_position, encode, expected, fixture_names, generic,
+        lossless_input, named, payload, position_values,
     };
+
+    /// The fixtures Foxglove's app cannot read and this crate does; each has a test below.
+    const READ_WHERE_FOXGLOVE_CANNOT: [&str; 2] = ["sdk-empty", "sdk-lossless"];
 
     fn names_of(cloud: &PackedCloud) -> Vec<&str> {
         cloud.fields.iter().map(|f| f.name.as_str()).collect()
@@ -689,5 +693,108 @@ mod tests {
         assert_eq!(geometry_type(b"DRACO\x02\x02\x01\x00\x00\x00"), Some(1));
         assert_eq!(geometry_type(b"DRACO\x02\x02\x01\x00\x00"), None);
         assert_eq!(geometry_type(b"DRACU\x02\x02\x01\x00\x00\x00"), None);
+    }
+
+    // Every payload in fixtures/draco, written by the Foxglove SDK's encoder or Google's,
+    // against what Foxglove's app made of it (fixtures/expected): the same fields, offsets,
+    // types and bytes, or a refusal where it refused.
+    #[test]
+    fn decode_should_agree_with_foxgloves_app_on_every_fixture() {
+        let names = fixture_names();
+        assert!(names.len() >= 17, "{names:?}");
+        for name in names
+            .iter()
+            .filter(|n| !READ_WHERE_FOXGLOVE_CANNOT.contains(&n.as_str()))
+        {
+            let ours = decode_draco(&payload(name));
+            match expected(name) {
+                Ok(cloud) => assert!(ours.as_ref() == Ok(&cloud), "{name}: {ours:?}"),
+                Err(error) => assert!(ours.is_err(), "{name}: Foxglove refused it ({error})"),
+            }
+        }
+    }
+
+    #[test]
+    fn decode_should_refuse_a_mesh_from_googles_encoder() {
+        assert_eq!(
+            decode_draco(&payload("google-mesh")),
+            Err(CloudError::NotPointCloud { geometry: 1 })
+        );
+    }
+
+    #[test]
+    fn decode_should_refuse_a_cloud_cut_short() {
+        let result = decode_draco(&payload("google-kdtree-12-truncated"));
+
+        assert!(matches!(result, Err(CloudError::Draco(_))), "{result:?}");
+    }
+
+    #[test]
+    fn decode_should_name_attributes_as_foxgloves_app_does() {
+        let cloud = decode_draco(&payload("google-names")).unwrap();
+
+        assert_eq!(
+            names_of(&cloud),
+            [
+                "x",
+                "y",
+                "z",
+                "red",
+                "green",
+                "blue",
+                "alpha",
+                "intensity",
+                "intensity_1",
+                "x_1",
+                "attribute_7_x",
+                "attribute_7_y",
+                "attribute_7_z",
+                "bins_0",
+                "bins_1",
+                "bins_2",
+                "bins_3",
+                "bins_4"
+            ]
+        );
+    }
+
+    // Google's decoder decodes the float64 field, but its JavaScript binding has no way to
+    // hand float64 values over, so Foxglove's app refuses the cloud. Ours gives exactly
+    // what went in, whose fields the SDK laid out as Foxglove's app lays them out.
+    #[test]
+    fn decode_should_read_a_float64_field_that_foxgloves_app_refuses() {
+        assert_eq!(
+            expected("sdk-lossless"),
+            Err("Draco attribute decoding failed".into())
+        );
+
+        let cloud = decode_draco(&payload("sdk-lossless")).unwrap();
+
+        assert_eq!(
+            names_of(&cloud),
+            ["x", "y", "z", "intensity", "ring", "range"]
+        );
+        assert_eq!(
+            cloud.field("range").map(|f| (f.offset, f.numeric_type)),
+            Some((18, NumericType::Float64))
+        );
+        assert_eq!(cloud.data, lossless_input());
+    }
+
+    // Google's decoder fails on draco-core's coding of an empty integer attribute, so
+    // Foxglove's app refuses the SDK's cloud of no points whenever it has an integer
+    // field. Ours gives no points, with the cloud's fields.
+    #[test]
+    fn decode_should_read_an_empty_cloud_from_the_sdk_that_foxgloves_app_refuses() {
+        assert_eq!(
+            expected("sdk-empty"),
+            Err("Draco decoding failed: Failed to decode point attributes.".into())
+        );
+
+        let cloud = decode_draco(&payload("sdk-empty")).unwrap();
+
+        assert_eq!(names_of(&cloud), ["x", "y", "z", "intensity", "ring"]);
+        assert_eq!(cloud.point_stride, 18);
+        assert!(cloud.data.is_empty());
     }
 }
