@@ -147,6 +147,13 @@ impl Kept {
             SceneKind::PointCloud2 => scene::point_cloud2(&value, options),
             SceneKind::FoxglovePointCloud => scene::foxglove_point_cloud(&value, options),
             SceneKind::CompressedPointCloud => scene::compressed_point_cloud(&value, options),
+            SceneKind::OccupancyGrid => scene::occupancy_grid(&value),
+            SceneKind::FoxgloveGrid => scene::foxglove_grid(&value, scene::grid_field(options)),
+            SceneKind::Path => scene::path(&value),
+            SceneKind::PoseStamped => scene::pose_stamped(&value),
+            SceneKind::PoseArray => scene::pose_array(&value),
+            SceneKind::FoxglovePose => scene::foxglove_pose(&value),
+            SceneKind::FoxglovePoses => scene::foxglove_poses(&value),
             _ => return Err("markers are drawn as they arrive".into()),
         };
         drawn.map_err(|e| e.to_string())
@@ -379,9 +386,10 @@ impl State {
                 .entry(Arc::clone(&topic.name))
                 .or_insert_with(|| Drawn::new(kind));
             entry.messages += 1;
-            if let Err(error) = entry
-                .held
-                .add(&value, message.received_ns, &PointOptions::default())
+            if let Err(error) =
+                entry
+                    .held
+                    .add(&value, message.received_ns, &PointOptions::default())
             {
                 entry.failed(error.to_string());
             }
@@ -437,10 +445,7 @@ impl TopicSettings {
             (Some("rgba-fields"), _) => ColourBy::RgbaFields,
             _ => ColourBy::Auto,
         };
-        PointOptions {
-            budget,
-            colour,
-        }
+        PointOptions { budget, colour }
     }
 
     fn decay_ns(&self) -> i64 {
@@ -716,7 +721,11 @@ impl ThreeD {
                 };
                 out.push(((*topic).clone(), kept, (*settings).clone()));
             }
-            let count: usize = out.iter().map(|(_, kept, _)| kept.len()).sum::<usize>().max(1);
+            let count: usize = out
+                .iter()
+                .map(|(_, kept, _)| kept.len())
+                .sum::<usize>()
+                .max(1);
             out.into_iter()
                 .map(|(topic, kept, settings)| {
                     let options = settings.options((budget / count).max(1));
@@ -724,8 +733,7 @@ impl ThreeD {
                 })
                 .collect()
         };
-        let mut cloud_drawings: HashMap<String, Vec<Arc<Result<Drawing, String>>>> =
-            HashMap::new();
+        let mut cloud_drawings: HashMap<String, Vec<Arc<Result<Drawing, String>>>> = HashMap::new();
         for (topic, kept, options) in &clouds {
             let drawings = kept.iter().map(|k| k.drawing(options)).collect();
             cloud_drawings.insert(topic.clone(), drawings);
@@ -768,7 +776,11 @@ impl ThreeD {
             state.buffer.place(fixed, 0, i64::MAX, &mut placement);
         }
         for (id, depth) in tree.iter().take(MOST_FRAMES) {
-            let name = state.buffer.name(*id).map(|n| n.to_string()).unwrap_or_default();
+            let name = state
+                .buffer
+                .name(*id)
+                .map(|n| n.to_string())
+                .unwrap_or_default();
             let parent = state
                 .buffer
                 .parent(*id)
@@ -867,7 +879,8 @@ impl ThreeD {
                             group_topics.push(topic.clone());
                         }
                         Err(why) => {
-                            let entry = json!({"topic": topic, "frame": group.frame_id, "why": why});
+                            let entry =
+                                json!({"topic": topic, "frame": group.frame_id, "why": why});
                             if !missing.contains(&entry) {
                                 missing.push(entry);
                             }
@@ -900,9 +913,9 @@ impl ThreeD {
                         else {
                             continue;
                         };
-                        let placed = fixed.and(state.buffer.frame(&link.name)).and_then(|id| {
-                            placement.get(id).ok()
-                        });
+                        let placed = fixed
+                            .and(state.buffer.frame(&link.name))
+                            .and_then(|id| placement.get(id).ok());
                         match placed {
                             Some(t) => {
                                 group.pose = pose_of(&t);
@@ -1018,6 +1031,13 @@ fn kind_name(kind: SceneKind) -> &'static str {
         SceneKind::Marker => "marker",
         SceneKind::MarkerArray => "marker_array",
         SceneKind::SceneUpdate => "scene_update",
+        SceneKind::OccupancyGrid => "occupancy_grid",
+        SceneKind::FoxgloveGrid => "foxglove_grid",
+        SceneKind::Path => "path",
+        SceneKind::PoseStamped => "pose_stamped",
+        SceneKind::PoseArray => "pose_array",
+        SceneKind::FoxglovePose => "foxglove_pose",
+        SceneKind::FoxglovePoses => "foxglove_poses",
     }
 }
 
@@ -1159,10 +1179,7 @@ impl Processor for ThreeD {
         let question: Question = serde_json::from_value(asked.body.clone())
             .map_err(|error| format!("malformed question: {error}"))?;
         if let Some(asset) = &question.asset {
-            let url = lock(&self.state)
-                .robot
-                .as_ref()
-                .and_then(|a| a.url.clone());
+            let url = lock(&self.state).robot.as_ref().and_then(|a| a.url.clone());
             return self.fetch(asset, url.as_deref()).map(Answer::Binary);
         }
         self.drawing(&question)
@@ -1180,7 +1197,11 @@ impl Processor for ThreeD {
                 message: format!(
                     "{} {} on `{topic}` could not be kept: {}",
                     r.count,
-                    if r.count == 1 { "transform" } else { "transforms" },
+                    if r.count == 1 {
+                        "transform"
+                    } else {
+                        "transforms"
+                    },
                     r.last
                 ),
                 count: Some(r.count),
@@ -1201,7 +1222,11 @@ impl Processor for ThreeD {
             message: format!(
                 "{} {} on `{topic}` could not be drawn in 3D: {}",
                 d.failures,
-                if d.failures == 1 { "message" } else { "messages" },
+                if d.failures == 1 {
+                    "message"
+                } else {
+                    "messages"
+                },
                 d.last_failure.as_deref().unwrap_or("no reason given")
             ),
             count: Some(d.failures),

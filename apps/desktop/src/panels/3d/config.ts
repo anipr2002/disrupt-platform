@@ -143,6 +143,8 @@ export type DrawnKind =
   | "point_cloud"
   | "marker"
   | "scene_update"
+  | "grid"
+  | "pose"
   | "transforms"
   | "joints"
   | "description";
@@ -161,6 +163,11 @@ export function kindOf(schema: string): DrawnKind | null {
       return "point_cloud";
     case "SceneUpdate":
       return "scene_update";
+    case "Grid":
+      return "grid";
+    case "PoseInFrame":
+    case "PosesInFrame":
+      return "pose";
     case "FrameTransform":
     case "FrameTransforms":
       return "transforms";
@@ -173,6 +180,12 @@ export function kindOf(schema: string): DrawnKind | null {
     case "visualization_msgs/Marker":
     case "visualization_msgs/MarkerArray":
       return "marker";
+    case "nav_msgs/OccupancyGrid":
+      return "grid";
+    case "nav_msgs/Path":
+    case "geometry_msgs/PoseStamped":
+    case "geometry_msgs/PoseArray":
+      return "pose";
     case "tf2_msgs/TFMessage":
     case "tf/tfMessage":
     case "geometry_msgs/TransformStamped":
@@ -190,7 +203,9 @@ export const isDrawn = (kind: DrawnKind | null): boolean =>
   kind === "laser_scan" ||
   kind === "point_cloud" ||
   kind === "marker" ||
-  kind === "scene_update";
+  kind === "scene_update" ||
+  kind === "grid" ||
+  kind === "pose";
 
 /** Whether a topic's points are sized and coloured by the panel. */
 export const hasPoints = (kind: DrawnKind | null): boolean =>

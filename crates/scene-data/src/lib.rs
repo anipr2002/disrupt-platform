@@ -12,6 +12,9 @@
 //!   and [`compressed_point_cloud`] draw one message, thinned to the [`PointOptions`]'
 //!   budget of points (rule 1: the UI never receives more than it can show), evenly in
 //!   space as the engine thins clouds.
+//! - [`occupancy_grid`] and [`foxglove_grid`] draw a grid as one texture; [`path`],
+//!   [`pose_stamped`], [`pose_array`], [`foxglove_pose`] and [`foxglove_poses`] draw
+//!   poses as arrows and a path as a line.
 //! - [`Markers`] and [`Entities`] hold what `visualization_msgs/Marker(Array)` and
 //!   `foxglove.SceneUpdate` add and delete, and draw what is held at a time.
 //! - [`Topic`] does either by a channel's schema name ([`Kind::of`]).
@@ -30,8 +33,10 @@ mod cloud;
 mod drawing;
 mod entities;
 mod geometry;
+mod grid;
 mod markers;
 mod points;
+mod poses;
 mod read;
 mod scan;
 #[cfg(test)]
@@ -47,10 +52,12 @@ pub use drawing::{
     Points, Rgba, Shape, Text, Triangles, VertexColours,
 };
 pub use entities::Entities;
+pub use grid::{MOST_CELLS, foxglove_grid, occupancy_grid};
 pub use markers::Markers;
 pub use points::{ColourBy, MOST_POINTS, PointOptions};
+pub use poses::{foxglove_pose, foxglove_poses, path, pose_array, pose_stamped};
 pub use scan::{foxglove_laser_scan, laser_scan};
-pub use topic::{Kind, Topic};
+pub use topic::{Kind, Topic, grid_field};
 pub use wire::{MAGIC, VERSION, encode};
 
 /// Why a message could not be drawn.
