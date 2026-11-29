@@ -1,0 +1,304 @@
+//! Raw pictures, checked against their bytes and brought to channels that scale.
+
+use std::borrow::Cow;
+
+use crate::bayer::{self, Depth, Finish, Pattern};
+use crate::mono::{Palette, Range};
+use crate::yuv::{self, Order};
+use crate::{Channels, Full, ImageError, Raw, Request};
+
+/// The encodings Foxglove's Image panel shows, by every name it accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Rgb8,
+    Rgba8,
+    Bgr8,
+    Bgra8,
+    Mono8,
+    Mono16,
+    Float,
+    Yuv422(Order),
+    Nv12,
+    Bayer8(Pattern),
+    Bayer12(Pattern),
+    Rccg12,
+}
+
+impl Encoding {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "rgb8" => Encoding::Rgb8,
+            "rgba8" => Encoding::Rgba8,
+            "bgr8" | "8UC3" => Encoding::Bgr8,
+            "bgra8" => Encoding::Bgra8,
+            "mono8" | "8UC1" => Encoding::Mono8,
+            "mono16" | "16UC1" => Encoding::Mono16,
+            "32FC1" => Encoding::Float,
+            "uyvy" | "yuv422" => Encoding::Yuv422(Order::Uyvy),
+            "yuyv" | "yuv422_yuy2" => Encoding::Yuv422(Order::Yuyv),
+            "nv12" => Encoding::Nv12,
+            "bayer_rggb8" => Encoding::Bayer8(Pattern::Rggb),
+            "bayer_bggr8" => Encoding::Bayer8(Pattern::Bggr),
+            "bayer_gbrg8" => Encoding::Bayer8(Pattern::Gbrg),
+            "bayer_grbg8" => Encoding::Bayer8(Pattern::Grbg),
+            "bayer_rggb12" => Encoding::Bayer12(Pattern::Rggb),
+            "bayer_bggr12" => Encoding::Bayer12(Pattern::Bggr),
+            "bayer_gbrg12" => Encoding::Bayer12(Pattern::Gbrg),
+            "bayer_grbg12" => Encoding::Bayer12(Pattern::Grbg),
+            "rccg12" => Encoding::Rccg12,
+            _ => return None,
+        })
+    }
+
+    /// The bytes one row of `width` pixels needs.
+    fn row_bytes(self, width: u64) -> u64 {
+        match self {
+            Encoding::Mono8 | Encoding::Bayer8(_) => width,
+            Encoding::Mono16 | Encoding::Bayer12(_) | Encoding::Rccg12 => width * 2,
+            Encoding::Rgb8 | Encoding::Bgr8 => width * 3,
+            Encoding::Rgba8 | Encoding::Bgra8 | Encoding::Float => width * 4,
+            // Whole pairs, so an odd last pixel still has its chroma.
+            Encoding::Yuv422(_) => width.div_ceil(2) * 4,
+            // The luma row; the chroma row below it needs as many bytes, rounded to pairs.
+            Encoding::Nv12 => width.div_ceil(2) * 2,
+        }
+    }
+
+    /// The bytes a picture needs: every row but the last a whole step, the last only as
+    /// long as its pixels.
+    fn needs(self, width: u64, height: u64, step: u64) -> u64 {
+        let row = self.row_bytes(width);
+        match self {
+            Encoding::Nv12 => step * height + step * (height.div_ceil(2) - 1) + row,
+            _ => step * (height - 1) + row,
+        }
+    }
+}
+
+/// The picture in channels that scale, borrowing its bytes where they already are such,
+/// and converting into `scratch` where they are not.
+pub(crate) fn convert<'a>(
+    raw: &'a Raw,
+    request: &Request,
+    scratch: &'a mut Vec<u8>,
+) -> Result<Full<'a>, ImageError> {
+    let encoding = Encoding::parse(raw.encoding)
+        .ok_or_else(|| ImageError::Unsupported(raw.encoding.into()))?;
+    let (width, height) = (raw.width, raw.height);
+    if width == 0 || height == 0 {
+        return Err(ImageError::Empty { width, height });
+    }
+    let row = encoding.row_bytes(u64::from(width));
+    let step = if raw.step == 0 {
+        row
+    } else {
+        u64::from(raw.step)
+    };
+    if step < row {
+        return Err(ImageError::Step {
+            encoding: raw.encoding.into(),
+            width,
+            step: raw.step,
+            needed: row,
+        });
+    }
+    let needed = encoding.needs(u64::from(width), u64::from(height), step);
+    if (raw.data.len() as u64) < needed {
+        return Err(ImageError::TooShort {
+            encoding: raw.encoding.into(),
+            width,
+            height,
+            needed,
+            len: raw.data.len(),
+        });
+    }
+    // The data holds every row, so these fit in memory.
+    let (w, h, step) = (width as usize, height as usize, step as usize);
+    let data: &[u8] = &raw.data;
+    let borrowed = |channels| Full {
+        width,
+        height,
+        stride: step,
+        channels,
+        data: Cow::Borrowed(data),
+    };
+    Ok(match encoding {
+        Encoding::Rgb8 => borrowed(Channels::Rgb),
+        Encoding::Rgba8 => borrowed(Channels::Rgba),
+        Encoding::Bgr8 => borrowed(Channels::Bgr),
+        Encoding::Bgra8 => borrowed(Channels::Bgra),
+        Encoding::Mono8 | Encoding::Mono16 | Encoding::Float => {
+            let palette = Palette::new(request.colors.mode);
+            let default_max = match encoding {
+                Encoding::Mono8 => 255.0,
+                Encoding::Mono16 => 10_000.0,
+                _ => 1.0,
+            };
+            let range = Range::new(&request.colors, default_max);
+            if encoding == Encoding::Mono8
+                && palette.is_identity()
+                && (0..=255).all(|v| range.index(f64::from(v)) == v as u8)
+            {
+                borrowed(Channels::Gray)
+            } else {
+                let channels = if palette.gray {
+                    Channels::Gray
+                } else {
+                    Channels::Rgb
+                };
+                let lookup = Lookup::new(encoding, raw.big_endian, &range, &palette);
+                made(width, height, channels, scratch, |out| {
+                    lookup.apply(data, w, h, step, channels, out)
+                })
+            }
+        }
+        Encoding::Yuv422(order) => made(width, height, Channels::Rgb, scratch, |out| {
+            yuv::from_422(data, w, h, step, order, out)
+        }),
+        Encoding::Nv12 => made(width, height, Channels::Rgb, scratch, |out| {
+            yuv::from_nv12(data, w, h, step, out)
+        }),
+        Encoding::Bayer8(pattern) => made(width, height, Channels::Rgb, scratch, |out| {
+            bayer::demosaic(data, w, h, step, pattern, Depth::Eight, &Finish::Rgb, out)
+        }),
+        Encoding::Bayer12(pattern) => {
+            let depth = Depth::Twelve {
+                big_endian: raw.big_endian,
+            };
+            made(width, height, Channels::Rgb, scratch, |out| {
+                bayer::demosaic(data, w, h, step, pattern, depth, &Finish::Rgb, out)
+            })
+        }
+        Encoding::Rccg12 => {
+            let finish = Finish::Correct(request.correction.unwrap_or(bayer::RCCG_DEFAULT));
+            let depth = Depth::Twelve {
+                big_endian: raw.big_endian,
+            };
+            made(width, height, Channels::Rgb, scratch, |out| {
+                bayer::demosaic(data, w, h, step, Pattern::Rggb, depth, &finish, out)
+            })
+        }
+    })
+}
+
+/// A picture made in `scratch` by `fill`, which writes every one of its bytes, so what a
+/// previous picture left there is not cleared first.
+fn made<'a>(
+    width: u32,
+    height: u32,
+    channels: Channels,
+    scratch: &'a mut Vec<u8>,
+    fill: impl FnOnce(&mut [u8]),
+) -> Full<'a> {
+    let row = width as usize * channels.bytes();
+    scratch.resize(row * height as usize, 0);
+    fill(scratch);
+    Full {
+        width,
+        height,
+        stride: row,
+        channels,
+        data: Cow::Borrowed(scratch),
+    }
+}
+
+/// A single-channel picture's values to colours.
+enum Lookup {
+    /// Each byte's colour.
+    Bytes(Box<[[u8; 3]; 256]>),
+    /// Each 16-bit value's palette index, and the palette.
+    Words {
+        index: Vec<u8>,
+        palette: Box<[[u8; 3]; 256]>,
+        big_endian: bool,
+    },
+    /// Floats, placed one by one.
+    Floats {
+        range: Range,
+        palette: Box<[[u8; 3]; 256]>,
+        big_endian: bool,
+    },
+}
+
+impl Lookup {
+    fn new(encoding: Encoding, big_endian: bool, range: &Range, palette: &Palette) -> Self {
+        let colors = Box::new(palette.colors);
+        match encoding {
+            Encoding::Mono8 => {
+                let mut bytes = Box::new([[0u8; 3]; 256]);
+                for (v, color) in bytes.iter_mut().enumerate() {
+                    *color = palette.colors[usize::from(range.index(v as f64))];
+                }
+                Lookup::Bytes(bytes)
+            }
+            // A table of every value costs 65,536 placements, a few per cent of a 1080p
+            // picture's, and saves a division per pixel.
+            Encoding::Mono16 => Lookup::Words {
+                index: (0..=u16::MAX).map(|v| range.index(f64::from(v))).collect(),
+                palette: colors,
+                big_endian,
+            },
+            _ => Lookup::Floats {
+                range: *range,
+                palette: colors,
+                big_endian,
+            },
+        }
+    }
+
+    /// Writes the picture's colours into `out`, packed, in `channels` (gray or RGB).
+    fn apply(
+        &self,
+        data: &[u8],
+        width: usize,
+        height: usize,
+        step: usize,
+        channels: Channels,
+        out: &mut [u8],
+    ) {
+        let n = channels.bytes();
+        for (y, out_row) in out.chunks_exact_mut(width * n).take(height).enumerate() {
+            let src = &data[y * step..];
+            match self {
+                Lookup::Bytes(colors) => {
+                    for (px, &v) in out_row.chunks_exact_mut(n).zip(&src[..width]) {
+                        px.copy_from_slice(&colors[usize::from(v)][..n]);
+                    }
+                }
+                Lookup::Words {
+                    index,
+                    palette,
+                    big_endian,
+                } => {
+                    for (px, &word) in out_row.chunks_exact_mut(n).zip(src.as_chunks::<2>().0) {
+                        let v = if *big_endian {
+                            u16::from_be_bytes(word)
+                        } else {
+                            u16::from_le_bytes(word)
+                        };
+                        px.copy_from_slice(&palette[usize::from(index[usize::from(v)])][..n]);
+                    }
+                }
+                Lookup::Floats {
+                    range,
+                    palette,
+                    big_endian,
+                } => {
+                    for (px, &bytes) in out_row.chunks_exact_mut(n).zip(src.as_chunks::<4>().0) {
+                        let v = if *big_endian {
+                            f32::from_be_bytes(bytes)
+                        } else {
+                            f32::from_le_bytes(bytes)
+                        };
+                        if v.is_finite() {
+                            let i = range.index(f64::from(v));
+                            px.copy_from_slice(&palette[usize::from(i)][..n]);
+                        } else {
+                            px.fill(0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

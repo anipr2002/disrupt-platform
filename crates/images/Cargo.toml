@@ -1,0 +1,28 @@
+[package]
+name = "disrupt-images"
+description = "Turns a camera picture message (raw in every encoding Foxglove's Image panel reads, or JPEG, PNG and WebP) into RGBA pixels at the size it is shown. No I/O, no async."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Picture messages arrive decoded, as a Value whose pixels are a byte array borrowed here.
+disrupt-decode = { path = "../decode" }
+thiserror.workspace = true
+# Resampling with filters whose support grows with the reduction, with NEON and AVX2. Its
+# own `unsafe` holds the SIMD; ours has none.
+fast_image_resize = "6.2"
+# JPEG, the version `image` already uses, called directly to decode straight to RGB.
+zune-jpeg = "0.5"
+zune-core = "0.5"
+# PNG and WebP, both decoded in pure Rust (`png`, `image-webp`).
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+
+[dev-dependencies]
+# The reference pictures' manifest.
+serde_json.workspace = true
+# JPEG pictures to decode, written in the tests and the benchmark.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[lints]
+workspace = true
