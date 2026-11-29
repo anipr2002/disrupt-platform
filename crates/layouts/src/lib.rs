@@ -32,6 +32,7 @@
 //!
 //! The crate does no I/O and runs no async: text in, text out.
 
+mod convert;
 pub mod json;
 mod kinds;
 pub mod layout;

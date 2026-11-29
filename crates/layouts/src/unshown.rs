@@ -251,7 +251,7 @@ mod tests {
                 panel: "Plot!p".to_owned()
             }
             .to_string(),
-            "The Plot panel Plot!p is not shown: a dashboard holds at most 32 panels."
+            "The Plot panel Plot!p is not shown: a dashboard holds at most 100 panels."
         );
     }
 

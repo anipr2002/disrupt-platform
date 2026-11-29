@@ -1,10 +1,21 @@
-//! The dashboards a person arranges for each machine: Scenes, plots, cameras, controls,
-//! the log and readings, tiled on one page, rearranged and resized.
+//! The dashboards a person arranges for each source: Scenes, plots, cameras, controls,
+//! the log, readings and every panel Foxglove has, tiled on one page, rearranged and
+//! resized.
 //!
 //! A dashboard is a tree. Its leaves are stacks of panels shown as tabs; its other
 //! nodes split their room in a row or a column, in the shares `sizes` gives. The app
 //! draws the tree and changes it; this crate only keeps it, so that it outlasts the
 //! app and an agent can read and write it.
+//!
+//! A panel is one of two families. The Viam machine's own panels (Scene, Plot, Camera,
+//! Control, Log, Readings) and the bridge's Raw Messages each have a kind of their own
+//! with what they show as fields. Every other panel is [`Panel::Generic`]: the panel's
+//! type as Foxglove names it (`"Image"`, `"3D"`, `"Gauge"`, `"Markdown"`, …) and its
+//! settings as Foxglove's own settings for that type, kept as JSON this crate does not
+//! read. So a Foxglove layout opens with nothing lost, a panel of a type the app does not
+//! draw yet keeps its tile and its settings, and adding a panel to the app takes no
+//! change here. Foxglove's Tab panel is [`Panel::Tab`], whose named tabs each hold an
+//! arrangement of their own.
 //!
 //! Each machine's dashboards are one JSON file in a folder of this computer, named after
 //! the machine's address ([`Dashboards::at`]), with which of them is shown. Every write
@@ -13,6 +24,7 @@
 //!
 //! Everything here reads or writes files, so none of it belongs on an async thread.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,8 +38,21 @@ pub const LONGEST_NAME: usize = 64;
 pub const LONGEST_ID: usize = 64;
 /// The most dashboards one machine may have.
 pub const MOST_DASHBOARDS: usize = 50;
-/// The most panels one dashboard may hold.
-pub const MOST_PANELS: usize = 32;
+/// The most panels one dashboard may hold, counting those inside Tab panels.
+///
+/// Every panel is kept alive while its dashboard is shown, in a hidden tab too, so a
+/// Scene or a camera is not started again when its tab comes back; this bounds what that
+/// costs. The fifteen real layouts in `crates/layouts/fixtures/` hold at most 28.
+pub const MOST_PANELS: usize = 100;
+/// The longest panel type, in characters. An extension's panels are typed
+/// `<extension>.<panel>`, and both parts may hold spaces.
+pub const LONGEST_TYPE: usize = 128;
+/// The most room one panel's settings may take, as JSON.
+pub const LARGEST_CONFIG: usize = 256 * 1024;
+/// The longest title of a tab of a Tab panel, in characters.
+pub const LONGEST_TITLE: usize = 128;
+/// The most room the Foxglove layout a dashboard was imported from may take.
+pub const LARGEST_ORIGINAL: usize = 4 * 1024 * 1024;
 /// How deep splits may nest.
 pub const DEEPEST: usize = 8;
 /// The most signals one plot or one list of readings may show: as many as a plot has
@@ -130,6 +155,51 @@ pub enum Panel {
         /// The topic, such as `/odom`.
         topic: String,
     },
+    /// Any other panel: its type as Foxglove names it and Foxglove's settings for it,
+    /// such as `{"kind":"panel","id":"g1","type":"Gauge","config":{"path":"/speed.data",
+    /// "maxValue":3}}`. The app draws the types it has and says of the rest that they are
+    /// not available yet, keeping their tile and settings.
+    #[serde(rename = "panel")]
+    Generic {
+        /// Unique within the dashboard.
+        id: String,
+        /// Foxglove's name for the type, such as `Image`, `3D`, `StateTransitions`,
+        /// `Gauge`, `Indicator`, `Table`, `Teleop`, `Publish`, `CallService`,
+        /// `Parameters`, `RosOut`, `DiagnosticSummary`, `SourceInfo` or `Markdown`; an
+        /// extension's panel is `<extension>.<panel>`. Not `Tab`: that is a `tab` panel.
+        #[serde(rename = "type")]
+        panel_type: String,
+        /// The panel's settings, as Foxglove keeps them for its type: a JSON object.
+        #[serde(default = "empty_config")]
+        #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
+        config: serde_json::Value,
+    },
+    /// Foxglove's Tab panel: named tabs, each holding an arrangement of panels of its
+    /// own, one tab shown at a time.
+    Tab {
+        /// Unique within the dashboard.
+        id: String,
+        /// Its tabs, left to right.
+        tabs: Vec<Page>,
+        /// The index of the tab shown; 0 when it has none.
+        #[serde(default)]
+        active: usize,
+    },
+}
+
+/// One tab of a Tab panel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Page {
+    /// What the tab is called; may be empty.
+    #[serde(default)]
+    pub title: String,
+    /// What it holds; null for a tab with nothing in it yet.
+    #[serde(default)]
+    pub layout: Option<Node>,
+}
+
+fn empty_config() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
 }
 
 impl Panel {
@@ -142,9 +212,40 @@ impl Panel {
             | Self::Control { id, .. }
             | Self::Log { id }
             | Self::Readings { id, .. }
-            | Self::RawMessages { id, .. } => id,
+            | Self::RawMessages { id, .. }
+            | Self::Generic { id, .. }
+            | Self::Tab { id, .. } => id,
         }
     }
+}
+
+/// Every panel under `node`, left to right and top to bottom, a Tab panel before the
+/// panels its tabs hold.
+pub fn panels(node: &Node) -> Vec<&Panel> {
+    fn walk<'n>(node: &'n Node, found: &mut Vec<&'n Panel>) {
+        match node {
+            Node::Split { children, .. } => {
+                for child in children {
+                    walk(child, found);
+                }
+            }
+            Node::Tabs { panels, .. } => {
+                for panel in panels {
+                    found.push(panel);
+                    if let Panel::Tab { tabs, .. } = panel {
+                        for page in tabs {
+                            if let Some(layout) = &page.layout {
+                                walk(layout, found);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(node, &mut found);
+    found
 }
 
 /// A machine's dashboards, and which is shown.
@@ -163,6 +264,19 @@ struct File {
     machine: String,
     #[serde(flatten)]
     kept: Kept,
+    /// The text of the Foxglove layout each dashboard imported from one was made from,
+    /// by the dashboard's id, so exporting it writes back what the dashboard does not
+    /// hold (variables, user scripts, playback) and, where nothing changed, the same
+    /// bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    imported: BTreeMap<String, String>,
+}
+
+/// What one machine's file holds.
+#[derive(Default)]
+struct Held {
+    kept: Kept,
+    imported: BTreeMap<String, String>,
 }
 
 /// Why dashboards could not be read or kept.
@@ -249,7 +363,43 @@ impl Dashboards {
         let Some(folder) = self.folder.as_deref() else {
             return Ok(Kept::default());
         };
-        read(&file_for(folder, machine))
+        read(&file_for(folder, machine)).map(|held| held.kept)
+    }
+
+    /// The text of the Foxglove layout the dashboard `id` of `machine` was imported
+    /// from, or none for a dashboard made here.
+    pub fn imported(&self, machine: &str, id: &str) -> Result<Option<String>, DashboardError> {
+        let Some(folder) = self.folder.as_deref() else {
+            return Ok(None);
+        };
+        let held = read(&file_for(folder, machine))?;
+        if !held.kept.dashboards.iter().any(|d| d.id == id) {
+            return Err(DashboardError::NotFound { id: id.to_owned() });
+        }
+        Ok(held.imported.get(id).cloned())
+    }
+
+    /// Keeps `dashboard`, made from the Foxglove layout whose file held `original`, as
+    /// [`Dashboards::save`] keeps one, and keeps `original` beside it for exporting.
+    pub fn import(
+        &self,
+        machine: &str,
+        dashboard: Dashboard,
+        original: String,
+        show: bool,
+    ) -> Result<Kept, DashboardError> {
+        if original.len() > LARGEST_ORIGINAL {
+            return Err(invalid(format!(
+                "a layout may take at most {} MiB",
+                LARGEST_ORIGINAL / 1024 / 1024
+            )));
+        }
+        let id = dashboard.id.clone();
+        self.change_held(machine, move |held| {
+            put(&mut held.kept, check(dashboard)?, show)?;
+            held.imported.insert(id, original);
+            Ok(())
+        })
     }
 
     /// Keeps `dashboard` for `machine`: in place of the one with its id, or after the
@@ -262,24 +412,14 @@ impl Dashboards {
         show: bool,
     ) -> Result<Kept, DashboardError> {
         let dashboard = check(dashboard)?;
-        self.change(machine, move |kept| {
-            let count = kept.dashboards.len();
-            match kept.dashboards.iter_mut().find(|d| d.id == dashboard.id) {
-                Some(old) => *old = dashboard.clone(),
-                None if count >= MOST_DASHBOARDS => return Err(DashboardError::TooMany),
-                None => kept.dashboards.push(dashboard.clone()),
-            }
-            if show || kept.shown.is_none() {
-                kept.shown = Some(dashboard.id);
-            }
-            Ok(())
-        })
+        self.change(machine, move |kept| put(kept, dashboard, show))
     }
 
     /// Deletes the dashboard `id` of `machine`. When it was the one shown, the first
     /// left is shown instead.
     pub fn delete(&self, machine: &str, id: &str) -> Result<Kept, DashboardError> {
-        self.change(machine, |kept| {
+        self.change_held(machine, |held| {
+            let kept = &mut held.kept;
             let before = kept.dashboards.len();
             kept.dashboards.retain(|d| d.id != id);
             if kept.dashboards.len() == before {
@@ -288,6 +428,7 @@ impl Dashboards {
             if kept.shown.as_deref() == Some(id) {
                 kept.shown = kept.dashboards.first().map(|d| d.id.clone());
             }
+            held.imported.remove(id);
             Ok(())
         })
     }
@@ -303,11 +444,20 @@ impl Dashboards {
         })
     }
 
-    /// Reads `machine`'s file, lets `edit` change what it holds, and writes it back.
+    /// Reads `machine`'s file, lets `edit` change its dashboards, and writes it back.
     fn change(
         &self,
         machine: &str,
         edit: impl FnOnce(&mut Kept) -> Result<(), DashboardError>,
+    ) -> Result<Kept, DashboardError> {
+        self.change_held(machine, |held| edit(&mut held.kept))
+    }
+
+    /// Reads `machine`'s file, lets `edit` change what it holds, and writes it back.
+    fn change_held(
+        &self,
+        machine: &str,
+        edit: impl FnOnce(&mut Held) -> Result<(), DashboardError>,
     ) -> Result<Kept, DashboardError> {
         let folder = self.folder.as_deref().ok_or(DashboardError::NoFolder)?;
         // A writer that panicked left the file whole: each write replaces it at once.
@@ -316,12 +466,27 @@ impl Dashboards {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = file_for(folder, machine);
-        let mut kept = read(&path)?;
-        edit(&mut kept)?;
-        write(folder, &path, machine, &kept)?;
+        let mut held = read(&path)?;
+        edit(&mut held)?;
+        write(folder, &path, machine, &held)?;
         self.revision.fetch_add(1, Ordering::AcqRel);
-        Ok(kept)
+        Ok(held.kept)
     }
+}
+
+/// Puts `dashboard` in `kept`: in place of the one with its id, or after the others.
+fn put(kept: &mut Kept, dashboard: Dashboard, show: bool) -> Result<(), DashboardError> {
+    let count = kept.dashboards.len();
+    let id = dashboard.id.clone();
+    match kept.dashboards.iter_mut().find(|d| d.id == id) {
+        Some(old) => *old = dashboard,
+        None if count >= MOST_DASHBOARDS => return Err(DashboardError::TooMany),
+        None => kept.dashboards.push(dashboard),
+    }
+    if show || kept.shown.is_none() {
+        kept.shown = Some(id);
+    }
+    Ok(())
 }
 
 /// The file `machine`'s dashboards are kept in: its address, with everything but
@@ -339,11 +504,11 @@ fn file_for(folder: &Path, machine: &str) -> PathBuf {
     folder.join(format!("{name}.json"))
 }
 
-fn read(path: &Path) -> Result<Kept, DashboardError> {
+fn read(path: &Path) -> Result<Held, DashboardError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Kept::default());
+            return Ok(Held::default());
         }
         Err(error) => return Err(files("read", path, &error)),
     };
@@ -352,16 +517,23 @@ fn read(path: &Path) -> Result<Kept, DashboardError> {
         path: path.display().to_string(),
         reason: error.to_string(),
     })?;
-    Ok(file.kept)
+    // A dashboard taken out by an older app, which kept no layouts, leaves none behind.
+    let mut imported = file.imported;
+    imported.retain(|id, _| file.kept.dashboards.iter().any(|d| d.id == *id));
+    Ok(Held {
+        kept: file.kept,
+        imported,
+    })
 }
 
 /// Writes beside the file, then puts the new file in its place in one step.
-fn write(folder: &Path, path: &Path, machine: &str, kept: &Kept) -> Result<(), DashboardError> {
+fn write(folder: &Path, path: &Path, machine: &str, held: &Held) -> Result<(), DashboardError> {
     std::fs::create_dir_all(folder).map_err(|error| files("write", folder, &error))?;
     let file = File {
         version: VERSION,
         machine: machine.to_owned(),
-        kept: kept.clone(),
+        kept: held.kept.clone(),
+        imported: held.imported.clone(),
     };
     let text = serde_json::to_string_pretty(&file).map_err(|error| DashboardError::Files {
         action: "write",
@@ -425,7 +597,9 @@ pub fn check(mut dashboard: Dashboard) -> Result<Dashboard, DashboardError> {
 
 fn check_node(node: &mut Node, depth: usize, ids: &mut Vec<String>) -> Result<(), DashboardError> {
     if depth > DEEPEST {
-        return Err(invalid(format!("splits may nest at most {DEEPEST} deep")));
+        return Err(invalid(format!(
+            "splits and Tab panels may nest at most {DEEPEST} deep"
+        )));
     }
     match node {
         Node::Split {
@@ -469,20 +643,24 @@ fn check_node(node: &mut Node, depth: usize, ids: &mut Vec<String>) -> Result<()
                 )));
             }
             for panel in panels {
-                check_panel(panel, ids)?;
+                check_panel(panel, depth, ids)?;
             }
         }
     }
     Ok(())
 }
 
-fn check_panel(panel: &Panel, ids: &mut Vec<String>) -> Result<(), DashboardError> {
-    let id = panel.id();
-    check_id("a panel", id)?;
-    if ids.iter().any(|seen| seen == id) {
+fn check_panel(
+    panel: &mut Panel,
+    depth: usize,
+    ids: &mut Vec<String>,
+) -> Result<(), DashboardError> {
+    let id = panel.id().to_owned();
+    check_id("a panel", &id)?;
+    if ids.contains(&id) {
         return Err(invalid(format!("two panels have the id {id:?}")));
     }
-    ids.push(id.to_owned());
+    ids.push(id.clone());
     if ids.len() > MOST_PANELS {
         return Err(invalid(format!(
             "a dashboard may hold at most {MOST_PANELS} panels"
@@ -512,6 +690,59 @@ fn check_panel(panel: &Panel, ids: &mut Vec<String>) -> Result<(), DashboardErro
         Panel::Control { component, .. } => named("component", component),
         Panel::RawMessages { topic, .. } => named("topic", topic),
         Panel::Scene { .. } | Panel::Log { .. } => Ok(()),
+        Panel::Generic {
+            panel_type, config, ..
+        } => {
+            named("type", panel_type)?;
+            if panel_type.chars().count() > LONGEST_TYPE {
+                return Err(invalid(format!(
+                    "panel {id:?} has a type longer than {LONGEST_TYPE} characters"
+                )));
+            }
+            if panel_type.chars().any(char::is_control) {
+                return Err(invalid(format!(
+                    "panel {id:?} has a type with a control character in it"
+                )));
+            }
+            if panel_type == "Tab" {
+                return Err(invalid(format!(
+                    "panel {id:?} is a Tab panel, which is written {{\"kind\":\"tab\"}}"
+                )));
+            }
+            if !config.is_object() {
+                return Err(invalid(format!(
+                    "panel {id:?} needs its config as a JSON object"
+                )));
+            }
+            let size = serde_json::to_string(config).map_or(usize::MAX, |text| text.len());
+            if size > LARGEST_CONFIG {
+                return Err(invalid(format!(
+                    "panel {id:?} has settings of {} KiB; at most {} KiB",
+                    size.div_ceil(1024),
+                    LARGEST_CONFIG / 1024
+                )));
+            }
+            Ok(())
+        }
+        Panel::Tab { tabs, active, .. } => {
+            if *active >= tabs.len().max(1) {
+                return Err(invalid(format!(
+                    "active is {active}, but Tab panel {id:?} has {} tabs, counted from 0",
+                    tabs.len()
+                )));
+            }
+            for page in tabs {
+                if page.title.chars().count() > LONGEST_TITLE {
+                    return Err(invalid(format!(
+                        "a tab of panel {id:?} has a title longer than {LONGEST_TITLE} characters"
+                    )));
+                }
+                if let Some(layout) = page.layout.as_mut() {
+                    check_node(layout, depth + 1, ids)?;
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -930,7 +1161,9 @@ mod tests {
 
         assert_eq!(
             check(dashboard("d", Some(layout))),
-            Err(invalid(format!("splits may nest at most {DEEPEST} deep")))
+            Err(invalid(format!(
+                "splits and Tab panels may nest at most {DEEPEST} deep"
+            )))
         );
     }
 
@@ -993,6 +1226,426 @@ mod tests {
                 topic: "/fixture/pose".to_owned(),
             }]))),
             "{checked:?}"
+        );
+    }
+
+    fn generic(id: &str, panel_type: &str, config: serde_json::Value) -> Panel {
+        Panel::Generic {
+            id: id.to_owned(),
+            panel_type: panel_type.to_owned(),
+            config,
+        }
+    }
+
+    fn tab_panel(id: &str, pages: Vec<(&str, Option<Node>)>, active: usize) -> Panel {
+        Panel::Tab {
+            id: id.to_owned(),
+            tabs: pages
+                .into_iter()
+                .map(|(title, layout)| Page {
+                    title: title.to_owned(),
+                    layout,
+                })
+                .collect(),
+            active,
+        }
+    }
+
+    #[test]
+    fn a_generic_panel_should_read_from_the_json_the_app_writes() {
+        let json = r#"{"id":"d","name":"Bridge","layout":{"kind":"tabs","active":0,
+            "panels":[{"kind":"panel","id":"g","type":"Gauge","config":{"path":"/speed.data",
+            "maxValue":3}}]}}"#;
+
+        let read: Result<Dashboard, _> = serde_json::from_str(json);
+
+        let checked = read.map(check);
+        assert!(
+            matches!(&checked, Ok(Ok(d)) if d.layout == Some(tabs(vec![generic("g", "Gauge",
+                serde_json::json!({"path": "/speed.data", "maxValue": 3}))]))),
+            "{checked:?}"
+        );
+    }
+
+    #[test]
+    fn a_generic_panel_should_read_with_empty_settings_when_it_has_none() {
+        let json = r#"{"kind":"panel","id":"s","type":"SourceInfo"}"#;
+
+        let read: Result<Panel, _> = serde_json::from_str(json);
+
+        assert_eq!(
+            read.ok(),
+            Some(generic("s", "SourceInfo", serde_json::json!({})))
+        );
+    }
+
+    #[test]
+    fn a_generic_panel_should_write_its_type_under_foxgloves_name_for_it() {
+        let panel = generic("m", "Markdown", serde_json::json!({"markdown": "# Hi"}));
+
+        let written = serde_json::to_value(&panel).ok();
+
+        assert_eq!(
+            written,
+            Some(
+                serde_json::json!({"kind": "panel", "id": "m", "type": "Markdown",
+                "config": {"markdown": "# Hi"}})
+            )
+        );
+    }
+
+    #[test]
+    fn check_should_keep_a_generic_panel_of_a_type_the_app_does_not_know() {
+        let panel = generic(
+            "j",
+            "virtual-joystick.Virtual Joystick",
+            serde_json::json!({}),
+        );
+
+        let checked = check(dashboard("d", Some(tabs(vec![panel.clone()]))));
+
+        assert_eq!(checked.map(|d| d.layout), Ok(Some(tabs(vec![panel]))));
+    }
+
+    #[test]
+    fn check_should_refuse_a_generic_panel_with_no_type() {
+        let layout = tabs(vec![generic("g", " ", serde_json::json!({}))]);
+
+        assert_eq!(
+            check(dashboard("d", Some(layout))),
+            Err(invalid("panel \"g\" needs a type"))
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_a_generic_panel_whose_settings_are_not_an_object() {
+        let layout = tabs(vec![generic("g", "Gauge", serde_json::json!([1, 2]))]);
+
+        assert_eq!(
+            check(dashboard("d", Some(layout))),
+            Err(invalid("panel \"g\" needs its config as a JSON object"))
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_a_generic_panel_typed_tab() {
+        let layout = tabs(vec![generic("t", "Tab", serde_json::json!({}))]);
+
+        assert!(matches!(
+            check(dashboard("d", Some(layout))),
+            Err(DashboardError::Invalid { reason }) if reason.contains("Tab panel")
+        ));
+    }
+
+    #[test]
+    fn check_should_refuse_a_generic_panel_type_too_long() {
+        let long = "x".repeat(LONGEST_TYPE + 1);
+        let layout = tabs(vec![generic("g", &long, serde_json::json!({}))]);
+
+        assert!(matches!(
+            check(dashboard("d", Some(layout))),
+            Err(DashboardError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn check_should_refuse_a_generic_panel_type_with_a_control_character() {
+        let layout = tabs(vec![generic("g", "Gauge\n", serde_json::json!({}))]);
+
+        assert!(matches!(
+            check(dashboard("d", Some(layout))),
+            Err(DashboardError::Invalid { reason }) if reason.contains("control")
+        ));
+    }
+
+    #[test]
+    fn check_should_refuse_settings_larger_than_a_panel_may_keep() {
+        let text = "x".repeat(LARGEST_CONFIG);
+        let layout = tabs(vec![generic(
+            "m",
+            "Markdown",
+            serde_json::json!({ "markdown": text }),
+        )]);
+
+        assert!(matches!(
+            check(dashboard("d", Some(layout))),
+            Err(DashboardError::Invalid { reason }) if reason.contains("KiB")
+        ));
+    }
+
+    #[test]
+    fn a_tab_panel_should_read_from_the_json_the_app_writes() {
+        let json = r#"{"kind":"tab","id":"t","active":1,"tabs":[{"title":"Arm","layout":
+            {"kind":"tabs","active":0,"panels":[{"kind":"scene","id":"s"}]}},{"title":"",
+            "layout":null}]}"#;
+
+        let read: Result<Panel, _> = serde_json::from_str(json);
+
+        assert_eq!(
+            read.ok(),
+            Some(tab_panel(
+                "t",
+                vec![
+                    ("Arm", Some(tabs(vec![Panel::Scene { id: "s".to_owned() }]))),
+                    ("", None)
+                ],
+                1
+            ))
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_a_panel_inside_a_tab_panel_with_an_id_outside_it() {
+        let inner = tabs(vec![plot("a")]);
+        let layout = tabs(vec![plot("a"), tab_panel("t", vec![("x", Some(inner))], 0)]);
+
+        assert_eq!(
+            check(dashboard("d", Some(layout))),
+            Err(invalid("two panels have the id \"a\""))
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_a_tab_panel_showing_a_tab_it_has_not() {
+        let layout = tabs(vec![tab_panel("t", vec![("x", None)], 1)]);
+
+        assert!(matches!(
+            check(dashboard("d", Some(layout))),
+            Err(DashboardError::Invalid { reason }) if reason.contains("1 tabs")
+        ));
+    }
+
+    #[test]
+    fn check_should_keep_a_tab_panel_with_no_tabs() {
+        let layout = tabs(vec![tab_panel("t", vec![], 0)]);
+
+        assert!(check(dashboard("d", Some(layout))).is_ok());
+    }
+
+    #[test]
+    fn check_should_refuse_a_tab_title_too_long() {
+        let long = "t".repeat(LONGEST_TITLE + 1);
+        let layout = tabs(vec![tab_panel("t", vec![(long.as_str(), None)], 0)]);
+
+        assert!(matches!(
+            check(dashboard("d", Some(layout))),
+            Err(DashboardError::Invalid { reason }) if reason.contains("title")
+        ));
+    }
+
+    #[test]
+    fn check_should_make_sizes_inside_a_tab_panel_add_up_to_one() {
+        let inner = Node::Split {
+            direction: Direction::Row,
+            children: vec![tabs(vec![plot("a")]), tabs(vec![plot("b")])],
+            sizes: vec![1.0, 3.0],
+        };
+        let layout = tabs(vec![tab_panel("t", vec![("x", Some(inner))], 0)]);
+
+        let checked = check(dashboard("d", Some(layout))).expect("valid");
+
+        let sizes = checked
+            .layout
+            .as_ref()
+            .map(panels)
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|p| match p {
+                Panel::Tab { tabs, .. } => match &tabs[0].layout {
+                    Some(Node::Split { sizes, .. }) => Some(sizes.clone()),
+                    _ => None,
+                },
+                _ => None,
+            });
+        assert_eq!(sizes, Some(vec![0.25, 0.75]));
+    }
+
+    #[test]
+    fn check_should_count_a_tab_panel_as_a_level_of_nesting() {
+        let mut layout = tabs(vec![plot("leaf")]);
+        for n in 0..DEEPEST - 1 {
+            layout = tabs(vec![tab_panel(
+                &format!("t{n}"),
+                vec![("x", Some(layout))],
+                0,
+            )]);
+        }
+        let deepest = layout.clone();
+        let deeper = tabs(vec![tab_panel("top", vec![("x", Some(layout))], 0)]);
+
+        assert!(check(dashboard("d", Some(deepest))).is_ok());
+        assert!(matches!(
+            check(dashboard("d", Some(deeper))),
+            Err(DashboardError::Invalid { reason }) if reason.contains("deep")
+        ));
+    }
+
+    #[test]
+    fn check_should_count_the_panels_inside_tab_panels_toward_the_most() {
+        let inner = tabs(
+            (0..MOST_PANELS)
+                .map(|n| Panel::Log {
+                    id: format!("p{n}"),
+                })
+                .collect(),
+        );
+        let layout = tabs(vec![tab_panel("t", vec![("x", Some(inner))], 0)]);
+
+        assert_eq!(
+            check(dashboard("d", Some(layout))),
+            Err(invalid(format!(
+                "a dashboard may hold at most {MOST_PANELS} panels"
+            )))
+        );
+    }
+
+    #[test]
+    fn panels_should_list_a_tab_panel_before_what_its_tabs_hold() {
+        let layout = Node::Split {
+            direction: Direction::Row,
+            children: vec![
+                tabs(vec![tab_panel(
+                    "t",
+                    vec![
+                        ("a", Some(tabs(vec![plot("x")]))),
+                        ("b", Some(tabs(vec![plot("y")]))),
+                    ],
+                    0,
+                )]),
+                tabs(vec![plot("z")]),
+            ],
+            sizes: vec![0.5, 0.5],
+        };
+
+        let ids: Vec<&str> = panels(&layout).into_iter().map(Panel::id).collect();
+
+        assert_eq!(ids, ["t", "x", "y", "z"]);
+    }
+
+    #[test]
+    fn import_should_keep_the_layout_for_the_dashboard_made_from_it() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let store = kept_in(folder.path());
+        store
+            .import(
+                "m",
+                dashboard("d1", None),
+                "{\"layout\": null}".to_owned(),
+                true,
+            )
+            .expect("imported");
+
+        let original = kept_in(folder.path()).imported("m", "d1");
+
+        assert_eq!(original, Ok(Some("{\"layout\": null}".to_owned())));
+    }
+
+    #[test]
+    fn import_should_show_the_dashboard_and_keep_it_like_any_other() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let store = kept_in(folder.path());
+        store
+            .save("m", dashboard("d0", None), false)
+            .expect("saved");
+
+        let kept = store
+            .import("m", dashboard("d1", None), "{}".to_owned(), true)
+            .expect("imported");
+
+        assert_eq!(
+            (kept.shown.as_deref(), kept.dashboards.len()),
+            (Some("d1"), 2)
+        );
+    }
+
+    #[test]
+    fn imported_should_give_none_for_a_dashboard_made_here() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let store = kept_in(folder.path());
+        store
+            .save("m", dashboard("d1", None), false)
+            .expect("saved");
+
+        assert_eq!(store.imported("m", "d1"), Ok(None));
+    }
+
+    #[test]
+    fn imported_should_say_when_there_is_no_such_dashboard() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+
+        assert!(matches!(
+            kept_in(folder.path()).imported("m", "nope"),
+            Err(DashboardError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn save_should_keep_the_layout_an_imported_dashboard_was_made_from() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let store = kept_in(folder.path());
+        store
+            .import("m", dashboard("d1", None), "{}".to_owned(), true)
+            .expect("imported");
+        let mut renamed = dashboard("d1", None);
+        renamed.name = "Renamed".to_owned();
+
+        store.save("m", renamed, false).expect("saved");
+
+        assert_eq!(store.imported("m", "d1"), Ok(Some("{}".to_owned())));
+    }
+
+    #[test]
+    fn delete_should_drop_the_layout_an_imported_dashboard_was_made_from() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let store = kept_in(folder.path());
+        store
+            .import("m", dashboard("d1", None), "{}".to_owned(), true)
+            .expect("imported");
+        store.delete("m", "d1").expect("deleted");
+        store
+            .save("m", dashboard("d1", None), false)
+            .expect("saved");
+
+        assert_eq!(store.imported("m", "d1"), Ok(None));
+    }
+
+    #[test]
+    fn import_should_refuse_a_layout_too_large_to_keep() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let huge = " ".repeat(LARGEST_ORIGINAL + 1);
+
+        let imported = kept_in(folder.path()).import("m", dashboard("d1", None), huge, true);
+
+        assert!(matches!(imported, Err(DashboardError::Invalid { .. })));
+    }
+
+    #[test]
+    fn import_should_refuse_a_dashboard_the_app_cannot_show() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+
+        let imported =
+            kept_in(folder.path()).import("m", dashboard("a/b", None), "{}".to_owned(), true);
+
+        assert!(matches!(imported, Err(DashboardError::Invalid { .. })));
+    }
+
+    #[test]
+    fn of_should_read_a_file_written_before_layouts_were_kept() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        std::fs::write(
+            folder.path().join("m.json"),
+            r#"{"version":1,"machine":"m","shown":"d1","dashboards":[{"id":"d1","name":"A","layout":null}]}"#,
+        )
+        .expect("written");
+
+        let store = kept_in(folder.path());
+
+        assert_eq!(
+            (
+                store.of("m").map(|k| k.dashboards.len()),
+                store.imported("m", "d1")
+            ),
+            (Ok(1), Ok(None))
         );
     }
 

@@ -327,11 +327,19 @@ pub(crate) fn with_id(panel: Panel, id: String) -> Panel {
         Panel::Log { .. } => Panel::Log { id },
         Panel::Readings { signals, .. } => Panel::Readings { id, signals },
         Panel::RawMessages { topic, .. } => Panel::RawMessages { id, topic },
+        Panel::Generic {
+            panel_type, config, ..
+        } => Panel::Generic {
+            id,
+            panel_type,
+            config,
+        },
+        Panel::Tab { tabs, active, .. } => Panel::Tab { id, tabs, active },
     }
 }
 
 /// The type a new panel showing what `panel` shows gets in Foxglove.
-pub(crate) fn foxglove_type(panel: &Panel) -> &'static str {
+pub(crate) fn foxglove_type(panel: &Panel) -> &str {
     match panel {
         Panel::Scene { .. } => SCENE[0],
         Panel::Plot { .. } => PLOT,
@@ -340,6 +348,8 @@ pub(crate) fn foxglove_type(panel: &Panel) -> &'static str {
         Panel::Control { .. } => CONTROL,
         Panel::Readings { .. } => READINGS,
         Panel::RawMessages { .. } => RAW_MESSAGES,
+        Panel::Generic { panel_type, .. } => panel_type,
+        Panel::Tab { .. } => TAB,
     }
 }
 
@@ -354,6 +364,8 @@ pub(crate) fn same_kind(panel_type: &str, panel: &Panel) -> bool {
         Panel::Control { .. } => panel_type == CONTROL,
         Panel::Readings { .. } => panel_type == READINGS,
         Panel::RawMessages { .. } => panel_type == RAW_MESSAGES,
+        Panel::Generic { panel_type: t, .. } => panel_type == t,
+        Panel::Tab { .. } => panel_type == TAB,
     }
 }
 
@@ -379,7 +391,10 @@ pub(crate) fn update_config(panel_type: &str, config: Option<&Value>, panel: &Pa
         .cloned()
         .unwrap_or_default();
     match panel {
-        Panel::Scene { .. } | Panel::Log { .. } => {}
+        Panel::Scene { .. } | Panel::Log { .. } | Panel::Tab { .. } => {}
+        Panel::Generic { config: new, .. } => {
+            return crate::convert::merged(new, config);
+        }
         Panel::Plot { signals, .. } => {
             let old = settings
                 .get("paths")
@@ -777,7 +792,10 @@ mod tests {
         ];
 
         assert_eq!(
-            panels.map(|p| (foxglove_type(&p), new_config(&p))),
+            panels
+                .iter()
+                .map(|p| (foxglove_type(p), new_config(p)))
+                .collect::<Vec<_>>(),
             [
                 ("3D", json("{}")),
                 (
