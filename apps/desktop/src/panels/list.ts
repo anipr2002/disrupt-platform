@@ -4,7 +4,8 @@
  */
 
 import markdown from "./markdown";
+import plot from "./plot";
 import type { AnyPanel } from "./registry";
 import sourceInfo from "./source-info";
 
-export const PANELS: readonly AnyPanel[] = [markdown, sourceInfo];
+export const PANELS: readonly AnyPanel[] = [plot, markdown, sourceInfo];
