@@ -25,6 +25,11 @@ describe("parseRoute", () => {
     expect(parseRoute("#/connect")).toBe("connect");
   });
 
+  it("reads the open ROS bridge's page", () => {
+    expect(parseRoute("#/live")).toBe("live");
+    expect(isMachinePage("live")).toBe(false);
+  });
+
   it("reads one of the app's areas", () => {
     expect(parseRoute("#/agents")).toBe("agents");
     expect(parseRoute("#/recordings")).toBe("recordings");

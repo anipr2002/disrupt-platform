@@ -12,6 +12,7 @@ import {
   BarChartIcon,
   BoxIcon,
   CategoryIcon,
+  ChartActivityCircleNotificationIcon,
   ClipboardIcon,
   Filter2Icon,
   GamingControllerIcon,
@@ -34,6 +35,7 @@ const ICONS: Record<Route, ComponentType<{ className?: string }>> = {
   connect: Link1Icon,
   agents: AiSquareSparkleIcon,
   recordings: RecordIcon,
+  live: ChartActivityCircleNotificationIcon,
 };
 
 interface Props {
@@ -47,6 +49,11 @@ interface Props {
   /** `2 failing` beside the open machine's name, when viam-server says so. */
   failing?: string | null;
 }
+
+/** Whether a section is the open machine's, whose name may carry `failing`. */
+const isMachineSection = (section: SidebarSection) =>
+  section.entries.some((entry) => entry.route !== "live") &&
+  section.title !== null;
 
 /**
  * Down the left of the window, always: the home screen, the open machine's pages under
@@ -77,7 +84,7 @@ export function Sidebar({
               className="mb-0.5 flex items-baseline gap-2 px-2 pt-1 pb-1 text-xs text-zinc-400"
             >
               <span className="truncate">{section.title}</span>
-              {failing && (
+              {failing && isMachineSection(section) && (
                 <span
                   data-testid="sidebar-failing"
                   className="ml-auto shrink-0 text-red-600"

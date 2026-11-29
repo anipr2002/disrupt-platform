@@ -11,6 +11,8 @@ disrupt-calibration.workspace = true
 disrupt-dashboards.workspace = true
 disrupt-draw.workspace = true
 disrupt-engine.workspace = true
+# A live source: a ROS bridge or anything else that serves the Foxglove WebSocket protocol.
+disrupt-live = { path = "../live" }
 disrupt-machine.workspace = true
 disrupt-recorder.workspace = true
 futures-util.workspace = true
@@ -29,6 +31,9 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+# A real server for the live source's tests: Foxglove's own SDK, which foxglove_bridge
+# builds on.
+foxglove = { version = "0.31", default-features = false, features = ["websocket"] }
 
 [lints]
 workspace = true

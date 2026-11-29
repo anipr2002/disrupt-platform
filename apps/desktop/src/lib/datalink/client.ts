@@ -7,6 +7,30 @@
  */
 
 import type { FrameNode } from "../charts/flame";
+import {
+  type BridgeProblem,
+  type BridgeReply,
+  type BridgeStatus,
+  type BridgeTopic,
+  isBridgeReply,
+  type LatestMessage,
+  type Opened,
+  type PathCheck,
+  type PlotStatus,
+  readLatest,
+  readPath,
+  readPlots,
+  readProblems,
+  readStatus,
+  readTopics,
+  type Wants,
+  type WireLatest,
+  type WirePath,
+  type WireProblems,
+  type WireStatus,
+  type WireTopics,
+  type WireWants,
+} from "../live/bridge";
 import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
 import type { MoveLimit } from "../scene/move-limit";
@@ -1217,6 +1241,8 @@ export class DataLink {
   /** Typing, changes of size and closing, which only say they were done. */
   private readonly shellDones = new Map<number, Pending<void>>();
   private readonly shellReads = new Map<number, Pending<ShellOutput>>();
+  /** Every reply about the ROS bridge; each request knows which it gets. */
+  private readonly bridgeReplies = new Map<number, Pending<BridgeReply>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -2244,6 +2270,87 @@ export class DataLink {
     return this.request(this.shellDones, { type: "shell_close", shell });
   }
 
+  /**
+   * Connects to the ROS bridge at `url` (`ws://` and port 8765 are added when left
+   * out), letting go of any other. Replies at once, with the connection being made.
+   */
+  async bridgeConnect(url: string): Promise<BridgeStatus> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "bridge_connect",
+      url,
+    });
+    return readStatus(reply as WireStatus);
+  }
+
+  /** Lets go of the ROS bridge. */
+  async bridgeDisconnect(): Promise<BridgeStatus> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "bridge_disconnect",
+    });
+    return readStatus(reply as WireStatus);
+  }
+
+  /** How the ROS bridge stands, with how each path this window plots stands. */
+  async bridge(): Promise<BridgeStatus> {
+    const reply = await this.request(this.bridgeReplies, { type: "bridge" });
+    return readStatus(reply as WireStatus);
+  }
+
+  /** Every topic the bridge offers, by name. */
+  async bridgeTopics(): Promise<BridgeTopic[]> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "bridge_topics",
+    });
+    return readTopics(reply as WireTopics);
+  }
+
+  /** What the app knows is wrong with the bridge. */
+  async bridgeProblems(): Promise<BridgeProblem[]> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "bridge_problems",
+    });
+    return readProblems(reply as WireProblems);
+  }
+
+  /**
+   * Says everything this window shows of the bridge, replacing what it said before;
+   * topics are subscribed to only while some window shows them.
+   */
+  async bridgeWants(wants: Wants): Promise<PlotStatus[]> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "bridge_wants",
+      ...wants,
+    });
+    return readPlots((reply as WireWants).plots);
+  }
+
+  /**
+   * The latest message on `topic`, cut down for the screen. Given `after`, the `seq`
+   * of the message shown, it waits up to a second for a newer one.
+   */
+  async bridgeLatest(
+    topic: string,
+    after: bigint | null,
+    open: Opened[],
+  ): Promise<LatestMessage> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "bridge_latest",
+      topic,
+      ...(after === null ? {} : { after: after.toString() }),
+      ...(open.length > 0 ? { open } : {}),
+    });
+    return readLatest(reply as WireLatest);
+  }
+
+  /** `text` checked as a path to plot, with what can come next. */
+  async bridgePath(text: string): Promise<PathCheck> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "bridge_path",
+      text,
+    });
+    return readPath(reply as WirePath);
+  }
+
   close(): void {
     this.socket.close();
   }
@@ -2323,6 +2430,11 @@ export class DataLink {
 
     if (typeof data !== "string") return;
     const reply = JSON.parse(data) as TextReply;
+    if (isBridgeReply(reply.type)) {
+      const about = reply as unknown as BridgeReply;
+      settle(this.bridgeReplies, about.id, about);
+      return;
+    }
     if (reply.type === "catalog") {
       this.catalogs.shift()?.resolve({
         signals: reply.signals,
@@ -2689,6 +2801,7 @@ export class DataLink {
       this.shellOpens,
       this.shellDones,
       this.shellReads,
+      this.bridgeReplies,
     ] as Map<number, Pending<never>>[];
   }
 

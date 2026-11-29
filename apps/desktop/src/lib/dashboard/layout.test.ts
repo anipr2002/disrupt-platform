@@ -434,6 +434,27 @@ describe("loadDashboard", () => {
     );
   });
 
+  it("should read a Raw Messages panel by its topic, and drop one with none", () => {
+    const kept = {
+      id: "d1",
+      name: "Bridge",
+      layout: {
+        kind: "tabs",
+        active: 0,
+        panels: [
+          { kind: "raw_messages", id: "r", topic: "/fixture/pose" },
+          { kind: "raw_messages", id: "q", topic: " " },
+        ],
+      },
+    };
+
+    expect(loadDashboard(kept)?.layout).toEqual({
+      kind: "tabs",
+      active: 0,
+      panels: [{ kind: "raw_messages", id: "r", topic: "/fixture/pose" }],
+    });
+  });
+
   it("should read an older shape, kept before sizes were, as even shares", () => {
     const kept = {
       id: "d1",

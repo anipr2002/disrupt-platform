@@ -18,7 +18,8 @@ export type Panel =
   | { kind: "camera"; id: string; camera: string }
   | { kind: "control"; id: string; component: string }
   | { kind: "log"; id: string }
-  | { kind: "readings"; id: string; signals: string[] };
+  | { kind: "readings"; id: string; signals: string[] }
+  | { kind: "raw_messages"; id: string; topic: string };
 
 export type PanelKind = Panel["kind"];
 
@@ -725,6 +726,10 @@ function readPanel(value: unknown, ids: Set<string>): Panel | null {
     case "control":
       if (typeof value.component === "string" && value.component.trim())
         panel = { kind: "control", id, component: value.component };
+      break;
+    case "raw_messages":
+      if (typeof value.topic === "string" && value.topic.trim())
+        panel = { kind: "raw_messages", id, topic: value.topic };
       break;
   }
   if (panel) ids.add(id);

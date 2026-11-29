@@ -188,4 +188,22 @@ describe("sidebarSections", () => {
       [null, ["Agents"]],
     ]);
   });
+
+  it("lists the open ROS bridge's page under its address, after the machine's", () => {
+    expect(
+      titles(
+        sidebarSections({
+          open: { kind: "machine", title: "localhost:18080" },
+          abilities: NOTHING,
+          recordings: false,
+          bridge: "localhost:8765",
+        }),
+      ),
+    ).toEqual([
+      [null, ["Machines"]],
+      ["localhost:18080", ["Timeline"]],
+      ["localhost:8765", ["Live"]],
+      [null, ["Agents"]],
+    ]);
+  });
 });

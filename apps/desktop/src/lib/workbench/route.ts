@@ -21,7 +21,11 @@ export type MachinePage = (typeof MACHINE_PAGES)[number];
 export const APP_AREAS = ["machines", "agents", "recordings"] as const;
 export type AppArea = (typeof APP_AREAS)[number];
 
-export type Route = MachinePage | AppArea;
+/** The pages of the open live source, a ROS bridge: its panels, live. */
+export const SOURCE_PAGES = ["live"] as const;
+export type SourcePage = (typeof SOURCE_PAGES)[number];
+
+export type Route = MachinePage | AppArea | SourcePage;
 
 /** Where the app opens: the list of machines. */
 export const HOME: Route = "machines";
@@ -39,9 +43,14 @@ export const ROUTE_TITLES: Record<Route, string> = {
   connect: "Connect",
   agents: "Agents",
   recordings: "Recordings",
+  live: "Live",
 };
 
-const KNOWN = new Set<string>([...MACHINE_PAGES, ...APP_AREAS]);
+const KNOWN = new Set<string>([
+  ...MACHINE_PAGES,
+  ...APP_AREAS,
+  ...SOURCE_PAGES,
+]);
 
 export function isMachinePage(route: Route): route is MachinePage {
   return (MACHINE_PAGES as readonly string[]).includes(route);

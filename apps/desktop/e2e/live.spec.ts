@@ -1,0 +1,217 @@
+import { connect as tcp } from "node:net";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { SERIES_COLORS } from "../src/lib/workbench/palette";
+
+/**
+ * A ROS bridge in the app: foxglove_bridge on ROS 2 Jazzy in the containers of
+ * `scripts/ros/` (port 18765, as installed), beside a fixture node publishing
+ * `/fixture/greeting` and `/fixture/pose` at 10 Hz. Through an engine of their own
+ * (`?port=4810&token=live`, `playwright.live.config.ts`) that keeps dashboards in a
+ * folder made fresh for each run. The containers are shared and are not started here;
+ * `DISRUPT_SKIP_ROS=1` skips these tests on a computer that cannot run them.
+ */
+
+const PAGE = "/?port=4810&token=live";
+const BRIDGE = "ws://127.0.0.1:18765";
+const PATH = "/fixture/pose.pose.position.x";
+
+test.describe.configure({ mode: "serial" });
+
+const reachable = () =>
+  new Promise<boolean>((resolve) => {
+    const socket = tcp(18765, "127.0.0.1");
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+
+test.beforeAll(async () => {
+  test.skip(!!process.env.DISRUPT_SKIP_ROS, "DISRUPT_SKIP_ROS is set");
+  if (!(await reachable())) {
+    throw new Error(
+      "nothing answers at 127.0.0.1:18765: start the ROS containers with `docker compose -f scripts/ros/compose.yaml up -d --wait`",
+    );
+  }
+});
+
+/** A row of the tree in a Raw Messages panel, by its label. */
+const treeRow = (panel: Locator, label: string) =>
+  panel.locator('[role="treeitem"]').filter({
+    has: panel
+      .page()
+      .locator("[data-label]", { hasText: new RegExp(`^${label}$`) }),
+  });
+
+/** How many pixels of the plot's body are close to `hex`, as a share of its width. */
+async function colourShare(page: Page, body: Locator, hex: string) {
+  const box = await body.boundingBox();
+  if (!box) throw new Error("the plot is not on screen");
+  const png = await page.screenshot({ clip: box });
+  return page.evaluate(
+    async ({ base64, hex }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("no 2D context");
+      context.drawImage(image, 0, 0);
+      const wanted = [1, 3, 5].map((at) =>
+        Number.parseInt(hex.slice(at, at + 2), 16),
+      );
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      let close = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const distance =
+          Math.abs(data[i] - wanted[0]) +
+          Math.abs(data[i + 1] - wanted[1]) +
+          Math.abs(data[i + 2] - wanted[2]);
+        if (distance < 48) close++;
+      }
+      return close / image.width;
+    },
+    { base64: png.toString("base64"), hex },
+  );
+}
+
+test("a ROS bridge connects, lists its topics, shows a message and plots a field", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(PAGE);
+
+  // Connect from the home screen; the page opens on the bridge.
+  await page.getByTestId("connect-bridge").click();
+  const address = page.getByTestId("bridge-address");
+  await expect(address).toHaveValue("ws://localhost:8765");
+  await address.fill(BRIDGE);
+  await page.getByTestId("bridge-connect").click();
+  await expect(page).toHaveURL(/#\/live$/);
+  const live = page.getByTestId("live");
+  await expect(live).toHaveAttribute("data-state", "connected", {
+    timeout: 15_000,
+  });
+  await expect(page.getByTestId("bridge-state")).toContainText(
+    "127.0.0.1:18765",
+  );
+  await expect(
+    page.getByRole("navigation", { name: "Places" }).getByRole("link", {
+      name: "Live",
+    }),
+  ).toHaveAttribute("aria-current", "page");
+
+  // Every topic, with its schema and rate, in the list summoned from the left.
+  const topics = page.getByTestId("bridge-topics");
+  const pose = topics.locator(
+    '[data-testid="topic-row"][data-topic="/fixture/pose"]',
+  );
+  await expect(pose).toBeVisible({ timeout: 5_000 });
+  await expect(pose).toContainText("geometry_msgs/msg/PoseStamped");
+  await expect(pose.getByTestId("topic-rate")).toHaveText(/^\d+\.\d Hz$/, {
+    timeout: 10_000,
+  });
+  // Searched, loosely.
+  await topics.getByRole("searchbox", { name: "Search topics" }).fill("fxpose");
+  await expect(topics.getByTestId("topic-row")).toHaveCount(1);
+  await topics.getByRole("searchbox", { name: "Search topics" }).fill("");
+
+  // Its latest message, decoded in Rust, as a tree that keeps arriving.
+  await pose.click();
+  const raw = page.getByTestId("raw-messages");
+  await expect(raw).toHaveCount(1);
+  await expect(treeRow(raw, "frame_id")).toContainText('"map"');
+  await expect(treeRow(raw, "nsec")).toContainText("2");
+  await expect(treeRow(raw, "x").first()).toContainText("1");
+  await expect(treeRow(raw, "w")).toContainText("1");
+  const received = await raw.getByTestId("raw-received").textContent();
+  await expect(raw.getByTestId("raw-received")).not.toHaveText(received ?? "", {
+    timeout: 5_000,
+  });
+  // Folding a message hides what it holds.
+  await treeRow(raw, "header").locator("[data-fold]").click();
+  await expect(treeRow(raw, "frame_id")).toHaveCount(0);
+  await treeRow(raw, "header").locator("[data-fold]").click();
+  await expect(treeRow(raw, "frame_id")).toHaveCount(1);
+
+  // A plot of a field, the path completed by Rust as it is typed.
+  await page.getByTestId("add-panel").click();
+  const picker = page.getByTestId("live-picker");
+  await picker.locator('[data-testid="picker-kind"][data-kind="plot"]').click();
+  const field = picker.getByTestId("path-field");
+  await field.fill("/fixture/po");
+  await picker
+    .getByTestId("path-suggestion")
+    .filter({ hasText: "/fixture/pose" })
+    .first()
+    .dispatchEvent("pointerdown");
+  await expect(field).toHaveValue("/fixture/pose");
+  await field.press("End");
+  await field.pressSequentially(".pose.position.");
+  await expect(picker.getByTestId("path-suggestion")).toHaveText([
+    /^x/,
+    /^y/,
+    /^z/,
+  ]);
+  // A path that reaches no number says why.
+  await field.fill("/fixture/pose.header.frame_id");
+  await expect(picker.getByTestId("path-problem")).toContainText(
+    "a plot needs a number",
+  );
+  await field.fill(PATH);
+  await expect(picker.getByTestId("path-problem")).toHaveCount(0);
+  await field.press("Enter");
+  await expect(picker.getByTestId("picker-path")).toHaveText([PATH]);
+  await picker.getByTestId("picker-submit").click();
+
+  const plot = page.getByTestId("dashboard-plot");
+  await expect(plot).toHaveCount(1);
+  await expect(plot.getByTestId("plot-readout")).toHaveText(
+    /^\s*1(\.0+)?\s*$/,
+    {
+      timeout: 10_000,
+    },
+  );
+  // Its line is drawn: the first series colour right across the plot.
+  const body = plot.getByTestId("dashboard-plot-body");
+  await expect
+    .poll(() => colourShare(page, body, SERIES_COLORS[0]), { timeout: 10_000 })
+    .toBeGreaterThan(0.5);
+
+  // Problems, from the right: this bridge keeps one message per topic.
+  await page.getByTestId("problems-toggle").click();
+  const problems = page.getByTestId("bridge-problems");
+  await expect(
+    problems.locator('[data-testid="problem"][data-kind="keeps_one"]'),
+  ).toContainText("min_qos_depth:=1000", { timeout: 10_000 });
+
+  // Once the panel has slid open and the panels beside it have made room.
+  const side = page.locator('[data-panel="problems"]');
+  const grid = page.getByTestId("dashboard-grid");
+  await expect
+    .poll(async () => {
+      const [panel, tiles] = [
+        await side.boundingBox(),
+        await grid.boundingBox(),
+      ];
+      return panel && tiles && panel.width === 384
+        ? tiles.x + tiles.width <= panel.x + 1
+        : false;
+    })
+    .toBe(true);
+  await page.screenshot({ path: "test-results/live-bridge.png" });
+
+  // The bridge is listed on the home screen, as machines are, and the dashboard kept.
+  await page.getByRole("link", { name: "Machines" }).click();
+  const row = page.getByTestId("bridge-row").first();
+  await expect(row).toContainText("127.0.0.1:18765");
+  await expect(row).toHaveAttribute("data-state", "connected");
+  await page.screenshot({ path: "test-results/live-home.png" });
+  await row.click();
+  await expect(page.getByTestId("raw-messages")).toHaveCount(1);
+  await expect(page.getByTestId("dashboard-plot")).toHaveCount(1);
+});

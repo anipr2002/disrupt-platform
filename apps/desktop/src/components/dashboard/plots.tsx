@@ -349,6 +349,7 @@ export function PlotPanel({
   signals,
   plots,
   known,
+  why,
   onChoose,
 }: {
   id: string;
@@ -356,6 +357,8 @@ export function PlotPanel({
   plots: Plots;
   /** Which of `signals` the engine has. */
   known: (name: string) => boolean;
+  /** Why a signal the engine does not have is not read, when that is known. */
+  why?: (name: string) => string | null;
   /** Opens the choice of signals, for a plot with none. */
   onChoose: () => void;
 }) {
@@ -465,7 +468,13 @@ export function PlotPanel({
                 className={`text-zinc-900 ${NUMBER}`}
               />
             ) : (
-              <span className="text-zinc-400">not read</span>
+              <span
+                data-testid="plot-not-read"
+                title={why?.(name) ?? undefined}
+                className="truncate text-zinc-400"
+              >
+                {why?.(name) ?? "not read"}
+              </span>
             )}
           </span>
         ))}

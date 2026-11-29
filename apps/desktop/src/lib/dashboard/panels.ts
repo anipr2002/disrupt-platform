@@ -14,6 +14,7 @@ export const KIND_TITLES: Record<PanelKind, string> = {
   control: "Control",
   log: "Log",
   readings: "Readings",
+  raw_messages: "Raw messages",
 };
 
 /** What each kind of panel shows, in the picker. */
@@ -24,6 +25,7 @@ export const KIND_WORDS: Record<PanelKind, string> = {
   control: "The controls of one component",
   log: "The machine's log over the stretch of time",
   readings: "Signals as exact numbers, at the dashboard's moment",
+  raw_messages: "A topic's latest message, as it arrives",
 };
 
 /**
@@ -43,6 +45,8 @@ export function panelTitle(panel: Panel): string {
       return panel.camera;
     case "control":
       return panel.component;
+    case "raw_messages":
+      return panel.topic;
     default:
       return KIND_TITLES[panel.kind];
   }
@@ -60,6 +64,8 @@ export function panelTooltip(panel: Panel): string {
       return `Camera: ${panel.camera}`;
     case "control":
       return `Control: ${panel.component}`;
+    case "raw_messages":
+      return `Raw messages: ${panel.topic}`;
     default:
       return KIND_TITLES[panel.kind];
   }
@@ -141,6 +147,8 @@ export function canAdd(
       return offer.signals
         ? { ok: true }
         : { ok: false, why: "No signals have been read yet" };
+    case "raw_messages":
+      return { ok: false, why: "Only a ROS bridge's topics have messages" };
   }
 }
 

@@ -140,17 +140,21 @@ const entry = (route: Route): SidebarEntry => ({
 });
 
 /**
- * The sidebar: the home screen, the open machine's pages under its name, then the
- * app's areas. Recordings are listed only where the engine keeps them.
+ * The sidebar: the home screen, the open machine's pages under its name, the open ROS
+ * bridge's under its address, then the app's areas. Recordings are listed only where
+ * the engine keeps them.
  */
 export function sidebarSections({
   open,
   abilities,
   recordings,
+  bridge = null,
 }: {
   open: OpenMachine | null;
   abilities: MachineAbilities;
   recordings: boolean;
+  /** The ROS bridge connected or being reached, by its address as listed. */
+  bridge?: string | null;
 }): SidebarSection[] {
   const sections: SidebarSection[] = [
     { title: null, entries: [entry("machines")] },
@@ -160,6 +164,9 @@ export function sidebarSections({
       title: open.title,
       entries: machinePages(abilities).map(entry),
     });
+  }
+  if (bridge) {
+    sections.push({ title: bridge, entries: [entry("live")] });
   }
   sections.push({
     title: null,

@@ -9,6 +9,8 @@ import {
 } from "@/components/trace-panel/trace-panel";
 import type { View } from "@/components/trace-panel/view";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
+import { bridgeTitle } from "@/lib/live/recent-bridges";
+import { useBridge } from "@/lib/live/use-bridge";
 import type { PlotCursor } from "@/lib/scene/moment";
 import { meshSetsOf } from "@/lib/scene/robot-meshes";
 import { useBaseChoices } from "@/lib/scene/use-base-choices";
@@ -123,6 +125,12 @@ const DashboardsPage = dynamic(
   { ssr: false, loading: () => <div className="flex-1" /> },
 );
 
+/** Fetched the first time a ROS bridge is shown, so the other pages do not carry it. */
+const LivePage = dynamic(
+  () => import("../live/live-page").then((page) => page.LivePage),
+  { ssr: false, loading: () => <div className="flex-1" /> },
+);
+
 /** Where the choice to hide the signal list is kept between runs. */
 const LIST_KEY = "disrupt.signal-list.v1";
 
@@ -141,6 +149,7 @@ export function Workbench() {
   const agents = useAgents(live?.link ?? null, fail);
   const recordings = useRecordings(live?.link ?? null, fail);
   const made = useMadeMachines(live?.link ?? null);
+  const bridge = useBridge(live?.link ?? null, fail);
   const [route, go] = useRoute();
 
   // A recording being played back takes the place of the live view; the machine
@@ -302,14 +311,22 @@ export function Workbench() {
   // The open machine is a fresh object each time; what it says is what matters.
   const openKind = open?.kind ?? null;
   const openTitle = open?.title ?? "";
+  // The ROS bridge connected or being reached, which has a page of its own.
+  const bridgeStatus = bridge.status;
+  const bridgeOpen =
+    bridgeStatus !== null &&
+    bridgeStatus.state !== "idle" &&
+    bridgeStatus.url !== null;
+  const bridgeName = bridgeOpen ? bridgeTitle(bridgeStatus.url ?? "") : null;
   const sections = useMemo(
     () =>
       sidebarSections({
         open: openKind && { kind: openKind, title: openTitle },
         abilities,
         recordings: recordingsKept,
+        bridge: bridgeName,
       }),
-    [openKind, openTitle, abilities, recordingsKept],
+    [openKind, openTitle, abilities, recordingsKept, bridgeName],
   );
   const places = useMemo(
     () => sections.flatMap((section) => section.entries.map((e) => e.route)),
@@ -887,6 +904,29 @@ export function Workbench() {
             <Waiting title={recordingTitleOf(played)} verb="Opening" />
           )}
 
+        {live && route === "live" && bridgeOpen && bridgeStatus && (
+          <LivePage
+            // A fresh page per bridge.
+            key={bridgeStatus.url ?? ""}
+            link={live.link}
+            status={bridgeStatus}
+            mac={mac}
+            onError={fail}
+            onDisconnect={() => {
+              void bridge.disconnect();
+              go("machines");
+            }}
+          />
+        )}
+        {live && route === "live" && !bridgeOpen && bridgeStatus && (
+          <Page
+            title="Live"
+            description="No ROS bridge is connected. Connect to one on the home screen."
+          >
+            {null}
+          </Page>
+        )}
+
         {live && route === "machines" && (
           <MachinesPage
             ref={home}
@@ -905,6 +945,8 @@ export function Workbench() {
             onAskedTaken={() => setAsked(null)}
             newAsked={newAsked}
             onNewTaken={() => setNewAsked(false)}
+            bridges={bridge}
+            onOpenBridge={() => go("live")}
           />
         )}
         {live && route === "agents" && (
