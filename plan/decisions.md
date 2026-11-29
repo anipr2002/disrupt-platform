@@ -21,6 +21,9 @@ old one through; do not rewrite history.
 | 2026-11-29 | Agents' checkouts are made with Twig (`git twig new`), not T3 Code's worktrees | Owner's choice. Ordinary linked Git worktrees, but with files copied by APFS copy-on-write: 1.6 MB of disk instead of 16 MB per checkout here, in about a second. Build folders are not covered (`plan/parallel-work.md`) |
 | 2026-11-29 | ROS 2's time types (`builtin_interfaces/Time` and `Duration`) read as `{sec, nsec}`, as Foxglove reads them, not `{sec, nanosec}` | Owner's decision. A message path written in Foxglove, `/header.stamp.nsec`, finds the same field here, so its layouts open unchanged (rule 11 of `docs/plan.md`). Only the name changes; the bytes are read as before |
 | 2026-11-29 | A field a message did not carry is shown as Foxglove's readers show it, format by format (a default, or nothing), not always as `null` | Owner's decision, for the same reason: paths and panels then see what they see in Foxglove |
+| 2026-11-29 | "Foxglove" means current Foxglove: OMG IDL is matched to `@foxglove/omgidl-serialization` 1.2.5 (defaults for absent mutable members, the missing tail of an appendable struct left out), not 1.0.3, which the last open-source app shipped | Owner's decision |
+| 2026-11-29 | Deprecated FlatBuffers fields are shown, with their defaults, as Foxglove shows them | Owner's decision |
+| 2026-11-29 | Raw Messages lists fields in the schema's own order, not Foxglove's per-format orders (protobufjs's repeated fields first, FlatBuffers by name) | Owner's decision: no message path depends on order |
 
 ## Open
 
