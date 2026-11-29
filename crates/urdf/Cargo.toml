@@ -8,6 +8,10 @@ publish.workspace = true
 [dependencies]
 # Each link's transform is handed on as the transform buffer takes it.
 disrupt-transforms = { path = "../transforms" }
+# Joint states arrive decoded.
+disrupt-decode = { path = "../decode" }
+# XML with the position of every node, for errors that give the line. No unsafe code.
+roxmltree = "0.21"
 thiserror.workspace = true
 
 [lints]

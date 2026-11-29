@@ -107,7 +107,9 @@ pub enum ErrorKind {
         link: String,
     },
     /// A link is the child of two joints.
-    #[error("link \"{link}\" is the child of joint \"{first}\" at {first_span} and of joint \"{second}\"")]
+    #[error(
+        "link \"{link}\" is the child of joint \"{first}\" at {first_span} and of joint \"{second}\""
+    )]
     TwoParents {
         /// The link.
         link: String,
