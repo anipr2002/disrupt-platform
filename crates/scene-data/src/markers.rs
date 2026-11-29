@@ -366,7 +366,7 @@ fn refusal(marker: &Marker) -> Option<String> {
 }
 
 /// A shape at `pose` (unit), turned further by `turn`, sized `scale`.
-fn instance(
+pub(crate) fn instance(
     pose: &Pose,
     centre: [f64; 3],
     turn: Quat,
@@ -388,7 +388,7 @@ fn instance(
 /// An arrow from `tail` along the unit `direction`, as a cylinder and a cone, in the
 /// marker's frame placed by `pose`.
 #[expect(clippy::too_many_arguments, reason = "an arrow's parts")]
-fn arrow(
+pub(crate) fn arrow(
     group: &mut Group,
     pose: &Pose,
     tail: [f64; 3],
