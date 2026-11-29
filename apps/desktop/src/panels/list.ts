@@ -17,6 +17,7 @@ import sourceInfo from "./source-info";
 import stateTransitions from "./state-transitions";
 import table from "./table";
 import teleop from "./teleop";
+import transformTree from "./transform-tree";
 
 export const PANELS: readonly AnyPanel[] = [
   rosOut,
@@ -26,6 +27,7 @@ export const PANELS: readonly AnyPanel[] = [
   stateTransitions,
   diagnosticSummary,
   diagnosticStatus,
+  transformTree,
   teleop,
   publish,
   callService,

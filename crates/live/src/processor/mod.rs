@@ -80,6 +80,7 @@
 
 pub(crate) mod dispatch;
 mod diagnostics;
+mod frames;
 mod log;
 mod plot;
 mod raw;
@@ -117,6 +118,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("state_transitions", states::make),
     // Diagnostics: the latest status of each hardware id and name.
     ("diagnostics", diagnostics::make),
+    // Transform Tree: every frame with its parent and latest transform.
+    ("transform_tree", frames::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.
