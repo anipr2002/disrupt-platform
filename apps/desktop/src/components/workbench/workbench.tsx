@@ -10,6 +10,7 @@ import {
 import type { View } from "@/components/trace-panel/view";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
+import { useDroppedFiles } from "@/lib/live/open-files";
 import { useBridge } from "@/lib/live/use-bridge";
 import type { PlotCursor } from "@/lib/scene/moment";
 import { meshSetsOf } from "@/lib/scene/robot-meshes";
@@ -152,6 +153,15 @@ export function Workbench() {
   const made = useMadeMachines(live?.link ?? null);
   const bridge = useBridge(live?.link ?? null, fail);
   const [route, go] = useRoute();
+  // Recordings dropped anywhere on the window open as the source, as in Foxglove.
+  useDroppedFiles((paths) => {
+    bridge
+      .openFiles(paths)
+      .then(() => go("live"))
+      .catch((error: unknown) =>
+        fail(error instanceof Error ? error.message : String(error)),
+      );
+  });
 
   // A recording being played back takes the place of the live view; the machine
   // stays connected, and Stop still reaches it.

@@ -19,6 +19,8 @@ disrupt-recorder.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 tauri = { version = "2", features = [] }
+# The system's file dialog, to choose recordings to open.
+tauri-plugin-dialog = "2"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
