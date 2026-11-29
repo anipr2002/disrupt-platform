@@ -1894,6 +1894,7 @@ dependencies = [
  "disrupt-engine",
  "disrupt-files",
  "disrupt-foxglove-ws",
+ "disrupt-images",
  "disrupt-paths",
  "disrupt-rosbridge",
  "foxglove",

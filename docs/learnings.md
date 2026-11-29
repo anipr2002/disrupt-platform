@@ -4793,3 +4793,16 @@ Measured on one M1 Pro while other agents built (load average 10 to 17).
 - From 2026-11-29 the owner suspended writing and running tests for a hackathon, so
   rosbridge, files and playback in the app were checked by tests against real ROS up to
   the contract (8ea0646) and by looking after it; the end-to-end specs were not updated.
+
+## 2026-11-29: every Plot drawn by one WebGL context (`src/panels/plot`)
+
+- WebKit allows 16 WebGL contexts a page. A dashboard of several Plots, each with a
+  context of its own, would leave none for 3D panels. Every Plot on a page is now drawn
+  by one shared WebGL context into an off-screen canvas and copied into its panel's 2D
+  canvas. With two Plots, three Images and a Raw Messages live on a ROS 2 bridge, the
+  page held 60 fps on a debug engine (median frame 17 ms, 95th percentile 19 ms;
+  headless WebKit).
+- A race in `crates/live`: `source_want` for a topic, then for nothing, then for the
+  topic again in quick succession sometimes leaves the topic unsubscribed; React's
+  development double mount sends exactly that. The panels no longer send the empty want
+  on unmount, but the race in the source remains.

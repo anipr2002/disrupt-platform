@@ -3,8 +3,17 @@
  * entry each, in the order the "Add panel" menu shows them.
  */
 
+import image from "./image";
 import markdown from "./markdown";
+import plot from "./plot";
+import rawMessages from "./raw-messages";
 import type { AnyPanel } from "./registry";
 import sourceInfo from "./source-info";
 
-export const PANELS: readonly AnyPanel[] = [markdown, sourceInfo];
+export const PANELS: readonly AnyPanel[] = [
+  plot,
+  image,
+  rawMessages,
+  markdown,
+  sourceInfo,
+];
