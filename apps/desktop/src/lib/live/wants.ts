@@ -6,7 +6,12 @@
  */
 
 import { type Node, panelsOf } from "@/lib/dashboard/layout";
-import type { Wants } from "./bridge";
+/** What a window shows: its Raw Messages panels' topics, the paths it plots, and whether the topic list is open. */
+export interface Wants {
+  topics: string[];
+  paths: string[];
+  all: boolean;
+}
 
 /** Everything the dashboard `layout` shows, with the topic list open or not. */
 export function wantsOf(layout: Node | null, listOpen: boolean): Wants {
