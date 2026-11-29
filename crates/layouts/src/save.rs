@@ -679,25 +679,19 @@ fn wrap(tiling: &mut Value, anchor: &Anchor, part: &Value) -> bool {
 
 /// The sides from `outer` down to `inner`, when `inner` is inside it.
 fn within(outer: &Place, inner: &Place) -> Option<Vec<Side>> {
-    match (outer, inner) {
-        (Place::Top(outer), Place::Top(inner)) => {
-            inner.strip_prefix(outer.as_slice()).map(<[Side]>::to_vec)
-        }
-        (
-            Place::InTab {
-                tab,
-                index,
-                path: outer,
-            },
-            Place::InTab {
-                tab: inner_tab,
-                index: inner_index,
-                path: inner,
-            },
-        ) if tab == inner_tab && index == inner_index => {
-            inner.strip_prefix(outer.as_slice()).map(<[Side]>::to_vec)
-        }
-        _ => None,
+    let (outer_tiling, outer_path) = tiling_of(outer);
+    let (inner_tiling, inner_path) = tiling_of(inner);
+    if outer_tiling != inner_tiling {
+        return None;
+    }
+    inner_path.strip_prefix(outer_path).map(<[Side]>::to_vec)
+}
+
+/// Which tiling `place` is in (the top one, or a tab of a Tab panel), and where in it.
+fn tiling_of(place: &Place) -> (Option<(&str, usize)>, &[Side]) {
+    match place {
+        Place::Top(path) => (None, path),
+        Place::InTab { tab, index, path } => (Some((tab, *index)), path),
     }
 }
 
