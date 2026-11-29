@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::DecodeError;
-use crate::definition::{Constant, Primitive};
+use crate::definition::{Constant, Primitive, shown_name};
 use crate::schema::{Aggregate, Case, Enum, Extensibility, Member, Schema, Struct, Ty, Union};
 
 /// Typedefs and constants refer to each other no deeper than this.
@@ -1040,7 +1040,12 @@ impl<'d> Resolver<'d> {
         let name = self.display_name(decl);
         Ok(match &decl.kind {
             DeclKind::Struct { .. } => {
-                let members = self.struct_members(decl, 0)?;
+                let mut members = self.struct_members(decl, 0)?;
+                if self.ros2 {
+                    for member in &mut members {
+                        member.name = shown_name(&name, &member.name);
+                    }
+                }
                 let mut constants = Vec::new();
                 let mut holder = decl.scope.clone();
                 holder.push(format!("{}_Constants", decl.name));
@@ -1535,6 +1540,50 @@ mod tests {
             .map(|t| t.name)
             .collect();
         assert_eq!(names, ["std_msgs/Header", "builtin_interfaces/Time"]);
+    }
+
+    fn field_names(schema: &Schema, type_name: &str) -> Vec<String> {
+        schema
+            .definitions()
+            .types
+            .into_iter()
+            .find(|t| t.name == type_name)
+            .unwrap_or_else(|| panic!("no {type_name}"))
+            .fields
+            .iter()
+            .map(|f| f.name.to_string())
+            .collect()
+    }
+
+    // `@foxglove/ros2idl-parser` (parseRos2idl.ts, `parseRos2idl`) renames `nanosec` to
+    // `nsec` in these two types, "compatible with the rest of Foxglove".
+    #[test]
+    fn parse_should_name_ros2idl_times_nanoseconds_nsec_as_foxglove_does() {
+        for name in ["Time", "Duration"] {
+            let text = ros2idl(&[&format!("builtin_interfaces/{name}")]);
+
+            let schema = parse(&text, &format!("builtin_interfaces/msg/{name}"), true).unwrap();
+
+            assert_eq!(
+                field_names(&schema, &format!("builtin_interfaces/{name}")),
+                ["sec", "nsec"],
+                "{name}"
+            );
+        }
+    }
+
+    // Foxglove's OMG IDL reader (`@foxglove/omgidl-serialization`) renames nothing.
+    #[test]
+    fn parse_should_keep_nanosec_in_omgidl_as_foxglove_does() {
+        let text = "module builtin_interfaces { module msg {
+            struct Time { int32 sec; uint32 nanosec; }; }; };";
+
+        let schema = parse(text, "builtin_interfaces::msg::Time", false).unwrap();
+
+        assert_eq!(
+            field_names(&schema, "builtin_interfaces::msg::Time"),
+            ["sec", "nanosec"]
+        );
     }
 
     #[test]

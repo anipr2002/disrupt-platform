@@ -147,6 +147,23 @@ pub struct Definitions {
     pub types: Vec<MessageType>,
 }
 
+/// ROS 2's time types. ROS 2 names their nanoseconds `nanosec`; Foxglove reads both as
+/// ROS 1's time is read, `{sec, nsec}` (`@foxglove/rosmsg`'s `normalizeType` in
+/// buildRos2Type.ts, `@foxglove/ros2idl-parser`'s `parseRos2idl`), so they are named so
+/// here, and a path written in Foxglove finds the same field. Only the name changes: each
+/// is still a message of an `int32` and a `uint32`.
+pub(crate) const ROS2_TIMES: [&str; 2] = ["builtin_interfaces/Time", "builtin_interfaces/Duration"];
+
+/// The name a field of a type named `type_name` is shown by: `nsec` for the nanoseconds
+/// of one of [`ROS2_TIMES`], its own name otherwise.
+pub(crate) fn shown_name(type_name: &str, field: &Arc<str>) -> Arc<str> {
+    if &**field == "nanosec" && ROS2_TIMES.contains(&type_name) {
+        Arc::from("nsec")
+    } else {
+        Arc::clone(field)
+    }
+}
+
 /// A field before the type it names is found.
 struct Unresolved {
     name: Arc<str>,
@@ -246,6 +263,35 @@ impl Definitions {
             });
         }
 
+        if !ros1 {
+            // Foxglove reads ROS 2's times as primitives and never looks for their
+            // definitions, so a writer may leave them out.
+            for time in ROS2_TIMES {
+                let wanted = sections.iter().any(|(name, fields, _)| {
+                    let package = name.split('/').next().unwrap_or_default();
+                    fields.iter().any(
+                        |f| matches!(&f.ty, Err(named) if resolve(named, package, false) == time),
+                    )
+                });
+                if wanted && !sections.iter().any(|(name, _, _)| name == time) {
+                    let field = |name: &str, ty| Unresolved {
+                        name: Arc::from(name),
+                        ty: Ok(ty),
+                        repeat: Repeat::Once,
+                        line: 0,
+                    };
+                    sections.push((
+                        time.to_string(),
+                        vec![
+                            field("sec", Primitive::Int32),
+                            field("nanosec", Primitive::UInt32),
+                        ],
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+
         let index: HashMap<String, usize> = sections
             .iter()
             .enumerate()
@@ -271,7 +317,11 @@ impl Definitions {
                         }
                     };
                     Ok(Field {
-                        name: Arc::clone(&f.name),
+                        name: if ros1 {
+                            Arc::clone(&f.name)
+                        } else {
+                            shown_name(name, &f.name)
+                        },
                         ty,
                         repeat: f.repeat,
                     })
@@ -355,6 +405,56 @@ mod tests {
                 .iter()
                 .all(|f| f.ty == FieldType::Primitive(Primitive::Float64))
         );
+    }
+
+    fn fields<'a>(defs: &'a Definitions, name: &str) -> Vec<(&'a str, FieldType)> {
+        type_named(defs, name)
+            .fields
+            .iter()
+            .map(|f| (&*f.name, f.ty))
+            .collect()
+    }
+
+    /// The name and shape of ROS 2's time types, as Foxglove reads them.
+    const SEC_NSEC: [(&str, FieldType); 2] = [
+        ("sec", FieldType::Primitive(Primitive::Int32)),
+        ("nsec", FieldType::Primitive(Primitive::UInt32)),
+    ];
+
+    // Foxglove reads both as ROS 1's `{sec, nsec}`: `@foxglove/rosmsg` (buildRos2Type.ts,
+    // `normalizeType`) makes them its `time` and `duration`, which
+    // `@foxglove/rosmsg2-serialization` (MessageReader.ts) reads as `{sec, nsec}`.
+    #[test]
+    fn parse_should_name_ros2_times_nanoseconds_nsec_as_foxglove_does() {
+        let text = format!(
+            "builtin_interfaces/Duration wait\n{POSE_ROS2}\n{}\nMSG: builtin_interfaces/Duration\nint32 sec\nuint32 nanosec\n",
+            "=".repeat(80)
+        );
+        let defs = Definitions::parse("geometry_msgs/msg/PoseStamped", &text, false).unwrap();
+
+        assert_eq!(fields(&defs, "builtin_interfaces/Time"), SEC_NSEC);
+        assert_eq!(fields(&defs, "builtin_interfaces/Duration"), SEC_NSEC);
+    }
+
+    #[test]
+    fn parse_should_keep_a_field_named_nanosec_in_any_other_type() {
+        let defs = Definitions::parse("pkg/Stamp", "int32 sec\nuint32 nanosec\n", false).unwrap();
+        assert_eq!(names(&defs, 0), ["sec", "nanosec"]);
+    }
+
+    // Foxglove never needs their definitions, since it reads them as primitives
+    // (buildRos2Type.ts, `normalizeType`), so a writer may leave them out.
+    #[test]
+    fn parse_should_know_ros2s_times_when_the_definition_leaves_them_out() {
+        let defs = Definitions::parse(
+            "pkg/Times",
+            "builtin_interfaces/Time stamp\nbuiltin_interfaces/msg/Duration[] waits\n",
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(fields(&defs, "builtin_interfaces/Time"), SEC_NSEC);
+        assert_eq!(fields(&defs, "builtin_interfaces/Duration"), SEC_NSEC);
     }
 
     #[test]

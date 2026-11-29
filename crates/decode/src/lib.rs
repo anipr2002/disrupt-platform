@@ -17,6 +17,12 @@
 //! | `json` | `jsonschema`, or none | As written; strings the schema marks base64 become bytes |
 //! | `flatbuffer` | `flatbuffer` | A `.bfbs` reflection schema, read by a reader of our own, as is every message |
 //!
+//! Messages look as they do in Foxglove, so that a message path or layout made there finds
+//! the same fields here. ROS 2's `builtin_interfaces/Time` and `Duration` read as
+//! `{sec, nsec}`, as Foxglove reads them, though ROS 2 names the second field `nanosec`;
+//! only the name changes, and a `ros2msg` schema may leave their definitions out, since
+//! Foxglove never needs them.
+//!
 //! Every CDR-family schema becomes the same internal types, read by one reader: ROS
 //! message definitions are parsed as [`Definitions`]; ROS 2 IDL and OMG IDL by a parser of
 //! the IDL they use (modules, structs, unions, enums, typedefs, constants, sequences,
@@ -220,12 +226,46 @@ mod tests {
         assert_eq!(
             pose.to_json(),
             json!({
-                "header": {"stamp": {"sec": 1, "nanosec": 2}, "frame_id": "map"},
+                "header": {"stamp": {"sec": 1, "nsec": 2}, "frame_id": "map"},
                 "pose": {
                     "position": {"x": 1.0, "y": 2.0, "z": 3.0},
                     "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}
                 }
             })
+        );
+    }
+
+    // As `@foxglove/rosmsg2-serialization` (MessageReader.ts) reads a ROS 2 `time`: an
+    // `int32` then a `uint32`, as `{sec, nsec}`.
+    #[test]
+    fn decode_should_read_ros2_times_as_sec_and_nsec_as_foxglove_does() {
+        let (decoder, messages) = captured("ros2/rosout");
+
+        let log = whole(&decoder, &messages[0]);
+
+        let Some(Value::Message(stamp)) = log.get("stamp") else {
+            panic!("no stamp in {log:?}");
+        };
+        let names: Vec<&str> = stamp.iter().map(|(name, _)| &**name).collect();
+        assert_eq!(names, ["sec", "nsec"]);
+    }
+
+    #[test]
+    fn decode_should_read_a_ros2_time_whose_definition_was_left_out() {
+        let decoder = Decoder::new(
+            "cdr",
+            "pkg/Stamp",
+            "ros2msg",
+            b"builtin_interfaces/Time t\n",
+        )
+        .unwrap();
+        let mut data = vec![0x00, 0x01, 0x00, 0x00];
+        data.extend_from_slice(&(-2i32).to_le_bytes());
+        data.extend_from_slice(&300_000_000u32.to_le_bytes());
+
+        assert_eq!(
+            whole(&decoder, &data).to_json(),
+            json!({"t": {"sec": -2, "nsec": 300_000_000}})
         );
     }
 
