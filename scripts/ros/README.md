@@ -16,6 +16,7 @@ Apple silicon.
 ```bash
 docker compose -f scripts/ros/compose.yaml up -d --build --wait   # first time: a few minutes
 cargo run -p disrupt-foxglove-ws --example topics -- ws://127.0.0.1:18765
+cargo run -p disrupt-rosbridge --example topics -- ws://127.0.0.1:19090
 docker compose -f scripts/ros/compose.yaml down
 ```
 
@@ -77,6 +78,19 @@ docker compose -f scripts/ros/compose.yaml exec noetic bash -c \
 ```
 
 What was found is in `docs/learnings.md` (2026-11-28, "where messages from ROS are lost").
+
+The same runs through rosbridge are `crates/rosbridge/tests/ros_loss.rs`. They drive the
+nodes every checkout shares, so take the `ros` slot:
+
+```bash
+scripts/agents/slot.sh ros -- cargo test -p disrupt-rosbridge --test ros_loss -- --nocapture
+```
+
+Each run prints what the node sent, what arrived, and what was lost where. What they found
+is in `docs/learnings.md` (2026-11-29, "where rosbridge loses messages"); in short, at a
+rate rosbridge keeps up with nothing is lost, a reader that falls behind loses at
+rosbridge's write queue of 1,000 on ROS 2 without being told, and on ROS 1 one client that
+stops reading stalls the topic for every client.
 
 ## What versions run
 
