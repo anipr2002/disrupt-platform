@@ -1,0 +1,301 @@
+//! Reads recordings of robot data and hands back their messages as they were stored:
+//! bytes, with the channel and schema to decode them by. Decoding is `disrupt-decode`'s
+//! job; nothing here looks inside a message.
+//!
+//! Two formats so far:
+//!
+//! - **MCAP**, read by its index. [`Recording::open`] reads only the summary at the end
+//!   of the file (topics, schemas, time range, and message counts from its Statistics
+//!   record), so a file's topics appear at once whatever its size. Messages are read for
+//!   a time range and a set of topics chunk by chunk: only the chunks that can hold them
+//!   are read and decompressed (lz4, zstd), and they are merged in log-time order.
+//! - **ROS 1 bags**, version 2.0, by a reader of our own: the connection and chunk
+//!   information records of its index, and chunks stored plain or compressed with bz2 or
+//!   lz4. Their messages come back exactly like MCAP's, in the `ros1` encoding with
+//!   `ros1msg` schemas.
+//!
+//! A file with no usable index, such as one whose writing was cut off, is read through
+//! once when it is opened and indexed in memory. Its summary says so, why, and what it
+//! cost ([`Summary::read_through`]).
+//!
+//! [`Recording::latest`] answers "the last message on each topic at or before this
+//! time", which is how a seek shows latched data (a map, a robot description) at once.
+//! [`Source`] opens several files as one, merged by log time.
+//!
+//! ```no_run
+//! use disrupt_files::{Recording, Topics};
+//!
+//! # fn main() -> Result<(), disrupt_files::FileError> {
+//! let recording = Recording::open("drive.mcap")?;
+//! let start = recording.summary().time.as_ref().map_or(0, |t| *t.start());
+//! // Ten seconds of the IMU, reading only the chunks that hold it.
+//! for message in recording.messages(&Topics::only(["/imu"]), start..start + 10_000_000_000) {
+//!     let message = message?;
+//!     // `message.channel` says how to decode `message.data`.
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Times are nanoseconds since the Unix epoch, as MCAP stores them; a bag's seconds and
+//! nanoseconds are converted. Every call that reads a file blocks, so none of them
+//! belongs on an async thread. A [`Recording`] reads with positioned reads and holds no
+//! cursor, so it can be shared between threads.
+//!
+//! ROS 2 `.db3` and PX4 ULog files are to come. [`Format`] is where they will be told
+//! apart, and each will be one more way of finding a file's blocks of messages (MCAP's
+//! chunks, a bag's chunks) and the messages in a block; reading ranges, finding the
+//! latest messages and merging files are shared by every format.
+
+mod bag;
+mod compression;
+mod disk;
+mod index;
+mod mcap;
+mod read;
+mod recording;
+mod source;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+
+pub use read::Messages;
+pub use recording::Recording;
+pub use source::{Merged, Source};
+
+/// What kind of file a recording is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Format {
+    /// An MCAP file.
+    Mcap,
+    /// A ROS 1 bag, version 2.0.
+    Bag,
+}
+
+/// How the messages of a channel are laid out: what a decoder needs besides the bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schema {
+    /// The name of the type, such as `geometry_msgs/PoseStamped`.
+    pub name: String,
+    /// How the schema itself is written, such as `ros1msg`, `ros2msg` or `jsonschema`.
+    pub encoding: String,
+    /// The schema, as the file holds it: for ROS, the message definition with its
+    /// dependencies.
+    pub data: Bytes,
+}
+
+/// A stream of messages on one topic, all in one encoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    /// The topic, such as `/fixture/pose`.
+    pub topic: String,
+    /// How each message is encoded, such as `ros1`, `cdr` or `json`.
+    pub message_encoding: String,
+    /// The schema its messages follow, or `None` for an encoding that needs none.
+    pub schema: Option<Arc<Schema>>,
+    /// Whatever else the file says about the channel. A bag's connection gives its
+    /// `md5sum`, and `callerid` and `latching` when they were recorded.
+    pub metadata: BTreeMap<String, String>,
+}
+
+/// One message, as it was stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// The channel it was recorded on, with its topic, encoding and schema.
+    pub channel: Arc<Channel>,
+    /// When it was recorded, in nanoseconds since the Unix epoch.
+    pub log_time: u64,
+    /// When it was published, in nanoseconds since the Unix epoch. A bag records only
+    /// when a message arrived, so for a bag this is the log time.
+    pub publish_time: u64,
+    /// The message's bytes, in the channel's encoding. A slice of the block it was read
+    /// from, so it costs no copy.
+    pub data: Bytes,
+}
+
+/// A channel of a recording, and how many messages it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelSummary {
+    /// The channel.
+    pub channel: Arc<Channel>,
+    /// How many messages it holds, or `None` when the file does not say (an MCAP
+    /// summary without a Statistics record).
+    pub message_count: Option<u64>,
+}
+
+/// What a recording holds, known without reading its messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    /// Its channels, in the order the file numbers them.
+    pub channels: Vec<ChannelSummary>,
+    /// The log times of its first and last messages, or `None` when it holds none or
+    /// does not say.
+    pub time: Option<RangeInclusive<u64>>,
+    /// How many messages it holds, or `None` when the file does not say.
+    pub message_count: Option<u64>,
+    /// The files that had to be read through to be opened, and why. Empty when every
+    /// file was opened by its index.
+    pub read_through: Vec<ReadThrough>,
+}
+
+impl Summary {
+    /// The distinct topics, in order.
+    pub fn topics(&self) -> BTreeSet<&str> {
+        self.channels
+            .iter()
+            .map(|c| c.channel.topic.as_str())
+            .collect()
+    }
+}
+
+/// A file that could not be opened by its index and was read through instead, which is
+/// slower, and what that cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadThrough {
+    /// The file.
+    pub path: PathBuf,
+    /// Why it had to be read through.
+    pub why: Unindexed,
+    /// How long reading it through took.
+    pub took: Duration,
+    /// How many bytes of the file it went through: all of it but what could not be read.
+    pub bytes: u64,
+    /// How many bytes at its end did not form a whole record and could not be read: what
+    /// was being written when writing stopped.
+    pub unread: u64,
+}
+
+/// Why a file's index could not be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unindexed {
+    /// The file stops before its index, as when the program writing it was killed.
+    CutOff,
+    /// The file was finished without an index of its messages.
+    NoIndex,
+    /// The file has an index, but it cannot be read or does not cover the file.
+    BadIndex(String),
+}
+
+impl std::fmt::Display for Unindexed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CutOff => write!(
+                f,
+                "the file stops before its index, as when writing it was cut off"
+            ),
+            Self::NoIndex => write!(f, "the file was written without an index of its messages"),
+            Self::BadIndex(what) => write!(f, "the file's index cannot be used: {what}"),
+        }
+    }
+}
+
+/// Which topics to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Topics {
+    /// Every topic.
+    All,
+    /// Only these. An empty set reads nothing.
+    Only(BTreeSet<String>),
+}
+
+impl Topics {
+    /// Only the topics given.
+    pub fn only<I, S>(topics: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self::Only(topics.into_iter().map(Into::into).collect())
+    }
+
+    /// Whether `topic` is one to read.
+    pub fn wants(&self, topic: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(topics) => topics.contains(topic),
+        }
+    }
+}
+
+/// Why a recording could not be read.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FileError {
+    /// The operating system could not read the file.
+    #[error("could not read {}: {source}", path.display())]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// What went wrong.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The file is not in a format read here.
+    #[error("{} is neither an MCAP file nor a ROS 1 bag of version 2.0", path.display())]
+    Unrecognised {
+        /// The file.
+        path: PathBuf,
+    },
+    /// The file holds something that cannot be what it claims to be.
+    #[error("{} is damaged at byte {offset}: {what}", path.display())]
+    Damaged {
+        /// The file.
+        path: PathBuf,
+        /// Where in the file.
+        offset: u64,
+        /// What is wrong there.
+        what: String,
+    },
+    /// A chunk is compressed in a way not read here.
+    #[error("{} has a chunk at byte {offset} compressed with {compression:?}, which cannot be read", path.display())]
+    Compression {
+        /// The file.
+        path: PathBuf,
+        /// Where the chunk is.
+        offset: u64,
+        /// The compression the file names.
+        compression: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn why_a_file_was_read_through_should_be_said_in_words() {
+        assert_eq!(
+            [
+                Unindexed::CutOff.to_string(),
+                Unindexed::NoIndex.to_string(),
+                Unindexed::BadIndex("it lists 2 of 5 chunks".into()).to_string(),
+            ],
+            [
+                "the file stops before its index, as when writing it was cut off",
+                "the file was written without an index of its messages",
+                "the file's index cannot be used: it lists 2 of 5 chunks",
+            ]
+        );
+    }
+
+    #[test]
+    fn topics_should_want_only_those_given() {
+        let topics = Topics::only(["/a"]);
+
+        assert_eq!(
+            [
+                topics.wants("/a"),
+                topics.wants("/b"),
+                Topics::All.wants("/b")
+            ],
+            [true, false, true]
+        );
+    }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "disrupt-files"
+description = "Reads recordings (MCAP, ROS 1 bags) by their index and hands back their messages as bytes, with the channel and schema to decode them by."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# ROS 1 bags compress chunks with bzip2. Its default backend is a Rust port of libbzip2,
+# so no C library has to be found at build time.
+bzip2 = "0.6"
+# A message's bytes are a slice of the chunk they were read from, never copied.
+bytes = "1"
+# The MCAP format's own reader: summaries and records. Its default features bring the lz4
+# and zstd decoders below.
+mcap = "0.26"
+# MCAP and ROS 1 bags compress chunks with LZ4 frames; the same crate as `mcap` uses.
+lz4 = "1.28"
+thiserror.workspace = true
+# MCAP compresses chunks with zstd; the same crate as `mcap` uses.
+zstd = "0.14"
+
+[dev-dependencies]
+# ROS 1 messages read from bags are checked by decoding them.
+disrupt-decode = { path = "../decode" }
+# Files written by Foxglove's own SDK, read back message for message. Only its MCAP writer
+# is needed, with both of MCAP's compressions.
+foxglove = { version = "0.31", default-features = false, features = ["lz4", "zstd"] }
+tempfile = "3"
+
+[lints]
+workspace = true
