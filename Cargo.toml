@@ -64,6 +64,11 @@ opt-level = 3
 [profile.dev.package.disrupt-calibration]
 opt-level = 3
 
+# Converting and scaling a camera's pictures is per-frame pixel work: 4 ms a 1080p frame
+# optimised, many times that unoptimised, and the end-to-end tests run dev builds.
+[profile.dev.package.disrupt-images]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 strip = true

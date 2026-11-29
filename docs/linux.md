@@ -280,6 +280,13 @@ Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
   canvas by its width. Open `/design/timeline` and check the tracks line up with their
   names.
 
+## Camera pictures (`crates/images`)
+
+- **Speed and exact pixels on x86-64.** Measured only on an M1 Pro, where `zune-jpeg`
+  and `fast_image_resize` use NEON; on x86-64 they switch to AVX2 or SSE4.1. Run
+  `cargo test -p disrupt-images` (the exact matches against OpenCV) and the image
+  benchmark on x86-64 Linux, and on the Jetson.
+
 ## Decoder fixtures (`crates/decode/fixtures/omgidl/`)
 
 - **`fastcdr.sh`**, which builds Fast-CDR to write the XCDR1 fixtures, uses `shasum -a 256`

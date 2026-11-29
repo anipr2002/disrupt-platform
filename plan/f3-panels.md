@@ -13,7 +13,7 @@ the order, what each builds on, and where ours must do better.
 | 1 | Plot | The engine's plots, min/max per pixel | Any message path; XY plots; a secondary axis; sub-series with no cap of 100; whole-range plots of a 25 GB file read field by field |
 | 2 | Raw Messages | Decoding's value tree | Diff against the previous message or another topic; large arrays shown in pages, not all at once |
 | 3 | Log | The Logs page and its level badges | `rosgraph_msgs/Log`, `rcl_interfaces/Log`, `foxglove.Log`; millions of lines with TanStack Virtual |
-| 4 | Image | Camera pictures on the timeline | Raw encodings, JPEG/PNG/WebP/AVIF, H.264/H.265/VP9/AV1 video, calibration and rectification, annotations, overlays; decoded in Rust, sent at the size shown |
+| 4 | Image | Camera pictures on the timeline | Raw encodings, JPEG/PNG/WebP/AVIF, H.264/H.265/VP9/AV1 video, calibration and rectification, annotations, overlays; decoded in Rust, sent at the size shown (raw, JPEG, PNG and WebP built in `crates/images`, 2026-11-29; AVIF and video to come) |
 | 5 | 3D | The Scene | TF and `FrameTransform`; URDF from a file, a URL, `package://` (fetched through the bridge's assets) or `/robot_description`, moved by TF or joint states; markers and `SceneUpdate`; `PointCloud2`, `foxglove.PointCloud` and Draco `CompressedPointCloud` (decoded in Rust with `draco-core`, off the webview) with every colour mode; laser scans; grids and voxels; poses and paths; images as planes, projections or depth (`compressedDepth` as Foxglove reads it, 16-bit PNG); publish a clicked point or pose; follow modes. A million-point cloud at 30 Hz at 60 fps |
 | 6 | State Transitions | Plot's series | Discrete states read by message path; above 1 kHz |
 | 7 | Table, Gauge, Indicator | Decoding | |

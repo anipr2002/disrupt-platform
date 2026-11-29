@@ -4615,3 +4615,51 @@ Stress runs (`crates/rosbridge/tests/ros_loss.rs`, three runs each unless said):
   lost at the ends equals what the node sent, and the findings add up to the count.
 - **Not measured:** Linux, a real robot over Wi-Fi, C++ publishers, rosbridge's `png` and
   `cbor` compressions, the Foxglove app against the same rosbridge.
+
+## 2026-11-29: camera pictures decoded and scaled in Rust (`crates/images`)
+
+Every encoding Foxglove's Image panel reads, raw and JPEG, PNG and WebP, turned into RGBA
+at the size it is shown. One core of an M1 Pro, release build, 1920 × 1080 to 640 × 360:
+
+| Encoding | ms a frame (mean) |
+|---|---|
+| `rgb8` | 4.0 |
+| JPEG 4:2:0 at quality 90 (306 kB) | 10.8, of which decoding 7.0 |
+| `mono8` | 1.0 |
+| `16UC1` through Turbo | 5.6 |
+| `32FC1` | 3.1 |
+| `uyvy`, `nv12` | 5.7, 5.1 |
+| `bayer_rggb8` and 12-bit, binned | 3.4 |
+| PNG (3.8 MB) | 15.0 |
+| A 40-pixel filmstrip frame: `rgb8`, JPEG | 1.9, 8.7 |
+
+- **The filter.** Five measured against a moving pattern of stripes finer than the shown
+  picture; flicker is the most a shown pixel changed between frames, out of 255:
+
+  | Filter | Time | Flicker, 2-pixel stripes | Flicker, all stripes together |
+  |---|---|---|---|
+  | Every third pixel | – | 255 | 2040 |
+  | Box | 2.4 ms | 85 | 573 |
+  | Bilinear | 2.8 ms | 29 | 366 |
+  | Hamming | 2.8 ms | 15 | 436 |
+  | **Catmull-Rom** (chosen) | 4.1 ms | 23 | 347 |
+  | Lanczos3 | 6.1 ms | 29 | 337 |
+
+- **Decoding a JPEG at a smaller size saves nothing.** `jpeg-decoder` at one eighth still
+  took 6.5 ms against `zune-jpeg`'s 6.8 ms at full size, because entropy decoding is most
+  of the cost. So filmstrips decode only the frames they show, once, and keep them.
+- **Binning Bayer.** Shown at half size or less, each 2 × 2 cell becomes one pixel instead
+  of being demosaiced: 10.6 ms became 3.4, within 3 of 255 of the scene.
+- **`fast_image_resize` reads outside a crop.** Reading padded rows as a wider picture with
+  a crop blended the padding into the right edge; padded rows are copied first now.
+- **Where this follows OpenCV rather than Foxglove's last open release.** Checked
+  exactly against OpenCV 4.12 (`crates/images/fixtures/make.py`). YUV is BT.601 video
+  range, as OpenCV and ROS's viewers show it; Studio's full range washes blacks to grey,
+  and Foxglove 2.49 says only that its colours became "more accurate". Bayer is
+  demosaiced; Studio copied each 2 × 2 block's colours to its four pixels. Turbo is
+  Google's table of 256; Studio's polynomial fit differs by 7 on average and up to 28 at
+  the dark end. 12-bit Bayer is assumed to be Video4Linux's layout, one value to a 16-bit
+  word, since Foxglove does not say.
+- **AVIF can be read with no code we refuse.** `re_rav1d` (Rerun's Rust port of dav1d,
+  BSD-2) with `avif-parse` decoded a 1080p AVIF to the same 2,073,600 luma bytes as
+  libavif's `avifdec`. `image`'s `avif-native` needs C libdav1d through pkg-config.

@@ -54,7 +54,9 @@ How robot data maps onto it:
   frames already scaled, density as counts per column. A track scrolled out of view asks
   for nothing.
 - Filmstrips and envelopes for a recording are worked out once in the background and
-  kept, so scrubbing a 25 GB file costs what scrubbing a small one does.
+  kept, so scrubbing a 25 GB file costs what scrubbing a small one does. A filmstrip
+  frame from a 1080p JPEG costs about 9 ms, nearly all of it decoding, which decoding at
+  a reduced size does not save (`crates/images`).
 - Target: 60 fps while scrubbing, zooming and live, with 50 tracks open.
 
 ## The mock-up
