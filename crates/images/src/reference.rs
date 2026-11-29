@@ -275,3 +275,76 @@ fn render_should_decode_jpeg_within_three_levels_of_libjpeg_turbo() {
         assert!(file.worst() <= 3, "{}: {}", file.name, file.worst());
     }
 }
+
+// Every encoding, at every small size, step and length of data: a message may claim
+// anything, and must be refused rather than crash the app.
+#[test]
+fn render_should_never_panic_whatever_a_raw_picture_claims() {
+    let encodings = [
+        "rgb8",
+        "rgba8",
+        "bgr8",
+        "8UC3",
+        "bgra8",
+        "mono8",
+        "8UC1",
+        "mono16",
+        "16UC1",
+        "32FC1",
+        "uyvy",
+        "yuyv",
+        "nv12",
+        "bayer_rggb8",
+        "bayer_grbg12",
+        "rccg12",
+    ];
+    let data: Vec<u8> = (0..160u32).map(|i| (i * 37 % 256) as u8).collect();
+    let mut shown = 0;
+    for encoding in encodings {
+        for width in 0..6 {
+            for height in 0..6 {
+                for step in [0, 1, 2, 3, 5, 8, 13, 24, 31] {
+                    for len in [0, 1, 7, 16, 35, 64, 100, 160] {
+                        for big_endian in [false, true] {
+                            let picture = Picture::Raw(Raw {
+                                width,
+                                height,
+                                encoding,
+                                step,
+                                big_endian,
+                                data: Cow::Borrowed(&data[..len]),
+                            });
+                            if render(&picture, &Request::fit(3, 3)).is_ok() {
+                                shown += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Some of them are pictures; the rest are refused.
+    assert!(shown > 1000, "{shown}");
+}
+
+#[test]
+fn render_should_never_panic_on_a_cut_short_or_damaged_file() {
+    for file in files() {
+        for end in 0..file.data.len() {
+            let picture = Picture::Compressed(crate::Compressed {
+                format: "",
+                data: Cow::Borrowed(&file.data[..end]),
+            });
+            let _ = render(&picture, &Request::fit(16, 16));
+        }
+        for at in (0..file.data.len()).step_by(7) {
+            let mut damaged = file.data.clone();
+            damaged[at] ^= 0x5a;
+            let picture = Picture::Compressed(crate::Compressed {
+                format: "",
+                data: Cow::Borrowed(&damaged),
+            });
+            let _ = render(&picture, &Request::fit(16, 16));
+        }
+    }
+}
