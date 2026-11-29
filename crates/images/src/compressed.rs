@@ -78,6 +78,7 @@ fn jpeg(data: &[u8]) -> Result<Full<'static>, ImageError> {
     Ok(Full {
         width: width as u32,
         height: height as u32,
+        original: (width as u32, height as u32),
         stride: width * 3,
         channels: Channels::Rgb,
         data: Cow::Owned(pixels),
@@ -119,6 +120,7 @@ fn other(
     Ok(Full {
         width,
         height,
+        original: (width, height),
         stride: width as usize * channels.bytes(),
         channels,
         data: Cow::Owned(pixels),

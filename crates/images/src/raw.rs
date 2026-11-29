@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use crate::bayer::{self, Depth, Finish, Pattern};
 use crate::mono::{Palette, Range};
 use crate::yuv::{self, Order};
-use crate::{Channels, Full, ImageError, Raw, Request};
+use crate::{Channels, Full, ImageError, Raw, Request, fitted};
 
 /// The encodings Foxglove's Image panel shows, by every name it accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +121,7 @@ pub(crate) fn convert<'a>(
     let borrowed = |channels| Full {
         width,
         height,
+        original: (width, height),
         stride: step,
         channels,
         data: Cow::Borrowed(data),
@@ -161,25 +162,38 @@ pub(crate) fn convert<'a>(
         Encoding::Nv12 => made(width, height, Channels::Rgb, scratch, |out| {
             yuv::from_nv12(data, w, h, step, out)
         }),
-        Encoding::Bayer8(pattern) => made(width, height, Channels::Rgb, scratch, |out| {
-            bayer::demosaic(data, w, h, step, pattern, Depth::Eight, &Finish::Rgb, out)
-        }),
-        Encoding::Bayer12(pattern) => {
-            let depth = Depth::Twelve {
-                big_endian: raw.big_endian,
+        Encoding::Bayer8(_) | Encoding::Bayer12(_) | Encoding::Rccg12 => {
+            let (pattern, depth, finish) = match encoding {
+                Encoding::Bayer8(pattern) => (pattern, Depth::Eight, Finish::Rgb),
+                Encoding::Bayer12(pattern) => (
+                    pattern,
+                    Depth::Twelve {
+                        big_endian: raw.big_endian,
+                    },
+                    Finish::Rgb,
+                ),
+                _ => (
+                    Pattern::Rggb,
+                    Depth::Twelve {
+                        big_endian: raw.big_endian,
+                    },
+                    Finish::Correct(request.correction.unwrap_or(bayer::RCCG_DEFAULT)),
+                ),
             };
-            made(width, height, Channels::Rgb, scratch, |out| {
-                bayer::demosaic(data, w, h, step, pattern, depth, &Finish::Rgb, out)
-            })
-        }
-        Encoding::Rccg12 => {
-            let finish = Finish::Correct(request.correction.unwrap_or(bayer::RCCG_DEFAULT));
-            let depth = Depth::Twelve {
-                big_endian: raw.big_endian,
-            };
-            made(width, height, Channels::Rgb, scratch, |out| {
-                bayer::demosaic(data, w, h, step, Pattern::Rggb, depth, &finish, out)
-            })
+            let (shown_width, shown_height) = fitted(width, height, request.width, request.height);
+            // Shown at half its size or less, a mosaic is binned rather than demosaiced.
+            let half = |shown: u32, own: u32| u64::from(shown) * 2 <= u64::from(own);
+            if half(shown_width, width) && half(shown_height, height) {
+                let mut full = made(width / 2, height / 2, Channels::Rgb, scratch, |out| {
+                    bayer::bin(data, w, h, step, pattern, depth, &finish, out)
+                });
+                full.original = (width, height);
+                full
+            } else {
+                made(width, height, Channels::Rgb, scratch, |out| {
+                    bayer::demosaic(data, w, h, step, pattern, depth, &finish, out)
+                })
+            }
         }
     })
 }
@@ -199,6 +213,7 @@ fn made<'a>(
     Full {
         width,
         height,
+        original: (width, height),
         stride: row,
         channels,
         data: Cow::Borrowed(scratch),

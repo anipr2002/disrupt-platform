@@ -248,13 +248,14 @@ impl Renderer {
             Picture::Raw(raw) => raw::convert(raw, request, &mut self.full)?,
             Picture::Compressed(compressed) => compressed::decode(compressed)?,
         };
-        let (width, height) = fitted(full.width, full.height, request.width, request.height);
+        let (full_width, full_height) = full.original;
+        let (width, height) = fitted(full_width, full_height, request.width, request.height);
         let pixels = self.scaler.scale(&full, width, height)?;
         Ok(Rgba {
             width,
             height,
-            full_width: full.width,
-            full_height: full.height,
+            full_width,
+            full_height,
             pixels,
         })
     }
@@ -287,11 +288,15 @@ impl Channels {
 }
 
 /// A picture at its full size, in channels that scale without conversion: the message's
-/// own bytes where they already are such, or what a conversion made.
+/// own bytes where they already are such, or what a conversion made. A Bayer picture
+/// shown at half its size or less is binned to half its size first.
 #[derive(Debug)]
 struct Full<'a> {
     width: u32,
     height: u32,
+    /// The size of the picture the message carries, which binning halves `width` and
+    /// `height` from.
+    original: (u32, u32),
     /// Bytes from the start of one row to the start of the next.
     stride: usize,
     channels: Channels,
@@ -571,6 +576,72 @@ mod tests {
         };
         let shown = render(&raw("rccg12", 3, 3, &data), &request).unwrap();
         assert_eq!(&shown.pixels[16..20], &[255, 255, 128, 255]);
+    }
+
+    /// A smooth scene in RGB, and the RGGB mosaic a Bayer camera would make of it.
+    fn scene(width: usize, height: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut rgb = Vec::new();
+        let mut mosaic = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let px = [
+                    (x * 255 / width) as u8,
+                    (y * 255 / height) as u8,
+                    ((x + y) * 128 / (width + height)) as u8 + 60,
+                ];
+                rgb.extend_from_slice(&px);
+                mosaic.push(match (y % 2, x % 2) {
+                    (0, 0) => px[0],
+                    (1, 1) => px[2],
+                    _ => px[1],
+                });
+            }
+        }
+        (rgb, mosaic)
+    }
+
+    // Shown at a third of its size, a mosaic of a smooth scene looks like the scene.
+    #[test]
+    fn render_should_show_a_small_bayer_picture_as_the_scene_it_saw() {
+        let (rgb, mosaic) = scene(240, 120);
+        let request = Request::fit(80, 80);
+        let seen = render(&raw("bayer_rggb8", 240, 120, &mosaic), &request).unwrap();
+        let scene = render(&raw("rgb8", 240, 120, &rgb), &request).unwrap();
+        assert_eq!((seen.width, seen.height), (80, 40));
+        let worst = seen
+            .pixels
+            .iter()
+            .zip(&scene.pixels)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(worst <= Some(3), "{worst:?}");
+    }
+
+    // At exactly half its size each pixel shown is one cell of the mosaic, unscaled.
+    #[test]
+    fn render_should_bin_a_bayer_picture_shown_at_half_its_size() {
+        let data = [10, 20, 30, 40, 50, 61, 70, 80];
+        let shown = render(&raw("bayer_grbg8", 4, 2, &data), &Request::fit(2, 1)).unwrap();
+        assert_eq!(shown.pixels, [20, 36, 50, 255, 40, 55, 70, 255]);
+        assert_eq!((shown.full_width, shown.full_height), (4, 2));
+    }
+
+    // Shown above half its size, a lone red pixel is demosaiced in its own place; at half,
+    // it is its cell's red.
+    #[test]
+    fn render_should_demosaic_a_bayer_picture_shown_above_half_its_size() {
+        let mut data = vec![0u8; 8 * 6];
+        data[2 * 8 + 2] = 255;
+        let shown = render(&raw("bayer_rggb8", 8, 6, &data), &Request::fit(8, 6)).unwrap();
+        assert_eq!(
+            &shown.pixels[(2 * 8 + 2) * 4..(2 * 8 + 2) * 4 + 4],
+            &[255, 0, 0, 255]
+        );
+        let binned = render(&raw("bayer_rggb8", 8, 6, &data), &Request::fit(4, 3)).unwrap();
+        assert_eq!(
+            &binned.pixels[(8 / 2 + 1) * 4..(8 / 2 + 1) * 4 + 4],
+            &[255, 0, 0, 255]
+        );
     }
 
     #[test]

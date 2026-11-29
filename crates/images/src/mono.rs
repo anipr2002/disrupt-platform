@@ -250,6 +250,21 @@ mod tests {
         );
     }
 
+    // Halfway along each of its five stretches, one channel is at half.
+    #[test]
+    fn rainbow_should_mix_halfway_between_its_stops() {
+        assert_eq!(
+            [0.1, 0.3, 0.5, 0.7, 0.9].map(rainbow),
+            [
+                [255, 128, 0],
+                [128, 255, 0],
+                [0, 255, 128],
+                [0, 128, 255],
+                [128, 0, 255]
+            ]
+        );
+    }
+
     #[test]
     fn palette_should_run_rviz_rainbow_smoothly_between_its_stops() {
         // A tenth of the way: halfway from red to yellow.

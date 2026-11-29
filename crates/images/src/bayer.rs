@@ -122,14 +122,7 @@ pub(crate) fn demosaic(
         out.fill(0);
         return;
     }
-    let max = u32::from(depth.max());
-    // Scaled to bytes by a table, rounded to nearest; ties cannot happen at these depths.
-    // A table of every 12-bit value serves 8-bit mosaics too, and is indexed unchecked.
-    let mut to_byte = [255u8; 4096];
-    for (v, byte) in to_byte.iter_mut().enumerate().take(max as usize + 1) {
-        *byte = ((v as u32 * 255 + max / 2) / max) as u8;
-    }
-    let scale = 255.0 / max as f32;
+    let bytes = Bytes::new(depth);
 
     let mut rows = [vec![0u16; width], vec![0u16; width], vec![0u16; width]];
     depth.read(&data[0..], width, &mut rows[0]);
@@ -161,27 +154,102 @@ pub(crate) fn demosaic(
         }
         rgb[0] = rgb[1];
         rgb[width - 1] = rgb[width - 2];
-        let out_row = &mut out[y * width * 3..(y + 1) * width * 3];
-        match finish {
-            Finish::Rgb => {
-                for (px, values) in out_row.as_chunks_mut::<3>().0.iter_mut().zip(&rgb) {
-                    *px = values.map(|v| to_byte[usize::from(v) & 4095]);
-                }
-            }
-            Finish::Correct(matrix) => {
-                for (px, values) in out_row.as_chunks_mut::<3>().0.iter_mut().zip(&rgb) {
-                    let v = values.map(f32::from);
-                    for (byte, m) in px.iter_mut().zip(matrix) {
-                        let mixed = m[0] * v[0] + m[1] * v[1] + m[2] * v[2];
-                        *byte = (mixed * scale).round().clamp(0.0, 255.0) as u8;
-                    }
-                }
-            }
-        }
+        bytes.finish(finish, &rgb, &mut out[y * width * 3..(y + 1) * width * 3]);
     }
     let row = width * 3;
     out.copy_within(row..2 * row, 0);
     out.copy_within((height - 2) * row..(height - 1) * row, (height - 1) * row);
+}
+
+/// How three values of a mosaic's depth become three bytes.
+struct Bytes {
+    /// Each value scaled to a byte, rounded to nearest; ties cannot happen at these depths.
+    /// A table of every 12-bit value serves 8-bit mosaics too, and is indexed unchecked.
+    table: [u8; 4096],
+    /// What the matrix's output is multiplied by to make bytes.
+    scale: f32,
+}
+
+impl Bytes {
+    fn new(depth: Depth) -> Self {
+        let max = u32::from(depth.max());
+        let mut table = [255u8; 4096];
+        for (v, byte) in table.iter_mut().enumerate().take(max as usize + 1) {
+            *byte = ((v as u32 * 255 + max / 2) / max) as u8;
+        }
+        Self {
+            table,
+            scale: 255.0 / max as f32,
+        }
+    }
+
+    /// A row of pixels' values into bytes.
+    fn finish(&self, finish: &Finish, values: &[[u16; 3]], out: &mut [u8]) {
+        let pixels = out.as_chunks_mut::<3>().0.iter_mut().zip(values);
+        match finish {
+            Finish::Rgb => {
+                for (px, values) in pixels {
+                    *px = values.map(|v| self.table[usize::from(v) & 4095]);
+                }
+            }
+            Finish::Correct(matrix) => {
+                for (px, values) in pixels {
+                    let v = values.map(f32::from);
+                    *px = matrix.map(|m| {
+                        let mixed = m[0] * v[0] + m[1] * v[1] + m[2] * v[2];
+                        (mixed * self.scale).round().clamp(0.0, 255.0) as u8
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Each 2 × 2 cell of a mosaic `width × height` as one pixel, into packed RGB half the
+/// width and height (an odd last column or row is left out): the cell's red, the mean of
+/// its two greens rounded half up, and its blue.
+///
+/// A picture shown at half its size or less is better served by this than by
+/// demosaicing it and scaling it down: it is a quarter of the work before scaling, and
+/// averages what the cell saw instead of guessing what each pixel missed. Its red and blue
+/// sit half a pixel apart in the mosaic, a sixth of a pixel at a third of the size.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bin(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    step: usize,
+    pattern: Pattern,
+    depth: Depth,
+    finish: &Finish,
+    out: &mut [u8],
+) {
+    let (cells, rows) = (width / 2, height / 2);
+    let bytes = Bytes::new(depth);
+    // Where in the cell, read as [top left, top right, bottom left, bottom right], each
+    // colour is.
+    let place = |wanted: fn(Site) -> bool| {
+        (0..4)
+            .filter(|&i| wanted(pattern.site(i / 2, i % 2)))
+            .collect::<Vec<usize>>()
+    };
+    let red = place(|s| matches!(s, Site::Red))[0];
+    let blue = place(|s| matches!(s, Site::Blue))[0];
+    let greens = place(|s| matches!(s, Site::GreenRedRow | Site::GreenBlueRow));
+    let (g0, g1) = (greens[0], greens[1]);
+    let (mut top, mut bottom) = (vec![0u16; cells * 2], vec![0u16; cells * 2]);
+    let mut rgb = vec![[0u16; 3]; cells];
+    for y in 0..rows {
+        depth.read(&data[2 * y * step..], cells * 2, &mut top);
+        depth.read(&data[(2 * y + 1) * step..], cells * 2, &mut bottom);
+        let pairs = top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0);
+        for (px, (t, b)) in rgb.iter_mut().zip(pairs) {
+            let cell = [t[0], t[1], b[0], b[1]];
+            let green = (u32::from(cell[g0]) + u32::from(cell[g1]) + 1) >> 1;
+            *px = [cell[red], green as u16, cell[blue]];
+        }
+        bytes.finish(finish, &rgb, &mut out[y * cells * 3..(y + 1) * cells * 3]);
+    }
 }
 
 /// The matrix `rccg12` is shown through when none is given: red, green and clear as red,
@@ -230,6 +298,41 @@ mod tests {
                 assert_eq!(*px, [200, 120, 40], "{pattern:?}");
             }
         }
+    }
+
+    fn binned(data: &[u8], width: usize, height: usize, pattern: Pattern) -> Vec<u8> {
+        let mut out = vec![0; (width / 2) * (height / 2) * 3];
+        bin(
+            data,
+            width,
+            height,
+            width,
+            pattern,
+            Depth::Eight,
+            &Finish::Rgb,
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn bin_should_see_a_flat_colour_as_that_colour_in_every_pattern() {
+        for pattern in [Pattern::Rggb, Pattern::Bggr, Pattern::Gbrg, Pattern::Grbg] {
+            let out = binned(&mosaic([200, 120, 40], 6, 4, pattern), 6, 4, pattern);
+            assert_eq!(out, [200, 120, 40].repeat(6), "{pattern:?}");
+        }
+    }
+
+    // Two cells side by side, then an odd column and row that are left out.
+    #[test]
+    fn bin_should_take_each_cells_red_its_mean_green_and_its_blue() {
+        #[rustfmt::skip]
+        let data = [
+            10, 20, 30, 40, 99,
+            50, 61, 70, 80, 99,
+            99, 99, 99, 99, 99,
+        ];
+        assert_eq!(binned(&data, 5, 3, Pattern::Grbg), [20, 36, 50, 40, 55, 70]);
     }
 
     #[test]

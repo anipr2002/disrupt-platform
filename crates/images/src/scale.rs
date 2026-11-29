@@ -145,6 +145,7 @@ mod tests {
                 let full = Full {
                     width,
                     height,
+                    original: (width, height),
                     stride: width as usize,
                     channels: Channels::Gray,
                     data: Cow::Owned(data),
@@ -169,6 +170,7 @@ mod tests {
         Full {
             width,
             height,
+            original: (width, height),
             stride,
             channels,
             data: Cow::Owned(data),
