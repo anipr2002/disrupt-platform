@@ -29,6 +29,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::act::{self, Called, Parameter, Published, Stopped};
 use crate::encode::{self, Wire};
+use crate::graph;
 use crate::problems::{Book, Kind as ProblemKind, Level, Problem};
 use crate::processor::{Message, Why};
 use crate::qos;
@@ -197,6 +198,8 @@ enum Heard {
     },
     /// The server's session started over: it forgot this client's subscriptions.
     NewSession,
+    /// A change to the connection graph, for Topic Graph.
+    Graph(fws::protocol::ConnectionGraphUpdate),
     Closed(Option<String>),
     Nothing,
 }
@@ -254,6 +257,7 @@ impl Events {
                 id: None,
             },
             fws::Event::ServerInfo(_) => Heard::NewSession,
+            fws::Event::ConnectionGraph(update) => Heard::Graph(update),
             fws::Event::Closed(why) => Heard::Closed(why),
             _ => Heard::Nothing,
         }
@@ -1399,6 +1403,39 @@ fn definition_text(definitions: &Definitions, _ros1: bool) -> String {
     out
 }
 
+/// Follows the connection graph on `client` once a panel asks for it, for as long as the
+/// connection lasts (`crate::graph`).
+async fn follow_graph(feed: Feed, client: Client) {
+    match client {
+        Client::Foxglove(client) => {
+            feed.graph_asked().await;
+            if !client.server_info().has(fws::Capability::ConnectionGraph) {
+                feed.no_graph(
+                    "This server does not give its connection graph (it does not offer `connectionGraph`)"
+                        .into(),
+                );
+                return;
+            }
+            // The changes come with the rest of what the server sends (`Heard::Graph`).
+            if let Err(error) = client.subscribe_connection_graph().await {
+                feed.no_graph(format!(
+                    "The server would not give its connection graph: {error}"
+                ));
+            }
+        }
+        Client::Rosbridge(client) => loop {
+            feed.graph_asked().await;
+            while feed.graph_wanted() {
+                match graph::from_rosapi(&client).await {
+                    Ok(found) => feed.set_graph(found),
+                    Err(why) => feed.no_graph(why),
+                }
+                tokio::time::sleep(graph::ROSAPI_EVERY).await;
+            }
+        },
+    }
+}
+
 async fn run(shared: Arc<Shared>) {
     let mut wait = FIRST_WAIT;
     loop {
@@ -1463,6 +1500,7 @@ impl Shared {
         }
         drop(inner);
         self.feed.set_topics(Vec::new());
+        self.feed.graph_connected();
         self.feed.set_assets(match client {
             Client::Foxglove(client) if client.server_info().has(fws::Capability::Assets) => {
                 Some(client.clone())
@@ -1506,6 +1544,10 @@ impl Shared {
             }
             Client::Rosbridge(_) => None,
         };
+        let _graph = AbortOnDrop(tokio::spawn(follow_graph(
+            self.feed.clone(),
+            client.clone(),
+        )));
         let mut batch: Vec<Message> = Vec::new();
         loop {
             if self.dirty.swap(false, Ordering::AcqRel) {
@@ -1627,6 +1669,7 @@ impl Shared {
                 lock(&self.inner).subscribed.clear();
                 self.wake();
             }
+            Heard::Graph(update) => self.feed.apply_graph(&update),
             Heard::Closed(_) | Heard::Nothing => {}
         }
     }

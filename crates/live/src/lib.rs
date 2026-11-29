@@ -56,6 +56,7 @@
 mod act;
 mod encode;
 mod files;
+pub mod graph;
 mod live;
 pub mod path;
 pub mod problems;
@@ -72,6 +73,7 @@ mod testing;
 
 pub use act::{Called, Parameter, Published, Stopped};
 pub use files::{Playback, PlaybackChange, PlayerStats, SPEEDS};
+pub use graph::{Graph, GraphState};
 pub use live::{Protocol, normalise_url, port_of};
 pub use path::{PathCheck, PathProblem, Suggestion};
 pub use problems::{Kind as ProblemKind, Level, Problem};

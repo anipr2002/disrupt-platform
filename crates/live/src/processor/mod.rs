@@ -81,6 +81,7 @@
 pub(crate) mod dispatch;
 mod diagnostics;
 mod frames;
+mod graph;
 mod image;
 mod log;
 mod plot;
@@ -129,6 +130,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("diagnostics", diagnostics::make),
     // Transform Tree: every frame with its parent and latest transform.
     ("transform_tree", frames::make),
+    // Topic Graph: the live source's nodes, topics and services.
+    ("topic_graph", graph::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.

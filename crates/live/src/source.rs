@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 
+use crate::graph::{Graph, GraphHold, GraphState};
 use crate::processor::dispatch::Dispatch;
 use crate::processor::{Message, Restart, Why};
 use crate::topic::Topic;
@@ -47,6 +48,8 @@ struct Inner {
     /// The connection to a Foxglove WebSocket server that offers `assets`, for the files
     /// it holds, such as the meshes a robot's URDF names.
     assets: Option<disrupt_foxglove_ws::Client>,
+    /// The live source's connection graph, for Topic Graph (`crate::graph`).
+    graph: GraphHold,
 }
 
 /// What every processor sees of the source open now.
@@ -54,6 +57,9 @@ struct Inner {
 pub(crate) struct Board {
     inner: Mutex<Inner>,
     epoch: AtomicU64,
+    /// Told when a panel first asks for the connection graph, so a live source starts
+    /// following it.
+    graph_asked: tokio::sync::Notify,
 }
 
 /// The source open now, as a processor sees it. Cheap to clone.
@@ -110,6 +116,21 @@ impl SourceView {
         lock(&self.board.inner).assets.is_some()
     }
 
+    /// The source's connection graph as last heard, for Topic Graph. Asking is what makes
+    /// a live source follow it ([`crate::graph`]), so it is asked of a panel's processor
+    /// each time the panel looks.
+    pub fn graph(&self) -> GraphState {
+        let mut inner = lock(&self.board.inner);
+        let first = !inner.graph.wanted();
+        inner.graph.asked = Some(std::time::Instant::now());
+        let state = inner.graph.state.clone();
+        drop(inner);
+        if first {
+            self.board.graph_asked.notify_one();
+        }
+        state
+    }
+
     /// Fetches a file the source holds, such as `package://robot/meshes/base.stl`, by the
     /// server's `fetchAsset`. Awaited within the tokio runtime; a processor answering on
     /// its blocking thread can wait on it with `Handle::current().block_on`.
@@ -148,6 +169,7 @@ impl Feed {
             inner.recording = recording;
             inner.generation += 1;
             inner.assets = None;
+            inner.graph = GraphHold::default();
         }
         self.dispatch.clear_problems();
         self.restart(Why::Opened, None);
@@ -169,6 +191,46 @@ impl Feed {
     /// The connection files are fetched through from now on, if it offers them.
     pub(crate) fn set_assets(&self, client: Option<disrupt_foxglove_ws::Client>) {
         lock(&self.board.inner).assets = client;
+    }
+
+    /// A new connection: the graph is heard again from nothing, whoever asked for it.
+    pub(crate) fn graph_connected(&self) {
+        let mut inner = lock(&self.board.inner);
+        inner.graph.state = GraphState::Waiting;
+    }
+
+    /// Whether a panel asked for the graph lately.
+    pub(crate) fn graph_wanted(&self) -> bool {
+        lock(&self.board.inner).graph.wanted()
+    }
+
+    /// Waits until a panel asks for the graph; at once if one asked lately.
+    pub(crate) async fn graph_asked(&self) {
+        loop {
+            let asked = self.board.graph_asked.notified();
+            if self.graph_wanted() {
+                return;
+            }
+            asked.await;
+        }
+    }
+
+    /// Takes in a change to the graph a Foxglove WebSocket server sent.
+    pub(crate) fn apply_graph(
+        &self,
+        update: &disrupt_foxglove_ws::protocol::ConnectionGraphUpdate,
+    ) {
+        lock(&self.board.inner).graph.apply(update);
+    }
+
+    /// The graph from now on, as rosapi gave it.
+    pub(crate) fn set_graph(&self, graph: Graph) {
+        lock(&self.board.inner).graph.set(graph);
+    }
+
+    /// The source cannot give its graph, for the reason said.
+    pub(crate) fn no_graph(&self, why: String) {
+        lock(&self.board.inner).graph.state = GraphState::None(why);
     }
 
     pub(crate) fn set_wanted(&self, wanted: BTreeSet<String>) {
