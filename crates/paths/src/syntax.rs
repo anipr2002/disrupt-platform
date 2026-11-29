@@ -1180,6 +1180,31 @@ mod tests {
     }
 
     #[test]
+    fn variables_should_include_one_used_only_as_an_index() {
+        assert_eq!(Path::parse("/t.a[$i].b").unwrap().variables(), ["i"]);
+    }
+
+    #[test]
+    fn parse_should_refuse_a_stray_character_where_a_field_name_goes() {
+        let e = error("/t.!x");
+        assert_eq!(e.at, 3);
+        assert!(e.message.contains("field name goes here"), "{e}");
+    }
+
+    #[test]
+    fn parse_should_say_where_an_operand_bracket_opens_when_it_never_closes() {
+        let e = error("/t.x.@mul(2");
+        assert_eq!(e.at, 9);
+        assert_eq!(e.message, "`(` is never closed");
+    }
+
+    #[test]
+    fn parse_should_take_a_dot_into_a_number_only_before_a_digit() {
+        assert!(error("/t.x.@mul(2.)").message.contains("expected `)`"));
+        assert!(error("/t{a==1 2}").message.contains("found `2`"));
+    }
+
+    #[test]
     fn series_kind_should_be_none_without_a_series_function() {
         assert_eq!(
             Path::parse("/t.x.@abs.@mul(2)").unwrap().series_kind(),

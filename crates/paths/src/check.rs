@@ -1119,6 +1119,48 @@ bool isCurrentlyReading
     }
 
     #[test]
+    fn is_numeric_should_be_false_for_text_and_messages() {
+        assert!(!checked("/b.name").is_numeric());
+        assert!(!checked("/b.stats").is_numeric());
+        assert!(!checked("/b.values").is_numeric());
+    }
+
+    #[test]
+    fn edit_distance_should_count_insertions_deletions_and_substitutions() {
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("abc", ""), 3);
+        assert_eq!(edit_distance("", "abc"), 3);
+        assert_eq!(edit_distance("a", "ab"), 1);
+        assert_eq!(edit_distance("ab", "a"), 1);
+        assert_eq!(edit_distance("ab", "ba"), 2);
+        assert_eq!(edit_distance("Pose", "pose"), 0);
+    }
+
+    #[test]
+    fn norm_should_take_a_vector_with_other_fields_but_not_a_z_that_is_text() {
+        let labelled = Definitions::parse(
+            "pkg/V",
+            "float64 x\nfloat64 y\nfloat64 z\nstring label\n",
+            true,
+        )
+        .unwrap();
+        assert!(Path::parse("/v.@norm").unwrap().check(&labelled).is_ok());
+        let odd = Definitions::parse("pkg/V", "float64 x\nfloat64 y\nstring z\n", true).unwrap();
+        let e = Path::parse("/v.@norm").unwrap().check(&odd).unwrap_err();
+        assert!(e.message.contains("@norm needs a vector"), "{e}");
+    }
+
+    #[test]
+    fn quat_arrays_should_need_numbers() {
+        let words = Definitions::parse("pkg/W", "string[4] w\n", true).unwrap();
+        let e = Path::parse("/w.w.@quat_xyzw")
+            .unwrap()
+            .check(&words)
+            .unwrap_err();
+        assert!(e.message.contains("an array of four numbers"), "{e}");
+    }
+
+    #[test]
     fn definitions_should_give_back_what_was_checked_against() {
         assert_eq!(checked("/b").definitions(), &definitions());
     }

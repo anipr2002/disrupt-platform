@@ -237,6 +237,24 @@ float64 w
     }
 
     #[test]
+    fn complete_should_take_underscores_and_hyphens_as_part_of_the_word() {
+        let definitions =
+            Definitions::parse("pkg/T", "uint8 page_count\nuint8 x-y\n", true).unwrap();
+        let underscore = complete("/t.page_c", &definitions);
+        assert_eq!(underscore.replace, 3..9);
+        assert_eq!(underscore.items[0].text, "page_count");
+        assert_eq!(complete("/t.x-", &definitions).items[0].text, "x-y");
+    }
+
+    #[test]
+    fn complete_should_offer_nothing_for_text_that_is_all_one_word() {
+        let definitions = Definitions::parse("pkg/T", "uint8 a\n", true).unwrap();
+        let completions = complete("abc", &definitions);
+        assert_eq!(completions.replace, 0..3);
+        assert!(completions.items.is_empty());
+    }
+
+    #[test]
     fn open_filter_should_ignore_braces_in_quotes() {
         assert_eq!(open_filter("/b{a=='}'"), Some(2));
         assert_eq!(open_filter("\"/x{\".y"), None);
