@@ -10,32 +10,47 @@ import {
   type Node,
   type Panel,
   panelsOf,
+  type Zone,
 } from "@/lib/dashboard/layout";
 import { freshPanelId } from "@/lib/dashboard/panels";
+import rawMessages from "@/panels/raw-messages";
 import type { PlotStatus } from "./bridge";
+import { topicOfPath } from "./panel-data";
+
+/** The registry's Raw Messages panel (`src/panels/raw-messages/`), by Foxglove's type. */
+export const RAW_MESSAGES = "RawMessages";
+
+/** The message path a Raw Messages panel shows, of either kind; null for any other panel. */
+function rawPathOf(panel: Panel): string | null {
+  if (panel.kind === "raw_messages") return panel.topic;
+  if (panel.kind !== "panel" || panel.type !== RAW_MESSAGES) return null;
+  const path = panel.config.topicPath;
+  return typeof path === "string" ? path : null;
+}
 
 /**
- * `layout` showing the latest message on `topic`: the Raw Messages panel already
- * showing it, brought to the front of its stack, or a new one beside `near`.
+ * `layout` showing the latest message on `topic`: the Raw Messages panel already showing
+ * exactly that topic, brought to the front of its stack, or a new one of the registry's
+ * beside `near`, on its `zone` side.
  */
 export function showTopic(
   layout: Node | null,
   topic: string,
   near: string | null,
   random: () => string,
+  zone: Zone = "right",
 ): { layout: Node; id: string } {
-  const existing = panelsOf(layout).find(
-    (panel) => panel.kind === "raw_messages" && panel.topic === topic,
-  );
+  const existing = panelsOf(layout).find((panel) => rawPathOf(panel) === topic);
   if (existing && layout) {
     return { layout: activate(layout, existing.id) ?? layout, id: existing.id };
   }
   const panel: Panel = {
-    kind: "raw_messages",
-    id: freshPanelId("raw_messages", layout, random),
-    topic,
+    kind: "panel",
+    id: freshPanelId(RAW_MESSAGES, layout, random),
+    type: RAW_MESSAGES,
+    config: { ...structuredClone(rawMessages.defaultConfig), topicPath: topic },
   };
-  return { layout: addPanel(layout, panel, near, "right"), id: panel.id };
+  return { layout: addPanel(layout, panel, near, zone), id: panel.id };
 }
 
 /** The engine signal of each path plotted, by path. */
@@ -60,11 +75,12 @@ export function problemsByPath(
   return why;
 }
 
-/** The topics shown in Raw Messages panels, to mark in the topic list. */
+/** The topics shown in Raw Messages panels, of either kind, to mark in the topic list. */
 export function shownTopics(layout: Node | null): Set<string> {
   return new Set(
-    panelsOf(layout).flatMap((panel) =>
-      panel.kind === "raw_messages" ? [panel.topic] : [],
-    ),
+    panelsOf(layout).flatMap((panel) => {
+      const path = rawPathOf(panel);
+      return path ? [topicOfPath(path)] : [];
+    }),
   );
 }

@@ -276,12 +276,14 @@ export const SourceDashboard = forwardRef<
           focusedRef.current && findPanel(now, focusedRef.current)
             ? focusedRef.current
             : null;
-        const next = showTopic(now, topic, near, randomId);
-        changeLayout(next.layout);
-        setFocused(next.id);
+        // Along the longer side of the panel it goes beside, as "Add panel" places one.
+        const rect = near ? placedRef.current?.panels.get(near) : undefined;
+        const zone = rect && rect.height > rect.width ? "bottom" : "right";
+        const next = showTopic(now, topic, near, randomId, zone);
+        panelDashboard.current?.change(next.layout, next.id);
       },
     }),
-    [changeLayout],
+    [],
   );
 
   const marked = useMemo(() => shownTopics(layout), [layout]);
