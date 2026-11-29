@@ -518,8 +518,9 @@ impl<'a> Cursor<'a> {
         })
     }
 
+    /// Where the cursor is counted from the end of CDR's header; a table takes it modulo 8.
     fn phase(&self) -> usize {
-        (self.pos - self.base) % 8
+        self.pos - self.base
     }
 
     fn remaining(&self) -> usize {
@@ -756,7 +757,7 @@ impl Walker<'_> {
                 let n = self.count(*count, elem, cursor)?;
                 self.skip_elements(elem, n, cursor, depth)
             }
-            Skip::Message(m) => self.skip_message(*m, cursor, depth + 1),
+            Skip::Message(m) => self.skip_message(*m, cursor, depth),
         }
     }
 
@@ -770,7 +771,7 @@ impl Walker<'_> {
             return Err(ReadError::TooDeep);
         }
         for skip in &self.layouts.skips[m] {
-            self.skip(skip, cursor, depth)?;
+            self.skip(skip, cursor, depth + 1)?;
         }
         Ok(())
     }
@@ -805,7 +806,7 @@ impl Walker<'_> {
             ElemKind::WString => Err(ReadError::WideString),
             ElemKind::Message(m) => {
                 for _ in 0..k {
-                    self.skip_message(*m, cursor, depth + 1)?;
+                    self.skip_message(*m, cursor, depth)?;
                 }
                 Ok(())
             }
@@ -906,7 +907,7 @@ impl Walker<'_> {
     ) -> Result<Value, ReadError> {
         match ty {
             FieldType::Primitive(p) => self.primitive(p, cursor),
-            FieldType::Message(m) => self.message(m, cursor, depth + 1),
+            FieldType::Message(m) => self.message(m, cursor, depth),
         }
     }
 
@@ -921,7 +922,7 @@ impl Walker<'_> {
         }
         let mut fields = Vec::with_capacity(ty.fields.len());
         for field in &ty.fields {
-            let value = self.value(field.ty, field.repeat, cursor, depth)?;
+            let value = self.value(field.ty, field.repeat, cursor, depth + 1)?;
             fields.push((Arc::clone(&field.name), value));
         }
         Ok(Value::Message(fields))
@@ -945,6 +946,14 @@ mod tests {
 
     fn none() -> Variables {
         Variables::new()
+    }
+
+    #[test]
+    fn readers_should_be_shareable_across_decoding_threads() {
+        fn shareable<T: Send + Sync>() {}
+        shareable::<Reader>();
+        shareable::<Checked>();
+        shareable::<Path>();
     }
 
     #[test]
@@ -1033,10 +1042,117 @@ mod tests {
     #[test]
     fn read_should_refuse_a_count_the_message_cannot_hold() {
         let r = reader("string[] names\nfloat64 b\n", "/t.b", Encoding::Ros1);
-        assert!(matches!(
+        assert_eq!(
             r.read(&u32::MAX.to_le_bytes(), &none()),
-            Err(ReadError::TooShort { at: 4, .. })
-        ));
+            Err(ReadError::TooShort {
+                at: 4,
+                needed: u32::MAX as usize * 4,
+                len: 4
+            })
+        );
+    }
+
+    #[test]
+    fn read_should_take_a_count_the_message_holds_exactly() {
+        let r = reader("string[] s\n", "/t.s", Encoding::Ros1);
+        let mut data = 2u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0; 8]);
+        assert_eq!(
+            r.read(&data, &none()),
+            Ok(vec![Value::Array(vec![Value::String(String::new()); 2])])
+        );
+    }
+
+    #[test]
+    fn read_should_take_more_bytes_than_empty_messages_may_number() {
+        // A count above the limit on empty elements is fine for elements that take bytes.
+        let r = reader("uint8[] blob\nuint8 b\n", "/t.b", Encoding::Ros1);
+        let n = MOST_EMPTY_ELEMENTS + 5;
+        let mut data = (n as u32).to_le_bytes().to_vec();
+        data.resize(4 + n, 0);
+        data.push(7);
+        assert_eq!(r.read(&data, &none()), Ok(vec![Value::UInt(7)]));
+    }
+
+    #[test]
+    fn read_should_take_empty_messages_up_to_the_limit_and_no_more() {
+        let r = reader(
+            "Empty[] e\nuint8 b\n===\nMSG: pkg/Empty\n",
+            "/t.b",
+            Encoding::Ros1,
+        );
+        let with = |n: usize| {
+            let mut data = (n as u32).to_le_bytes().to_vec();
+            data.push(7);
+            r.read(&data, &none())
+        };
+        assert_eq!(with(MOST_EMPTY_ELEMENTS), Ok(vec![Value::UInt(7)]));
+        assert_eq!(
+            with(MOST_EMPTY_ELEMENTS + 1),
+            Err(ReadError::TooShort {
+                at: 4,
+                needed: MOST_EMPTY_ELEMENTS + 1,
+                len: 5
+            })
+        );
+    }
+
+    #[test]
+    fn read_should_not_need_what_follows_the_last_element_of_a_slice() {
+        let r = reader(
+            "Item[] items\n===\nMSG: pkg/Item\nuint8 a\nstring s\n",
+            "/t.items[:].a",
+            Encoding::Ros1,
+        );
+        let mut data = 2u32.to_le_bytes().to_vec();
+        data.push(1);
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.push(2);
+        // The last element's string claims more than is there.
+        data.extend_from_slice(&100u32.to_le_bytes());
+        assert_eq!(
+            r.read(&data, &none()),
+            Ok(vec![Value::UInt(1), Value::UInt(2)])
+        );
+    }
+
+    /// A type `levels` messages deep: each holds the next and a string, so that none has
+    /// a fixed size, and the deepest holds only a string.
+    fn chain(levels: usize, after: &str) -> String {
+        let mut text = format!("L1 next\n{after}");
+        for level in 1..=levels {
+            text.push_str(&format!("===\nMSG: pkg/L{level}\n"));
+            if level < levels {
+                text.push_str(&format!("L{} next\n", level + 1));
+            }
+            text.push_str("string s\n");
+        }
+        text
+    }
+
+    #[test]
+    fn read_should_decode_a_message_nested_as_deep_as_allowed_and_no_deeper() {
+        // The root, then DEEPEST levels below it.
+        let deepest = reader(&chain(DEEPEST, ""), "/t", Encoding::Ros1);
+        assert!(deepest.read(&vec![0; 4 * DEEPEST], &none()).is_ok());
+        let deeper = reader(&chain(DEEPEST + 1, ""), "/t", Encoding::Ros1);
+        assert_eq!(
+            deeper.read(&vec![0; 4 * (DEEPEST + 1)], &none()),
+            Err(ReadError::TooDeep)
+        );
+    }
+
+    #[test]
+    fn read_should_skip_a_message_nested_as_deep_as_allowed_and_no_deeper() {
+        // The skip begins at L1, so L1 and DEEPEST levels below it.
+        let read = |levels: usize| {
+            let r = reader(&chain(levels, "uint8 after\n"), "/t.after", Encoding::Ros1);
+            let mut data = vec![0; 4 * levels];
+            data.push(9);
+            r.read(&data, &none())
+        };
+        assert_eq!(read(DEEPEST + 1), Ok(vec![Value::UInt(9)]));
+        assert_eq!(read(DEEPEST + 2), Err(ReadError::TooDeep));
     }
 
     #[test]

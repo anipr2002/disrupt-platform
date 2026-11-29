@@ -204,6 +204,18 @@ mod tests {
     }
 
     #[test]
+    fn integral_should_take_a_sample_at_the_same_time_as_the_last_and_go_on_from_it() {
+        // No time between them, so no area; the next trapezoid starts from the new value.
+        assert_eq!(
+            run(
+                SeriesKind::Integral,
+                &[(0, 1.0), (S, 1.0), (S, 5.0), (2 * S, 5.0)]
+            ),
+            [(S, 1.0), (S, 1.0), (2 * S, 6.0)]
+        );
+    }
+
+    #[test]
     fn integral_should_skip_a_value_that_is_not_finite_and_keep_the_last_taken() {
         assert_eq!(
             run(

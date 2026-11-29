@@ -13,7 +13,10 @@
 //!   ROS 1 or ROS 2's CDR, straight to the values, decoding nothing else. Plots read one
 //!   field from each of millions of messages, so this is where their speed comes from.
 //!   Where everything before the field has a fixed size, reading it is a load at a
-//!   constant offset.
+//!   constant offset; [`Reader::read_number`] reads a numeric field straight to an `f64`,
+//!   which is what a plot wants. Reading `/pose.pose.position.x` from a ROS 2
+//!   PoseStamped takes about 17 ns this way against about 400 ns to decode the message
+//!   (`examples/path_bench.rs`).
 //!
 //! The two give the same values; the tests hold them to it on real captured messages.
 //! A path that ends in a series function (`@delta`, `@derivative`, `@integral`,

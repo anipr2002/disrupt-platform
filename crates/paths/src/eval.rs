@@ -94,7 +94,10 @@ fn whole(value: &Value) -> Option<i64> {
     match value {
         Value::Int(i) => Some(*i),
         Value::UInt(u) => i64::try_from(*u).ok(),
-        Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => Some(*f as i64),
+        // Beyond 2^53 a float no longer holds every whole number.
+        Value::Float(f) if f.fract() == 0.0 && f.abs() <= 9_007_199_254_740_992.0 => {
+            Some(*f as i64)
+        }
         Value::String(text) => text.trim().parse().ok(),
         _ => None,
     }
@@ -299,6 +302,14 @@ mod tests {
         assert_eq!(at("text"), Some(3));
         assert_eq!(at("bool"), None);
         assert_eq!(at("missing"), None);
+    }
+
+    #[test]
+    fn index_should_take_a_float_variable_only_while_floats_hold_every_whole_number() {
+        let two_53 = 9_007_199_254_740_992.0;
+        assert_eq!(whole(&Value::Float(two_53)), Some(1 << 53));
+        assert_eq!(whole(&Value::Float(-two_53)), Some(-(1 << 53)));
+        assert_eq!(whole(&Value::Float(two_53 + 2.0)), None);
     }
 
     #[test]

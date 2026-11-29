@@ -13,7 +13,8 @@ use std::array;
 
 use disrupt_decode::{Definitions, FieldType, Primitive, Repeat};
 
-/// Messages nested deeper than this are taken to be a definition that refers to itself.
+/// Messages nested more than this many levels below where a read or a move past one
+/// begins are taken to be a definition that refers to itself.
 pub(crate) const DEEPEST: usize = 64;
 
 /// How an encoding lays values out.
@@ -532,6 +533,30 @@ mod tests {
             0
         );
         assert_eq!(table(&definitions, Rules::ROS1, 9, 0, &mut memo), None);
+    }
+
+    /// A type `levels` messages deep, each holding only the next, the deepest one byte.
+    fn fixed_chain(levels: usize) -> Definitions {
+        let mut text = String::from("L1 next\n");
+        for level in 1..=levels {
+            text.push_str(&format!("===\nMSG: pkg/L{level}\n"));
+            if level < levels {
+                text.push_str(&format!("L{} next\n", level + 1));
+            } else {
+                text.push_str("uint8 v\n");
+            }
+        }
+        Definitions::parse("pkg/T", &text, true).unwrap()
+    }
+
+    #[test]
+    fn layouts_should_size_a_message_nested_as_deep_as_allowed_and_no_deeper() {
+        let deepest = Layouts::new(&fixed_chain(DEEPEST), Rules::ROS1);
+        assert_eq!(deepest.skips[0], [Skip::Fixed(Table([1; 8]))]);
+        assert_eq!(deepest.elem(FieldType::Message(0)).min_size, 1);
+        let deeper = Layouts::new(&fixed_chain(DEEPEST + 1), Rules::ROS1);
+        assert_eq!(deeper.skips[0], [Skip::Message(1)]);
+        assert_eq!(deeper.elem(FieldType::Message(0)).min_size, 0);
     }
 
     #[test]
