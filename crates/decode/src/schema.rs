@@ -46,8 +46,9 @@ pub(crate) struct Member {
     pub id: u32,
     /// Written only when present: behind a flag in XCDR2, by its header when mutable.
     pub optional: bool,
-    /// What its `@default` annotation gives it, for a member of one primitive or enum:
-    /// what it is shown as when a mutable type leaves it out.
+    /// What its `@default` annotation gives it, for a member of primitives or enums, one
+    /// or a collection of them: what it is shown as when a mutable type leaves it out. One
+    /// value even for a sequence or array, as Foxglove shows it.
     pub default: Option<Value>,
 }
 

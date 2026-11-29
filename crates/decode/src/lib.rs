@@ -30,7 +30,7 @@
 //!
 //! | Format | Left out | `null` | A default |
 //! |---|---|---|---|
-//! | CDR from IDL | The missing end of an appendable type; an optional member not there | Never | A member absent from a mutable type: its `@default`, or zero, `false`, `""`, empty, or a struct of these |
+//! | CDR from IDL | The missing end of an appendable type; an optional member not there | Never | A member absent from a mutable type: its `@default` (one value, on a sequence or array too), or zero, `false`, `""`, empty, or a struct of these |
 //! | Protobuf | A member of a `oneof` (proto3's `optional` too) not set | A message field not set | Any other field not set: the field's default, empty if repeated or a map |
 //! | JSON | A key not written | A `null` written | Never |
 //! | FlatBuffers | A string, struct, table, vector or union not written | An optional scalar (`= null`) not written | Any other scalar not written: the schema's default, deprecated fields too |

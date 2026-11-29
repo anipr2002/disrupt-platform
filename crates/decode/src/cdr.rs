@@ -1158,6 +1158,50 @@ mod tests {
         );
     }
 
+    /// An `M` of `idl` with every member left out.
+    fn all_left_out(idl: &str) -> serde_json::Value {
+        let mut w = Writer::new(0x13);
+        let at = w.open();
+        w.close(at);
+        whole(&omgidl(idl, "M"), &w.bytes()).to_json()
+    }
+
+    // `buildFieldDeserInfo` (`@foxglove/omgidl-serialization` 1.2.5) keeps the `@default`
+    // of any member that is not a struct or union, and `getFieldDefault` returns it before
+    // looking at the member's shape: a sequence is shown as the annotation's one value.
+    #[test]
+    fn decode_should_give_a_sequence_left_out_its_default_annotations_value_as_foxglove_does() {
+        assert_eq!(
+            all_left_out(
+                r#"@mutable struct M { @default(5) sequence<long> s; @default("x") sequence<string> t; };"#
+            ),
+            json!({"s": 5, "t": "x"})
+        );
+    }
+
+    // So is an array, of one dimension or several.
+    #[test]
+    fn decode_should_give_an_array_left_out_its_default_annotations_value_as_foxglove_does() {
+        assert_eq!(
+            all_left_out(
+                "@mutable struct M { @default(1.5) double pair[2]; @default(2) short grid[2][2]; };"
+            ),
+            json!({"pair": 1.5, "grid": 2})
+        );
+    }
+
+    // A sequence of structs is a struct member to `buildFieldDeserInfo`, which keeps no
+    // `@default` for one, so `getFieldDefault` gives it an empty sequence.
+    #[test]
+    fn decode_should_pass_over_a_default_annotation_on_a_sequence_of_structs() {
+        assert_eq!(
+            all_left_out(
+                "struct P { long a; }; @mutable struct M { @default(5) sequence<P> ps; };"
+            ),
+            json!({"ps": []})
+        );
+    }
+
     // `#getComplexDeserInfoDefault` (DeserializationInfoCache.ts) gives a struct its
     // members' defaults, leaving out its optional members.
     #[test]
