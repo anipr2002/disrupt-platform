@@ -79,9 +79,11 @@
 //! ```
 
 pub(crate) mod dispatch;
+mod diagnostics;
 mod log;
 mod plot;
 mod raw;
+mod states;
 mod values;
 
 use std::collections::BTreeSet;
@@ -111,6 +113,10 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("log", log::make),
     // Gauge, Indicator and Table: the latest value at a message path.
     ("values", values::make),
+    // State Transitions: each path's changes of value over time.
+    ("state_transitions", states::make),
+    // Diagnostics: the latest status of each hardware id and name.
+    ("diagnostics", diagnostics::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.
