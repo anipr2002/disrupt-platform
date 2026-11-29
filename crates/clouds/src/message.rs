@@ -489,4 +489,202 @@ mod tests {
             }
         );
     }
+
+    /// One cloud, as each encoding carries it: the SDK's kd-tree payload, at 1.7e9 s and
+    /// 5 ns, in frame `lidar`, at (1, 2, 3) and unturned.
+    mod encodings {
+        use disrupt_decode::Decoder;
+        use foxglove::Encode;
+        use foxglove::messages as fox;
+        use serde::Serialize;
+
+        use super::super::*;
+        use crate::testing::{expected, fixture, payload};
+
+        fn sent() -> PointCloud {
+            PointCloud {
+                timestamp: Time {
+                    sec: 1_700_000_000,
+                    nsec: 5,
+                },
+                frame_id: "lidar".into(),
+                pose: Pose {
+                    position: [1.0, 2.0, 3.0],
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                },
+                cloud: expected("sdk-kdtree-12").unwrap(),
+            }
+        }
+
+        fn foxglove_message() -> fox::CompressedPointCloud {
+            fox::CompressedPointCloud {
+                timestamp: Some(fox::Timestamp::new(1_700_000_000, 5)),
+                frame_id: "lidar".into(),
+                pose: Some(fox::Pose {
+                    position: Some(fox::Vector3 {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0,
+                    }),
+                    orientation: Some(fox::Quaternion {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 1.0,
+                    }),
+                }),
+                data: payload("sdk-kdtree-12").into(),
+                format: "draco".into(),
+            }
+        }
+
+        fn read(decoder: &Decoder, data: &[u8]) -> Result<PointCloud, CloudError> {
+            decode_message(&decoder.decode(data).unwrap())
+        }
+
+        #[test]
+        fn decode_message_should_read_protobuf_the_sdk_wrote() {
+            let schema = fox::CompressedPointCloud::get_schema().unwrap();
+            let decoder =
+                Decoder::new("protobuf", &schema.name, &schema.encoding, &schema.data).unwrap();
+            let mut data = Vec::new();
+            foxglove_message().encode(&mut data).unwrap();
+
+            assert_eq!(read(&decoder, &data), Ok(sent()));
+        }
+
+        // The SDK's JSON writes bytes as base64, which Foxglove's JSON Schema marks so.
+        #[test]
+        fn decode_message_should_read_json_the_sdk_wrote_with_its_schema() {
+            let schema = fixture("schemas/jsonschema/CompressedPointCloud.json");
+            let decoder = Decoder::new(
+                "json",
+                "foxglove.CompressedPointCloud",
+                "jsonschema",
+                &schema,
+            )
+            .unwrap();
+            let data = serde_json::to_vec(&foxglove_message()).unwrap();
+
+            assert_eq!(read(&decoder, &data), Ok(sent()));
+        }
+
+        // Without a schema, nothing says the base64 is bytes.
+        #[test]
+        fn decode_message_should_refuse_json_the_sdk_wrote_without_a_schema() {
+            let decoder = Decoder::new("json", "foxglove.CompressedPointCloud", "", b"").unwrap();
+            let data = serde_json::to_vec(&foxglove_message()).unwrap();
+
+            let result = read(&decoder, &data);
+
+            assert!(
+                matches!(result, Err(CloudError::Message { field: "data", .. })),
+                "{result:?}"
+            );
+        }
+
+        #[test]
+        fn decode_message_should_read_flatbuffers_flatc_wrote() {
+            let schema = fixture("schemas/flatbuffer/CompressedPointCloud.bfbs");
+            let decoder = Decoder::new(
+                "flatbuffer",
+                "foxglove.CompressedPointCloud",
+                "flatbuffer",
+                &schema,
+            )
+            .unwrap();
+            let data = fixture("schemas/flatbuffer/compressed_point_cloud.bin");
+
+            assert_eq!(read(&decoder, &data), Ok(sent()));
+        }
+
+        #[derive(Serialize)]
+        struct Vector3 {
+            x: f64,
+            y: f64,
+            z: f64,
+        }
+
+        #[derive(Serialize)]
+        struct Quaternion {
+            x: f64,
+            y: f64,
+            z: f64,
+            w: f64,
+        }
+
+        #[derive(Serialize)]
+        struct PoseCdr {
+            position: Vector3,
+            orientation: Quaternion,
+        }
+
+        /// `foxglove_msgs/msg/CompressedPointCloud` and `foxglove::CompressedPointCloud`
+        /// lay out alike in CDR; only the seconds' sign differs, which these do not reach.
+        #[derive(Serialize)]
+        struct CompressedCdr {
+            sec: u32,
+            nsec: u32,
+            frame_id: String,
+            pose: PoseCdr,
+            data: Vec<u8>,
+            format: String,
+        }
+
+        fn cdr_message() -> Vec<u8> {
+            let message = CompressedCdr {
+                sec: 1_700_000_000,
+                nsec: 5,
+                frame_id: "lidar".into(),
+                pose: PoseCdr {
+                    position: Vector3 {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0,
+                    },
+                    orientation: Quaternion {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 1.0,
+                    },
+                },
+                data: payload("sdk-kdtree-12"),
+                format: "draco".into(),
+            };
+            cdr::serialize::<_, _, cdr::CdrLe>(&message, cdr::Infinite).unwrap()
+        }
+
+        #[test]
+        fn decode_message_should_read_ros2_cdr_of_foxglove_msgs() {
+            let schema = fixture("schemas/ros2/CompressedPointCloud.msg");
+            let decoder = Decoder::new(
+                "cdr",
+                "foxglove_msgs/msg/CompressedPointCloud",
+                "ros2msg",
+                &schema,
+            )
+            .unwrap();
+
+            assert_eq!(read(&decoder, &cdr_message()), Ok(sent()));
+        }
+
+        #[test]
+        fn decode_message_should_read_cdr_of_foxgloves_omgidl() {
+            let schema: Vec<u8> = [
+                "Time",
+                "Vector3",
+                "Quaternion",
+                "Pose",
+                "CompressedPointCloud",
+            ]
+            .iter()
+            .flat_map(|name| fixture(&format!("schemas/omgidl/{name}.idl")))
+            .collect();
+            let decoder =
+                Decoder::new("cdr", "foxglove::CompressedPointCloud", "omgidl", &schema).unwrap();
+
+            assert_eq!(read(&decoder, &cdr_message()), Ok(sent()));
+        }
+    }
 }

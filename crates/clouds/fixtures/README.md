@@ -58,3 +58,22 @@ Two payloads the app refuses are read by this crate, and its tests say why:
 `sdk-lossless` (its float64 field: Google's JavaScript binding cannot hand float64 values
 over) and `sdk-empty` (Google's decoder fails on draco-core's coding of an empty integer
 attribute).
+
+## `schemas/`: the message in each encoding
+
+Foxglove's own schemas for `CompressedPointCloud` and what it includes, copied from the
+Foxglove SDK (`a1f0d77`, `schemas/`, MIT, `LICENSE-foxglove-sdk`):
+
+- `jsonschema/`: its JSON Schema, which marks `data` as base64. The tests read the message
+  the SDK's Rust crate writes with serde, and its protobuf through the SDK's own encoder.
+- `flatbuffer/`: its `.fbs` files, compiled to `.bfbs` by flatc 25.12.19, and
+  `compressed_point_cloud.bin`, which flatc wrote from the `.json` beside it, holding
+  `sdk-kdtree-12` (`generate.sh`).
+- `omgidl/`: its OMG IDL files, which the tests put together as one text, as a channel
+  sends it.
+- `ros2/CompressedPointCloud.msg`: `foxglove_msgs/msg/CompressedPointCloud` as a bridge
+  sends it: the SDK's `.msg`, then the definitions it uses as foxglove_bridge sent them from
+  ROS 2 Jazzy (copied from `crates/decode/fixtures/ros2/fixture_pose/schema`).
+
+The CDR messages, for both, are written in the tests by the `cdr` crate, which the SDK uses
+for its OMG IDL types.

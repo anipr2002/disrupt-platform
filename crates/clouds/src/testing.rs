@@ -90,6 +90,11 @@ pub fn position_values(cloud: &PackedCloud) -> Vec<[f32; 3]> {
         .collect()
 }
 
+/// A file under `fixtures`.
+pub fn fixture(path: &str) -> Vec<u8> {
+    std::fs::read(fixtures().join(path)).unwrap()
+}
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
