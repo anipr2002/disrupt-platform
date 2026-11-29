@@ -1971,6 +1971,7 @@ dependencies = [
 name = "disrupt-scene-data"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "disrupt-clouds",
  "disrupt-decode",
  "foxglove",

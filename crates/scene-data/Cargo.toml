@@ -11,6 +11,8 @@ disrupt-clouds = { path = "../clouds" }
 thiserror.workspace = true
 
 [dev-dependencies]
+# The example's errors.
+anyhow.workspace = true
 # The captured fixtures name their channel in JSON.
 serde_json.workspace = true
 # Foxglove's own messages, written by the SDK's own encoders. Only its messages; no server.
