@@ -3,6 +3,7 @@
 mod drawing;
 mod geometry;
 mod read;
+mod thin;
 
 pub use disrupt_clouds::{Pose, Time};
 pub use drawing::{
