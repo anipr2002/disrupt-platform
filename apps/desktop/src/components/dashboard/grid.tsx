@@ -72,13 +72,6 @@ const SLIDE_WITHIN_MS = 600;
 const PREVIEW_OFFSET = { x: 14, y: 18 };
 const PREVIEW_MARGIN = 8;
 
-/**
- * While a panel is dragged: the grabbing hand wherever the pointer goes, over buttons,
- * hairlines and canvases alike, and no text selected on the way.
- */
-const DRAG_STYLE =
-  "html[data-panel-drag],html[data-panel-drag] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}";
-
 /** A new panel dragged onto the grid from outside it, such as from "Add panel". */
 export interface NewPanelDrag {
   title: string;
@@ -237,6 +230,7 @@ export function DashboardGrid({
   const previewRef = useRef<HTMLDivElement>(null);
   const previewTitleRef = useRef<HTMLSpanElement>(null);
   const previewTypeRef = useRef<HTMLSpanElement>(null);
+  const shieldRef = useRef<HTMLDivElement>(null);
   // The preview floats above everything, outside any transformed ancestor.
   const [portal, setPortal] = useState<HTMLElement | null>(null);
   useEffect(() => setPortal(document.body), []);
@@ -435,7 +429,15 @@ export function DashboardGrid({
     const overlay = overlayRef.current;
     const caret = caretRef.current;
     const preview = previewRef.current;
-    if (start.button !== 0 || !container || !overlay || !caret || !preview)
+    const shield = shieldRef.current;
+    if (
+      start.button !== 0 ||
+      !container ||
+      !overlay ||
+      !caret ||
+      !preview ||
+      !shield
+    )
       return;
     const pointer = start.pointerId;
     const from = { x: start.clientX, y: start.clientY };
@@ -538,12 +540,16 @@ export function DashboardGrid({
         source.item.onStart?.();
         fresh = source.item.make();
       }
+      const holder = capture ?? container;
       try {
-        (capture ?? container).setPointerCapture(pointer);
+        holder.setPointerCapture(pointer);
       } catch {
         // The pointer is already gone; the window still hears it let go.
       }
-      document.documentElement.dataset.panelDrag = "";
+      // The grabbing hand wherever the pointer goes, and nothing under it hovered or
+      // selected: one element shown, not a rule that restyles the whole page.
+      shield.hidden = false;
+      holder.style.cursor = "grabbing";
       container.dataset.dragging = movingId ?? "new";
       if (movingId) {
         const section = panelEls.current.get(movingId);
@@ -603,7 +609,8 @@ export function DashboardGrid({
       const landing = drop ? aim?.landing : undefined;
       hideAim();
       preview.hidden = true;
-      delete document.documentElement.dataset.panelDrag;
+      shield.hidden = true;
+      (capture ?? container).style.cursor = "";
       delete container.dataset.dragging;
       for (const element of dimmed) delete element.dataset.dragSource;
       if (!landing) return;
@@ -738,7 +745,6 @@ export function DashboardGrid({
         dragging === "divider" && "select-none",
       )}
     >
-      <style>{DRAG_STYLE}</style>
       {behind}
       {layout === null && empty}
 
@@ -763,7 +769,7 @@ export function DashboardGrid({
               <div
                 role="tablist"
                 aria-label="Panels"
-                className="flex h-full min-w-0 flex-1 cursor-grab items-center overflow-x-auto [scrollbar-width:none]"
+                className="flex h-full min-w-0 flex-1 cursor-grab items-center overflow-x-auto [scrollbar-width:none] active:cursor-grabbing"
                 // The bar beside the tabs drags the panel shown, as a title bar does.
                 onPointerDown={(event) => {
                   if (event.target !== event.currentTarget || !shown) return;
@@ -1051,6 +1057,17 @@ export function DashboardGrid({
         aria-hidden
         className="pointer-events-none absolute z-50 rounded-full bg-indigo-500"
       />
+      {portal &&
+        createPortal(
+          <div
+            ref={shieldRef}
+            data-testid="dashboard-drag-shield"
+            hidden
+            aria-hidden
+            className="fixed inset-0 z-[99] cursor-grabbing select-none"
+          />,
+          portal,
+        )}
       {portal &&
         createPortal(
           <div
