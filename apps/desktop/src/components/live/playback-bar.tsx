@@ -87,7 +87,7 @@ export function PlaybackBar({
   useEffect(() => {
     if (length <= 0n) return;
     viewRef.current = {
-      spanNs: Number(length) * 1.02,
+      spanNs: Math.round(Number(length) * 1.02),
       endNs: endNs + length / 100n,
     };
   }, [viewRef, length, endNs]);
