@@ -230,7 +230,13 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         '[data-testid="plot-readout"]',
       )) {
         const reading = byPath.get(span.dataset.path ?? "");
-        writeReading(span, reading ? describeAt(reading) : "");
+        if (reading) writeReading(span, describeAt(reading));
+        else if (span.dataset.text !== undefined) {
+          // Nothing to read: the reading's fixed-width boxes give their room back.
+          span.replaceChildren();
+          delete span.dataset.text;
+          delete span.dataset.width;
+        }
       }
     };
 

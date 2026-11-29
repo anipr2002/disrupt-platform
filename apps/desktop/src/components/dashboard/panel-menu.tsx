@@ -27,18 +27,11 @@ export interface MenuItem {
 }
 
 /**
- * A bridge's own panels, offered until the registry draws their types: its Plot, of
- * message paths chosen in the panel. Raw Messages are added from the topic list.
+ * A bridge's own panels, offered until the registry draws their types. None now: the
+ * registry draws Plot, Image and Raw Messages (`src/panels/`). A dashboard that already
+ * holds the bridge's own Plot or Raw Messages still draws them.
  */
-export const BRIDGE_PANELS: readonly MenuItem[] = [
-  {
-    key: "Plot",
-    title: "Plot",
-    words: "Numbers from message paths over time",
-    drawn: true,
-    make: () => ({ kind: "plot", signals: [] }),
-  },
-];
+export const BRIDGE_PANELS: readonly MenuItem[] = [];
 
 /** Foxglove's own words for the panels the app does not draw yet. */
 const WORDS: Record<string, string> = {
