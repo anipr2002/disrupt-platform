@@ -3,10 +3,12 @@
 
 use disrupt_decode::Value;
 
+use crate::points::ColourBy;
 use crate::points::PointOptions;
 use crate::{
-    Drawing, Entities, Markers, SceneError, compressed_point_cloud, foxglove_laser_scan,
-    foxglove_point_cloud, laser_scan, point_cloud2,
+    Drawing, Entities, Markers, SceneError, compressed_point_cloud, foxglove_grid,
+    foxglove_laser_scan, foxglove_point_cloud, foxglove_pose, foxglove_poses, laser_scan,
+    occupancy_grid, path, point_cloud2, pose_array, pose_stamped,
 };
 
 /// The messages drawn so far.
@@ -28,6 +30,20 @@ pub enum Kind {
     MarkerArray,
     /// `foxglove.SceneUpdate`.
     SceneUpdate,
+    /// `nav_msgs/OccupancyGrid`.
+    OccupancyGrid,
+    /// `foxglove.Grid`.
+    FoxgloveGrid,
+    /// `nav_msgs/Path`.
+    Path,
+    /// `geometry_msgs/PoseStamped`.
+    PoseStamped,
+    /// `geometry_msgs/PoseArray`.
+    PoseArray,
+    /// `foxglove.PoseInFrame`.
+    FoxglovePose,
+    /// `foxglove.PosesInFrame`.
+    FoxglovePoses,
 }
 
 impl Kind {
@@ -45,6 +61,13 @@ impl Kind {
             (Some("PointCloud"), _) => Kind::FoxglovePointCloud,
             (Some("CompressedPointCloud"), _) => Kind::CompressedPointCloud,
             (Some("SceneUpdate"), _) => Kind::SceneUpdate,
+            (Some("Grid"), _) => Kind::FoxgloveGrid,
+            (Some("PoseInFrame"), _) => Kind::FoxglovePose,
+            (Some("PosesInFrame"), _) => Kind::FoxglovePoses,
+            (_, "nav_msgs/OccupancyGrid") => Kind::OccupancyGrid,
+            (_, "nav_msgs/Path") => Kind::Path,
+            (_, "geometry_msgs/PoseStamped") => Kind::PoseStamped,
+            (_, "geometry_msgs/PoseArray") => Kind::PoseArray,
             (_, "sensor_msgs/LaserScan") => Kind::LaserScan,
             (_, "sensor_msgs/PointCloud2") => Kind::PointCloud2,
             (_, "visualization_msgs/Marker") => Kind::Marker,
@@ -103,6 +126,13 @@ impl Topic {
             Kind::PointCloud2 => point_cloud2(message, options)?,
             Kind::FoxglovePointCloud => foxglove_point_cloud(message, options)?,
             Kind::CompressedPointCloud => compressed_point_cloud(message, options)?,
+            Kind::OccupancyGrid => occupancy_grid(message)?,
+            Kind::FoxgloveGrid => foxglove_grid(message, grid_field(options))?,
+            Kind::Path => path(message)?,
+            Kind::PoseStamped => pose_stamped(message)?,
+            Kind::PoseArray => pose_array(message)?,
+            Kind::FoxglovePose => foxglove_pose(message)?,
+            Kind::FoxglovePoses => foxglove_poses(message)?,
         };
         let problems = drawn.problems.clone();
         self.latest = Some(drawn);
@@ -124,5 +154,13 @@ impl Topic {
         self.markers.clear();
         self.entities.clear();
         self.latest = None;
+    }
+}
+
+/// The field a grid is coloured by: the one a value colour mode names, else its first.
+pub fn grid_field(options: &PointOptions) -> &str {
+    match &options.colour {
+        ColourBy::Value(field) => field,
+        _ => "",
     }
 }

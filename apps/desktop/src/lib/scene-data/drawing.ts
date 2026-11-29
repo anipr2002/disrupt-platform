@@ -513,9 +513,16 @@ function group(c: Cursor): Group {
   return out;
 }
 
-/** Reads a drawing. Throws when the buffer is not one, or ends inside a field. */
-export function decodeDrawing(buffer: ArrayBuffer): Drawing {
-  const c = new Cursor(buffer, 0, buffer.byteLength);
+/**
+ * Reads a drawing that starts `offset` bytes into `buffer` (a multiple of four, so the
+ * views stay aligned) and runs to its end. Throws when it is not one, or ends inside a
+ * field.
+ */
+export function decodeDrawing(buffer: ArrayBuffer, offset = 0): Drawing {
+  if (offset % 4 !== 0) {
+    throw new Error(`a scene drawing must start on four bytes, not ${offset}`);
+  }
+  const c = new Cursor(buffer, offset, buffer.byteLength);
   const magic = c.u32();
   if (magic !== MAGIC) {
     throw new Error(`not a scene drawing: magic 0x${magic.toString(16)}`);

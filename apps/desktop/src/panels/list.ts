@@ -3,14 +3,18 @@
  * entry each, in the order the "Add panel" menu shows them.
  */
 
+import threeD from "./3d";
 import callService from "./call-service";
 import diagnosticStatus from "./diagnostic-status-panel";
 import diagnosticSummary from "./diagnostic-summary";
 import gauge from "./gauge";
+import image from "./image";
 import indicator from "./indicator";
 import markdown from "./markdown";
 import parameters from "./parameters";
+import plot from "./plot";
 import publish from "./publish";
+import rawMessages from "./raw-messages";
 import type { AnyPanel } from "./registry";
 import rosOut from "./ros-out";
 import sourceInfo from "./source-info";
@@ -20,6 +24,10 @@ import teleop from "./teleop";
 import transformTree from "./transform-tree";
 
 export const PANELS: readonly AnyPanel[] = [
+  plot,
+  image,
+  threeD,
+  rawMessages,
   rosOut,
   gauge,
   indicator,

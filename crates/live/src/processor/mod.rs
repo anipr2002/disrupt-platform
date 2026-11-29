@@ -81,10 +81,13 @@
 pub(crate) mod dispatch;
 mod diagnostics;
 mod frames;
+mod image;
 mod log;
 mod plot;
 mod raw;
+mod signals;
 mod states;
+mod three_d;
 mod values;
 
 use std::collections::BTreeSet;
@@ -110,6 +113,12 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("raw_messages", raw::make),
     // Plot: message paths read into engine signals, and paths checked as they are typed.
     ("plot", plot::make),
+    // Image: a topic's latest picture, as pixels at the size the panel shows it.
+    ("image", image::make),
+    // Frames and readings of the engine's signals, for panels that plot them.
+    ("signals", signals::make),
+    // 3D: transforms, the robot from its URDF, and scans, clouds and markers placed by them.
+    ("three_d", three_d::make),
     // Log: log messages kept as rows, filtered, and only the rows shown sent.
     ("log", log::make),
     // Gauge, Indicator and Table: the latest value at a message path.

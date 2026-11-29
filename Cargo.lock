@@ -1894,8 +1894,12 @@ dependencies = [
  "disrupt-engine",
  "disrupt-files",
  "disrupt-foxglove-ws",
+ "disrupt-images",
  "disrupt-paths",
  "disrupt-rosbridge",
+ "disrupt-scene-data",
+ "disrupt-transforms",
+ "disrupt-urdf",
  "foxglove",
  "mcap",
  "serde",
@@ -1904,6 +1908,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "ureq",
 ]
 
 [[package]]

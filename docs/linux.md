@@ -313,3 +313,10 @@ for draw calls, 18080 to 18129 and 18131 (on this computer's network address), a
 free and the ROS containers up. Raw Messages panels stop asking for messages while
 hidden, found with `checkVisibility()` and a fallback for older WebKit; check that a
 hidden panel stops asking in WebKitGTK.
+
+## The 3D panel's meshes (2026-11-29)
+
+- three.js's glTF loader reads a model's textures through `blob:` URLs, and the window's
+  security policy (`apps/desktop/src-tauri/tauri.conf.json`) does not list `blob:`.
+  Check that glTF textures load on WebKitGTK (and in a production build on macOS, which
+  was not checked either).
