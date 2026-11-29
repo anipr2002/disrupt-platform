@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { FOCUS, NUMBER } from "@/components/ui/styles";
+import { FLOATING, FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import {
   applyKey,
   type Orbit,
@@ -431,7 +431,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
             type="button"
             data-testid="three-d-display-frame"
             onClick={() => setChoosing((open) => !open)}
-            className={`flex h-6 items-center gap-1.5 rounded-full px-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 ${FOCUS}`}
+            className={`${PILL_BUTTON} gap-1.5 px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800`}
             title="Display frame: what the view follows"
           >
             <span className={`${NUMBER} text-zinc-800`}>
@@ -446,7 +446,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
             <div
               data-testid="three-d-frames"
               role="menu"
-              className="absolute top-7 left-0 z-10 max-h-64 w-56 overflow-y-auto rounded-xl bg-white p-1 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_8px_24px_-6px_rgba(0,0,0,0.18)]"
+              className={`absolute top-8 left-0 z-10 max-h-64 w-56 overflow-y-auto rounded-xl bg-white p-1 ${FLOATING}`}
               onKeyDown={(event) => {
                 if (event.key === "Escape") setChoosing(false);
               }}
