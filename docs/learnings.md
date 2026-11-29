@@ -4479,3 +4479,31 @@ From the Decode parity agents' work (merged 2026-11-29), read from Foxglove's ow
   limit went on working; the one started to resume it found the checkout changing under
   it and stopped without editing anything. Before resuming a task, check whether its
   process still runs.
+
+## 2026-11-29: XCDR1's parameter lists, as Fast DDS writes them
+
+From the Decoder gap agent's work on `crates/decode` (merged 2026-11-29).
+
+- **pycdr2 cannot write them.** Cyclone's Python IDL writes a mutable type in XCDR1 as if
+  final, and an XCDR1 optional member behind a presence flag. Fast-CDR 2.3.8, Fast DDS's
+  serializer, writes both as DDS-XTypes says, so it writes those fixtures
+  (`crates/decode/fixtures/omgidl/fastcdr.cpp`, built by `fastcdr.sh` with CMake).
+- **Alignment restarts at every parameter and is never put back.** Fast-CDR counts it from
+  the first byte of each parameter's member and goes on from there after it ("Don't
+  POP(origin)"); Foxglove's `CdrReader.memberHeaderV1` does the same. A `double` after an
+  optional `long` sits four bytes later than counting from the message's start puts it.
+- **An absent optional member is written by place:** a parameter header of length 0 in a
+  final or appendable struct, nothing at all in a mutable one.
+- **Foxglove takes the encapsulation header's word for every type inside.** In a plain-CDR
+  message it reads a mutable struct nested in a final one in order, where Fast DDS wrote a
+  parameter list. We read the parameter list, as we read nested XCDR2 headers.
+- **`@default` on a sequence or array** reads in Foxglove as the annotation's one value
+  (`getFieldDefault` returns it before looking at the member's shape). We match it.
+- **ROS 1's `time` in a ROS 2 definition reads with signed seconds**, as Foxglove's ROS 2
+  reader reads every `time`; ROS 1 keeps them unsigned. The compiled path readers needed
+  the same change in three places, which the agreement test between them and the decoder
+  found at merge.
+- **Foxglove's default extensibility is appendable** (`getHeaderNeeds`, after DDS-XTypes
+  7.3.1.2.1.8); ours is final. In XCDR2 with a delimited or parameter-list encapsulation
+  they disagree about a delimiter header before an unannotated nested struct. Not changed
+  yet: for the owner to decide.

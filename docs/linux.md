@@ -274,6 +274,11 @@ Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
   canvas by its width. Open `/design/timeline` and check the tracks line up with their
   names.
 
+## Decoder fixtures (`crates/decode/fixtures/omgidl/`)
+
+- **`fastcdr.sh`**, which builds Fast-CDR to write the XCDR1 fixtures, uses `shasum -a 256`
+  and `mktemp -d`; check both on Linux (`sha256sum` is the usual name there).
+
 ## The end-to-end tests
 
 Run `pnpm test:e2e` on Linux. It needs `pnpm --filter @disrupt/desktop exec

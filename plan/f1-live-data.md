@@ -31,16 +31,15 @@ Every encoding Foxglove reads, from a schema known only at run time:
 |---|---|---|
 | `ros1` | `ros1msg` | Our own reader: little-endian, packed, length-prefixed strings and arrays. *Built* (`crates/decode`) |
 | `cdr` | `ros2msg`, `ros2idl` | Our own reader: XCDR1 as all ROS 2 middleware write it, and XCDR2 with its headers. *Built* (`crates/decode`) |
-| `cdr` | `omgidl` | Our own IDL parser and the same CDR reader, with `@appendable`, `@mutable`, optionals and unions. *Built* |
+| `cdr` | `omgidl` | Our own IDL parser and the same CDR reader, with `@appendable`, `@mutable`, optionals and unions, in XCDR1 (parameter lists included) and XCDR2. *Built* |
 | `protobuf` | `protobuf` | `prost-reflect` over the `FileDescriptorSet`. *Built* |
 | `flatbuffer` | `flatbuffer` | Our own reader of the `.bfbs` reflection schema and the message, since Google's crate needs `unsafe`. *Built* |
 | `json` | `jsonschema` or none | `serde_json`, through a visitor of our own that keeps keys in order; base64 strings become bytes where the schema says so. *Built* |
 
 Messages look as they do in Foxglove (`decisions.md`, 2026-11-29): ROS 2 times as
 `{sec, nsec}`, and fields a message did not carry as Foxglove's reader of each format shows
-them. Not read yet, though Foxglove reads them: XCDR1's optional members and mutable
-structs (parameter lists). A ROS 2 `.msg` that uses ROS 1's `time` keyword reads its
-seconds unsigned, where Foxglove reads them signed.
+them. Where Foxglove misreads what a DDS writer wrote (a mutable type nested in a final one, nested
+XCDR2 headers), the decoder follows the writer.
 
 Foxglove's 48 well-known schemas and the ROS messages panels draw (`sensor_msgs`,
 `geometry_msgs`, `nav_msgs`, `visualization_msgs`, `tf2_msgs`, `diagnostic_msgs`,
