@@ -26,6 +26,7 @@ import {
 } from "@/lib/dashboard/layout";
 import { freshPanelId, panelTitle } from "@/lib/dashboard/panels";
 import type { DataLink } from "@/lib/datalink/client";
+import { actFor } from "@/lib/live/panel-act";
 import type { PanelData, PanelMoment, Source, Topic } from "@/panels/context";
 import { type PanelEnvironment, RegistryPanel } from "@/panels/host";
 import { PANELS } from "@/panels/list";
@@ -241,6 +242,7 @@ export function PanelDashboard({
       clearInterval(asking);
     };
   }, [link, wantsTopics]);
+  const act = useMemo(() => actFor(link, source.kind), [link, source.kind]);
   const environment = useMemo<PanelEnvironment>(
     () => ({
       panels: PANELS,
@@ -248,8 +250,9 @@ export function PanelDashboard({
       topics,
       moment,
       data,
+      act,
     }),
-    [source, topics, moment, data],
+    [source, topics, moment, data, act],
   );
 
   // ── Adding panels ───────────────────────────────────────────────────────────────

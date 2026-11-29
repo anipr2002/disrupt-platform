@@ -79,11 +79,16 @@
 //! ```
 
 pub(crate) mod dispatch;
+mod diagnostics;
+mod frames;
 mod image;
+mod log;
 mod plot;
 mod raw;
 mod signals;
+mod states;
 mod three_d;
+mod values;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -114,6 +119,16 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("signals", signals::make),
     // 3D: transforms, the robot from its URDF, and scans, clouds and markers placed by them.
     ("three_d", three_d::make),
+    // Log: log messages kept as rows, filtered, and only the rows shown sent.
+    ("log", log::make),
+    // Gauge, Indicator and Table: the latest value at a message path.
+    ("values", values::make),
+    // State Transitions: each path's changes of value over time.
+    ("state_transitions", states::make),
+    // Diagnostics: the latest status of each hardware id and name.
+    ("diagnostics", diagnostics::make),
+    // Transform Tree: every frame with its parent and latest transform.
+    ("transform_tree", frames::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.
