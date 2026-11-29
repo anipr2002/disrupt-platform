@@ -1,12 +1,13 @@
-//! The file on disk: positioned reads for indexed access, which need no cursor and so can
-//! be made from any thread at once, and a buffered sequential reader for reading a file
-//! through.
+//! The file a recording is read from: on this computer, by positioned reads, which need
+//! no cursor and so can be made from any thread at once, or over HTTP, by range requests
+//! through one cache of pages ([`crate::remote`]). Either is read through from one place
+//! to its end in large steps.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::FileError;
+use crate::remote::{Http, Remote};
 
 /// Reading a file through goes in large steps, so the disk sees few, long reads.
 const THROUGH_BUFFER: usize = 1 << 20;
@@ -14,9 +15,18 @@ const THROUGH_BUFFER: usize = 1 << 20;
 /// An open file and what it was opened as.
 #[derive(Debug)]
 pub(crate) struct Disk {
-    file: File,
+    source: Source,
+    /// The file, or for a remote one its URL.
     path: PathBuf,
     len: u64,
+}
+
+/// Where a file's bytes come from.
+#[derive(Debug)]
+enum Source {
+    File(File),
+    /// Boxed, since it holds its cache and client and a file holds a handle.
+    Remote(Box<Remote>),
 }
 
 impl Disk {
@@ -29,10 +39,25 @@ impl Disk {
         let file = File::open(path).map_err(io)?;
         let len = file.metadata().map_err(io)?.len();
         Ok(Self {
-            file,
+            source: Source::File(file),
             path: path.to_owned(),
             len,
         })
+    }
+
+    /// Opens the file at `url` over HTTP, as `options` say. Blocks.
+    pub(crate) fn remote(url: &str, options: &Http) -> Result<Self, FileError> {
+        let remote = Remote::open(url, options)?;
+        Ok(Self {
+            len: remote.len(),
+            path: PathBuf::from(url),
+            source: Source::Remote(Box::new(remote)),
+        })
+    }
+
+    /// Whether the file is read over HTTP.
+    pub(crate) fn is_remote(&self) -> bool {
+        matches!(self.source, Source::Remote(_))
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -72,20 +97,35 @@ impl Disk {
                     format!("{len} bytes are said to be here, past the end of the file"),
                 )
             })?;
-        let mut buf = vec![0; size];
-        read_exact_at(&self.file, &mut buf, offset).map_err(|e| self.io(e))?;
-        Ok(buf)
+        match &self.source {
+            Source::File(_) => {
+                let mut buf = vec![0; size];
+                self.read_into(offset, &mut buf)?;
+                Ok(buf)
+            }
+            Source::Remote(remote) => remote.read(offset, len),
+        }
     }
 
-    /// A reader of the file from `offset` to its end, one step at a time. Blocks.
+    /// Fills `buf` with the bytes at `offset`, which the caller has checked are in the
+    /// file. Blocks.
+    fn read_into(&self, offset: u64, buf: &mut [u8]) -> Result<(), FileError> {
+        match &self.source {
+            Source::File(file) => read_exact_at(file, buf, offset).map_err(|e| self.io(e)),
+            Source::Remote(remote) => {
+                buf.copy_from_slice(&remote.read(offset, buf.len() as u64)?);
+                Ok(())
+            }
+        }
+    }
+
+    /// A reader of the file from `offset` to its end, one step at a time. Reads nothing
+    /// until it is asked for bytes.
     pub(crate) fn through(&self, offset: u64) -> Result<Through<'_>, FileError> {
-        // A handle of its own: the positioned reads elsewhere never move a cursor, so the
-        // cursor this one shares with them is its alone.
-        let mut file = self.file.try_clone().map_err(|e| self.io(e))?;
-        file.seek(SeekFrom::Start(offset)).map_err(|e| self.io(e))?;
         Ok(Through {
             disk: self,
-            reader: BufReader::with_capacity(THROUGH_BUFFER, file),
+            window: Vec::new(),
+            window_at: offset,
             pos: offset,
         })
     }
@@ -111,10 +151,13 @@ fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::R
     Ok(())
 }
 
-/// Reads a file from one place to its end, in order.
+/// Reads a file from one place to its end, in order, a window of [`THROUGH_BUFFER`]
+/// bytes at a time.
 pub(crate) struct Through<'a> {
     disk: &'a Disk,
-    reader: BufReader<File>,
+    window: Vec<u8>,
+    /// Where in the file the window starts.
+    window_at: u64,
     pos: u64,
 }
 
@@ -135,12 +178,37 @@ impl Through<'_> {
         let Some(size) = usize::try_from(len).ok().filter(|_| len <= self.left()) else {
             return Ok(None);
         };
-        let mut buf = vec![0; size];
-        self.reader
-            .read_exact(&mut buf)
-            .map_err(|e| self.disk.io(e))?;
+        // What the window holds from here on.
+        let from = usize::try_from(self.pos.saturating_sub(self.window_at))
+            .unwrap_or(usize::MAX)
+            .min(self.window.len());
+        let held = self.window.len() - from;
+        // What is as long as a window takes what the window holds and reads the rest
+        // straight into place, so no byte is read twice or copied through the window.
+        if size >= THROUGH_BUFFER && held < size {
+            let mut bytes = vec![0; size];
+            bytes[..held].copy_from_slice(&self.window[from..]);
+            self.disk
+                .read_into(self.pos + held as u64, &mut bytes[held..])?;
+            self.pos += len;
+            return Ok(Some(bytes));
+        }
+        if held < size {
+            // Keep what the window holds, at its front, and read only what follows it.
+            // The window keeps its allocation from one step to the next, so its pages are
+            // not handed back and faulted in again each time.
+            self.window.copy_within(from.., 0);
+            let want =
+                usize::try_from((THROUGH_BUFFER as u64).min(self.left())).unwrap_or(THROUGH_BUFFER);
+            self.window.resize(want, 0);
+            self.disk
+                .read_into(self.pos + held as u64, &mut self.window[held..])?;
+            self.window_at = self.pos;
+        }
+        let from = (self.pos - self.window_at) as usize;
+        let bytes = self.window[from..from + size].to_vec();
         self.pos += len;
-        Ok(Some(buf))
+        Ok(Some(bytes))
     }
 
     /// A little-endian `u32`, or `None` when fewer than four bytes are left.
@@ -152,18 +220,12 @@ impl Through<'_> {
     }
 
     /// Skips `len` bytes, or returns `false`, skipping nothing, when fewer are left.
-    /// Blocks.
-    pub(crate) fn skip(&mut self, len: u64) -> Result<bool, FileError> {
-        let Some(step) = i64::try_from(len).ok().filter(|_| len <= self.left()) else {
-            return Ok(false);
-        };
-        // Within a file seeking forward never fails, even past its end; the length was
-        // checked against the file's above.
-        self.reader
-            .seek_relative(step)
-            .map_err(|e| self.disk.io(e))?;
+    pub(crate) fn skip(&mut self, len: u64) -> bool {
+        if len > self.left() {
+            return false;
+        }
         self.pos += len;
-        Ok(true)
+        true
     }
 }
 
@@ -224,7 +286,7 @@ mod tests {
         let mut through = disk.through(2).expect("reader");
 
         let first = through.take(3).expect("read");
-        let skipped = through.skip(2).expect("skipped");
+        let skipped = through.skip(2);
         let second = through.take(2).expect("read");
 
         assert_eq!(
@@ -248,7 +310,7 @@ mod tests {
         let (_file, disk) = disk_of(b"0123456789");
         let mut through = disk.through(8).expect("reader");
 
-        let skipped = through.skip(3).expect("no error");
+        let skipped = through.skip(3);
 
         assert_eq!((skipped, through.pos()), (false, 8));
     }
@@ -278,6 +340,54 @@ mod tests {
             matches!(&error, FileError::Io { path, .. } if path == folder.path()),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn through_should_read_across_the_end_of_its_window() {
+        let bytes: Vec<u8> = (0..THROUGH_BUFFER + 100).map(|i| (i % 251) as u8).collect();
+        let (_file, disk) = disk_of(&bytes);
+        let mut through = disk.through(0).expect("reader");
+        through.skip(THROUGH_BUFFER as u64 - 10);
+
+        let taken = through.take(20).expect("read");
+
+        assert_eq!(
+            taken.as_deref(),
+            Some(&bytes[THROUGH_BUFFER - 10..THROUGH_BUFFER + 10])
+        );
+    }
+
+    #[test]
+    fn through_should_take_what_is_as_long_as_a_window_whole() {
+        let bytes: Vec<u8> = (0..THROUGH_BUFFER * 2 + 7)
+            .map(|i| (i % 253) as u8)
+            .collect();
+        let (_file, disk) = disk_of(&bytes);
+        let mut through = disk.through(5).expect("reader");
+
+        let taken = through.take(THROUGH_BUFFER as u64 + 1).expect("read");
+
+        assert_eq!(
+            (taken.as_deref(), through.pos()),
+            (
+                Some(&bytes[5..THROUGH_BUFFER + 6]),
+                THROUGH_BUFFER as u64 + 6
+            )
+        );
+    }
+
+    #[test]
+    fn through_should_take_what_its_window_holds_then_read_the_rest() {
+        let bytes: Vec<u8> = (0..THROUGH_BUFFER * 2 + 7)
+            .map(|i| (i % 249) as u8)
+            .collect();
+        let (_file, disk) = disk_of(&bytes);
+        let mut through = disk.through(0).expect("reader");
+        through.take(4).expect("read");
+
+        let taken = through.take(THROUGH_BUFFER as u64 + 10).expect("read");
+
+        assert_eq!(taken.as_deref(), Some(&bytes[4..THROUGH_BUFFER + 14]));
     }
 
     #[test]

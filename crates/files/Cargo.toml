@@ -23,6 +23,10 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 # file reads in the time of the file divided by the cores.
 rayon.workspace = true
 thiserror.workspace = true
+# Recordings over HTTP are read by range requests with a blocking client, since every
+# read here blocks. Its rustls and ring are already in the workspace's lockfile; gzip is
+# left out, since a compressed answer to a range request is not the range.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 # MCAP compresses chunks with zstd; the same crate as `mcap` uses.
 zstd = "0.14"
 

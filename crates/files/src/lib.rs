@@ -52,6 +52,10 @@
 //! belongs on an async thread. A [`Recording`] reads with positioned reads and holds no
 //! cursor, so it can be shared between threads.
 //!
+//! [`Recording::open_url`] reads MCAP files, bags and ULog files over HTTP, by range
+//! requests through one cache of the file's pages shared by every read of it, so many
+//! topics read at once fetch each page once ([`Http`]).
+//!
 //! A read of many blocks, such as one topic over a whole file, decompresses them on
 //! rayon's thread pool, several at once and ahead of need, so it takes the time of the
 //! file divided by the cores; what it holds ahead is bounded by bytes ([`Messages`],
@@ -70,6 +74,7 @@ mod index;
 mod mcap;
 mod read;
 mod recording;
+mod remote;
 mod source;
 mod ulog;
 
@@ -83,6 +88,7 @@ use bytes::Bytes;
 
 pub use read::{Messages, READ_AHEAD};
 pub use recording::Recording;
+pub use remote::Http;
 pub use source::{Merged, Source};
 
 /// What kind of file a recording is.
@@ -313,6 +319,14 @@ pub enum FileError {
         /// The file.
         path: PathBuf,
         /// What it uses.
+        what: String,
+    },
+    /// A recording could not be read over HTTP.
+    #[error("could not read {url} over HTTP: {what}")]
+    Http {
+        /// Where it was read from.
+        url: String,
+        /// What went wrong.
         what: String,
     },
     /// SQLite could not read a ROS 2 bag.

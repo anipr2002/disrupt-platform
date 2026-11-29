@@ -336,7 +336,7 @@ fn through(
                     .map_err(|what| disk.damaged(at, what))?;
             }
             _ => {
-                if !through.skip(u64::from(data_len))? {
+                if !through.skip(u64::from(data_len)) {
                     break cut;
                 }
             }

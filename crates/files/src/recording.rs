@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::disk::Disk;
 use crate::index::Index;
 use crate::read::{Kind, Reader};
+use crate::remote::Http;
 use crate::{FileError, Format, Message, Messages, Summary, Topics, bag, db3, mcap, ulog};
 
 /// What opening a file finds: its index, for reading, and its summary, for showing.
@@ -36,7 +37,20 @@ impl Recording {
     /// indexes it in memory, and [`Summary::read_through`] says so, why, and what it
     /// cost. Blocks.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, FileError> {
-        let disk = Disk::open(path.as_ref())?;
+        Self::read(Disk::open(path.as_ref())?)
+    }
+
+    /// Opens the recording at `url` over HTTP, as [`Recording::open`] opens a file, by
+    /// range requests through one cache of pages shared by every read of it, as `options`
+    /// say ([`Http`]). Opening an MCAP file or a bag fetches its first page and its index;
+    /// a ULog file is fetched whole. A ROS 2 bag in SQLite cannot be read this way.
+    /// [`Recording::path`] then gives the URL. Blocks.
+    pub fn open_url(url: &str, options: &Http) -> Result<Self, FileError> {
+        Self::read(Disk::remote(url, options)?)
+    }
+
+    /// Opens the recording `disk` holds, telling its format by the bytes it starts with.
+    fn read(disk: Disk) -> Result<Self, FileError> {
         let longest = [mcap::MAGIC, bag::MAGIC, db3::MAGIC, ulog::MAGIC]
             .map(<[u8]>::len)
             .into_iter()
@@ -46,6 +60,11 @@ impl Recording {
             (Kind::Mcap, mcap::open(&disk)?)
         } else if start.starts_with(bag::MAGIC) {
             (Kind::Bag, bag::open(&disk)?)
+        } else if start.starts_with(db3::MAGIC) && disk.is_remote() {
+            return Err(FileError::Unsupported {
+                path: disk.path().to_owned(),
+                what: "a ROS 2 bag in SQLite over HTTP; SQLite reads files on this computer".into(),
+            });
         } else if start.starts_with(db3::MAGIC) {
             let (opened, database) = db3::open(&disk)?;
             (Kind::Db3(database), opened)
@@ -54,7 +73,7 @@ impl Recording {
             (Kind::Ulog(layouts), opened)
         } else {
             return Err(FileError::Unrecognised {
-                path: path.as_ref().to_owned(),
+                path: disk.path().to_owned(),
             });
         };
         Ok(Self {
@@ -67,7 +86,7 @@ impl Recording {
         })
     }
 
-    /// The file.
+    /// The file, or the URL it is read from.
     pub fn path(&self) -> &Path {
         self.reader.disk.path()
     }

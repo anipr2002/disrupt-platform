@@ -5,6 +5,7 @@
 
 pub mod bag;
 pub mod records;
+pub mod server;
 pub mod ulog;
 
 use std::path::{Path, PathBuf};
