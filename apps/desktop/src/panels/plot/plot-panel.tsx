@@ -22,7 +22,7 @@ import {
   type View,
   wheelGesture,
 } from "@/components/trace-panel/view";
-import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import { HAIRLINE, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import type { Reading } from "@/lib/datalink/client";
 import { decodeFrame, type Frame } from "@/lib/datalink/frame";
 import { topicOfPath } from "@/lib/live/panel-data";
@@ -161,6 +161,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
       color: readonly [number, number, number];
     }[],
     paths: [] as (string | null)[],
+    loading: false,
     config,
   });
   drawRef.current = {
@@ -171,6 +172,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         : [{ signalId: signal, color: rgb(s.color) }];
     }),
     paths: series.map((s) => s.path),
+    loading: series.some((s) => statuses.get(s.path)?.loading === true),
     config,
   };
   const signalPath = useMemo(() => {
@@ -293,7 +295,8 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         if (ids.length > 0) {
           const buckets = Math.max(1, Math.min(cols, MAX_BUCKETS));
           const key = `${view.spanNs}|${t1 ?? "live"}|${buckets}|${ids}`;
-          const following = view.endNs === null && live;
+          // A recording's whole range is read in the background: asked again until done.
+          const following = (view.endNs === null && live) || draw.loading;
           if (run.pacer.shouldRequest(key, following)) {
             data
               .ask("signals", {
@@ -540,7 +543,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
             ref={followRef}
             type="button"
             hidden
-            className={`${PILL_BUTTON} absolute top-2 right-2 bg-white px-2.5 text-zinc-600 shadow-[0_0_0_1px_rgba(0,0,0,0.06)] hover:text-zinc-900 ${FOCUS}`}
+            className={`${PILL_BUTTON} ${HAIRLINE} absolute top-2 right-2 bg-white px-2.5 text-zinc-600 hover:text-zinc-900`}
           >
             Follow newest
           </button>
