@@ -661,6 +661,17 @@ mod tests {
         );
     }
 
+    // 4 × 3 in a 2 × 2 box is shown 2 × 2: half as wide but more than half as tall, so it
+    // is demosaiced, and its third row, which binning would leave out, is seen.
+    #[test]
+    fn render_should_bin_only_a_picture_shown_at_half_its_size_both_ways() {
+        let mut data = vec![0u8; 4 * 3];
+        data[8..].fill(255);
+        let shown = render(&raw("bayer_rggb8", 4, 3, &data), &Request::fit(2, 2)).unwrap();
+        assert_eq!((shown.width, shown.height), (2, 2));
+        assert!(shown.pixels[8..].iter().any(|&b| b > 0 && b < 255));
+    }
+
     #[test]
     fn renderer_should_show_a_smaller_picture_after_a_larger_one_as_if_fresh() {
         let large: Vec<u8> = (0..64 * 48 * 2).map(|i| (i * 7 % 251) as u8).collect();
