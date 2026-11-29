@@ -1,5 +1,5 @@
 # Real ROS for tests and for trying the app by hand: foxglove_bridge on ROS 2 Jazzy and on
-# ROS 1 Noetic, each beside a fixture node, and rosbridge on Jazzy. Ports are bound to
+# ROS 1 Noetic, each beside a fixture node, and rosbridge on both. Ports are bound to
 # loopback only, and chosen not to collide with a bridge of the person's own on 8765.
 #
 #   docker compose -f scripts/ros/compose.yaml up -d --build --wait
@@ -31,6 +31,29 @@ services:
       - "127.0.0.1:18766:8765" # foxglove_bridge
     healthcheck:
       test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8765"]
+      interval: 1s
+      timeout: 2s
+      retries: 90
+
+  # rosbridge on ROS 1, in a container of its own joined to the master in `noetic`, so that
+  # adding it changed nothing about the services above: other checkouts start them from
+  # their own copy of this file, and a changed service would be rebuilt under them.
+  noetic-rosbridge:
+    build:
+      context: .
+      dockerfile: noetic-rosbridge.Dockerfile
+    image: disrupt-ros:noetic-rosbridge
+    depends_on:
+      noetic:
+        condition: service_healthy
+    environment:
+      ROS_MASTER_URI: http://noetic:11311
+      ROS_HOSTNAME: noetic-rosbridge
+    ports:
+      # The same port inside: rosbridge on ROS 1 refuses a Host header naming another.
+      - "127.0.0.1:19091:19091" # rosbridge
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/19091"]
       interval: 1s
       timeout: 2s
       retries: 90
