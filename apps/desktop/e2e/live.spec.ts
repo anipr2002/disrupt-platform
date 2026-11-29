@@ -194,7 +194,10 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
   const grid = page.getByTestId("dashboard-grid");
   await expect
     .poll(async () => {
-      const [panel, tiles] = [await side.boundingBox(), await grid.boundingBox()];
+      const [panel, tiles] = [
+        await side.boundingBox(),
+        await grid.boundingBox(),
+      ];
       return panel && tiles && panel.width === 384
         ? tiles.x + tiles.width <= panel.x + 1
         : false;
