@@ -44,7 +44,7 @@ export function ProblemsPanel({
     let current = true;
     const ask = () => {
       link
-        .bridgeProblems()
+        .sourceProblems()
         .then((next) => {
           if (current) setProblems(next);
         })

@@ -1,13 +1,17 @@
 /**
- * The ROS bridges connected to before, newest first, so one can be reached again from
- * the home screen with a click, as machines are; and how each is listed there.
+ * The sources opened before (ROS bridges, rosbridges, recordings), newest first, so one
+ * can be opened again from the home screen with a click, as machines are; and how each
+ * is listed there.
  */
 
 import { seenWhen } from "@/lib/workbench/recent-machines";
-import type { BridgeState, BridgeStatus } from "./bridge";
+import type { BridgeState, BridgeStatus, SourceKind } from "./bridge";
 
 /** The address the home screen offers for a bridge: foxglove_bridge's own default. */
 export const DEFAULT_BRIDGE = "ws://localhost:8765";
+
+/** The address the home screen offers for rosbridge: its own default. */
+export const DEFAULT_ROSBRIDGE = "ws://localhost:9090";
 
 /** Where the list is kept between runs. */
 export const RECENT_BRIDGES_KEY = "disrupt.bridges.v1";
@@ -16,7 +20,9 @@ export const RECENT_BRIDGES_KEY = "disrupt.bridges.v1";
 export const MOST_BRIDGES = 12;
 
 export interface RecentBridge {
-  /** As reached: `ws://host:port`. */
+  /** What kind of source; a list kept before files could be opened holds bridges. */
+  kind: SourceKind;
+  /** As reached, `ws://host:port`; for files, their paths, one per line. */
   url: string;
   /** When it was last connected, in milliseconds since 1970. */
   seenAt: number;
@@ -64,6 +70,10 @@ export function parseRecentBridges(saved: string | null): RecentBridge[] {
         entry.url !== "",
     )
     .map((entry) => ({
+      kind:
+        entry.kind === "rosbridge" || entry.kind === "files"
+          ? (entry.kind as SourceKind)
+          : ("foxglove" as SourceKind),
       url: entry.url as string,
       seenAt: typeof entry.seenAt === "number" ? entry.seenAt : 0,
       rosDistro: typeof entry.rosDistro === "string" ? entry.rosDistro : null,
@@ -76,14 +86,23 @@ export function serializeRecentBridges(list: readonly RecentBridge[]): string {
   return JSON.stringify(list);
 }
 
-/** What the bridge connected now leaves to remember, once it is connected. */
+/** Where a source is reached again: its address, or its files one per line. */
+export function sourceKey(status: BridgeStatus): string | null {
+  if (status.kind === "files") return status.paths.join("\n") || null;
+  return status.url;
+}
+
+/** What the source open now leaves to remember, once it is connected. */
 export function seenBridge(
   status: BridgeStatus,
   now: number,
 ): RecentBridge | null {
-  if (status.state !== "connected" || status.url === null) return null;
+  const url = sourceKey(status);
+  if (status.state !== "connected" || url === null || status.kind === null)
+    return null;
   return {
-    url: status.url,
+    kind: status.kind,
+    url,
     seenAt: now,
     rosDistro: status.server?.rosDistro ?? null,
     topics: status.topics,
@@ -93,6 +112,25 @@ export function seenBridge(
 /** A bridge's address as listed: `localhost:8765`, without the `ws://`. */
 export function bridgeTitle(url: string): string {
   return url.replace(/^ws:\/\//, "");
+}
+
+/** A file's name, without its folders. */
+function fileName(path: string): string {
+  const trimmed = path.replace(/[/\\]+$/, "");
+  return (
+    trimmed.slice(
+      Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1,
+    ) || path
+  );
+}
+
+/** A source as listed: a bridge's address, or the names of its files. */
+export function sourceTitle(kind: SourceKind | null, key: string): string {
+  if (kind !== "files") return bridgeTitle(key);
+  const paths = key.split("\n").filter(Boolean);
+  if (paths.length === 0) return "Files";
+  const first = fileName(paths[0] ?? "");
+  return paths.length === 1 ? first : `${first} and ${paths.length - 1} more`;
 }
 
 /** Where a bridge's connection stands, in words. */
@@ -106,6 +144,7 @@ export const BRIDGE_STATE_WORDS: Record<
 };
 
 export interface BridgeRow {
+  kind: SourceKind;
   url: string;
   title: string;
   /** What it is: a ROS bridge, its distribution and how many topics it had. */
@@ -117,8 +156,19 @@ export interface BridgeRow {
   when: string | null;
 }
 
-function detailOf(rosDistro: string | null, topics: number): string {
-  const what = rosDistro ? `ROS bridge, ${rosDistro}` : "ROS bridge";
+const KIND_WORDS: Record<SourceKind, string> = {
+  foxglove: "ROS bridge",
+  rosbridge: "rosbridge",
+  files: "Recording",
+};
+
+function detailOf(
+  kind: SourceKind,
+  rosDistro: string | null,
+  topics: number,
+): string {
+  const base = KIND_WORDS[kind];
+  const what = rosDistro ? `${base}, ${rosDistro}` : base;
   if (topics <= 0) return what;
   return `${what}, ${topics} ${topics === 1 ? "topic" : "topics"}`;
 }
@@ -133,19 +183,29 @@ export function bridgeRows(
   now: number,
 ): BridgeRow[] {
   const rows: BridgeRow[] = recent.map((bridge) => ({
+    kind: bridge.kind,
     url: bridge.url,
-    title: bridgeTitle(bridge.url),
-    detail: detailOf(bridge.rosDistro, bridge.topics),
+    title: sourceTitle(bridge.kind, bridge.url),
+    detail: detailOf(bridge.kind, bridge.rosDistro, bridge.topics),
     state: null,
     problem: null,
     when: seenWhen(bridge.seenAt, now),
   }));
-  if (!status || status.state === "idle" || status.url === null) return rows;
-  const known = recent.find((bridge) => bridge.url === status.url);
+  const key = status ? sourceKey(status) : null;
+  if (
+    !status ||
+    status.state === "idle" ||
+    key === null ||
+    status.kind === null
+  )
+    return rows;
+  const known = recent.find((bridge) => bridge.url === key);
   const open: BridgeRow = {
-    url: status.url,
-    title: bridgeTitle(status.url),
+    kind: status.kind,
+    url: key,
+    title: sourceTitle(status.kind, key),
     detail: detailOf(
+      status.kind,
       status.server?.rosDistro ?? known?.rosDistro ?? null,
       status.topics > 0 ? status.topics : (known?.topics ?? 0),
     ),
@@ -153,5 +213,5 @@ export function bridgeRows(
     problem: status.state === "connected" ? null : status.problem,
     when: null,
   };
-  return [open, ...rows.filter((row) => row.url !== status.url)];
+  return [open, ...rows.filter((row) => row.url !== key)];
 }

@@ -3,13 +3,13 @@
 import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
-import type { PathCheck } from "@/lib/live/bridge";
+import { type PathCheck, readPath, type WirePath } from "@/lib/live/bridge";
 import { applySuggestion, keyAction, problemSpan } from "@/lib/live/path-input";
 import { FLOATING, FOCUS } from "../ui/styles";
 
 /**
  * Where a message path is typed for a plot, as `/odom.pose.pose.position.x`. Rust
- * checks it against the bridge's topics at each key and suggests what can come next:
+ * checks it against the source's topics at each key and suggests what can come next:
  * topics, then fields, then functions. The checker's message says what is wrong while
  * it is wrong, with the part it is about underlined; Enter adds the path once it
  * reaches a single number.
@@ -38,8 +38,10 @@ export function PathField({
 
   useEffect(() => {
     const ask = ++asked.current;
+    // Plot's processor checks paths; a field is not a panel, so it asks under its own name.
     link
-      .bridgePath(text)
+      .sourceAsk("path-field", "plot", { check: text })
+      .then(({ body }) => readPath(body as WirePath))
       .then((next) => {
         // Only the answer for the text as it is now.
         if (ask === asked.current) {
