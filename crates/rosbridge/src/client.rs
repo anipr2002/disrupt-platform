@@ -50,7 +50,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::protocol::{
     self, Channel, ChannelId, Decoder, Ids, Level, Listed, ProtocolError, PublicationId,
-    RequestKind, RosVersion, ServerMessage, SubscribeOptions, SubscriptionId, Unreadable,
+    RequestKind, RosVersion, Schema, ServerMessage, SubscribeOptions, SubscriptionId, Unreadable,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -283,6 +283,7 @@ struct Publication {
 #[derive(Debug)]
 struct Watch {
     topic: String,
+    version: RosVersion,
     decoder: disrupt_decode::Decoder,
     asked: Instant,
     /// rosbridge's clock when the first message came, before which a line on `/rosout` is
@@ -307,7 +308,6 @@ struct State {
     /// Topics already reported unreadable, with the type they had then.
     unreadable: HashMap<String, String>,
     subscriptions: HashMap<SubscriptionId, Subscription>,
-    by_topic: HashMap<String, Vec<SubscriptionId>>,
     publications: HashMap<PublicationId, Publication>,
     calls: HashMap<String, oneshot::Sender<Result<Json, ClientError>>>,
     log: WatchState,
@@ -501,9 +501,6 @@ async fn refresh_now_and_then(inner: Weak<Inner>, every: Duration) {
             return;
         };
         let client = Client { inner };
-        if client.is_closed() {
-            return;
-        }
         let result = client.refresh().await;
         let report = {
             let mut state = client.inner.state();
@@ -568,18 +565,28 @@ impl Inner {
                 data,
             } => {
                 let mut wanted = false;
-                if matches!(&state.log, WatchState::Running(w) if w.topic == topic) {
+                if let WatchState::Running(watch) = &mut state.log
+                    && watch.topic == topic
+                {
                     wanted = true;
-                    self.read_log(state, log_time, &data, out);
+                    let since = *watch.since_ns.get_or_insert(log_time);
+                    let version = watch.version;
+                    let line = watch.decoder.decode(&data);
+                    self.read_log(state, version, since, line, out);
                 }
-                if matches!(&state.clock, WatchState::Running(w) if w.topic == topic) {
+                if let WatchState::Running(watch) = &state.clock
+                    && watch.topic == topic
+                {
                     wanted = true;
-                    Self::read_clock(state, &data, out);
+                    let clock = watch.decoder.decode(&data);
+                    Self::read_clock(state, &topic, clock, out);
                 }
-                for id in state.by_topic.get(&topic).into_iter().flatten() {
-                    let Some(subscription) = state.subscriptions.get_mut(id) else {
+                // A handful of subscriptions at most, so they are searched rather than
+                // indexed by topic.
+                for (id, subscription) in &mut state.subscriptions {
+                    if subscription.channel.topic != topic {
                         continue;
-                    };
+                    }
                     wanted = true;
                     if !subscription.receiving {
                         subscription.receiving = true;
@@ -640,15 +647,15 @@ impl Inner {
 
     /// Reads a line of `/rosout`, and reports it if rosbridge wrote it about this client or
     /// about itself.
-    fn read_log(&self, state: &mut State, log_time: u64, data: &[u8], out: &mut Vec<Event>) {
-        let Some(version) = state.version else {
-            return;
-        };
-        let WatchState::Running(watch) = &mut state.log else {
-            return;
-        };
-        let since = *watch.since_ns.get_or_insert(log_time);
-        let line = match watch.decoder.decode(data) {
+    fn read_log(
+        &self,
+        state: &mut State,
+        version: RosVersion,
+        since: u64,
+        line: Result<disrupt_decode::Value, disrupt_decode::DecodeError>,
+        out: &mut Vec<Event>,
+    ) {
+        let line = match line {
             Ok(line) => line,
             Err(error) => {
                 state.stats.unreadable += 1;
@@ -659,18 +666,18 @@ impl Inner {
             }
         };
         state.stats.log_lines += 1;
+        // On ROS 2 the first line, whoever wrote it, means rosbridge has joined this client
+        // to the topic; on ROS 1 a line from rosbridge means the link to its log is up.
+        if version == RosVersion::Ros2 {
+            self.log_ready.send_replace(true);
+        }
         let (Some(name), Some(msg)) = (text(&line, "name"), text(&line, "msg")) else {
             return;
         };
-        let from_rosbridge = name.contains("rosbridge");
-        // On ROS 2 the first line, whoever wrote it, means rosbridge has joined this client
-        // to the topic; on ROS 1 a line from rosbridge means the link to its log is up.
-        if from_rosbridge || version == RosVersion::Ros2 {
-            self.log_ready.send_replace(true);
-        }
-        if !from_rosbridge {
+        if !name.contains("rosbridge") {
             return;
         }
+        self.log_ready.send_replace(true);
         let level = line
             .get("level")
             .and_then(disrupt_decode::Value::as_f64)
@@ -702,17 +709,18 @@ impl Inner {
         }
     }
 
-    fn read_clock(state: &mut State, data: &[u8], out: &mut Vec<Event>) {
-        let WatchState::Running(watch) = &state.clock else {
-            return;
-        };
-        let time = match watch.decoder.decode(data) {
+    fn read_clock(
+        state: &mut State,
+        topic: &str,
+        clock: Result<disrupt_decode::Value, disrupt_decode::DecodeError>,
+        out: &mut Vec<Event>,
+    ) {
+        let time = match clock {
             Ok(clock) => clock.get("clock").and_then(time_ns),
             Err(error) => {
                 state.stats.unreadable += 1;
                 out.push(Event::Problem(format!(
-                    "the time on {} could not be read: {error}",
-                    watch.topic
+                    "the time on {topic} could not be read: {error}"
                 )));
                 return;
             }
@@ -727,9 +735,7 @@ impl Inner {
     fn refused(&self, state: &mut State, kind: RequestKind, reason: String, out: &mut Vec<Event>) {
         let request = match kind {
             RequestKind::Subscription(id) => {
-                if let Some(subscription) = state.subscriptions.remove(&id) {
-                    forget_topic(state, &subscription.channel.topic, id);
-                }
+                state.subscriptions.remove(&id);
                 Request::Subscribe(id)
             }
             RequestKind::Publication(id) if reason.starts_with("advertise") => {
@@ -769,7 +775,6 @@ impl Inner {
         let mut state = self.state();
         state.closed = Some(why.clone());
         state.subscriptions.clear();
-        state.by_topic.clear();
         for (_, waiting) in state.calls.drain() {
             let _ = waiting.send(Err(ClientError::Closed(why.clone())));
         }
@@ -794,11 +799,43 @@ impl Inner {
     }
 }
 
-fn forget_topic(state: &mut State, topic: &str, id: SubscriptionId) {
-    if let Some(ids) = state.by_topic.get_mut(topic) {
-        ids.retain(|other| *other != id);
-        if ids.is_empty() {
-            state.by_topic.remove(topic);
+/// Readies one of the client's own subscriptions, or says why it cannot be made.
+fn start_watch(
+    state: &mut State,
+    version: RosVersion,
+    kind: RequestKind,
+    topic: &str,
+    schema: &Schema,
+) -> Result<(), String> {
+    let slot = match kind {
+        RequestKind::Log => &mut state.log,
+        _ => &mut state.clock,
+    };
+    match disrupt_decode::Decoder::new(
+        version.encoding(),
+        &schema.name,
+        &schema.encoding,
+        &schema.data,
+    ) {
+        Ok(decoder) => {
+            *slot = WatchState::Running(Watch {
+                topic: topic.to_string(),
+                version,
+                decoder,
+                asked: Instant::now(),
+                since_ns: None,
+                silence_reported: false,
+            });
+            Ok(())
+        }
+        Err(why) => {
+            *slot = WatchState::Failed;
+            Err(match kind {
+                RequestKind::Log => format!(
+                    "rosbridge's log on {ROSOUT} cannot be read, so what it refuses will go unseen: {why}"
+                ),
+                _ => format!("the time on {topic} cannot be read: {why}"),
+            })
         }
     }
 }
@@ -873,11 +910,6 @@ impl Client {
             // Known before the request goes, so the first message finds its subscription.
             for channel in wanted {
                 let id = state.next();
-                state
-                    .by_topic
-                    .entry(channel.topic.clone())
-                    .or_default()
-                    .push(id);
                 state.subscriptions.insert(
                     id,
                     Subscription {
@@ -912,9 +944,7 @@ impl Client {
             let mut ended = Vec::new();
             for id in subscriptions {
                 if let Some(subscription) = state.subscriptions.remove(id) {
-                    let topic = subscription.channel.topic.clone();
-                    forget_topic(&mut state, &topic, *id);
-                    ended.push((*id, topic));
+                    ended.push((*id, subscription.channel.topic.clone()));
                 }
             }
             ended
@@ -1037,7 +1067,7 @@ impl Client {
     pub async fn refresh(&self) -> Result<(), ClientError> {
         let values = self.call_service(LISTING, &json!({})).await?;
         let listed = protocol::parse_listing(&values)?;
-        self.apply(listed).await;
+        self.apply(self.ros_version(), listed).await;
         Ok(())
     }
 
@@ -1059,18 +1089,15 @@ impl Client {
             }
         };
         self.inner.state().version = Some(version);
-        self.apply(listed).await;
+        self.apply(version, listed).await;
         Ok(())
     }
 
     /// Takes a new listing: reports what changed, and starts the client's own
     /// subscriptions to the log and the clock once their topics appear.
-    async fn apply(&self, listed: Vec<Listed>) {
+    async fn apply(&self, version: RosVersion, listed: Vec<Listed>) {
         let (events, starts) = {
             let mut state = self.inner.state();
-            let Some(version) = state.version else {
-                return;
-            };
             let mut advertised = Vec::new();
             let mut unreadable = Vec::new();
             let mut gone: Vec<ChannelId> = Vec::new();
@@ -1146,93 +1173,49 @@ impl Client {
                     unreadable,
                 });
             }
+            // Every channel has a schema; one without is no topic to watch.
+            let described = |topic: &str| {
+                let channel = state.channels.get(topic)?;
+                Some((channel.topic.clone(), Arc::clone(channel.schema.as_ref()?)))
+            };
             let mut starts = Vec::new();
-            if self.inner.watch_log && matches!(state.log, WatchState::Waiting) {
-                let log = state.channels.get(ROSOUT).cloned();
-                if let Some(channel) = log.filter(|c| {
-                    c.schema
-                        .as_ref()
-                        .is_some_and(|s| s.name == version.log_type())
-                }) {
-                    starts.push((RequestKind::Log, channel));
-                }
+            if self.inner.watch_log
+                && matches!(state.log, WatchState::Waiting)
+                && let Some((topic, schema)) = described(ROSOUT)
+                && schema.name == version.log_type()
+            {
+                starts.push((RequestKind::Log, topic, schema));
             }
             if matches!(state.clock, WatchState::Waiting)
                 && let Some(clock) = self.inner.clock_topic.as_deref()
-                && let Some(channel) = state.channels.get(clock).cloned()
+                && let Some((topic, schema)) = described(clock)
             {
-                starts.push((RequestKind::Clock, channel));
+                starts.push((RequestKind::Clock, topic, schema));
             }
-            let mut events_and_starts = Vec::new();
-            for (kind, channel) in starts {
-                match self.start_watch(&mut state, kind, &channel) {
-                    Ok(()) => events_and_starts.push((kind, channel)),
-                    Err(problem) => events.push(Event::Problem(problem)),
+            starts.retain(|(kind, topic, schema)| {
+                match start_watch(&mut state, version, *kind, topic, schema) {
+                    Ok(()) => true,
+                    Err(problem) => {
+                        events.push(Event::Problem(problem));
+                        false
+                    }
                 }
-            }
-            (events, events_and_starts)
+            });
+            (events, starts)
         };
         for event in events {
             let _ = self.inner.events.send(event).await;
         }
-        for (kind, channel) in starts {
-            let type_name = channel.schema.as_ref().map_or("", |s| s.name.as_str());
+        for (kind, topic, schema) in starts {
             let _ = self
                 .inner
                 .send(protocol::subscribe(
                     &self.inner.ids.make(kind),
-                    &channel.topic,
-                    type_name,
+                    &topic,
+                    &schema.name,
                     &SubscribeOptions::default(),
                 ))
                 .await;
-        }
-    }
-
-    /// Readies one of the client's own subscriptions, or says why it cannot be made.
-    fn start_watch(
-        &self,
-        state: &mut State,
-        kind: RequestKind,
-        channel: &Channel,
-    ) -> Result<(), String> {
-        let slot = match kind {
-            RequestKind::Log => &mut state.log,
-            _ => &mut state.clock,
-        };
-        let made = channel
-            .schema
-            .as_ref()
-            .ok_or_else(|| "it has no definition".to_string())
-            .and_then(|schema| {
-                disrupt_decode::Decoder::new(
-                    &channel.encoding,
-                    &schema.name,
-                    &schema.encoding,
-                    &schema.data,
-                )
-                .map_err(|error| error.to_string())
-            });
-        match made {
-            Ok(decoder) => {
-                *slot = WatchState::Running(Watch {
-                    topic: channel.topic.clone(),
-                    decoder,
-                    asked: Instant::now(),
-                    since_ns: None,
-                    silence_reported: false,
-                });
-                Ok(())
-            }
-            Err(why) => {
-                *slot = WatchState::Failed;
-                Err(match kind {
-                    RequestKind::Log => format!(
-                        "rosbridge's log on {ROSOUT} cannot be read, so what it refuses will go unseen: {why}"
-                    ),
-                    _ => format!("the time on {} cannot be read: {why}", channel.topic),
-                })
-            }
         }
     }
 
@@ -1264,5 +1247,52 @@ impl Client {
     /// Closes the connection. [`Event::Closed`] follows once rosbridge agrees.
     pub async fn close(&self) {
         let _ = self.inner.outgoing.send(Frame::Close(None)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use disrupt_decode::Value;
+
+    use super::*;
+
+    fn message(fields: &[(&str, Value)]) -> Value {
+        Value::Message(
+            fields
+                .iter()
+                .map(|(name, value)| (Arc::from(*name), value.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn time_should_be_read_from_ros2_and_ros1_stamps() {
+        let ros2 = message(&[("sec", Value::Int(42)), ("nanosec", Value::UInt(7))]);
+        let ros1 = message(&[("sec", Value::Int(43)), ("nsec", Value::UInt(8))]);
+
+        assert_eq!(time_ns(&ros2), Some(42_000_000_007));
+        assert_eq!(time_ns(&ros1), Some(43_000_000_008));
+    }
+
+    #[test]
+    fn time_should_be_none_without_nanoseconds() {
+        assert_eq!(time_ns(&message(&[("sec", Value::Int(42))])), None);
+    }
+
+    #[test]
+    fn time_should_be_none_before_1970() {
+        let before = message(&[("sec", Value::Int(-1)), ("nanosec", Value::UInt(0))]);
+
+        assert_eq!(time_ns(&before), None);
+    }
+
+    #[test]
+    fn text_should_be_none_for_a_field_that_is_not_text() {
+        let line = message(&[("name", Value::Int(1))]);
+
+        assert_eq!(text(&line, "name"), None);
+        assert_eq!(text(&line, "missing"), None);
     }
 }

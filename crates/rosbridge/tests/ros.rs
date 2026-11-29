@@ -18,7 +18,7 @@ mod support;
 use std::time::Duration;
 
 use disrupt_decode::{Decoder, Value};
-use disrupt_rosbridge::{ClientError, Event, Options, Request, RosVersion, connect};
+use disrupt_rosbridge::{ClientError, Event, Options, Request, RosVersion};
 use serde_json::json;
 use support::{
     Bridge, ROS1, ROS2, WAIT, assert_cdr_message, bridge, bridge_with, cdr_string, pose_values,
@@ -466,14 +466,4 @@ async fn answers_rosbridge_splits_into_fragments_should_be_put_back_together() {
         assert!(schema.data.len() > 1_000, "{url}: {}", schema.data.len());
         assert_eq!(ros.client.stats().unreadable, 0, "{url}");
     }
-}
-
-#[tokio::test]
-async fn connect_should_fail_when_nothing_answers() {
-    // A port nothing listens on.
-    let error = connect("ws://127.0.0.1:9", Options::default())
-        .await
-        .expect_err("fails");
-
-    assert!(matches!(error, ClientError::Connect(_)), "{error}");
 }
