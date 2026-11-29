@@ -41,6 +41,8 @@
 //! | `{"type":"save_dashboard","id":91,"machine":"…","dashboard":{…},"show":true}` | text: a `dashboards` reply, once the dashboard is written, in place of the one with its id or after the others; refused, saying why, when it is not one the app can show. With `show`, or when none was shown, it becomes the one shown. `show` is optional |
 //! | `{"type":"delete_dashboard","id":92,"machine":"…","dashboard":"d1"}` | text: a `dashboards` reply; the first left is shown when the one shown goes |
 //! | `{"type":"show_dashboard","id":93,"machine":"…","dashboard":"d2"}` | text: a `dashboards` reply with that one shown |
+//! | `{"type":"import_layout","id":94,"machine":"…","dashboard":"d3","name":"Bench","text":"{…}","show":true}` | text: `{"type":"imported","id":94,"kept","revision","shown","dashboards":[…],"unshown":["…"]}`, once the Foxglove layout `text` is kept as the dashboard `d3`, its text beside it; `unshown` says in words what of the layout it does not show. Refused, saying why, when `text` is not a layout. `show` is optional |
+//! | `{"type":"export_layout","id":95,"machine":"…","dashboard":{…}}` | text: `{"type":"layout","id":95,"text":"{…}"}`, the dashboard as a Foxglove layout: written into the layout it was imported from, byte for byte where nothing changed, else into one of its own |
 //! | `{"type":"do_command","id":17,"component":"gen1","command":{…}}` | text: `{"type":"command_result","id":17,"result":{…}}`, the component's answer. `confirmed` as for `control` |
 //! | `{"type":"image","id":18,"component":"cam1","source":"color"}` | binary picture, layout below. `source` is optional |
 //! | `{"type":"image","id":49,"component":"cam1","at_ns":"…"}` | binary picture: the newest one taken by then that is still kept |
@@ -487,6 +489,7 @@
 mod calibration;
 mod cloud;
 mod drawn;
+mod layouts;
 mod motion;
 mod picture;
 mod protocol;

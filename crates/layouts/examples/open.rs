@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 
 use disrupt_dashboards::{Direction, Node, Panel};
-use disrupt_layouts::{Layout, open, save};
+use disrupt_layouts::{Layout, open, panel_name, save};
 
 fn main() -> ExitCode {
     let Some(path) = std::env::args().nth(1) else {
@@ -82,6 +82,16 @@ fn print(node: &Node, depth: usize) {
                     ""
                 };
                 println!("{indent}{mark}{}", describe(panel));
+                if let Panel::Tab { tabs, active, .. } = panel {
+                    for (n, page) in tabs.iter().enumerate() {
+                        let shown = if n == *active { " (shown)" } else { "" };
+                        println!("{indent}  tab {:?}{shown}:", page.title);
+                        match &page.layout {
+                            Some(layout) => print(layout, depth + 2),
+                            None => println!("{indent}    (empty)"),
+                        }
+                    }
+                }
             }
         }
     }
@@ -96,5 +106,14 @@ fn describe(panel: &Panel) -> String {
         Panel::Log { id } => format!("log {id}"),
         Panel::Readings { id, signals } => format!("readings {id}: {}", signals.join(", ")),
         Panel::RawMessages { id, topic } => format!("raw messages {id}: {topic}"),
+        Panel::Generic {
+            id,
+            panel_type,
+            config,
+        } => {
+            let size = serde_json::to_string(config).map_or(0, |text| text.len());
+            format!("{} {id} ({size} bytes of settings)", panel_name(panel_type))
+        }
+        Panel::Tab { id, tabs, .. } => format!("Tab {id}, {} tabs", tabs.len()),
     }
 }

@@ -1734,6 +1734,7 @@ dependencies = [
  "disrupt-dashboards",
  "disrupt-draw",
  "disrupt-engine",
+ "disrupt-layouts",
  "disrupt-live",
  "disrupt-machine",
  "disrupt-recorder",

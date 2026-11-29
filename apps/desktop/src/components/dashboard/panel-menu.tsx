@@ -1,0 +1,280 @@
+"use client";
+
+import { Popover } from "@base-ui/react/popover";
+import uFuzzy from "@leeoniya/ufuzzy";
+import { clsx } from "clsx";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Panel } from "@/lib/dashboard/layout";
+import type { SourceKind } from "@/panels/context";
+import { FOXGLOVE_NAMES } from "@/panels/names";
+import { type AnyPanel, panelsFor } from "@/panels/registry";
+import { FLOATING, FOCUS } from "../ui/styles";
+
+/** A panel as the menu offers it, before it has an id. */
+export type NewPanel =
+  | Omit<Extract<Panel, { kind: "panel" }>, "id">
+  | Omit<Extract<Panel, { kind: "tab" }>, "id">
+  | Omit<Extract<Panel, { kind: "plot" }>, "id">;
+
+/** One row of the menu. */
+export interface MenuItem {
+  key: string;
+  title: string;
+  words: string;
+  /** False for a panel the app keeps but does not draw yet. */
+  drawn: boolean;
+  make: () => NewPanel;
+}
+
+/**
+ * A bridge's own panels, offered until the registry draws their types: its Plot, of
+ * message paths chosen in the panel. Raw Messages are added from the topic list.
+ */
+export const BRIDGE_PANELS: readonly MenuItem[] = [
+  {
+    key: "Plot",
+    title: "Plot",
+    words: "Numbers from message paths over time",
+    drawn: true,
+    make: () => ({ kind: "plot", signals: [] }),
+  },
+];
+
+/** Foxglove's own words for the panels the app does not draw yet. */
+const WORDS: Record<string, string> = {
+  "3D": "Transforms, markers, point clouds, robot models, maps",
+  Image: "Camera pictures and video, with annotations",
+  Plot: "Numbers from message paths over time",
+  StateTransitions: "A signal's states over time",
+  Gauge: "A value on a dial or a bar",
+  Indicator: "A value's colour by rules",
+  Table: "An array as sortable rows",
+  RawMessages: "A message as a tree",
+  RosOut: "Log messages, filtered by level and node",
+  Teleop: "Twist messages from a pad",
+  Publish: "A message written as JSON",
+  CallService: "A service called with JSON",
+  Parameters: "Parameters read and written",
+  DiagnosticSummary: "Every diagnostic's status",
+  DiagnosticStatusPanel: "One diagnostic in detail",
+  map: "GNSS fixes and GeoJSON on map tiles",
+  TopicGraph: "Nodes, topics and services",
+  TransformTree: "Frames and their parents",
+  Audio: "Sound from audio messages",
+  GlobalVariableSliderPanel: "A variable set by a slider",
+  NodePlayground: "TypeScript turning topics into topics",
+  TwoDimensionalPlot: "Points of one series against another",
+  PlaybackPerformance: "How fast playback runs",
+};
+
+/** Foxglove's types never offered: legacy ones, and Tab, which is offered as itself. */
+const NOT_OFFERED = new Set(["3D Panel", "ImageViewPanel", "Tab"]);
+
+/**
+ * What the "Add panel" menu offers on a source of `kind`: the panels the registry draws
+ * there, the source's own `extra` panels, a Tab panel, and then every other Foxglove
+ * panel, which keeps its tile and settings and says it is not available yet.
+ */
+export function menuItems(
+  panels: readonly AnyPanel[],
+  kind: SourceKind,
+  extra: readonly MenuItem[],
+): MenuItem[] {
+  const drawn: MenuItem[] = panelsFor(panels, kind).map((definition) => ({
+    key: definition.type,
+    title: definition.title,
+    words: definition.words,
+    drawn: true,
+    make: () => ({
+      kind: "panel",
+      type: definition.type,
+      config: structuredClone(definition.defaultConfig) as Record<
+        string,
+        unknown
+      >,
+    }),
+  }));
+  const tab: MenuItem = {
+    key: "Tab",
+    title: "Tab",
+    words: "Named tabs, each holding panels of its own",
+    drawn: true,
+    make: () => ({
+      kind: "tab",
+      tabs: [{ title: "Tab 1", layout: null }],
+      active: 0,
+    }),
+  };
+  // A source's own panel gives way to the registry's of the same type.
+  const registered = new Set(drawn.map((d) => d.key));
+  const own = extra.filter((e) => !registered.has(e.key));
+  const known = new Set([...registered, ...own.map((e) => e.key)]);
+  const later: MenuItem[] = Object.entries(FOXGLOVE_NAMES)
+    .filter(([type]) => !known.has(type) && !NOT_OFFERED.has(type))
+    .sort(([, a], [, b]) => a.localeCompare(b))
+    .map(([type, title]) => ({
+      key: type,
+      title,
+      words: WORDS[type] ?? "",
+      drawn: false,
+      make: () => ({ kind: "panel", type, config: {} }),
+    }));
+  return [...own, ...drawn, tab, ...later];
+}
+
+const fuzzy = new uFuzzy({ intraIns: 2, intraChars: "[a-z\\d' -]" });
+
+/** The items matching `query` by title, then by their words, best first. */
+export function findItems(
+  items: readonly MenuItem[],
+  query: string,
+): MenuItem[] {
+  if (query.trim() === "") return [...items];
+  const rank = (haystack: string[]) => {
+    const [matches, info, order] = fuzzy.search(haystack, query, 1);
+    if (!matches) return [];
+    return info && order ? order.map((at) => info.idx[at]) : matches;
+  };
+  const byTitle = rank(items.map((i) => i.title));
+  const byWords = rank(
+    items.map((i) => `${i.title} ${i.key} ${i.words}`),
+  ).filter((i) => !byTitle.includes(i));
+  return [...byTitle, ...byWords].map((i) => items[i]);
+}
+
+const POPUP = `flex max-h-[min(32rem,80vh)] w-80 origin-(--transform-origin) flex-col rounded-[20px] bg-white p-2 text-[13px] tracking-tight text-zinc-900 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 data-instant:transition-none motion-reduce:transition-none ${FLOATING}`;
+
+/**
+ * The "Add panel" menu: every panel the source can show, found by typing (uFuzzy), the
+ * arrows and Enter to choose. Panels the app does not draw yet follow, quieter.
+ */
+export function PanelMenu({
+  open,
+  anchor,
+  items,
+  instant,
+  onChoose,
+  onClose,
+}: {
+  open: boolean;
+  anchor: Element | null;
+  items: readonly MenuItem[];
+  /** Opened from the keyboard: appears at once. */
+  instant: boolean;
+  onChoose: (item: MenuItem) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [at, setAt] = useState(0);
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      setAt(0);
+    }
+  }, [open]);
+  const found = useMemo(() => findItems(items, query), [items, query]);
+  const firstLater = found.findIndex((item) => !item.drawn);
+  useEffect(() => {
+    list.current
+      ?.querySelector<HTMLElement>(`[data-index="${at}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [at]);
+
+  const choose = (item: MenuItem | undefined) => {
+    if (!item) return;
+    onChoose(item);
+    onClose();
+  };
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <Popover.Portal>
+        <Popover.Positioner
+          anchor={anchor}
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          collisionPadding={12}
+          className="z-50"
+        >
+          <Popover.Popup
+            data-testid="panel-menu"
+            data-instant={instant || undefined}
+            className={POPUP}
+          >
+            <input
+              aria-label="Find a panel"
+              placeholder="Find a panel"
+              value={query}
+              // biome-ignore lint/a11y/noAutofocus: opened to choose a panel
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setAt(0);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setAt((now) => Math.min(now + 1, found.length - 1));
+                } else if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setAt((now) => Math.max(now - 1, 0));
+                } else if (event.key === "Enter") {
+                  event.preventDefault();
+                  choose(found[at]);
+                }
+              }}
+              className={`mx-1 mb-1.5 h-8 shrink-0 rounded-lg bg-zinc-100 px-2.5 text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`}
+            />
+            <ul ref={list} className="flex min-h-0 flex-col overflow-y-auto">
+              {found.map((item, index) => (
+                <li key={item.key}>
+                  {index === firstLater && (
+                    <p className="px-2.5 pt-2.5 pb-1 text-[12px] text-zinc-400">
+                      Not available yet: kept with its settings
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="panel-menu-item"
+                    data-type={item.key}
+                    data-index={index}
+                    onMouseMove={() => setAt(index)}
+                    onClick={() => choose(item)}
+                    className={clsx(
+                      "flex w-full flex-col rounded-xl px-2.5 py-1.5 text-left",
+                      index === at && "bg-zinc-50",
+                      FOCUS,
+                    )}
+                  >
+                    <span
+                      className={item.drawn ? "text-zinc-900" : "text-zinc-500"}
+                    >
+                      {item.title}
+                    </span>
+                    {item.words && (
+                      <span className="truncate text-zinc-400">
+                        {item.words}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+              {found.length === 0 && (
+                <p className="px-2.5 py-1.5 text-zinc-500">No panel matches.</p>
+              )}
+            </ul>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
