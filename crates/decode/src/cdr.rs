@@ -495,7 +495,7 @@ impl Reader<'_> {
         name: &str,
         read: impl FnOnce(&mut Cursor<'_>) -> Result<Value, DecodeError>,
     ) -> Result<Value, DecodeError> {
-        if !self.xcdr2 || self.is_primitive(element) {
+        if !self.xcdr2 || self.schema.rosidl || self.is_primitive(element) {
             return read(cursor);
         }
         let end = cursor.dheader(name)?;
@@ -955,6 +955,45 @@ mod tests {
         w.u32(2).string("a").string("bc").close(at);
         // A sequence of primitives has none.
         w.u32(1).i32(5);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"names": ["a", "bc"], "numbers": [5]})
+        );
+    }
+
+    #[test]
+    fn decode_should_read_no_delimiter_header_before_a_ros2_sequence_of_strings_in_xcdr2() {
+        // As Foxglove's ROS 2 reader does (`@foxglove/rosmsg2-serialization` 2.0.3,
+        // `MessageReader.ts`): the count, then the strings.
+        let decoder = Decoder::new(
+            "cdr",
+            "pkg/msg/S",
+            "ros2msg",
+            b"string[] names\nint32[] numbers\n",
+        )
+        .unwrap();
+        let mut w = Writer::new(0x07);
+        w.u32(2).string("a").string("bc").u32(1).i32(5);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"names": ["a", "bc"], "numbers": [5]})
+        );
+    }
+
+    #[test]
+    fn decode_should_read_no_delimiter_header_before_a_ros2idl_sequence_of_strings_in_xcdr2() {
+        // Foxglove reads `ros2idl` with the same ROS 2 reader as `ros2msg`.
+        let decoder = Decoder::new(
+            "cdr",
+            "pkg/msg/S",
+            "ros2idl",
+            b"module pkg { module msg { struct S { sequence<string> names; sequence<int32> numbers; }; }; };",
+        )
+        .unwrap();
+        let mut w = Writer::new(0x07);
+        w.u32(2).string("a").string("bc").u32(1).i32(5);
 
         assert_eq!(
             whole(&decoder, &w.bytes()).to_json(),

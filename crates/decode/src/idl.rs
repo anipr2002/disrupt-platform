@@ -40,7 +40,10 @@ pub(crate) fn parse(text: &str, root: &str, ros2: bool) -> Result<Schema, Decode
     if let Some(token) = parser.tokens.get(parser.pos) {
         return Err(error(token.line, format!("unexpected `{}`", token.tok)));
     }
-    Resolver::new(&parser.decls, ros2)?.schema(root)
+    let mut schema = Resolver::new(&parser.decls, ros2)?.schema(root)?;
+    // Foxglove reads `ros2idl` with its ROS 2 reader, as it reads `ros2msg`.
+    schema.rosidl = ros2;
+    Ok(schema)
 }
 
 fn error(line: usize, reason: impl Into<String>) -> DecodeError {

@@ -423,23 +423,10 @@ pub fn everywhere(
 }
 
 /// Decodes a message the writer wrote, to check the writer.
-///
-/// The decoder refuses a valid CDR message that ends in a sequence of fixed-size messages:
-/// it counts each such element as one byte longer than it can be (`min_size + 1`), so the
-/// count looks larger than the bytes left. Until it is fixed, such a message is decoded
-/// again with slack after it; the compiled reader is always given the exact bytes.
 pub fn decode(decoder: &Decoder, bytes: &[u8], format: Format) -> Value {
-    match (decoder.decode(bytes), format) {
-        (Ok(value), _) => value,
-        (Err(disrupt_decode::DecodeError::TooShort { .. }), Format::Cdr { .. }) => {
-            let mut slack = bytes.to_vec();
-            slack.resize(bytes.len() * 2, 0);
-            decoder
-                .decode(&slack)
-                .unwrap_or_else(|e| panic!("{format:?}: {e}"))
-        }
-        (Err(e), _) => panic!("{format:?}: {e}"),
-    }
+    decoder
+        .decode(bytes)
+        .unwrap_or_else(|e| panic!("{format:?}: {e}"))
 }
 
 /// [`everywhere`] with no variables.

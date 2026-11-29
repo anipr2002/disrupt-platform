@@ -96,6 +96,12 @@ pub(crate) enum Aggregate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Schema {
     pub types: Vec<Aggregate>,
+    /// ROS described these types (`ros1msg`, `ros2msg`, `ros2idl`), so they are read as
+    /// Foxglove's ROS 2 reader reads them: in XCDR2, no delimiter header before a sequence
+    /// or array of strings or messages, though DDS-XTypes writes one. Foxglove reads each
+    /// with `reader.sequenceLength()` alone (`@foxglove/rosmsg2-serialization` 2.0.3,
+    /// `MessageReader.ts`), and ROS 2 middleware writes XCDR1, which has none anyway.
+    pub rosidl: bool,
 }
 
 /// The union discriminator's name in a decoded union, as Foxglove and DDS-JSON name it.
@@ -139,7 +145,10 @@ impl Schema {
                 })
             })
             .collect();
-        Schema { types }
+        Schema {
+            types,
+            rosidl: true,
+        }
     }
 
     /// Puts the type at `root` first, as [`Definitions`] and the reader expect, and points
@@ -169,7 +178,10 @@ impl Schema {
                 }
             }
         }
-        Schema { types }
+        Schema {
+            types,
+            rosidl: false,
+        }
     }
 
     /// The schema as [`Definitions`], which describe the decoded value's shape: an enum is
