@@ -367,6 +367,10 @@ mod tests {
         assert_eq!(entity["arrows"], json!([]));
     }
 
+    // Foxglove reads protobuf with protobufjs's `toObject(message, {defaults: true})`
+    // (parseProtobufSchema.ts in `mcap-support`). Its `converter.toObject` (protobufjs
+    // 7.2.4, src/converter.js) sets every field outside a `oneof` that the message left
+    // out to the field's `typeDefault`, which for a message field is `null`.
     #[test]
     fn decode_should_give_null_for_a_message_field_the_message_left_out() {
         let (decoder, data) = written(&RawImage {
@@ -376,6 +380,7 @@ mod tests {
         assert_eq!(whole(&decoder, &data).get("timestamp"), Some(&Value::Null));
     }
 
+    // `converter.toObject` with `defaults`: a scalar's `typeDefault`.
     #[test]
     fn decode_should_give_protobufs_defaults_for_scalars_the_message_left_out() {
         let (decoder, data) = written(&RawImage::default());
@@ -627,6 +632,8 @@ mod tests {
         assert_eq!(counts[2].1, Value::Int(3));
     }
 
+    // `converter.toObject` gives no default to a field that is `partOf` a `oneof`, and
+    // `Type.fromDescriptor` (ext/descriptor) puts a proto3 `optional` in its own.
     #[test]
     fn decode_should_leave_out_oneof_members_that_are_not_set() {
         let (decoder, data) = extras_message(&[("text", Proto::String("chosen".into()))]);
@@ -643,6 +650,78 @@ mod tests {
             whole(&decoder, &data).to_json(),
             json!({"counts": {}, "maybe": 0, "wait": null, "mode_a": 0, "mode_b": 0})
         );
+    }
+
+    // `converter.toObject` with `defaults`: `[]` for a repeated field, `{}` for a map.
+    #[test]
+    fn decode_should_give_empty_lists_and_maps_for_fields_the_message_left_out() {
+        let (decoder, data) = written(&SceneUpdate::default());
+        let (extras, extras_data) = extras_message(&[]);
+
+        assert_eq!(
+            whole(&decoder, &data).get("deletions"),
+            Some(&Value::Array(vec![]))
+        );
+        assert_eq!(
+            whole(&extras, &extras_data).get("counts"),
+            Some(&Value::Message(vec![]))
+        );
+    }
+
+    /// A proto2 message by hand: a field with a default of its own, and an enum whose
+    /// first value is not zero.
+    fn settings() -> Decoder {
+        let field = |name: &str, number, ty: Type| FieldDescriptorProto {
+            name: Some(name.into()),
+            number: Some(number),
+            r#type: Some(ty as i32),
+            label: Some(Label::Optional as i32),
+            ..Default::default()
+        };
+        let mut count = field("count", 1, Type::Int32);
+        count.default_value = Some("7".into());
+        let mut mode = field("mode", 2, Type::Enum);
+        mode.type_name = Some(".test.Mode".into());
+        let schema = FileDescriptorSet {
+            file: vec![FileDescriptorProto {
+                name: Some("settings.proto".into()),
+                package: Some("test".into()),
+                message_type: vec![DescriptorProto {
+                    name: Some("Settings".into()),
+                    field: vec![count, mode],
+                    ..Default::default()
+                }],
+                enum_type: vec![EnumDescriptorProto {
+                    name: Some("Mode".into()),
+                    value: [("HIGH", 3), ("LOW", 4)]
+                        .iter()
+                        .map(|(name, number)| EnumValueDescriptorProto {
+                            name: Some((*name).into()),
+                            number: Some(*number),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                }],
+                syntax: Some("proto2".into()),
+                ..Default::default()
+            }],
+        }
+        .encode_to_vec();
+        Decoder::new("protobuf", "test.Settings", "protobuf", &schema).unwrap()
+    }
+
+    // protobufjs's `Field.resolve` (src/field.js) takes a field's own `[default = …]`
+    // as its `typeDefault`.
+    #[test]
+    fn decode_should_give_a_proto2_field_left_out_its_own_default_as_foxglove_does() {
+        assert_eq!(whole(&settings(), &[]).get("count"), Some(&Value::Int(7)));
+    }
+
+    // And an enum's first value, whatever its number.
+    #[test]
+    fn decode_should_give_an_enum_left_out_its_first_value_as_foxglove_does() {
+        assert_eq!(whole(&settings(), &[]).get("mode"), Some(&Value::Int(3)));
     }
 
     #[test]

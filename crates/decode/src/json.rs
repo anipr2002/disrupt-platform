@@ -697,6 +697,28 @@ mod tests {
         assert!(matches!(error, DecodeError::Malformed { .. }), "{error:?}");
     }
 
+    // Foxglove reads JSON with `JSON.parse` and then `postprocessValue`
+    // (parseChannel.ts and parseJsonSchema.ts in `mcap-support`), which decodes base64 and
+    // adds nothing, so a property the message did not write is not there, whatever the
+    // schema declares.
+    #[test]
+    fn decode_should_leave_out_a_property_the_message_did_not_write_as_foxglove_does() {
+        let decoder = foxglove_schema("RawImage");
+
+        let image = whole(&decoder, br#"{"frame_id": "camera", "width": 2}"#);
+
+        assert_eq!(keys(&image), ["frame_id", "width"]);
+        assert_eq!(image.get("data"), None);
+    }
+
+    // And a `null` the message did write stays `null`.
+    #[test]
+    fn decode_should_keep_a_null_the_message_wrote_as_foxglove_does() {
+        let decoder = foxglove_schema("RawImage");
+        let image = whole(&decoder, br#"{"frame_id": null}"#);
+        assert_eq!(image.get("frame_id"), Some(&Value::Null));
+    }
+
     #[test]
     fn decode_should_leave_a_null_where_bytes_may_be() {
         let value = plain(REFERRING).decode(br#"{"maybe": null}"#).unwrap();
