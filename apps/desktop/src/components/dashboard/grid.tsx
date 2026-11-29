@@ -491,7 +491,7 @@ export function DashboardGrid({
             className="group/stack pointer-events-none absolute"
             style={{ ...position(stack.rect), zIndex: 2 * stack.level + 1 }}
           >
-            <div className="pointer-events-auto flex h-8 items-center bg-white pr-1">
+            <div className="pointer-events-auto relative flex h-8 items-center bg-white pr-1">
               <div
                 role="tablist"
                 aria-label="Panels"
@@ -557,10 +557,11 @@ export function DashboardGrid({
               {shown && (
                 <div
                   className={clsx(
-                    "flex shrink-0 items-center gap-0.5 transition-opacity duration-150 motion-reduce:transition-none",
+                    // Over the tabs' right end, so a narrow stack's tabs keep their room.
+                    "absolute top-0 right-0 flex h-8 items-center gap-0.5 bg-white pr-1 pl-1 transition-opacity duration-150 motion-reduce:transition-none",
                     isFocused || maximised
                       ? "opacity-100"
-                      : "opacity-0 group-focus-within/stack:opacity-100 group-hover/stack:opacity-100",
+                      : "pointer-events-none opacity-0 group-focus-within/stack:pointer-events-auto group-focus-within/stack:opacity-100 group-hover/stack:pointer-events-auto group-hover/stack:opacity-100",
                   )}
                 >
                   {onAddBeside && (
