@@ -425,6 +425,10 @@ fn a_variable_should_not_be_allowed_outside_slices_filters_and_operands() {
 
 // Functions.
 
+// These examples' headers use a stamp type of their own rather than
+// `builtin_interfaces/Time`, which a ROS 2 reading renames to `{sec, nsec}`, as Foxglove
+// does, and a ROS 1 reading does not: each example is written and read in both, and is
+// about the fields after the header, not the stamp.
 const IMU: Schema = Schema {
     name: "sensor_msgs/msg/Imu",
     text: "\
@@ -440,10 +444,10 @@ float32[] orientation_scalar_first
 uint8 sensor_id
 ================================================================================
 MSG: std_msgs/Header
-builtin_interfaces/Time stamp
+docs/Stamp stamp
 string frame_id
 ================================================================================
-MSG: builtin_interfaces/Time
+MSG: docs/Stamp
 int32 sec
 uint32 nanosec
 ================================================================================
@@ -509,10 +513,10 @@ float64[] velocity
 float64[] effort
 ================================================================================
 MSG: std_msgs/Header
-builtin_interfaces/Time stamp
+docs/Stamp stamp
 string frame_id
 ================================================================================
-MSG: builtin_interfaces/Time
+MSG: docs/Stamp
 int32 sec
 uint32 nanosec
 ",

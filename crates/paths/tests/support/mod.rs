@@ -247,10 +247,14 @@ impl Writer<'_> {
         if ty.fields.is_empty() && self.cdr {
             self.out.push(0);
         }
-        for field in &ty.fields {
-            let field_value = value
-                .get(&field.name)
-                .unwrap_or_else(|| panic!("{} has no {}", ty.name, field.name));
+        // By position, not by name: the made-up values are built from the definition read
+        // as ROS 1, and a ROS 2 reading names a time's nanoseconds `nsec` where ROS 1 keeps
+        // `nanosec`, as Foxglove does. Both readings list the fields in the same order.
+        let Value::Message(values) = value else {
+            panic!("{} is given {value:?}, not a message", ty.name)
+        };
+        assert_eq!(values.len(), ty.fields.len(), "{}", ty.name);
+        for (field, (_, field_value)) in ty.fields.iter().zip(values) {
             match field.repeat {
                 Repeat::Once => self.one(field.ty, field_value),
                 Repeat::Fixed(_) => self.items(field.ty, field_value, false),

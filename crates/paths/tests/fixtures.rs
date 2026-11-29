@@ -86,8 +86,8 @@ fn ros2_pose_should_read_the_same_compiled_and_evaluated() {
     let mut paths = POSE_PATHS.to_vec();
     paths.extend([
         "/p.header.stamp.sec",
-        "/p.header.stamp.nanosec",
-        "/p{header.stamp.nanosec==2}.header",
+        "/p.header.stamp.nsec",
+        "/p{header.stamp.nsec==2}.header",
     ]);
     agree("ros2/fixture_pose", &paths);
 }
@@ -114,7 +114,7 @@ fn ros2_pose_should_give_what_the_fixture_node_published() {
     assert_eq!(first(folder, "/p.header.frame_id"), [json!("map")]);
     assert_eq!(
         first(folder, "/p.header.stamp"),
-        [json!({ "sec": 1, "nanosec": 2 })]
+        [json!({ "sec": 1, "nsec": 2 })]
     );
     assert_eq!(
         first(folder, "/p{header.frame_id==\"map\"}.pose.position.y"),
@@ -149,10 +149,7 @@ fn a_pose_should_be_read_by_walking_past_its_frame_id() {
     // The frame id comes first and varies, so position.x is at no fixed offset.
     assert_eq!(offset("ros2/fixture_pose", "/p.pose.position.x"), None);
     // The stamp before it is fixed.
-    assert_eq!(
-        offset("ros2/fixture_pose", "/p.header.stamp.nanosec"),
-        Some(8)
-    );
+    assert_eq!(offset("ros2/fixture_pose", "/p.header.stamp.nsec"), Some(8));
     assert_eq!(offset("ros1/fixture_pose", "/p.header.stamp.nsec"), Some(8));
     assert_eq!(offset("ros1/fixture_pose", "/p.header.seq"), Some(0));
 }
@@ -164,7 +161,7 @@ fn ros2_log_should_read_the_same_compiled_and_evaluated() {
         &[
             "/rosout",
             "/rosout.stamp.sec",
-            "/rosout.stamp.nanosec",
+            "/rosout.stamp.nsec",
             "/rosout.level",
             "/rosout.name",
             "/rosout.msg",
@@ -253,7 +250,7 @@ fn ros2_parameter_event_should_read_the_same_compiled_and_evaluated() {
         "ros2/parameter_events",
         &[
             "/pe",
-            "/pe.stamp.nanosec",
+            "/pe.stamp.nsec",
             "/pe.node",
             "/pe.new_parameters",
             "/pe.new_parameters.@length",
