@@ -21,8 +21,10 @@ image = { version = "0.25", default-features = false, features = ["png", "webp"]
 [dev-dependencies]
 # The reference pictures' manifest.
 serde_json.workspace = true
-# JPEG pictures to decode, written in the tests and the benchmark.
+# Pictures to decode, written in the tests and the benchmark.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# JPEG with 4:2:0 chroma, as ROS's image_transport writes it through OpenCV.
+jpeg-encoder = "0.7"
 
 [lints]
 workspace = true
