@@ -4835,3 +4835,28 @@ Measured on one M1 Pro while other agents built (load average 10 to 17).
   must be applied as it is read, not on a spawned task.
 - Topic Graph waits for the connection graph to be exposed by `crates/live`, and
   Variable Slider for global variables.
+
+## 2026-11-29: the 3D panel resends a topic's geometry only when it changed
+
+The owner found the 3D panel not smooth on the robot container (robot, a 20,000-point
+cloud, a scan and markers at 10 Hz; transforms and joint states at 30 Hz). Every change
+on any topic made the `three_d` processor answer with the whole scene, about 40 answers
+a second of 330 KB, and the panel rebuilt and re-uploaded every buffer each time. Now the
+drawing is in sections (one per topic, one for the robot), each with a version that
+moves only with its geometry; an answer carries geometry only for sections whose
+version moved, plus every group's place (layout `D3D2`). Measured in headless WebKit at
+1440 × 900 at 2×, orbiting for 12 s:
+
+| | before | after |
+|---|---|---|
+| frame gap p95 / p99 | 19–25 / 27–53 ms | 18 / 19–20 ms |
+| frames over 20 ms | 4–10% | 0–1% |
+| render call mean / max | 8.8–9.9 / 66–132 ms | 0.40–0.46 / 6–8 ms |
+| answers | 37–39 a second × 330 KB | 44 a second × 75 KB |
+
+The GPU side in the Tauri window was not measured. The panel writes User Timing measures
+only while `window.__measureThreeD` is set.
+
+The same afternoon, the dev profile left the crates every source message goes through
+unoptimised (now `opt-level = 3`, see `Cargo.toml`), and a test left running for nine
+hours took two cores.
