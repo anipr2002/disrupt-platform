@@ -1303,6 +1303,13 @@ mod tests {
     }
 
     #[test]
+    fn time_should_be_read_at_its_start() {
+        let start = message(&[("sec", Value::Int(0)), ("nanosec", Value::UInt(5))]);
+
+        assert_eq!(time_ns(&start), Some(5));
+    }
+
+    #[test]
     fn time_should_be_none_without_nanoseconds() {
         assert_eq!(time_ns(&message(&[("sec", Value::Int(42))])), None);
     }

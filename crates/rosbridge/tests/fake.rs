@@ -126,6 +126,47 @@ fn log_line(sec: u64, level: u8, name: &str, msg: &str) -> Vec<u8> {
         .0
 }
 
+/// `rosgraph_msgs/Log`, ROS 1's log line, as ROS 1 writes it: packed, strings after their
+/// length.
+fn ros1_log_line(sec: u32, level: u8, name: &str, msg: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let string = |bytes: &mut Vec<u8>, text: &str| {
+        bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    };
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&sec.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    string(&mut bytes, "");
+    bytes.push(level);
+    for text in [name, msg, "protocol.py", "log"] {
+        string(&mut bytes, text);
+    }
+    bytes.extend_from_slice(&399u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes
+}
+
+/// A ROS 1 robot with rosbridge's log.
+fn ros1_robot() -> Vec<(String, String, String)> {
+    vec![
+        (
+            "/rosout".into(),
+            "rosgraph_msgs/Log".into(),
+            "byte ERROR=8\nHeader header\nbyte level\nstring name\nstring msg\nstring file\n\
+             string function\nuint32 line\nstring[] topics\n\
+             ================================================================================\n\
+             MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n"
+                .into(),
+        ),
+        (
+            "/a".into(),
+            "std_msgs/String".into(),
+            "string data\n".into(),
+        ),
+    ]
+}
+
 fn clock(sec: i32, nanosec: u32) -> Vec<u8> {
     Cdr::new().i32(sec).u32(nanosec).0
 }
@@ -172,8 +213,9 @@ struct Script {
     listing: Option<Json>,
     /// The answer to `get_ros_version`, or that it does not exist.
     version: Option<Json>,
-    /// Whether rosbridge logs that it subscribed this client to `/rosout`, which it does.
-    greet_log: bool,
+    /// What comes on `/rosout` once the client subscribes, each after a pause in ms: by
+    /// default rosbridge's line saying it subscribed the client, as it logs.
+    greeting: Vec<(u64, Frame)>,
     /// Whether to finish the WebSocket handshake.
     handshake: bool,
 }
@@ -183,7 +225,19 @@ impl Default for Script {
         Self {
             listing: Some(listing(&robot())),
             version: None,
-            greet_log: true,
+            greeting: vec![(
+                0,
+                raw(
+                    "/rosout",
+                    T,
+                    &log_line(
+                        T,
+                        20,
+                        "rosbridge_websocket",
+                        "[Client fake] Subscribed to /rosout",
+                    ),
+                ),
+            )],
             handshake: true,
         }
     }
@@ -238,8 +292,14 @@ async fn fake(script: Script) -> Fake {
                             Some(values) => response(&op, true, values.clone()),
                             None => response(&op, false, json!("Service /rosapi/get_ros_version does not exist")),
                         })
-                    } else if op["op"] == "subscribe" && op["topic"] == "/rosout" && script.greet_log {
-                        Some(raw("/rosout", T, &log_line(T, 20, "rosbridge_websocket", "[Client fake] Subscribed to /rosout")))
+                    } else if op["op"] == "subscribe" && op["topic"] == "/rosout" {
+                        for (pause, frame) in &script.greeting {
+                            tokio::time::sleep(Duration::from_millis(*pause)).await;
+                            if ws.send(frame.clone()).await.is_err() {
+                                return;
+                            }
+                        }
+                        None
                     } else {
                         None
                     };
@@ -730,8 +790,9 @@ async fn messages_should_arrive_once_for_each_subscription_to_their_topic() {
     }
     got.sort_unstable();
     assert_eq!(got, [first, second]);
-    assert_eq!(c.client.stats().messages, 2);
-    assert_eq!(c.client.stats().message_bytes, 18);
+    let stats = c.client.stats();
+    assert_eq!((stats.messages, stats.message_bytes), (2, 18));
+    assert_eq!(stats.after_unsubscribe, 0);
 }
 
 #[tokio::test]
@@ -1002,7 +1063,7 @@ async fn rosbridges_warnings_about_itself_should_be_reported_but_not_its_history
 
     // From before this client joined, kept by ROS 2 for late subscribers.
     c.fake
-        .log(T - 5, 30, "Write queue full, dropping outgoing message");
+        .log(T - 5, 40, "Exception calling subscribe callback: before");
     // Not a warning.
     c.fake.log(T + 1, 20, "Client connected. 2 clients total.");
     // Another client's trouble.
@@ -1066,9 +1127,10 @@ async fn a_line_of_the_log_that_cannot_be_read_should_be_a_problem() {
 
 #[tokio::test]
 async fn silence_on_rosout_should_be_said_once() {
+    let started = std::time::Instant::now();
     let mut c = connected(
         Script {
-            greet_log: false,
+            greeting: Vec::new(),
             ..Script::default()
         },
         Options {
@@ -1083,6 +1145,12 @@ async fn silence_on_rosout_should_be_said_once() {
     assert!(
         matches!(&event, Event::Problem(p) if p.starts_with("nothing has come on /rosout")),
         "{event:?}"
+    );
+    // Not before five seconds of silence since subscribing, which connecting began.
+    assert!(
+        started.elapsed() >= Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     c.sentinel().await;
@@ -1184,6 +1252,7 @@ async fn a_clock_that_cannot_be_read_should_be_a_problem() {
         "{event:?}"
     );
     assert_eq!(c.client.time(), None);
+    assert_eq!(c.client.stats().unreadable, 1);
 }
 
 #[tokio::test]
@@ -1290,7 +1359,9 @@ async fn a_frame_that_cannot_be_read_should_be_a_problem_and_the_connection_go_o
         assert!(matches!(event, Event::Problem(_)), "{event:?}");
     }
     c.sentinel().await;
-    assert_eq!(c.client.stats().unreadable, 3);
+    let stats = c.client.stats();
+    assert_eq!(stats.unreadable, 3);
+    assert!(stats.frames >= 4, "{stats:?}");
 }
 
 #[tokio::test]
@@ -1306,6 +1377,7 @@ async fn an_op_this_client_does_not_take_should_be_skipped() {
 #[tokio::test]
 async fn a_dropped_connection_should_close_and_fail_what_waits() {
     let mut c = robot_connected().await;
+    assert!(!c.client.is_closed());
     let client = c.client.clone();
     let call = tokio::spawn(async move { client.call_service("/s", &json!({})).await });
     c.fake.next("call_service").await;
@@ -1402,7 +1474,14 @@ async fn a_reader_that_falls_behind_should_be_told_when_and_for_how_long() {
         match c.events.recv().await.unwrap() {
             Event::Message(m) if m.subscription == subscription => messages += 1,
             Event::HeldBack { waited, from_ns } => {
-                assert!(from_ns > 0);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos() as u64;
+                assert!(
+                    now - from_ns < 60_000_000_000,
+                    "{from_ns} is not this minute"
+                );
                 held.push(waited);
             }
             _ => {}
@@ -1475,7 +1554,7 @@ async fn a_line_of_the_log_without_a_name_or_text_should_be_passed_over() {
     let mut c = connected(
         Script {
             listing: Some(listing(&topics)),
-            greet_log: false,
+            greeting: Vec::new(),
             ..Script::default()
         },
         Options::default(),
@@ -1549,4 +1628,135 @@ async fn requests_after_close_should_fail_as_closed() {
     .await
     .expect("refused once closed");
     assert!(matches!(refused, ClientError::Closed(_)), "{refused}");
+}
+
+#[tokio::test]
+async fn nothing_should_follow_the_end_of_a_connection() {
+    let mut c = connected(
+        Script::default(),
+        Options {
+            refresh_every: Duration::from_millis(20),
+            ..Options::default()
+        },
+    )
+    .await;
+
+    c.fake.push.send(Push::Drop).unwrap();
+    c.until("the end", |event| {
+        matches!(event, Event::Closed(_)).then_some(())
+    })
+    .await;
+
+    let after = tokio::time::timeout(Duration::from_millis(300), c.events.recv()).await;
+    assert!(after.is_err(), "{after:?} came after the end");
+}
+
+#[tokio::test]
+async fn connect_should_go_on_once_any_line_of_the_log_comes_on_ros2() {
+    // On ROS 2 the first line, whoever wrote it, shows rosbridge has joined this client to
+    // /rosout.
+    let started = std::time::Instant::now();
+    let c = connected(
+        Script {
+            greeting: vec![(0, raw("/rosout", T, &log_line(T, 20, "fixture", "hello")))],
+            ..Script::default()
+        },
+        Options::default(),
+    )
+    .await;
+
+    assert!(c.client.watching_log());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn connect_should_wait_for_a_line_from_rosbridge_on_ros1() {
+    // On ROS 1 rosbridge's own last line is latched and comes once the link to it is up;
+    // another node's may come first.
+    let started = std::time::Instant::now();
+    let c = connected(
+        Script {
+            listing: Some(listing(&ros1_robot())),
+            greeting: vec![
+                (
+                    0,
+                    raw(
+                        "/rosout",
+                        T,
+                        &ros1_log_line(T as u32, 2, "/fixture", "hello"),
+                    ),
+                ),
+                (
+                    1_000,
+                    raw(
+                        "/rosout",
+                        T,
+                        &ros1_log_line(
+                            T as u32,
+                            2,
+                            "/rosbridge_websocket",
+                            "[Client 1] Subscribed to /rosout",
+                        ),
+                    ),
+                ),
+            ],
+            ..Script::default()
+        },
+        Options::default(),
+    )
+    .await;
+
+    assert_eq!(c.client.ros_version(), RosVersion::Ros1);
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(1) && took < Duration::from_secs(3),
+        "{took:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_ros1_refusal_should_be_read_from_its_log() {
+    let mut c = connected(
+        Script {
+            listing: Some(listing(&ros1_robot())),
+            greeting: vec![(
+                0,
+                raw(
+                    "/rosout",
+                    T,
+                    &ros1_log_line(
+                        T as u32,
+                        2,
+                        "/rosbridge_websocket",
+                        "[Client 1] Subscribed to /rosout",
+                    ),
+                ),
+            )],
+            ..Script::default()
+        },
+        Options::default(),
+    )
+    .await;
+    let (subscription, id) = c.subscribe("/a").await;
+
+    c.fake.send(raw(
+        "/rosout",
+        T + 1,
+        &ros1_log_line(
+            T as u32 + 1,
+            8,
+            "/rosbridge_websocket",
+            &format!("[Client 1] [id: {id}] subscribe: no"),
+        ),
+    ));
+
+    let event = c.next_event().await;
+    assert!(
+        matches!(&event, Event::Refused { request: Request::Subscribe(s), .. } if *s == subscription),
+        "{event:?}"
+    );
 }

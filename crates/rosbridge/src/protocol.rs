@@ -1205,6 +1205,43 @@ mod tests {
     }
 
     #[test]
+    fn fragments_as_many_and_as_long_as_allowed_should_be_taken() {
+        // One character each, as many fragments as the message has bytes, and the message
+        // exactly as long as allowed.
+        let mut decoder = Decoder::new(WHOLE.len());
+        let parts = fragments("m", WHOLE, 1);
+        let (last, rest) = parts.split_last().unwrap();
+        for part in rest {
+            assert_eq!(decoder.read_text(part).unwrap(), None);
+        }
+
+        let message = decoder.read_text(last).unwrap();
+
+        assert!(
+            matches!(message, Some(ServerMessage::ServiceResponse { .. })),
+            "{message:?}"
+        );
+    }
+
+    #[test]
+    fn a_message_put_back_together_should_give_up_its_place_among_the_half_received() {
+        let mut decoder = decoder();
+        let open = |id: &str, num: u64| {
+            json!({"op": "fragment", "id": id, "data": "x", "num": num, "total": 2}).to_string()
+        };
+        decoder.read_text(&open("x", 0)).unwrap();
+        decoder.read_text(&open("y", 0)).unwrap();
+        // "y" is complete; "xx" is not JSON, so its message is refused, but it is done with.
+        let _ = decoder.read_text(&open("y", 1));
+
+        for n in 0..MOST_PARTIAL_MESSAGES {
+            decoder.read_text(&open(&format!("z{n}"), 0)).unwrap();
+        }
+
+        assert_eq!(decoder.partial_messages(), MOST_PARTIAL_MESSAGES);
+    }
+
+    #[test]
     fn a_fragment_with_a_total_that_is_not_a_count_should_be_refused() {
         let part =
             json!({"op": "fragment", "id": "m", "data": "x", "num": 0, "total": 0.5}).to_string();
@@ -1414,6 +1451,20 @@ mod tests {
                 topics: 2,
                 types: 1,
                 definitions: 1
+            })
+        );
+    }
+
+    #[test]
+    fn listing_with_more_definitions_than_topics_should_be_refused() {
+        let values = json!({"topics": ["/a"], "types": ["t"], "typedefs_full_text": ["", ""]});
+
+        assert_eq!(
+            parse_listing(&values),
+            Err(ProtocolError::ListingLengths {
+                topics: 1,
+                types: 1,
+                definitions: 2
             })
         );
     }
