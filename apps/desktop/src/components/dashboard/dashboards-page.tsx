@@ -25,6 +25,17 @@ import {
 } from "@/lib/dashboard/layout";
 import { freshPanelId, type Offer, panelTitle } from "@/lib/dashboard/panels";
 import { DashboardStore } from "@/lib/dashboard/store";
+import {
+  type CellOffer,
+  cellTitle,
+  INDICATORS,
+  indicatorsOf,
+  LIDAR,
+  namesSetting,
+  RADAR,
+  radarsOf,
+  textSetting,
+} from "@/lib/dashboard/workbench";
 import type {
   DataLink,
   MachineResource,
@@ -46,8 +57,11 @@ import type { View } from "../trace-panel/view";
 import { FOCUS, HAIRLINE, PILL_BUTTON } from "../ui/styles";
 import { ComponentControls } from "../workbench/control-panel";
 import { DashboardGrid } from "./grid";
+import { IndicatorsPanel } from "./indicators-panel";
+import { LidarPanel } from "./lidar-panel";
 import { type Chosen, PanelPicker, type Picking } from "./picker";
 import { PlotPanel, Plots, PlotsLayer } from "./plots";
+import { RadarPanel } from "./radar-panel";
 import { ReadingsPanel } from "./readings-panel";
 import { DashboardSwitcher } from "./switcher";
 
@@ -63,6 +77,8 @@ const ASK_EVERY_MS = 1000;
 const OFFER_WAIT_MS = 3000;
 /** Most signals the strip of time asks about to learn how far back the engine holds. */
 const STRIP_SIGNALS = 64;
+/** How often the engine is asked which cameras give point clouds. */
+const CLOUDS_EVERY_MS = 5000;
 
 const randomId = () => crypto.randomUUID().replaceAll("-", "");
 
@@ -168,6 +184,39 @@ export function DashboardsPage({
     [framed, cameras, drivable, logged, signals.length],
   );
 
+  // The cameras that give point clouds, for a lidar's scan; known once asked.
+  const [clouds, setClouds] = useState<string[] | null>(null);
+  useEffect(() => {
+    let current = true;
+    const ask = () => {
+      link
+        .clouds()
+        .then((names) => {
+          if (!current) return;
+          setClouds((now) =>
+            now && now.join("\n") === names.join("\n") ? now : names,
+          );
+        })
+        .catch(() => {
+          if (current) setClouds((now) => now ?? []);
+        });
+    };
+    ask();
+    const timer = setInterval(ask, CLOUDS_EVERY_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [link]);
+  const cell: CellOffer = useMemo(
+    () => ({
+      radars: radarsOf(signals),
+      clouds: clouds ?? [],
+      indicators: indicatorsOf(signals),
+    }),
+    [signals, clouds],
+  );
+
   // A machine with no dashboard is offered one made from what it has, once that is
   // known, or after a little while without knowing.
   const [waited, setWaited] = useState(false);
@@ -182,8 +231,10 @@ export function DashboardsPage({
       offering.current = false;
       return;
     }
-    // What it has is known once its signals have come in and its frames been read.
-    const known = signals.length > 0 && (playback || framesRead);
+    // What it has is known once its signals have come in, its frames been read and
+    // its cameras asked whether they give point clouds.
+    const known =
+      signals.length > 0 && (playback || framesRead) && clouds !== null;
     if (offering.current || (!known && !waited)) return;
     offering.current = true;
     void store.create(
@@ -191,9 +242,11 @@ export function DashboardsPage({
         resources: playback ? [] : resources,
         signals,
         framed,
+        clouds: clouds ?? [],
       }),
     );
   }, [
+    clouds,
     state.ready,
     state.dashboards.length,
     signals,
@@ -457,6 +510,55 @@ export function DashboardsPage({
         return quiet(
           "A machine has no topics; a ROS bridge's dashboard shows them.",
         );
+      case "panel": {
+        if (panel.type === RADAR) {
+          const sensor = textSetting(panel.config, "sensor");
+          return cell.radars.includes(sensor) ? (
+            <RadarPanel
+              link={link}
+              sensor={sensor}
+              catalog={signals}
+              cursorRef={cursorRef}
+              pointerRef={pointerRef}
+              onError={onError}
+            />
+          ) : (
+            quiet(`${sensor || "This radar"} has not been read yet.`)
+          );
+        }
+        if (panel.type === LIDAR) {
+          const camera = textSetting(panel.config, "camera");
+          return (clouds ?? []).includes(camera) ? (
+            <LidarPanel
+              link={link}
+              camera={camera}
+              cursorRef={cursorRef}
+              pointerRef={pointerRef}
+            />
+          ) : (
+            quiet(`${camera || "This lidar"} gives no point clouds now.`)
+          );
+        }
+        if (panel.type === INDICATORS)
+          return (
+            <IndicatorsPanel
+              link={link}
+              signals={namesSetting(panel.config, "signals")}
+              catalog={signals}
+              cursorRef={cursorRef}
+              pointerRef={pointerRef}
+              onChoose={() => openEdit(panel)}
+              onError={onError}
+            />
+          );
+        return quiet(
+          `A ${panelTitle(panel)} panel is drawn on a ROS bridge's or a recording's dashboard.`,
+        );
+      }
+      case "tab":
+        return quiet(
+          "Tab panels are drawn on a ROS bridge's or a recording's dashboard.",
+        );
     }
   };
 
@@ -529,7 +631,12 @@ export function DashboardsPage({
           renderPanel={renderPanel}
           clear={(panel) => panel.kind === "plot"}
           onEdit={openEdit}
-          editable={(panel) => panel.kind !== "scene" && panel.kind !== "log"}
+          editable={(panel) =>
+            panel.kind !== "scene" &&
+            panel.kind !== "log" &&
+            panel.kind !== "tab" &&
+            (panel.kind !== "panel" || cellTitle(panel.type) !== null)
+          }
           onClose={closePanel}
           mac={mac}
           behind={
@@ -575,6 +682,7 @@ export function DashboardsPage({
         onClose={() => setPicking(null)}
         onChosen={onChosen}
         offer={offer}
+        cell={cell}
         layout={layout}
         catalog={signals}
         instant={instant}

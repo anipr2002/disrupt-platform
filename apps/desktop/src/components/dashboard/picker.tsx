@@ -4,6 +4,7 @@ import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
 import { useEffect, useMemo, useState } from "react";
 import {
+  type Config,
   MOST_SIGNALS,
   type Node,
   PANEL_KINDS,
@@ -16,6 +17,17 @@ import {
   KIND_WORDS,
   type Offer,
 } from "@/lib/dashboard/panels";
+import {
+  CELL_PANELS,
+  type CellOffer,
+  canAddCell,
+  cellConfig,
+  cellTitle,
+  INDICATORS,
+  LIDAR,
+  namesSetting,
+  RADAR,
+} from "@/lib/dashboard/workbench";
 import type { SignalInfo } from "@/lib/datalink/client";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import { searchSignals } from "@/lib/workbench/search";
@@ -28,7 +40,8 @@ export type Chosen =
   | { kind: "plot"; signals: string[] }
   | { kind: "readings"; signals: string[] }
   | { kind: "camera"; camera: string }
-  | { kind: "control"; component: string };
+  | { kind: "control"; component: string }
+  | { kind: "panel"; type: string; config: Config };
 
 /** What the picker is open for: a new panel, or changing what one shows. */
 export type Picking = { kind: "add" } | { kind: "edit"; panel: Panel };
@@ -51,6 +64,7 @@ export function PanelPicker({
   onClose,
   onChosen,
   offer,
+  cell,
   layout,
   catalog,
   instant,
@@ -60,12 +74,16 @@ export function PanelPicker({
   onClose: () => void;
   onChosen: (chosen: Chosen) => void;
   offer: Offer;
+  /** What the machine offers a radar, a lidar's scan and indicators. */
+  cell: CellOffer;
   layout: Node | null;
   catalog: readonly SignalInfo[];
   /** Opened from the keyboard: shown at once, not grown. */
   instant: boolean;
 }) {
   const [kind, setKind] = useState<PanelKind | null>(null);
+  /** One of the cell panels' types, when one is being chosen. */
+  const [cellType, setCellType] = useState<string | null>(null);
   const [chosenSignals, setChosenSignals] = useState<string[]>([]);
   const [query, setQuery] = useState("");
 
@@ -74,13 +92,23 @@ export function PanelPicker({
     if (!picking) return;
     setQuery("");
     if (picking.kind === "edit") {
-      setKind(picking.panel.kind);
       const panel = picking.panel;
-      setChosenSignals(
-        panel.kind === "plot" || panel.kind === "readings" ? panel.signals : [],
-      );
+      if (panel.kind === "panel") {
+        setKind(null);
+        setCellType(panel.type);
+        setChosenSignals(namesSetting(panel.config, "signals"));
+      } else {
+        setKind(panel.kind);
+        setCellType(null);
+        setChosenSignals(
+          panel.kind === "plot" || panel.kind === "readings"
+            ? panel.signals
+            : [],
+        );
+      }
     } else {
       setKind(null);
+      setCellType(null);
       setChosenSignals([]);
     }
   }, [picking]);
@@ -99,12 +127,37 @@ export function PanelPicker({
     if (next === "scene" || next === "log") pick({ kind: next });
     else setKind(next);
   };
+  const chooseCell = (type: string) => {
+    setCellType(type);
+    // Indicators start with every signal that reads as one.
+    if (type === INDICATORS && picking?.kind !== "edit")
+      setChosenSignals(cell.indicators.slice(0, MOST_SIGNALS));
+  };
+  const pickCell = (choice: {
+    sensor?: string;
+    camera?: string;
+    signals?: string[];
+  }) => {
+    if (!cellType) return;
+    pick({
+      kind: "panel",
+      type: cellType,
+      config: cellConfig(cellType, choice),
+    });
+  };
+  const choosingSignals =
+    kind === "plot" || kind === "readings" || cellType === INDICATORS;
+  const stepTitle = cellType
+    ? (cellTitle(cellType) ?? "panel")
+    : kind
+      ? KIND_TITLES[kind]
+      : null;
 
   const title =
     picking?.kind === "edit"
-      ? `Change ${KIND_TITLES[picking.panel.kind].toLowerCase()}`
-      : kind
-        ? `Add ${KIND_TITLES[kind].toLowerCase()}`
+      ? `Change ${(picking.panel.kind === "panel" ? (cellTitle(picking.panel.type) ?? "panel") : KIND_TITLES[picking.panel.kind]).toLowerCase()}`
+      : stepTitle
+        ? `Add ${stepTitle.toLowerCase()}`
         : "Add panel";
 
   return (
@@ -132,7 +185,7 @@ export function PanelPicker({
               {title}
             </Popover.Title>
 
-            {kind === null && (
+            {kind === null && cellType === null && (
               <ul className="flex flex-col">
                 {PANEL_KINDS.map((each) => {
                   const able = canAdd(each, offer, layout);
@@ -162,6 +215,59 @@ export function PanelPicker({
                     </li>
                   );
                 })}
+                {CELL_PANELS.map((each) => {
+                  const able = canAddCell(each.type, cell, offer.signals);
+                  return (
+                    <li key={each.type}>
+                      <button
+                        type="button"
+                        data-testid="picker-kind"
+                        data-kind={each.type}
+                        disabled={!able.ok}
+                        onClick={() => chooseCell(each.type)}
+                        className={ROW}
+                      >
+                        <span className="flex min-w-0 flex-col">
+                          <span
+                            className={
+                              able.ok ? "text-zinc-900" : "text-zinc-400"
+                            }
+                          >
+                            {each.title}
+                          </span>
+                          <span className="text-zinc-400">
+                            {able.ok ? each.words : able.why}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {(cellType === RADAR || cellType === LIDAR) && (
+              <ul className="flex max-h-72 flex-col overflow-y-auto">
+                {(cellType === RADAR ? cell.radars : cell.clouds).map(
+                  (name) => (
+                    <li key={name}>
+                      <button
+                        type="button"
+                        data-testid="picker-choice"
+                        onClick={() =>
+                          pickCell(
+                            cellType === RADAR
+                              ? { sensor: name }
+                              : { camera: name },
+                          )
+                        }
+                        className={ROW}
+                      >
+                        {name}
+                      </button>
+                    </li>
+                  ),
+                )}
               </ul>
             )}
 
@@ -190,12 +296,15 @@ export function PanelPicker({
               </ul>
             )}
 
-            {(kind === "plot" || kind === "readings") && (
+            {choosingSignals && (
               <form
                 className="flex flex-col gap-2"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (chosenSignals.length > 0)
+                  if (chosenSignals.length === 0) return;
+                  if (cellType === INDICATORS)
+                    pickCell({ signals: chosenSignals });
+                  else if (kind === "plot" || kind === "readings")
                     pick({ kind, signals: chosenSignals });
                 }}
               >
@@ -275,7 +384,7 @@ export function PanelPicker({
                   >
                     {picking?.kind === "edit"
                       ? "Show these"
-                      : `Add ${KIND_TITLES[kind].toLowerCase()}`}
+                      : `Add ${(stepTitle ?? "panel").toLowerCase()}`}
                   </button>
                 </div>
               </form>

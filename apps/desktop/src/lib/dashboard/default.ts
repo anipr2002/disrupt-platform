@@ -9,6 +9,14 @@ import { isCamera } from "@/lib/workbench/camera";
 import { armJoints, moverKind, moversOf } from "@/lib/workbench/controls";
 import type { Dashboard, Node, Panel } from "./layout";
 import { MOST_SIGNALS } from "./layout";
+import {
+  cellConfig,
+  INDICATORS,
+  indicatorsOf,
+  LIDAR,
+  RADAR,
+  radarsOf,
+} from "./workbench";
 
 /** What the offered dashboard is called. */
 export const OFFERED_NAME = "Overview";
@@ -21,6 +29,8 @@ export interface MachineHas {
   signals: readonly SignalInfo[];
   /** Whether it has a scene: parts with frames, or something drawn. */
   framed: boolean;
+  /** The cameras that give point clouds, such as a lidar. */
+  clouds?: readonly string[];
 }
 
 /**
@@ -96,6 +106,8 @@ function share(
  * nothing at all gets an empty dashboard.
  */
 export function offeredDashboard(id: string, has: MachineHas): Dashboard {
+  const cell = cellDashboard(id, has);
+  if (cell) return cell;
   const { scene, camera, plot, control } = offeredPanels(has);
   const left = share("column", [
     [scene && stack(scene), 0.62],
@@ -111,6 +123,87 @@ export function offeredDashboard(id: string, has: MachineHas): Dashboard {
     layout: share("row", [
       [left, 0.62],
       [right, 0.38],
+    ]),
+  };
+}
+
+/** A work plot's signals: how much is done, then the forces at the hands. */
+const WORK = [/\/covered_pct$/, /\/force\/[^/]+$/];
+
+/**
+ * The dashboard offered to a robot's cell, a machine with a radar, a lidar or
+ * indicators of what fell: the Scene large at the left, over a plot of the work and
+ * the indicators beside it; at the right, the camera that is not the lidar, over the
+ * radar beside the lidar's scan, over a plot of an arm's joints. Null for a machine
+ * with none of the three, which gets the usual dashboard.
+ */
+export function cellDashboard(id: string, has: MachineHas): Dashboard | null {
+  const clouds = has.clouds ?? [];
+  const radar = radarsOf(has.signals)[0];
+  const lidar = clouds[0];
+  const indicators = indicatorsOf(has.signals).slice(0, MOST_SIGNALS);
+  if (!radar && !lidar && indicators.length === 0) return null;
+
+  const { scene, plot: joints } = offeredPanels(has);
+  const viewer =
+    has.resources.find((r) => isCamera(r) && !clouds.includes(r.name)) ??
+    has.resources.find(isCamera);
+  const work = WORK.flatMap((pattern) =>
+    has.signals.filter((s) => pattern.test(s.name)).map((s) => s.name),
+  ).slice(0, MOST_SIGNALS);
+  const generic = (
+    panelId: string,
+    type: string,
+    choice: Parameters<typeof cellConfig>[1],
+  ): Panel => ({
+    kind: "panel",
+    id: panelId,
+    type,
+    config: cellConfig(type, choice),
+  });
+
+  const left = share("column", [
+    [scene && stack(scene), 0.62],
+    [
+      share("row", [
+        [
+          work.length > 0
+            ? stack({ kind: "plot", id: "work", signals: work })
+            : null,
+          0.62,
+        ],
+        [
+          indicators.length > 0
+            ? stack(generic("indicators", INDICATORS, { signals: indicators }))
+            : null,
+          0.38,
+        ],
+      ]),
+      0.38,
+    ],
+  ]);
+  const right = share("column", [
+    [
+      viewer
+        ? stack({ kind: "camera", id: "camera", camera: viewer.name })
+        : null,
+      0.42,
+    ],
+    [
+      share("row", [
+        [radar ? stack(generic("radar", RADAR, { sensor: radar })) : null, 0.5],
+        [lidar ? stack(generic("lidar", LIDAR, { camera: lidar })) : null, 0.5],
+      ]),
+      0.34,
+    ],
+    [joints && stack(joints), 0.24],
+  ]);
+  return {
+    id,
+    name: "Workbench",
+    layout: share("row", [
+      [left, 0.56],
+      [right, 0.44],
     ]),
   };
 }

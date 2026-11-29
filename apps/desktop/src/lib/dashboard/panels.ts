@@ -7,6 +7,7 @@ import type { PlotCursor } from "@/lib/scene/moment";
 import { PANELS } from "@/panels/list";
 import { titleOf } from "@/panels/registry";
 import { type Node, type Panel, type PanelKind, panelsOf } from "./layout";
+import { cellTitle } from "./workbench";
 
 /** What each kind of panel is called, in the picker and on a tab with nothing chosen. */
 export const KIND_TITLES: Record<PanelKind, string> = {
@@ -54,7 +55,7 @@ export function panelTitle(panel: Panel): string {
     case "raw_messages":
       return panel.topic;
     case "panel":
-      return titleOf(PANELS, panel.type);
+      return cellTitle(panel.type) ?? titleOf(PANELS, panel.type);
     default:
       return KIND_TITLES[panel.kind];
   }
@@ -75,7 +76,7 @@ export function panelTooltip(panel: Panel): string {
     case "raw_messages":
       return `Raw messages: ${panel.topic}`;
     case "panel":
-      return titleOf(PANELS, panel.type);
+      return cellTitle(panel.type) ?? titleOf(PANELS, panel.type);
     case "tab":
       return panel.tabs.length === 1
         ? "Tab panel of 1 tab"

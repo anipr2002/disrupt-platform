@@ -31,12 +31,18 @@ const VERSION = 1;
 /**
  * The mesh set each model's links take. Only models whose link names and frames are
  * those of the maker's description: erh/viam-unitree's G1 body and arms follow
- * Unitree's `g1_29dof.urdf` joint for joint. Disrupt's simulated humanoid does not.
+ * Unitree's `g1_29dof.urdf` joint for joint, and Disrupt's simulated humanoid its
+ * `g1_29dof_rev_1_0.urdf`, the same links within 10 mm.
  */
 const SETS: Readonly<Record<string, string>> = {
   "erh:viam-unitree:g1-body": "unitree-g1-29dof",
   "erh:viam-unitree:g1-left-arm": "unitree-g1-29dof",
   "erh:viam-unitree:g1-right-arm": "unitree-g1-29dof",
+  // Disrupt's simulated G1 takes its frames from Unitree's g1_29dof_rev_1_0.urdf, whose
+  // links are these meshes' links; its waist and shoulders sit up to 10 mm from where
+  // g1_29dof.urdf puts them, too little to see.
+  "disrupt:sim:humanoid-body": "unitree-g1-29dof",
+  "disrupt:sim:humanoid-arm": "unitree-g1-29dof",
 };
 
 /** The mesh set a model's links take, or null for one the app has none for. */
