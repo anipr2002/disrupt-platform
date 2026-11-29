@@ -221,7 +221,12 @@ fn one(definitions: &Definitions, ty: FieldType, rng: &mut Rng) -> Value {
         Primitive::String | Primitive::WString => {
             Value::String(WORDS[rng.below(WORDS.len())].to_string())
         }
-        Primitive::Time => time(i64::from(bits as u32), (bits >> 32) as u32 % 1_000_000_000),
+        // Seconds both ROS versions read alike: ROS 2 reads a `time`'s seconds signed and
+        // ROS 1 unsigned, as Foxglove does; unit tests in `reader.rs` cover the difference.
+        Primitive::Time => time(
+            i64::from(bits as u32 & 0x7fff_ffff),
+            (bits >> 32) as u32 % 1_000_000_000,
+        ),
         Primitive::Duration => time(i64::from(bits as i32), (bits >> 32) as u32 % 1_000_000_000),
     }
 }

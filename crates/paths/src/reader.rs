@@ -586,6 +586,11 @@ impl<'a> Cursor<'a> {
     fn number(&mut self, shape: Shape) -> Option<Result<f64, ReadError>> {
         let p = match shape {
             Shape::Primitive(p) => p,
+            // A `time`'s seconds are signed in ROS 2 and unsigned in ROS 1, as Foxglove reads
+            // them (`rosmsg2-serialization`'s `int32 sec`, `rosmsg-serialization`'s `uint32`).
+            Shape::Sec { duration: false } if self.cdr => {
+                return Some(self.fixed().map(|b| f64::from(i32::from_le_bytes(b))));
+            }
             Shape::Sec { duration: false } | Shape::Nsec => return Some(self.u32().map(f64::from)),
             Shape::Sec { duration: true } => {
                 return Some(self.fixed().map(|b| f64::from(i32::from_le_bytes(b))));
@@ -818,7 +823,8 @@ impl Walker<'_> {
             Shape::Primitive(p) => self.primitive(p, cursor),
             Shape::Sec { duration } => {
                 let bytes = cursor.fixed::<4>()?;
-                Ok(Value::Int(if duration {
+                // A duration's seconds are signed everywhere, a time's only in ROS 2.
+                Ok(Value::Int(if duration || cursor.cdr {
                     i64::from(i32::from_le_bytes(bytes))
                 } else {
                     i64::from(u32::from_le_bytes(bytes))
@@ -851,10 +857,15 @@ impl Walker<'_> {
             Primitive::Float64 => Value::Float(f64::from_le_bytes(cursor.fixed()?)),
             Primitive::String => Value::String(cursor.string()?),
             Primitive::WString => return Err(ReadError::WideString),
+            // Signed seconds in ROS 2, unsigned in ROS 1, as in `number` and the decoder.
             Primitive::Time => {
-                let sec = u32::from_le_bytes(cursor.fixed()?);
+                let sec = if cursor.cdr {
+                    i64::from(i32::from_le_bytes(cursor.fixed()?))
+                } else {
+                    i64::from(u32::from_le_bytes(cursor.fixed()?))
+                };
                 let nsec = u32::from_le_bytes(cursor.fixed()?);
-                self.time(i64::from(sec), nsec)
+                self.time(sec, nsec)
             }
             Primitive::Duration => {
                 let sec = i32::from_le_bytes(cursor.fixed()?);
@@ -1002,6 +1013,48 @@ mod tests {
         let text = "string s\nfloat64 x\n";
         assert_eq!(reader(text, "/t.x", Encoding::Ros1).offset(), None);
         assert_eq!(reader("float64 x\n", "/t", Encoding::Ros1).offset(), None);
+    }
+
+    #[test]
+    fn read_should_take_a_times_seconds_as_signed_in_ros2() {
+        let r = reader("time t\n", "/t.t.sec", Encoding::Cdr);
+        let mut bytes = vec![0x00, 0x01, 0x00, 0x00];
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+
+        assert_eq!(r.read(&bytes, &none()), Ok(vec![Value::Int(-1)]));
+        assert_eq!(r.read_number(&bytes, &none()), Ok(Some(-1.0)));
+    }
+
+    #[test]
+    fn read_should_take_a_whole_times_seconds_as_signed_in_ros2() {
+        let r = reader("time t\n", "/t.t", Encoding::Cdr);
+        let mut bytes = vec![0x00, 0x01, 0x00, 0x00];
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&7u32.to_le_bytes());
+
+        let read = r.read(&bytes, &none()).unwrap();
+
+        assert_eq!(
+            read.iter().map(Value::to_json).collect::<Vec<_>>(),
+            [serde_json::json!({"sec": -1, "nsec": 7})]
+        );
+    }
+
+    #[test]
+    fn read_should_take_a_times_seconds_as_unsigned_in_ros1() {
+        let r = reader("time t\n", "/t.t.sec", Encoding::Ros1);
+        let mut bytes = u32::MAX.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+
+        assert_eq!(
+            r.read(&bytes, &none()),
+            Ok(vec![Value::Int(i64::from(u32::MAX))])
+        );
+        assert_eq!(
+            r.read_number(&bytes, &none()),
+            Ok(Some(f64::from(u32::MAX)))
+        );
     }
 
     #[test]
