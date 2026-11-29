@@ -1,18 +1,23 @@
 /**
- * A ROS bridge as the data link describes it (`crates/datalink/src/bridge.rs`), read
- * into what the page uses: how it stands, its topics, its problems, a topic's latest
- * message, and a path being typed for a plot. Kept free of React and of the socket so
- * the reading can be tested.
+ * The source as the data link describes it (`crates/datalink/src/source.rs`): a
+ * Foxglove WebSocket server, rosbridge or files, read into what the page uses: how it
+ * stands, its topics, its problems, playback, and the answers of Raw Messages' and
+ * Plot's processors. Kept free of React and of the socket so the reading can be tested.
  */
 
-/** How the connection to the bridge stands. */
+/** How the source stands. */
 export type BridgeState = "idle" | "connecting" | "connected" | "reconnecting";
 
-/** What the bridge said about itself. */
+/** Which kind of source it is. */
+export type SourceKind = "foxglove" | "rosbridge" | "files";
+
+/** What a live source's server said about itself. */
 export interface BridgeServer {
   name: string;
   protocol: string;
   rosDistro: string | null;
+  /** Which ROS it runs on, when known. */
+  ros: 1 | 2 | null;
   capabilities: string[];
 }
 
@@ -21,12 +26,31 @@ export interface PlotStatus {
   path: string;
   signal: number | null;
   problem: string | null;
+  /** True while a recording's whole range is still being read into it. */
+  loading?: boolean;
+}
+
+/** Where playback of files stands, as the engine last said. */
+export interface Playback {
+  startNs: bigint;
+  endNs: bigint;
+  /** Where the clock stood when asked. */
+  atNs: bigint;
+  playing: boolean;
+  speed: number;
+  looping: boolean;
 }
 
 export interface BridgeStatus {
+  /** Which kind of source; null when idle. */
+  kind: SourceKind | null;
   state: BridgeState;
-  /** The address as reached, `ws://host:port`; null when idle. */
+  /** What its plotted signals name as their source: the address or the files; null when idle. */
+  name: string | null;
+  /** A live source's address as reached, `ws://host:port`; null otherwise. */
   url: string | null;
+  /** The files open, as opened. */
+  paths: string[];
   /** Why the last attempt failed, or why the connection was lost. */
   problem: string | null;
   server: BridgeServer | null;
@@ -34,9 +58,14 @@ export interface BridgeStatus {
   sinceNs: bigint | null;
   topics: number;
   problems: number;
-  /** How each path this window plots stands. */
-  plots: PlotStatus[];
+  /** Counts every time the panels' processors started over: a seek, a new source, a reconnection. */
+  epoch: number;
+  /** For files. */
+  playback: Playback | null;
 }
+
+/** The source as it stands, whichever kind. */
+export type SourceStatus = BridgeStatus;
 
 export interface BridgeTopic {
   topic: string;
@@ -107,41 +136,42 @@ export interface Opened {
   count: number;
 }
 
-/** What one window shows of the bridge. */
-export interface Wants {
-  topics: string[];
-  paths: string[];
-  all: boolean;
-}
-
 // ── The wire ───────────────────────────────────────────────────────────────────────
 
-export interface WirePlot {
-  path: string;
-  signal: number | null;
-  problem: string | null;
+export interface WirePlayback {
+  start_ns: string;
+  end_ns: string;
+  at_ns: string;
+  playing: boolean;
+  speed: number;
+  looping: boolean;
 }
 
 export interface WireStatus {
-  type: "bridge";
+  type: "source";
   id: number;
+  kind: SourceKind | null;
   state: BridgeState;
+  name: string | null;
   url: string | null;
+  paths: string[];
   problem: string | null;
   server: {
     name: string;
     protocol: string;
     ros_distro: string | null;
+    ros: 1 | 2 | null;
     capabilities: string[];
   } | null;
   since_ns: string | null;
   topics: number;
   problems: number;
-  plots: WirePlot[];
+  epoch: number;
+  playback: WirePlayback | null;
 }
 
 export interface WireTopics {
-  type: "bridge_topics";
+  type: "source_topics";
   id: number;
   topics: {
     topic: string;
@@ -156,7 +186,7 @@ export interface WireTopics {
 }
 
 export interface WireProblems {
-  type: "bridge_problems";
+  type: "source_problems";
   id: number;
   problems: {
     level: ProblemLevel;
@@ -169,77 +199,81 @@ export interface WireProblems {
   }[];
 }
 
-export interface WireWants {
-  type: "bridge_wants";
+/** A processor's answer in JSON. */
+export interface WireAnswer {
+  type: "source_answer";
   id: number;
-  plots: WirePlot[];
+  epoch: number;
+  body: unknown;
 }
 
-export interface WireLatest {
-  type: "bridge_latest";
+export interface WirePlaybackReply {
+  type: "playback";
   id: number;
-  topic: string;
-  seq: string | null;
-  log_time_ns: string | null;
-  received_ns: string | null;
-  bytes: number | null;
-  message: MessageNode | null;
-  problem: string | null;
+  playback: WirePlayback;
+  epoch: number;
 }
 
-export interface WirePath {
-  type: "bridge_path";
+/** Every text reply about the source; each request knows which it gets. */
+export interface BridgeReply {
+  type: string;
   id: number;
-  problem: { message: string; start: number; end: number } | null;
-  type_name: string | null;
-  replace: [number, number];
-  suggestions: Suggestion[];
+  [field: string]: unknown;
 }
-
-/** Every reply about the bridge. */
-export type BridgeReply =
-  | WireStatus
-  | WireTopics
-  | WireProblems
-  | WireWants
-  | WireLatest
-  | WirePath;
 
 const BRIDGE_REPLIES = new Set([
-  "bridge",
-  "bridge_topics",
-  "bridge_problems",
-  "bridge_wants",
-  "bridge_latest",
-  "bridge_path",
+  "source",
+  "source_topics",
+  "source_problems",
+  "source_wanted",
+  "source_answer",
+  "playback",
+  "source_published",
+  "source_unadvertised",
+  "source_services",
+  "source_called",
+  "source_parameters",
+  "source_stopped",
 ]);
 
-/** Whether a reply's `type` is one about the bridge. */
+/** Whether a reply's `type` is one about the source. */
 export function isBridgeReply(type: string): boolean {
   return BRIDGE_REPLIES.has(type);
 }
 
 const big = (text: string | null) => (text === null ? null : BigInt(text));
 
-export function readPlots(plots: WirePlot[]): PlotStatus[] {
-  return plots.map(({ path, signal, problem }) => ({ path, signal, problem }));
+export function readPlayback(wire: WirePlayback): Playback {
+  return {
+    startNs: BigInt(wire.start_ns),
+    endNs: BigInt(wire.end_ns),
+    atNs: BigInt(wire.at_ns),
+    playing: wire.playing,
+    speed: wire.speed,
+    looping: wire.looping,
+  };
 }
 
 export function readStatus(reply: WireStatus): BridgeStatus {
   return {
+    kind: reply.kind,
     state: reply.state,
+    name: reply.name,
     url: reply.url,
+    paths: reply.paths ?? [],
     problem: reply.problem,
     server: reply.server && {
       name: reply.server.name,
       protocol: reply.server.protocol,
       rosDistro: reply.server.ros_distro,
+      ros: reply.server.ros,
       capabilities: reply.server.capabilities,
     },
     sinceNs: big(reply.since_ns),
     topics: reply.topics,
     problems: reply.problems,
-    plots: readPlots(reply.plots),
+    epoch: reply.epoch,
+    playback: reply.playback && readPlayback(reply.playback),
   };
 }
 
@@ -268,6 +302,17 @@ export function readProblems(reply: WireProblems): BridgeProblem[] {
   }));
 }
 
+/** Raw Messages' answer (`disrupt_live`'s `raw_messages` processor), as it travels. */
+export interface WireLatest {
+  topic: string;
+  seq: string | null;
+  log_time_ns: string | null;
+  received_ns: string | null;
+  bytes: number | null;
+  message: MessageNode | null;
+  problem: string | null;
+}
+
 export function readLatest(reply: WireLatest): LatestMessage {
   return {
     topic: reply.topic,
@@ -278,6 +323,14 @@ export function readLatest(reply: WireLatest): LatestMessage {
     message: reply.message,
     problem: reply.problem,
   };
+}
+
+/** Plot's answer to a check (`{"check": …}`), as it travels. */
+export interface WirePath {
+  problem: { message: string; start: number; end: number } | null;
+  type_name: string | null;
+  replace: [number, number];
+  suggestions: Suggestion[];
 }
 
 export function readPath(reply: WirePath): PathCheck {

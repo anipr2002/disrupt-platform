@@ -13,6 +13,7 @@ import {
 } from "./recent-bridges";
 
 const bridge = (url: string, seenAt = 1): RecentBridge => ({
+  kind: "foxglove",
   url,
   seenAt,
   rosDistro: "jazzy",
@@ -20,6 +21,11 @@ const bridge = (url: string, seenAt = 1): RecentBridge => ({
 });
 
 const status = (over: Partial<BridgeStatus>): BridgeStatus => ({
+  kind: "foxglove",
+  name: "ws://localhost:8765",
+  paths: [],
+  epoch: 0,
+  playback: null,
   state: "connected",
   url: "ws://localhost:8765",
   problem: null,
@@ -27,12 +33,12 @@ const status = (over: Partial<BridgeStatus>): BridgeStatus => ({
     name: "",
     protocol: "foxglove.sdk.v1",
     rosDistro: "jazzy",
+    ros: 2,
     capabilities: [],
   },
   sinceNs: null,
   topics: 9,
   problems: 0,
-  plots: [],
   ...over,
 });
 
