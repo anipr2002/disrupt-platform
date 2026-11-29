@@ -1,0 +1,16 @@
+[package]
+name = "disrupt-paths"
+description = "Message paths (FoxQL): parsed, checked against a message definition, evaluated on a decoded message, and compiled to readers that go from a message's bytes to one value."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+disrupt-decode = { path = "../decode" }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
