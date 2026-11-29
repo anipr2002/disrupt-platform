@@ -4777,3 +4777,19 @@ Measured on one M1 Pro while other agents built (load average 10 to 17).
   bits sit in the stream after its values, so the step is range / (2^bits − 1): the SDK's
   kd-tree at 12 bits gives 9.8 mm over 40 m, and quantizes float intensity too, a step of
   0.062 over 0 to 255. Not exposed; Foxglove does not show it.
+
+## 2026-11-29: one source of three kinds, and acting on it (`crates/live`)
+
+- foxglove_bridge on ROS 2 takes service calls only in CDR; it refuses JSON requests.
+  On ROS 1 (Noetic) its older protocol describes a service's request with no schema
+  encoding, so the encoding has to be inferred from the channel.
+- rosapi's `set_param` on ROS 2 reads the value as YAML: text such as `a: b` turns into
+  a mapping unless it is quoted first.
+- Stale `rosbag record` nodes left in the Noetic container jammed foxglove_bridge's
+  WebSocket until the container was restarted: it stopped accepting connections. A test
+  that records in a container must end its recorder.
+- Two restarts of the panels' processors close together could drop the one saying the
+  source changed; the queue now keeps an earlier restart still waiting.
+- From 2026-11-29 the owner suspended writing and running tests for a hackathon, so
+  rosbridge, files and playback in the app were checked by tests against real ROS up to
+  the contract (8ea0646) and by looking after it; the end-to-end specs were not updated.
