@@ -1763,6 +1763,22 @@ name = "disrupt-ledger"
 version = "0.1.0"
 
 [[package]]
+name = "disrupt-live"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "disrupt-decode",
+ "disrupt-engine",
+ "disrupt-foxglove-ws",
+ "disrupt-paths",
+ "foxglove",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "disrupt-machine"
 version = "0.1.0"
 dependencies = [
