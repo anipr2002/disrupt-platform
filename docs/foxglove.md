@@ -208,9 +208,16 @@ release; that is marked *(bundle)*.
   keeps their order. Quantization is over the largest extent of the whole cloud: at 12
   bits over 100 m the worst error is 12 mm, at 14 bits 3 mm, at 16 bits 0.8 mm, and one far
   outlier coarsens every point. Integer fields are kept exactly. *(bundle)* The app
-  decodes with Google's Draco in WASM in a worker, names attributes back (`x y z`, a
-  colour as `red green blue alpha`, others by their metadata name) and draws the result as
-  a `foxglove.PointCloud`. ROS's `point_cloud_transport` (`CompressedPointCloud2`) is not
+  decodes with draco3d 1.5.7's WASM, unchanged (the same SHA-256), in one worker, and names
+  attributes back: `x y z`; a COLOR of three or four components as `red green blue alpha`;
+  others by metadata `name`, then `attribute_name`, then `attribute_<id>`; `_x _y _z _w` or
+  `_0…` for several components; `_1`, `_2` for a name already taken. It refuses a POSITION
+  that is not three float32s, 64-bit and boolean attributes, and clouds over 256 MiB. It
+  cannot read the SDK's own float64 fields (Google's JavaScript binding has no float64
+  case), nor the SDK's empty cloud when it has an integer field. It keeps only the newest
+  cloud pending (up to 5 when decay is on) and drops the rest; one million-point kd-tree
+  cloud takes it about 135 ms. Text in `data` gives an empty cloud, not an error. It draws
+  the result as a `foxglove.PointCloud`. ROS's `point_cloud_transport` (`CompressedPointCloud2`) is not
   read.
 - **The bridge compresses clouds only for remote access.** foxglove_bridge 3.5 and later
   (ROS 2) take `point_cloud_compression_*` parameters, but they apply only to its WebRTC

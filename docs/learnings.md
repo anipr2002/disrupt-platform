@@ -4752,3 +4752,28 @@ Measured on one M1 Pro while other agents built (load average 10 to 17).
 - **Reading a file through by positioned reads must reuse its buffer** and keep what it
   already holds: a fresh 1 MiB buffer per step made reading 3 GB through 1 s slower than
   `BufReader`.
+
+## 2026-11-29: Draco, what Foxglove's app runs and what it cannot read (`crates/clouds`)
+
+- **The app's Draco is Google's, unchanged.** Its worker loads draco3d 1.5.7's
+  `draco_decoder.wasm` byte for byte (same SHA-256). Run in node against payloads from the
+  Foxglove SDK and Google's C++ encoder, it refuses two kinds the SDK writes: any cloud
+  with a float64 field (Google's JavaScript binding cannot hand float64 values over), and
+  the SDK's empty cloud whenever it has an integer field (Google's decoder fails on
+  draco-core's coding of an empty integer attribute). `disrupt-clouds` reads both.
+- **draco-core is faster than what Foxglove runs.** One million points (one sweep of a
+  64-ring lidar, x y z intensity), M1 Pro, median of 15:
+
+  | Payload | draco-core | Ours, packed | Google C++ (DracoPy) | Google WASM | Foxglove's worker, packed |
+  |---|---|---|---|---|---|
+  | kd-tree, 12 bits | 66 ms | 70 ms | 88 ms | 107 ms | 135 ms |
+  | sequential, 12 bits | 25 ms | 27 ms | 55 ms | 51 ms | 77 ms |
+
+  Copying whole fixed-width values cut packing from 11 ms to 3 or 4.
+- **One cloud does not split across threads.** draco-core's `set_threads` does nothing
+  for kd-tree (one tree) and saves up to 5 ms on sequential. A million-point kd-tree cloud
+  at 30 Hz therefore needs about two cores decoding different clouds at once.
+- **Quantization can be shown for nothing.** Each quantized attribute's minimum, range and
+  bits sit in the stream after its values, so the step is range / (2^bits − 1): the SDK's
+  kd-tree at 12 bits gives 9.8 mm over 40 m, and quantizes float intensity too, a step of
+  0.062 over 0 to 255. Not exposed; Foxglove does not show it.
