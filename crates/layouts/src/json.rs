@@ -551,7 +551,7 @@ fn javascript_number(value: f64) -> Option<String> {
     if value == 0.0 {
         return Some("0".to_owned());
     }
-    if value < 0.0 {
+    if value.is_sign_negative() {
         return javascript_number(-value).map(|text| format!("-{text}"));
     }
     // Rust's `{:e}` gives the same shortest digits, as `d.ddde±x`.
@@ -569,10 +569,9 @@ fn javascript_number(value: f64) -> Option<String> {
     } else if -6 < n && n <= 0 {
         format!("0.{}{digits}", "0".repeat(usize::try_from(-n).ok()?))
     } else {
-        let sign = if n - 1 < 0 { '-' } else { '+' };
         let (first, rest) = digits.split_at(1);
         let point = if rest.is_empty() { "" } else { "." };
-        format!("{first}{point}{rest}e{sign}{}", (n - 1).abs())
+        format!("{first}{point}{rest}e{:+}", n - 1)
     };
     Some(text)
 }
@@ -1031,11 +1030,11 @@ mod tests {
 
     #[test]
     fn write_should_escape_strings_as_javascript_does() {
-        let value = Value::string("\"\\/\u{8}\u{c}\n\r\t\u{1}\u{7f}é\u{2028}");
+        let value = Value::string("\"\\/\u{8}\u{c}\n\r\t\u{1}\u{1f} \u{7f}é\u{2028}");
 
         assert_eq!(
             write(&value),
-            "\"\\\"\\\\/\\b\\f\\n\\r\\t\\u0001\u{7f}é\u{2028}\""
+            "\"\\\"\\\\/\\b\\f\\n\\r\\t\\u0001\\u001f \u{7f}é\u{2028}\""
         );
     }
 
@@ -1092,6 +1091,16 @@ mod tests {
     }
 
     #[test]
+    fn parse_should_point_at_an_escape_json_does_not_have() {
+        let error = Document::parse(r#""a\x""#).expect_err("not JSON");
+
+        assert_eq!(
+            (error.column, error.reason),
+            (4, "an escape JSON does not have")
+        );
+    }
+
+    #[test]
     fn parse_should_refuse_what_json_does_not_allow() {
         let refused = [
             "01",
@@ -1130,6 +1139,25 @@ mod tests {
             ),
             (Err("nested too deep"), true)
         );
+    }
+
+    #[test]
+    fn parse_should_refuse_objects_nested_deeper_than_the_limit() {
+        let deep = format!("{}1{}", "{\"a\":".repeat(DEEPEST), "}".repeat(DEEPEST));
+
+        assert_eq!(
+            Document::parse(&deep).map(|_| ()).map_err(|e| e.reason),
+            Err("nested too deep")
+        );
+    }
+
+    #[test]
+    fn write_should_put_the_files_own_colon_after_a_new_key() {
+        let document = parse("{\n  \"a\" : 1\n}");
+
+        let written = set(&document, "b", number("2"));
+
+        assert_eq!(written, "{\n  \"a\" : 1,\n  \"b\" : 2\n}");
     }
 
     #[test]
