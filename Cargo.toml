@@ -69,6 +69,44 @@ opt-level = 3
 [profile.dev.package.disrupt-images]
 opt-level = 3
 
+# Every message a source delivers goes through these: decoded, read by compiled message
+# paths, handed to panels' processors, placed by transforms and thinned for the 3D
+# panel. Unoptimised, decoding a small ROS 2 message took 1.39 µs against 0.43 µs, and a
+# compiled path read 130 to 165 ns against 8 to 16 ns (2026-11-29, decode_bench and
+# path_bench in the dev profile), which the owner felt as a dashboard short of 60 fps.
+[profile.dev.package.disrupt-live]
+opt-level = 3
+
+[profile.dev.package.disrupt-decode]
+opt-level = 3
+
+[profile.dev.package.disrupt-paths]
+opt-level = 3
+
+[profile.dev.package.disrupt-scene-data]
+opt-level = 3
+
+[profile.dev.package.disrupt-transforms]
+opt-level = 3
+
+[profile.dev.package.disrupt-urdf]
+opt-level = 3
+
+[profile.dev.package.disrupt-clouds]
+opt-level = 3
+
+[profile.dev.package.disrupt-files]
+opt-level = 3
+
+[profile.dev.package.disrupt-foxglove-ws]
+opt-level = 3
+
+[profile.dev.package.disrupt-rosbridge]
+opt-level = 3
+
+[profile.dev.package.disrupt-ledger]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 strip = true
