@@ -1,0 +1,17 @@
+[package]
+name = "disrupt-layouts"
+description = "Foxglove's layout files read and written whole, and turned into this app's dashboards and back."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+disrupt-dashboards = { path = "../dashboards" }
+thiserror.workspace = true
+
+[dev-dependencies]
+# Only to check that this crate's own JSON reader decodes what serde_json decodes.
+serde_json.workspace = true
+
+[lints]
+workspace = true

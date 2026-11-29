@@ -1759,6 +1759,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "disrupt-layouts"
+version = "0.1.0"
+dependencies = [
+ "disrupt-dashboards",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "disrupt-ledger"
 version = "0.1.0"
 
