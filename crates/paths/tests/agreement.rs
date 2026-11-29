@@ -267,10 +267,18 @@ fn compiled_readers_should_agree_with_evaluation_on_every_layout() {
                     .read(&bytes, &vars)
                     .unwrap_or_else(|e| panic!("{path}, message {n} in {format:?}: {e}"));
                 assert_eq!(json(&read), want, "{path}, message {n} in {format:?}");
-                let first = reader
-                    .read_first(&bytes, &vars)
-                    .unwrap()
-                    .map(|v| v.to_json());
+                let first = reader.read_first(&bytes, &vars).unwrap();
+                // read_number takes a shorter way where it can, and must give the same.
+                let number = reader.read_number(&bytes, &vars).unwrap();
+                let first_number = first.as_ref().and_then(Value::as_f64);
+                assert!(
+                    number == first_number
+                        || number
+                            .zip(first_number)
+                            .is_some_and(|(a, b)| a.is_nan() && b.is_nan()),
+                    "{path}, message {n} in {format:?}: {number:?} != {first_number:?}"
+                );
+                let first = first.map(|v| v.to_json());
                 assert_eq!(
                     first.as_ref(),
                     want.first(),

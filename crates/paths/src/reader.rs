@@ -95,6 +95,13 @@ pub(crate) enum Plan {
     Emit(Shape),
     /// Go to this byte of the message, then go on.
     At(usize, Box<Plan>),
+    /// Go to this byte, move past these, and read the value there: a whole path with no
+    /// index, slice or filter, which is most of what plots read, in one step.
+    Read {
+        at: usize,
+        skips: Vec<Skip>,
+        shape: Shape,
+    },
     /// Move past these, then go on.
     Seek(Vec<Skip>, Box<Plan>),
     /// One element of the array here.
@@ -158,7 +165,19 @@ impl Builder<'_> {
             },
             other => (0, other),
         };
-        Plan::At(base.saturating_add(offset), Box::new(rest))
+        let at = base.saturating_add(offset);
+        match rest {
+            Plan::Emit(shape) => Plan::Read {
+                at,
+                skips: Vec::new(),
+                shape,
+            },
+            Plan::Seek(skips, then) => match *then {
+                Plan::Emit(shape) => Plan::Read { at, skips, shape },
+                then => Plan::At(at, Box::new(Plan::Seek(skips, Box::new(then)))),
+            },
+            rest => Plan::At(at, Box::new(rest)),
+        }
     }
 
     fn plan(&self, steps: &[Resolved], start: Here) -> Plan {
@@ -328,6 +347,12 @@ impl Reader {
         variables: &Variables,
         out: &mut Vec<Value>,
     ) -> Result<(), ReadError> {
+        if self.then.is_empty() {
+            return self.walk(data, variables, &mut |value| {
+                out.push(value);
+                true
+            });
+        }
         self.walk(data, variables, &mut |value| {
             if let Some(value) = eval::apply_then(&self.then, value, variables) {
                 out.push(value);
@@ -344,10 +369,17 @@ impl Reader {
         variables: &Variables,
     ) -> Result<Option<Value>, ReadError> {
         let mut first = None;
-        self.walk(data, variables, &mut |value| {
-            first = eval::apply_then(&self.then, value, variables);
-            first.is_none()
-        })?;
+        if self.then.is_empty() {
+            self.walk(data, variables, &mut |value| {
+                first = Some(value);
+                false
+            })?;
+        } else {
+            self.walk(data, variables, &mut |value| {
+                first = eval::apply_then(&self.then, value, variables);
+                first.is_none()
+            })?;
+        }
         Ok(first)
     }
 
@@ -359,38 +391,83 @@ impl Reader {
             Programs::Ros1(program) => &**program,
             Programs::Cdr { xcdr1, .. } => &**xcdr1,
         };
-        let Plan::At(offset, then) = &program.plan else {
+        let Plan::Read {
+            at: offset,
+            skips,
+            shape,
+        } = &program.plan
+        else {
             return None;
         };
-        let align = match **then {
-            Plan::Emit(Shape::Primitive(p)) => primitive_layout(p)?.0,
-            Plan::Emit(Shape::Sec { .. } | Shape::Nsec) => 4,
-            _ => return None,
+        if !skips.is_empty() {
+            return None;
+        }
+        let align = match shape {
+            Shape::Primitive(p) => primitive_layout(*p)?.0,
+            Shape::Sec { .. } | Shape::Nsec => 4,
+            Shape::Whole(..) => return None,
         };
         let rules = program.layouts.rules;
         Some(offset + pad(offset - rules.base(), align.min(rules.cap)))
     }
 
-    fn walk(
+    /// The path's value from one message as a number: what a plot reads. Booleans count
+    /// as 0 and 1, as in [`Value::as_f64`]; `None` when the path selects nothing, or
+    /// something that is not a number. The same as `read_first` then `as_f64`, but a path
+    /// with no index, slice, filter or function into a numeric field is read straight to
+    /// the number, without making a [`Value`].
+    pub fn read_number(
         &self,
         data: &[u8],
         variables: &Variables,
-        sink: &mut dyn FnMut(Value) -> bool,
-    ) -> Result<(), ReadError> {
-        let (program, cursor) = match &self.programs {
+    ) -> Result<Option<f64>, ReadError> {
+        if self.then.is_empty() {
+            let (program, mut cursor) = self.start(data)?;
+            if let Plan::Read { at, skips, shape } = &program.plan {
+                cursor.pos = *at;
+                let walker = self.walker(program, variables);
+                for skip in skips {
+                    walker.skip(skip, &mut cursor, 0)?;
+                }
+                if let Some(number) = cursor.number(*shape) {
+                    return number.map(Some);
+                }
+            }
+        }
+        Ok(self
+            .read_first(data, variables)?
+            .and_then(|value| value.as_f64()))
+    }
+
+    /// The program for a message's layout, and a cursor at its start.
+    fn start<'a>(&self, data: &'a [u8]) -> Result<(&Program, Cursor<'a>), ReadError> {
+        Ok(match &self.programs {
             Programs::Ros1(program) => (&**program, Cursor::ros1(data)),
             Programs::Cdr { xcdr1, xcdr2 } => {
                 let cursor = Cursor::cdr(data)?;
                 (if cursor.cap == 8 { &**xcdr1 } else { &**xcdr2 }, cursor)
             }
-        };
-        let walker = Walker {
+        })
+    }
+
+    fn walker<'a>(&'a self, program: &'a Program, variables: &'a Variables) -> Walker<'a> {
+        Walker {
             definitions: &self.definitions,
             layouts: &program.layouts,
             variables,
             names: &self.names,
-        };
-        walker.run(&program.plan, cursor, sink)?;
+        }
+    }
+
+    fn walk<F: FnMut(Value) -> bool>(
+        &self,
+        data: &[u8],
+        variables: &Variables,
+        sink: &mut F,
+    ) -> Result<(), ReadError> {
+        let (program, cursor) = self.start(data)?;
+        self.walker(program, variables)
+            .run(&program.plan, cursor, sink)?;
         Ok(())
     }
 }
@@ -506,6 +583,35 @@ impl<'a> Cursor<'a> {
         Ok(String::from_utf8_lossy(text).into_owned())
     }
 
+    /// A number read straight from here, for a shape that is one; `None` for any other
+    /// shape. Gives what `Value::as_f64` gives for the decoded value.
+    fn number(&mut self, shape: Shape) -> Option<Result<f64, ReadError>> {
+        let p = match shape {
+            Shape::Primitive(p) => p,
+            Shape::Sec { duration: false } | Shape::Nsec => return Some(self.u32().map(f64::from)),
+            Shape::Sec { duration: true } => {
+                return Some(self.fixed().map(|b| f64::from(i32::from_le_bytes(b))));
+            }
+            Shape::Whole(..) => return None,
+        };
+        Some(match p {
+            Primitive::Bool => self.fixed::<1>().map(|b| f64::from(u8::from(b[0] != 0))),
+            Primitive::Int8 => self.fixed().map(|b| f64::from(i8::from_le_bytes(b))),
+            Primitive::UInt8 => self.fixed().map(|b| f64::from(u8::from_le_bytes(b))),
+            Primitive::Int16 => self.fixed().map(|b| f64::from(i16::from_le_bytes(b))),
+            Primitive::UInt16 => self.fixed().map(|b| f64::from(u16::from_le_bytes(b))),
+            Primitive::Int32 => self.fixed().map(|b| f64::from(i32::from_le_bytes(b))),
+            Primitive::UInt32 => self.fixed().map(|b| f64::from(u32::from_le_bytes(b))),
+            Primitive::Int64 => self.fixed().map(|b| i64::from_le_bytes(b) as f64),
+            Primitive::UInt64 => self.fixed().map(|b| u64::from_le_bytes(b) as f64),
+            Primitive::Float32 => self.fixed().map(|b| f64::from(f32::from_le_bytes(b))),
+            Primitive::Float64 => self.fixed().map(f64::from_le_bytes),
+            Primitive::String | Primitive::WString | Primitive::Time | Primitive::Duration => {
+                return None;
+            }
+        })
+    }
+
     /// Refuses a count of elements the rest of the message cannot hold, before anything
     /// is walked or reserved for it.
     fn check_count(&self, n: usize, min_size: usize) -> Result<(), ReadError> {
@@ -535,11 +641,11 @@ struct Walker<'a> {
 impl Walker<'_> {
     /// Runs a plan from `cursor`, giving each value to `sink`; `false` once the sink wants
     /// no more.
-    fn run(
+    fn run<F: FnMut(Value) -> bool>(
         &self,
         plan: &Plan,
         mut cursor: Cursor<'_>,
-        sink: &mut dyn FnMut(Value) -> bool,
+        sink: &mut F,
     ) -> Result<bool, ReadError> {
         match plan {
             Plan::Emit(shape) => {
@@ -549,6 +655,14 @@ impl Walker<'_> {
             Plan::At(offset, then) => {
                 cursor.pos = *offset;
                 self.run(then, cursor, sink)
+            }
+            Plan::Read { at, skips, shape } => {
+                cursor.pos = *at;
+                for skip in skips {
+                    self.skip(skip, &mut cursor, 0)?;
+                }
+                let value = self.shape(*shape, &mut cursor)?;
+                Ok(sink(value))
             }
             Plan::Seek(skips, then) => {
                 for skip in skips {
@@ -599,13 +713,9 @@ impl Walker<'_> {
                 rhs,
                 then,
             } => {
-                let mut found = None;
-                self.run(test, cursor, &mut |value| {
-                    found = Some(value);
-                    false
-                })?;
-                let passes =
-                    found.is_some_and(|value| eval::compare(&value, *op, rhs, self.variables));
+                let passes = self
+                    .test(test, cursor)?
+                    .is_some_and(|value| eval::compare(&value, *op, rhs, self.variables));
                 if passes {
                     self.run(then, cursor, sink)
                 } else {
@@ -613,6 +723,17 @@ impl Walker<'_> {
                 }
             }
         }
+    }
+
+    /// The value a filter's test reads. Not generic, so that a filter inside a filter's
+    /// test does not make the compiler instantiate `run` without end.
+    fn test(&self, plan: &Plan, cursor: Cursor<'_>) -> Result<Option<Value>, ReadError> {
+        let mut found = None;
+        self.run(plan, cursor, &mut |value| {
+            found = Some(value);
+            false
+        })?;
+        Ok(found)
     }
 
     fn count(
@@ -984,6 +1105,89 @@ mod tests {
         let mut data = 1u32.to_le_bytes().to_vec();
         data.extend_from_slice(&1.0f64.to_le_bytes());
         assert_eq!(r.read_first(&data, &none()), Ok(None));
+    }
+
+    #[test]
+    fn read_number_should_read_each_numeric_primitive_straight() {
+        let text = "bool b\nint8 i8\nuint8 u8\nint16 i16\nuint16 u16\nint32 i32\nuint32 u32\nint64 i64\nuint64 u64\nfloat32 f32\nfloat64 f64\n";
+        let mut data = vec![1, 0xff, 0xfe];
+        data.extend_from_slice(&(-3i16).to_le_bytes());
+        data.extend_from_slice(&4u16.to_le_bytes());
+        data.extend_from_slice(&(-5i32).to_le_bytes());
+        data.extend_from_slice(&6u32.to_le_bytes());
+        data.extend_from_slice(&(-7i64).to_le_bytes());
+        data.extend_from_slice(&8u64.to_le_bytes());
+        data.extend_from_slice(&0.5f32.to_le_bytes());
+        data.extend_from_slice(&9.25f64.to_le_bytes());
+        let numbers: Vec<f64> = [
+            "b", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
+        ]
+        .iter()
+        .map(|field| {
+            let r = reader(text, &format!("/t.{field}"), Encoding::Ros1);
+            r.read_number(&data, &none()).unwrap().unwrap()
+        })
+        .collect();
+        assert_eq!(
+            numbers,
+            [1.0, -1.0, 254.0, -3.0, 4.0, -5.0, 6.0, -7.0, 8.0, 0.5, 9.25]
+        );
+    }
+
+    #[test]
+    fn read_number_should_read_the_parts_of_a_ros1_time_and_duration() {
+        let text = "time t\nduration d\n";
+        let mut data = 7u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&8u32.to_le_bytes());
+        data.extend_from_slice(&(-9i32).to_le_bytes());
+        data.extend_from_slice(&10u32.to_le_bytes());
+        let read = |path: &str| reader(text, path, Encoding::Ros1).read_number(&data, &none());
+        assert_eq!(read("/t.t.sec"), Ok(Some(7.0)));
+        assert_eq!(read("/t.t.nsec"), Ok(Some(8.0)));
+        assert_eq!(read("/t.d.sec"), Ok(Some(-9.0)));
+        assert_eq!(read("/t.d.nsec"), Ok(Some(10.0)));
+    }
+
+    #[test]
+    fn read_number_should_give_none_for_what_is_not_a_number() {
+        let text = "string s\ntime t\n";
+        let mut data = 1u32.to_le_bytes().to_vec();
+        data.push(b'a');
+        data.extend_from_slice(&[0; 8]);
+        for path in ["/t.s", "/t.t", "/t"] {
+            assert_eq!(
+                reader(text, path, Encoding::Ros1).read_number(&data, &none()),
+                Ok(None),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_number_should_say_when_the_message_is_too_short() {
+        let r = reader("float64 x\n", "/t.x", Encoding::Cdr);
+        assert!(matches!(
+            r.read_number(&[0, 1, 0, 0, 1], &none()),
+            Err(ReadError::TooShort { .. })
+        ));
+        assert!(matches!(
+            r.read_number(&[0, 1], &none()),
+            Err(ReadError::TooShort { .. })
+        ));
+    }
+
+    #[test]
+    fn read_number_should_apply_functions_through_the_general_path() {
+        let r = reader("float64 x\n", "/t.x.@abs", Encoding::Ros1);
+        assert_eq!(
+            r.read_number(&(-2.5f64).to_le_bytes(), &none()),
+            Ok(Some(2.5))
+        );
+        let r = reader("float64[] v\n", "/t.v[1]", Encoding::Ros1);
+        let mut data = 2u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&1.0f64.to_le_bytes());
+        data.extend_from_slice(&2.0f64.to_le_bytes());
+        assert_eq!(r.read_number(&data, &none()), Ok(Some(2.0)));
     }
 
     #[test]

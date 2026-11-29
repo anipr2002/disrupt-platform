@@ -37,12 +37,12 @@ impl Rules {
 }
 
 /// The padding that brings a position at `phase` to a multiple of `align`.
+///
+/// Alignments are powers of two (1, 2, 4 or 8), so this is a mask, not a division: it is
+/// on the path of every value a reader reads.
 pub(crate) fn pad(phase: usize, align: usize) -> usize {
-    if align <= 1 {
-        0
-    } else {
-        (align - phase % align) % align
-    }
+    debug_assert!(align.is_power_of_two(), "alignment {align}");
+    phase.wrapping_neg() & (align - 1)
 }
 
 /// The bytes a run of fixed-size values takes, padding included, for each place it can
@@ -363,6 +363,14 @@ mod tests {
         let definitions = Definitions::parse("pkg/T", text, true).unwrap();
         let layouts = Layouts::new(&definitions, rules);
         (definitions, layouts)
+    }
+
+    #[test]
+    fn pad_should_bring_a_position_to_a_multiple_of_the_alignment() {
+        let pads: Vec<usize> = (0..10).map(|phase| pad(phase, 4)).collect();
+        assert_eq!(pads, [0, 3, 2, 1, 0, 3, 2, 1, 0, 3]);
+        assert_eq!(pad(13, 1), 0);
+        assert_eq!(pad(13, 8), 3);
     }
 
     #[test]
