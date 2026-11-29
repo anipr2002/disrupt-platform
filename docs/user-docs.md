@@ -142,6 +142,7 @@ Written when the work behind them exists, each in the group named.
 | Sign in, remote machines, teams | A new group | Milestone 8 |
 | Fleet, Data, Models | New groups | Milestones 9 and 10 |
 | Command line | Reference | A command line for users. `mcp` is the only subcommand today |
+| Connect to a ROS bridge | A new group, ROS | Nothing: the work exists (2026-11-29). Not yet written because the Mintlify server needed signing in. The Live agent's draft: connect from Machines (`ws://localhost:8765` to start, `ws://` and the port added when left out; bridges used before listed under the machines); Live and its Topics list (⌘B, schema, encoding, rate, searchable; a topic shows its rate while a panel shows it or while the list is open, which takes every topic); Raw Messages (arrays folded to their length and first elements, Show 100 more up to 1,000); Plot by message path with suggestions and what is wrong with a path; Problems (the bridge's messages, unreadable topics, undecodable messages, lost connections, times the app held the bridge back, and the `min_qos_depth:=1000` warning); Disrupt never counts what a bridge dropped, because bridges do not say |
 
 Also owed to pages that exist:
 
