@@ -179,7 +179,6 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
       cancelAnimationFrame(frame);
     };
   }, [data, topic, colorsKey, rotation]);
-  useEffect(() => () => data.want([]), [data]);
 
   const choices = useMemo(
     () => (topic === "" ? pictureTopics(context.topics) : []),

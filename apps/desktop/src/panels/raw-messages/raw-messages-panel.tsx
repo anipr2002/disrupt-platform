@@ -170,7 +170,6 @@ export default function RawMessagesPanel({
       renderer.dispose();
     };
   }, [data, asked.topic, stepsKey]);
-  useEffect(() => () => data.want([]), [data]);
 
   if (asked.topic === "") {
     const choices = context.topics.slice(0, 12);

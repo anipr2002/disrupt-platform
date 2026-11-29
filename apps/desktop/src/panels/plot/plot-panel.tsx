@@ -152,7 +152,6 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
       if (timer) clearTimeout(timer);
     };
   }, [data, pathsKey]);
-  useEffect(() => () => data.want([]), [data]);
 
   // ── What the loop reads ─────────────────────────────────────────────────────────
   const drawRef = useRef({
