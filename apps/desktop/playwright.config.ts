@@ -55,6 +55,8 @@ export default defineConfig({
   use: {
     baseURL: `http://localhost:${UI_PORT}`,
     trace: "retain-on-failure",
+    // Panels slide into place after a drop; the tests read where they landed at once.
+    contextOptions: { reducedMotion: "reduce" },
   },
   projects: [
     {

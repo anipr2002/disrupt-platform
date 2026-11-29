@@ -4860,3 +4860,20 @@ only while `window.__measureThreeD` is set.
 The same afternoon, the dev profile left the crates every source message goes through
 unoptimised (now `opt-level = 3`, see `Cargo.toml`), and a test left running for nine
 hours took two cores.
+
+## 2026-11-29: dragging panels as React Mosaic does (`components/dashboard/grid.tsx`)
+
+- The owner asked for a react-dnd style tiling manager. The dashboard keeps its own
+  tiling and gained a grip on the title bar, a preview that follows the pointer, drop
+  targets on a panel's edges and middle, on the dashboard's outer edges and between
+  tabs, dragging out of Add panel, and slides of at most 150 ms after a drop or a close.
+- The preview and the drop outline are written straight into the page, so React renders
+  only on the drop. Dragging for 3 s in WebKit: frame gaps p50 / p95 / p99 of
+  17 / 19 / 19–20 ms before and after, but the worst went from 62 ms (the re-render a
+  drag used to cause when it started) to 21 ms. A slide costs about one 25–30 ms frame
+  on some drops.
+- In WebKit, toggling an `html[data-x] *` rule to show the grabbing hand restyled a
+  page of about 400 elements in 4–9 ms each time; one element shown while dragging
+  costs nothing.
+- Headless WebKit cannot show frame rates above 60 Hz, and its timers have 1 ms
+  resolution, so 17 ms is a perfect frame there.

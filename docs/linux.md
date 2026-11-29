@@ -320,3 +320,9 @@ hidden panel stops asking in WebKitGTK.
   security policy (`apps/desktop/src-tauri/tauri.conf.json`) does not list `blob:`.
   Check that glTF textures load on WebKitGTK (and in a production build on macOS, which
   was not checked either).
+
+## Dragging panels (2026-11-29)
+
+On WebKitGTK, check the slides after a drop (Web Animations on `transform` and
+`clip-path`), the CSS `translate` property moving the drag preview, pointer capture on
+the grid for drags out of Add panel, and the cursor while the pointer is captured.
