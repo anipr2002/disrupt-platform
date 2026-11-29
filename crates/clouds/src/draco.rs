@@ -266,6 +266,28 @@ fn copy_column(
     if points > 0 && entry != width {
         return Err(short());
     }
+    if attribute.is_mapping_identity() && step == entry {
+        // Every point's value in order, as draco-core decodes every point cloud: copied a
+        // whole value at a time, which a million points a cloud needs.
+        let values = values.get(..points * entry).ok_or_else(short)?;
+        match width {
+            _ if width == stride => data.copy_from_slice(values),
+            1 => interleave::<1>(values, data, stride, at),
+            2 => interleave::<2>(values, data, stride, at),
+            4 => interleave::<4>(values, data, stride, at),
+            8 => interleave::<8>(values, data, stride, at),
+            12 => interleave::<12>(values, data, stride, at),
+            _ => {
+                for (out, value) in data
+                    .chunks_exact_mut(stride)
+                    .zip(values.chunks_exact(width))
+                {
+                    out[at..at + width].copy_from_slice(value);
+                }
+            }
+        }
+        return Ok(());
+    }
     for (point, out) in data.chunks_exact_mut(stride).enumerate() {
         let index = attribute.mapped_index(PointIndex(point as u32)).0 as usize;
         let from = index.checked_mul(step).ok_or_else(short)?;
@@ -273,6 +295,15 @@ fn copy_column(
         out[at..at + width].copy_from_slice(value);
     }
     Ok(())
+}
+
+/// Puts each `N`-byte value at `at` in its point. `N` known when compiling makes each copy
+/// a move or two rather than a call.
+fn interleave<const N: usize>(values: &[u8], data: &mut [u8], stride: usize, at: usize) {
+    let (values, _) = values.as_chunks::<N>();
+    for (out, value) in data.chunks_exact_mut(stride).zip(values) {
+        out[at..at + N].copy_from_slice(value);
+    }
 }
 
 #[cfg(test)]
@@ -644,6 +675,45 @@ mod tests {
 
         let rings: Vec<u8> = cloud.data.chunks(13).map(|p| p[12]).collect();
         assert_eq!(rings, [20, 20, 10]);
+    }
+
+    #[test]
+    fn pack_should_place_values_of_any_width() {
+        // Three uint16 components: six bytes, a width with no copy of its own.
+        let mut draco = cloud_with_position(&[[0.0; 3]; 2]);
+        named(
+            &mut draco,
+            generic(
+                DataType::Uint16,
+                3,
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+            ),
+            "rgb16",
+        );
+
+        let cloud = pack(&draco).unwrap();
+
+        assert_eq!(&cloud.data[12..18], &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(&cloud.data[30..36], &[7, 8, 9, 10, 11, 12]);
+    }
+
+    #[test]
+    fn pack_should_refuse_a_mapping_to_a_value_that_is_not_there() {
+        let mut draco = cloud_with_position(&[[0.0; 3]; 2]);
+        let mut ring = generic(DataType::Uint8, 1, &[10, 20]);
+        ring.set_explicit_mapping_from(&[
+            draco_core::AttributeValueIndex(0),
+            draco_core::AttributeValueIndex(2),
+        ]);
+        let id = draco.add_attribute(ring);
+
+        assert_eq!(
+            pack(&draco),
+            Err(CloudError::Values {
+                unique_id: id as u32,
+                points: 2
+            })
+        );
     }
 
     #[test]
