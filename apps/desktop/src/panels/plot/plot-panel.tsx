@@ -499,7 +499,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
               <span
                 data-testid="plot-readout"
                 data-path={s.path}
-                className={`text-zinc-900 ${NUMBER}`}
+                className={`shrink-0 whitespace-nowrap text-zinc-900 ${NUMBER}`}
               />
             )}
           </span>
