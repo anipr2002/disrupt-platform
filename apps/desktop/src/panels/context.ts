@@ -57,15 +57,13 @@ export interface PanelMoment {
 }
 
 /**
- * A panel's own data, from the source through Rust. The data link implements it
- * (`src/lib/live/panel-data.ts`); a panel only says what it needs.
+ * A panel's own data, from the source through Rust: the topics it wants, and questions
+ * to its processor. The data link implements it (`src/lib/live/panel-data.ts`, where the
+ * type is declared); a panel only says what it needs.
  */
-export interface PanelData {
-  /** Topics this panel needs now; replaces what it said before. */
-  want(topics: readonly string[]): void;
-  /** Asks this panel's Rust processor; a binary reply arrives as an ArrayBuffer. */
-  ask<T = unknown>(processor: string, body: unknown): Promise<T | ArrayBuffer>;
-}
+export type { PanelData } from "@/lib/live/panel-data";
+
+import type { PanelData } from "@/lib/live/panel-data";
 
 /** A panel's data where there is none to be had: it wants nothing and is told so. */
 export const NO_DATA: PanelData = {

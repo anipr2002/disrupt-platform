@@ -47,7 +47,7 @@ export function TopicsPanel({
     let current = true;
     const ask = () => {
       link
-        .bridgeTopics()
+        .sourceTopics()
         .then((next) => {
           if (current) setTopics(next);
         })

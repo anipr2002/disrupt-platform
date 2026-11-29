@@ -9,7 +9,7 @@ import {
 } from "@/components/trace-panel/trace-panel";
 import type { View } from "@/components/trace-panel/view";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
-import { bridgeTitle } from "@/lib/live/recent-bridges";
+import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { useBridge } from "@/lib/live/use-bridge";
 import type { PlotCursor } from "@/lib/scene/moment";
 import { meshSetsOf } from "@/lib/scene/robot-meshes";
@@ -311,13 +311,17 @@ export function Workbench() {
   // The open machine is a fresh object each time; what it says is what matters.
   const openKind = open?.kind ?? null;
   const openTitle = open?.title ?? "";
-  // The ROS bridge connected or being reached, which has a page of its own.
+  // The source open or being reached (a ROS bridge, rosbridge, files), which has a
+  // page of its own.
   const bridgeStatus = bridge.status;
+  const bridgeKey = bridgeStatus ? sourceKey(bridgeStatus) : null;
   const bridgeOpen =
     bridgeStatus !== null &&
     bridgeStatus.state !== "idle" &&
-    bridgeStatus.url !== null;
-  const bridgeName = bridgeOpen ? bridgeTitle(bridgeStatus.url ?? "") : null;
+    bridgeKey !== null;
+  const bridgeName = bridgeOpen
+    ? sourceTitle(bridgeStatus.kind, bridgeKey ?? "")
+    : null;
   const sections = useMemo(
     () =>
       sidebarSections({
@@ -906,8 +910,8 @@ export function Workbench() {
 
         {live && route === "live" && bridgeOpen && bridgeStatus && (
           <LivePage
-            // A fresh page per bridge.
-            key={bridgeStatus.url ?? ""}
+            // A fresh page per source.
+            key={`${bridgeStatus.kind}:${bridgeKey}`}
             link={live.link}
             status={bridgeStatus}
             mac={mac}
@@ -916,12 +920,13 @@ export function Workbench() {
               void bridge.disconnect();
               go("machines");
             }}
+            onPlayback={bridge.refresh}
           />
         )}
         {live && route === "live" && !bridgeOpen && bridgeStatus && (
           <Page
             title="Live"
-            description="No ROS bridge is connected. Connect to one on the home screen."
+            description="No source is open. Connect to a ROS bridge or open a recording on the home screen."
           >
             {null}
           </Page>

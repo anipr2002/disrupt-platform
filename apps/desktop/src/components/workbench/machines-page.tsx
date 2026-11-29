@@ -31,7 +31,7 @@ import {
 } from "@/lib/workbench/recent-machines";
 import type { MadeMachinesControls } from "@/lib/workbench/use-made-machines";
 import { KeyIcon, PlusIcon, TrashIcon, XIcon } from "../icons/bulk.generated";
-import { BridgeForm, BridgeRows } from "../live/bridge-home";
+import { BridgeForm, BridgeRows, type SourceTarget } from "../live/bridge-home";
 import { FOCUS, PILL_BUTTON, PRESS } from "../ui/styles";
 import {
   AddressForm,
@@ -256,8 +256,9 @@ export function MachinesPage({
     }
   };
 
-  const connectBridge = async (url: string) => {
-    await bridges.connect(url);
+  const connectBridge = async (target: SourceTarget) => {
+    if (target.kind === "files") await bridges.openFiles(target.paths);
+    else await bridges.connect(target.url, target.kind);
     setBridging(false);
     onOpenBridge();
   };
@@ -276,7 +277,7 @@ export function MachinesPage({
               onClick={() => setBridging(true)}
               className={`${PILL_BUTTON} bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200`}
             >
-              Connect to a ROS bridge
+              Open a source
             </button>
             {canMake && (
               <button
@@ -385,7 +386,12 @@ export function MachinesPage({
           rows={bridgeRows(bridges.recent, bridges.status, now)}
           onOpen={(row) => {
             if (row.state !== null) onOpenBridge();
-            else void connectBridge(row.url).catch(setProblemFrom);
+            else
+              void connectBridge(
+                row.kind === "files"
+                  ? { kind: "files", paths: row.url.split("\n") }
+                  : { kind: row.kind, url: row.url },
+              ).catch(setProblemFrom);
           }}
           onForget={bridges.forget}
         />

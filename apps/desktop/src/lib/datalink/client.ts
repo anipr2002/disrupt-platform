@@ -7,29 +7,24 @@
  */
 
 import type { FrameNode } from "../charts/flame";
+import { decodeAnswer, isAnswer } from "./answer";
 import {
   type BridgeProblem,
   type BridgeReply,
   type BridgeStatus,
   type BridgeTopic,
   isBridgeReply,
-  type LatestMessage,
-  type Opened,
-  type PathCheck,
-  type PlotStatus,
-  readLatest,
-  readPath,
-  readPlots,
+  type Playback,
+  readPlayback,
   readProblems,
   readStatus,
   readTopics,
-  type Wants,
-  type WireLatest,
-  type WirePath,
+  type SourceKind,
+  type WireAnswer,
+  type WirePlaybackReply,
   type WireProblems,
   type WireStatus,
   type WireTopics,
-  type WireWants,
 } from "../live/bridge";
 import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
@@ -2271,84 +2266,202 @@ export class DataLink {
   }
 
   /**
-   * Connects to the ROS bridge at `url` (`ws://` and port 8765 are added when left
-   * out), letting go of any other. Replies at once, with the connection being made.
+   * Opens a source, letting go of any other: a Foxglove WebSocket server or rosbridge
+   * at `url` (`ws://` and the protocol's port are added when left out), answered at once
+   * with the connection being made; or files (paths on the engine's computer, or
+   * `http(s)://` URLs), answered once their indexes are read.
    */
-  async bridgeConnect(url: string): Promise<BridgeStatus> {
+  async sourceOpen(
+    kind: SourceKind,
+    target: { url: string } | { paths: string[] },
+  ): Promise<BridgeStatus> {
     const reply = await this.request(this.bridgeReplies, {
-      type: "bridge_connect",
-      url,
+      type: "source_open",
+      kind,
+      ...target,
     });
-    return readStatus(reply as WireStatus);
+    return readStatus(reply as unknown as WireStatus);
   }
 
-  /** Lets go of the ROS bridge. */
-  async bridgeDisconnect(): Promise<BridgeStatus> {
+  /** Lets go of the source. */
+  async sourceClose(): Promise<BridgeStatus> {
     const reply = await this.request(this.bridgeReplies, {
-      type: "bridge_disconnect",
+      type: "source_close",
     });
-    return readStatus(reply as WireStatus);
+    return readStatus(reply as unknown as WireStatus);
   }
 
-  /** How the ROS bridge stands, with how each path this window plots stands. */
-  async bridge(): Promise<BridgeStatus> {
-    const reply = await this.request(this.bridgeReplies, { type: "bridge" });
-    return readStatus(reply as WireStatus);
+  /** How the source stands. */
+  async source(): Promise<BridgeStatus> {
+    const reply = await this.request(this.bridgeReplies, { type: "source" });
+    return readStatus(reply as unknown as WireStatus);
   }
 
-  /** Every topic the bridge offers, by name. */
-  async bridgeTopics(): Promise<BridgeTopic[]> {
+  /** Every topic the source offers, by name. */
+  async sourceTopics(): Promise<BridgeTopic[]> {
     const reply = await this.request(this.bridgeReplies, {
-      type: "bridge_topics",
+      type: "source_topics",
     });
-    return readTopics(reply as WireTopics);
+    return readTopics(reply as unknown as WireTopics);
   }
 
-  /** What the app knows is wrong with the bridge. */
-  async bridgeProblems(): Promise<BridgeProblem[]> {
+  /** What the app knows is wrong with the source. */
+  async sourceProblems(): Promise<BridgeProblem[]> {
     const reply = await this.request(this.bridgeReplies, {
-      type: "bridge_problems",
+      type: "source_problems",
     });
-    return readProblems(reply as WireProblems);
+    return readProblems(reply as unknown as WireProblems);
   }
 
   /**
-   * Says everything this window shows of the bridge, replacing what it said before;
-   * topics are subscribed to only while some window shows them.
+   * The topics panel `panel` needs now, replacing what it said before; none forgets
+   * the panel. A topic is subscribed to only while some panel wants it.
    */
-  async bridgeWants(wants: Wants): Promise<PlotStatus[]> {
-    const reply = await this.request(this.bridgeReplies, {
-      type: "bridge_wants",
-      ...wants,
+  async sourceWant(panel: string, topics: readonly string[]): Promise<void> {
+    await this.request(this.bridgeReplies, {
+      type: "source_want",
+      panel,
+      topics,
     });
-    return readPlots((reply as WireWants).plots);
   }
 
   /**
-   * The latest message on `topic`, cut down for the screen. Given `after`, the `seq`
-   * of the message shown, it waits up to a second for a newer one.
+   * Asks `processor` for panel `panel`. A binary answer arrives as an ArrayBuffer;
+   * `epoch` is the source's when it was asked.
    */
-  async bridgeLatest(
+  async sourceAsk(
+    panel: string,
+    processor: string,
+    body: unknown,
+  ): Promise<{ epoch: number; body: unknown }> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_ask",
+      panel,
+      processor,
+      body,
+    })) as unknown as WireAnswer;
+    return { epoch: reply.epoch, body: reply.body };
+  }
+
+  /** Changes playback of the files open; what is left out stays as it is. */
+  async playback(change: {
+    playing?: boolean;
+    seekNs?: bigint;
+    speed?: number;
+    looping?: boolean;
+  }): Promise<{ playback: Playback; epoch: number }> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "playback",
+      ...(change.playing === undefined ? {} : { playing: change.playing }),
+      ...(change.seekNs === undefined
+        ? {}
+        : { seek_ns: change.seekNs.toString() }),
+      ...(change.speed === undefined ? {} : { speed: change.speed }),
+      ...(change.looping === undefined ? {} : { looping: change.looping }),
+    })) as unknown as WirePlaybackReply;
+    return { playback: readPlayback(reply.playback), epoch: reply.epoch };
+  }
+
+  /** Publishes one message, written as JSON with its type's field names. */
+  async sourcePublish(
     topic: string,
-    after: bigint | null,
-    open: Opened[],
-  ): Promise<LatestMessage> {
+    schema: string | null,
+    message: unknown,
+  ): Promise<{ topic: string; schema: string; encoding: string }> {
     const reply = await this.request(this.bridgeReplies, {
-      type: "bridge_latest",
+      type: "source_publish",
       topic,
-      ...(after === null ? {} : { after: after.toString() }),
-      ...(open.length > 0 ? { open } : {}),
+      ...(schema === null ? {} : { schema }),
+      message,
     });
-    return readLatest(reply as WireLatest);
+    return reply as unknown as {
+      topic: string;
+      schema: string;
+      encoding: string;
+    };
   }
 
-  /** `text` checked as a path to plot, with what can come next. */
-  async bridgePath(text: string): Promise<PathCheck> {
-    const reply = await this.request(this.bridgeReplies, {
-      type: "bridge_path",
-      text,
+  /** Says this app will publish on `topic`, as `schema`. */
+  async sourceAdvertise(topic: string, schema: string): Promise<void> {
+    await this.request(this.bridgeReplies, {
+      type: "source_advertise",
+      topic,
+      schema,
     });
-    return readPath(reply as WirePath);
+  }
+
+  /** Stops publishing on `topic`. */
+  async sourceUnadvertise(topic: string): Promise<void> {
+    await this.request(this.bridgeReplies, {
+      type: "source_unadvertise",
+      topic,
+    });
+  }
+
+  /** The services the source answers, with their types. */
+  async sourceServices(): Promise<{ name: string; type: string }[]> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_services",
+    });
+    return (reply as unknown as { services: { name: string; type: string }[] })
+      .services;
+  }
+
+  /** Calls `service` with a request written as JSON; gives its answer as JSON. */
+  async sourceCall(service: string, request: unknown): Promise<unknown> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_call",
+      service,
+      request,
+    });
+    return (reply as unknown as { response: unknown }).response;
+  }
+
+  /** The parameters named, or every one for none. */
+  async sourceParameters(
+    names: readonly string[] = [],
+  ): Promise<{ name: string; value: unknown }[]> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_parameters",
+      names,
+    });
+    return (
+      reply as unknown as { parameters: { name: string; value: unknown }[] }
+    ).parameters;
+  }
+
+  /** Sets parameters; gives them as the source then has them. */
+  async sourceSetParameters(
+    parameters: readonly { name: string; value: unknown }[],
+  ): Promise<{ name: string; value: unknown }[]> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_set_parameters",
+      parameters,
+    });
+    return (
+      reply as unknown as { parameters: { name: string; value: unknown }[] }
+    ).parameters;
+  }
+
+  /**
+   * Stops everything this app publishes at once: a zero velocity on each topic it
+   * advertised as one, then every topic unadvertised. Says what it did and could not.
+   */
+  async sourceStop(): Promise<{
+    zeroed: string[];
+    unadvertised: string[];
+    failed: { topic: string; why: string }[];
+    cannot: string;
+  }> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_stop",
+    });
+    return reply as unknown as {
+      zeroed: string[];
+      unadvertised: string[];
+      failed: { topic: string; why: string }[];
+      cannot: string;
+    };
   }
 
   close(): void {
@@ -2399,6 +2512,16 @@ export class DataLink {
     if (data instanceof ArrayBuffer) {
       let frame: Frame;
       try {
+        if (isAnswer(data)) {
+          const answer = decodeAnswer(data);
+          settle(this.bridgeReplies, answer.requestId, {
+            type: "source_answer",
+            id: answer.requestId,
+            epoch: answer.epoch,
+            body: answer.bytes,
+          });
+          return;
+        }
         if (isPicture(data)) {
           const picture = decodePicture(data);
           settle(this.pictures, picture.requestId, picture);
