@@ -5,6 +5,10 @@
 //! once its second message is in, and one that stops falls to none once its last message
 //! is a window old, rather than dwindling. Times are this computer's, as received: a
 //! bridge that holds messages back and sends them in a burst shows the burst.
+//!
+//! What arrives in the first [`SETTLE_NS`] after subscribing is not counted. A latched or
+//! transient-local topic (`/rosout` on ROS 2 keeps a thousand) is sent its stored history
+//! in one burst on subscribing, which would read as tens of thousands a second.
 
 use std::collections::VecDeque;
 
@@ -16,16 +20,32 @@ pub const WINDOW_NS: i64 = 5_000_000_000;
 /// between the first and last kept.
 pub const MOST_KEPT: usize = 4096;
 
+/// How long after subscribing arrivals are not counted: a topic's stored history comes
+/// in this time.
+pub const SETTLE_NS: i64 = 300_000_000;
+
 /// When the recent messages of one topic arrived.
 #[derive(Debug, Clone, Default)]
 pub struct Rate {
     times: VecDeque<i64>,
+    /// Arrivals before this are a topic's history replayed on subscribing.
+    counted_from: i64,
 }
 
 impl Rate {
+    /// Starts counting again for a subscription made at `t_ns`, leaving out what
+    /// arrives in the first [`SETTLE_NS`].
+    pub fn subscribed(&mut self, t_ns: i64) {
+        self.times.clear();
+        self.counted_from = t_ns.saturating_add(SETTLE_NS);
+    }
+
     /// Notes a message received at `t_ns`. Times go forward; one earlier than the last
     /// (a clock stepped back) starts the count again.
     pub fn push(&mut self, t_ns: i64) {
+        if t_ns < self.counted_from {
+            return;
+        }
         if self.times.back().is_some_and(|&last| t_ns < last) {
             self.times.clear();
         }
@@ -127,6 +147,17 @@ mod tests {
         rate.push(0);
 
         assert_eq!(rate.times.len(), 1);
+    }
+
+    #[test]
+    fn subscribed_should_leave_out_the_history_replayed_at_once() {
+        let mut rate = Rate::default();
+        rate.subscribed(0);
+        // A thousand stored messages within a few milliseconds, then two a second.
+        every(&mut rate, MS, 5_000, 1000);
+        let last = every(&mut rate, 500 * MS, 500 * MS, 5);
+
+        assert_eq!(rate.per_second(last), Some(2.0));
     }
 
     #[test]

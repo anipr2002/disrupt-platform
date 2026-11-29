@@ -31,6 +31,8 @@ export function PathField({
   const [check, setCheck] = useState<PathCheck | null>(null);
   const [highlighted, setHighlighted] = useState(-1);
   const [listShown, setListShown] = useState(true);
+  // Suggestions show only while the field has the keyboard.
+  const [focused, setFocused] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const asked = useRef(0);
 
@@ -49,7 +51,7 @@ export function PathField({
   }, [link, text]);
 
   const suggestions = check?.suggestions ?? [];
-  const shown = listShown && suggestions.length > 0;
+  const shown = focused && listShown && suggestions.length > 0;
   const ok = text.trim() !== "" && check !== null && check.problem === null;
   const wrong =
     text.trim() === "" ? null : problemSpan(text, check?.problem ?? null);
@@ -70,6 +72,8 @@ export function PathField({
     if (!ok || full) return;
     onAdd(text.trim());
     setText("");
+    // Added: what can come next is asked for again by typing.
+    setListShown(false);
   };
 
   return (
@@ -97,6 +101,8 @@ export function PathField({
             setText(event.target.value);
             setListShown(true);
           }}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onKeyDown={(event) => {
             const action = keyAction(
               event.key,

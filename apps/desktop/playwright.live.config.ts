@@ -1,0 +1,62 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { defineConfig, devices } from "@playwright/test";
+
+/**
+ * A ROS bridge in the app, alone: the specs `e2e/live*.spec.ts`, against foxglove_bridge
+ * in the ROS containers of `scripts/ros/` (shared, started by `docker compose -f
+ * scripts/ros/compose.yaml up -d --wait`, never by these tests). Only what they need
+ * starts: a headless engine of their own (`?port=4810&token=live`) that keeps dashboards
+ * in a folder made fresh for each run, and a dev server on a port of its own, where the
+ * full suite starts thirty-five servers. Run with
+ * `pnpm --filter @disrupt/desktop test:live`, under `scripts/agents/slot.sh e2e`.
+ *
+ * `DISRUPT_LIVE_PORT` picks another port for the dev server.
+ */
+const PORT = Number(process.env.DISRUPT_LIVE_PORT ?? 3240);
+
+process.env.DISRUPT_E2E_LIVE_DASHBOARDS ??= mkdtempSync(
+  path.join(tmpdir(), "disrupt-e2e-live-dashboards-"),
+);
+
+export default defineConfig({
+  testDir: "./e2e",
+  testMatch: ["live.spec.ts", "live-*.spec.ts"],
+  timeout: 60_000,
+  fullyParallel: false,
+  workers: 1,
+  reporter: [["list"]],
+  use: {
+    baseURL: `http://localhost:${PORT}`,
+    trace: "retain-on-failure",
+  },
+  projects: [
+    {
+      name: "webkit",
+      use: { ...devices["Desktop Safari"], deviceScaleFactor: 2 },
+    },
+  ],
+  webServer: [
+    {
+      command: "cargo run -p disrupt-datalink --bin disrupt-headless",
+      env: {
+        DISRUPT_PORT: "4810",
+        DISRUPT_TOKEN: "live",
+        DISRUPT_SIGNALS: "1",
+        DISRUPT_HISTORY_S: "10",
+        DISRUPT_DASHBOARDS: process.env.DISRUPT_E2E_LIVE_DASHBOARDS,
+      },
+      wait: { stdout: /data link listening/ },
+      timeout: 300_000,
+      reuseExistingServer: false,
+    },
+    {
+      command: `pnpm exec next dev --port ${PORT}`,
+      env: { DISRUPT_NEXT_DIST_DIR: ".next-e2e" },
+      url: `http://localhost:${PORT}`,
+      timeout: 180_000,
+      reuseExistingServer: false,
+    },
+  ],
+});

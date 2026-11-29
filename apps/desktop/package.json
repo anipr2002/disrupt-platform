@@ -6,6 +6,7 @@
     "dev": "tauri dev",
     "dev:web": "next dev",
     "test:design": "playwright test --config playwright.design.config.ts",
+    "test:live": "playwright test --config playwright.live.config.ts",
     "engine": "DISRUPT_MACHINES=../../target/dev-machines DISRUPT_CONFIG_VERSIONS=../../target/dev-config-versions cargo run -p disrupt-datalink --bin disrupt-headless",
     "build": "next build",
     "check:bundle": "node scripts/check-bundle.mjs",

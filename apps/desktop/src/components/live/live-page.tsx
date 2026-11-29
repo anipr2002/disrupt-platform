@@ -162,6 +162,13 @@ export function LivePage({
       current = false;
     };
   }, [link, key, onError]);
+  // Leaving the page shows nothing of the bridge, so nothing is taken for it.
+  useEffect(
+    () => () => {
+      link.bridgeWants({ topics: [], paths: [], all: false }).catch(() => {});
+    },
+    [link],
+  );
   // The engine says again each second how each path stands, as topics come and go.
   const plotStatuses = status.plots.length > 0 ? status.plots : said;
   const idsKey = JSON.stringify(plotStatuses);
@@ -419,12 +426,7 @@ export function LivePage({
                 : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
             )}
           >
-            <AlertTriangleIcon
-              className={clsx(
-                "size-3.5",
-                counts > 0 ? "text-amber-500" : "text-zinc-400",
-              )}
-            />
+            <AlertTriangleIcon className="size-3.5 text-zinc-400" />
             Problems
             <span className={`text-xs ${NUMBER}`} data-testid="problem-count">
               {counts}

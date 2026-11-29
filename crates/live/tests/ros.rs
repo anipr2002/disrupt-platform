@@ -212,13 +212,50 @@ async fn ros2_plotted_path_should_reach_the_engine_at_the_topics_rate() {
     assert!(values.iter().all(|&x| x == 1.0), "{values:?}");
     // Five at 10 Hz take about half a second, however late the first.
     assert!(started.elapsed() < Duration::from_secs(5));
-    let rate = bridges
+    let rate = until("a rate while plotted", || {
+        bridges
+            .topics()
+            .into_iter()
+            .find(|topic| topic.topic == "/fixture/pose")
+            .and_then(|topic| topic.rate_hz)
+    })
+    .await;
+    assert!((5.0..=15.0).contains(&rate), "{rate}");
+}
+
+#[tokio::test]
+async fn ros2_rosout_history_replayed_on_subscribing_should_not_count_toward_its_rate() {
+    if !ros(JAZZY) {
+        return;
+    }
+    let (bridges, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
+    let viewer = bridges.viewer();
+
+    viewer.want(Wants {
+        all: true,
+        ..Wants::default()
+    });
+    // `/rosout` keeps a thousand messages for late subscribers, sent at once.
+    until("/rosout's history", || {
+        bridges
+            .topics()
+            .into_iter()
+            .find(|topic| topic.topic == "/rosout" && topic.messages > 0)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let rosout = bridges
         .topics()
         .into_iter()
-        .find(|topic| topic.topic == "/fixture/pose")
-        .and_then(|topic| topic.rate_hz)
-        .expect("a rate while plotted");
-    assert!((5.0..=15.0).contains(&rate), "{rate}");
+        .find(|topic| topic.topic == "/rosout")
+        .expect("listed");
+    assert!(
+        rosout.rate_hz.is_none_or(|rate| rate < 100.0),
+        "{:?} a second from {} messages",
+        rosout.rate_hz,
+        rosout.messages
+    );
 }
 
 #[tokio::test]

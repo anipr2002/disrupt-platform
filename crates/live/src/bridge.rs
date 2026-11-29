@@ -883,11 +883,17 @@ impl Shared {
             tracing::debug!(%error, "could not unsubscribe");
         }
         if !subscribe.is_empty() {
+            let since = self.mono_ns();
             match client.subscribe(&subscribe).await {
                 Ok(subscriptions) => {
                     let mut inner = lock(&self.inner);
                     for (channel, subscription) in subscribe.into_iter().zip(subscriptions) {
                         inner.subscribed.insert(channel, subscription);
+                        if let Some(name) = inner.channels.get(&channel).cloned()
+                            && let Some(topic) = inner.topics.get_mut(&name)
+                        {
+                            topic.rate.subscribed(since);
+                        }
                     }
                 }
                 Err(error) => tracing::debug!(%error, "could not subscribe"),
