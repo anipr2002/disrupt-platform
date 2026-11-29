@@ -230,6 +230,16 @@ fn with_layout(dashboard: &Dashboard, layout: Option<Node>) -> Dashboard {
     }
 }
 
+/// Every tab title in a layout's Tab panels.
+fn tab_titles(layout: &Layout) -> BTreeSet<String> {
+    layout
+        .panel_ids()
+        .filter(|id| disrupt_layouts::panel_type(id) == "Tab")
+        .filter_map(|id| layout.tab(id).ok())
+        .flat_map(|tab| tab.tabs.into_iter().map(|t| t.title))
+        .collect()
+}
+
 /// Checks that `after`, saved from a changed dashboard, kept from `before` every panel
 /// the dashboard does not show with its settings exactly, and everything at the top of
 /// the file besides the panels and their tiling.
@@ -348,6 +358,12 @@ fn every_fixture_should_keep_a_rearranged_dashboard_and_everything_not_shown() {
             "{name}"
         );
         kept_everything_not_shown(name, &layout, &after);
+        assert!(
+            tab_titles(&after).is_superset(&tab_titles(&layout)),
+            "{name}: {:?} lost tab titles of {:?}",
+            tab_titles(&after),
+            tab_titles(&layout)
+        );
     }
 }
 

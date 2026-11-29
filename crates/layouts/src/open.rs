@@ -179,6 +179,18 @@ pub(crate) struct Anchor {
     pub percentage: Option<f64>,
 }
 
+/// A Tab panel only one of whose tabs holds anything shown, which the dashboard shows in
+/// its place.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Wrapper {
+    /// The Tab panel's id.
+    pub tab: String,
+    /// The tab.
+    pub index: usize,
+    /// The layout ids of the panels shown from it.
+    pub panels: Vec<String>,
+}
+
 /// A panel the dashboard shows.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Shown {
@@ -197,6 +209,8 @@ pub(crate) struct Projection {
     pub groups: Vec<Group>,
     /// Titles of tabs that held one panel shown here, by that panel's layout id.
     pub titles: HashMap<String, String>,
+    /// Tab panels shown in their place, innermost first.
+    pub wrappers: Vec<Wrapper>,
 }
 
 pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projection, LayoutError> {
@@ -232,6 +246,7 @@ pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projectio
         shown: builder.shown,
         groups: builder.groups,
         titles: builder.titles,
+        wrappers: builder.wrappers,
     })
 }
 
@@ -337,6 +352,7 @@ struct Builder<'a> {
     shown: Vec<Shown>,
     groups: Vec<Group>,
     titles: HashMap<String, String>,
+    wrappers: Vec<Wrapper>,
     /// How many panels share each part after `!`.
     suffixes: HashMap<String, usize>,
     taken: HashSet<String>,
@@ -359,6 +375,7 @@ impl<'a> Builder<'a> {
             shown: Vec::new(),
             groups: Vec::new(),
             titles: HashMap::new(),
+            wrappers: Vec::new(),
             suffixes,
             taken: HashSet::new(),
             seen: HashSet::new(),
@@ -593,7 +610,15 @@ impl<'a> Builder<'a> {
         }
         match held.len() {
             0 => None,
-            1 => held.pop().map(|(_, made)| made.widen(at.clone())),
+            1 => held.pop().map(|(index, made)| {
+                let panels = made.panels().iter().map(|p| self.layout_id(p)).collect();
+                self.wrappers.push(Wrapper {
+                    tab: id.to_owned(),
+                    index,
+                    panels,
+                });
+                made.widen(at.clone())
+            }),
             _ => {
                 let mut panels = Vec::new();
                 let mut tab_of = Vec::new();

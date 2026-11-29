@@ -16,14 +16,14 @@
 //!   in such a part are put back beside the panel they were beside, as they were; when
 //!   that panel is gone, they are gathered in a column at the right.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use disrupt_dashboards::{Dashboard, Direction, Node, Panel};
 
 use crate::json::{Number, Object, Value};
 use crate::kinds::{self, TAB};
 use crate::layout::{Layout, LayoutError, panel_type};
-use crate::open::{self, Anchor, Made, Place, Projection, Shown, Side};
+use crate::open::{self, Anchor, Lever, Made, Place, Projection, Shown, Side};
 
 /// `dashboard` as a Foxglove layout: written into `original`, the layout it was opened
 /// from, when there is one, else into a layout of its own.
@@ -39,6 +39,7 @@ pub fn save(dashboard: &Dashboard, original: Option<&Layout>) -> Result<Layout, 
     saver.settings(&dashboard);
     let top = dashboard.layout.as_ref().map(|node| saver.emit(node));
     let top = saver.keep_groups(top);
+    let top = saver.rewrap(top);
     saver.finish(top)
 }
 
@@ -56,6 +57,8 @@ struct Saver<'a> {
     leaving: HashSet<String>,
     /// The parts opened from the file, by the panels they hold and how.
     index: HashMap<String, &'a Made>,
+    /// The splits opened from the file.
+    splits: Vec<&'a Made>,
     /// The panels opened from the file, by their dashboard ids.
     shown: HashMap<&'a str, &'a Shown>,
 }
@@ -75,14 +78,20 @@ impl<'a> Saver<'a> {
             taken: open::every_id(base),
             leaving: HashSet::new(),
             index: HashMap::new(),
+            splits: Vec::new(),
             shown,
         };
         if let Some(made) = &projection.made {
             let mut index = HashMap::new();
+            let mut splits = Vec::new();
             made.walk(&mut |part| {
                 index.insert(saver.made_key(part), part);
+                if matches!(part, Made::Split { .. }) {
+                    splits.push(part);
+                }
             });
             saver.index = index;
+            saver.splits = splits;
         }
         saver
     }
@@ -218,14 +227,79 @@ impl<'a> Saver<'a> {
                 children,
                 sizes,
             } => {
-                let parts = children.iter().map(|child| self.emit(child)).collect();
-                chain(*direction, parts, sizes)
+                let reused = self.same_children(node);
+                if let Some(made) = reused {
+                    self.patch_shares(sizes, made);
+                }
+                let parts: Vec<Value> = children.iter().map(|child| self.emit(child)).collect();
+                match reused.and_then(|made| self.around(made, &parts)) {
+                    Some(value) => value,
+                    None => chain(*direction, parts, sizes),
+                }
             }
             Node::Tabs { panels, active } => match panels.as_slice() {
                 [only] => Value::string(self.layout_id(only)),
                 _ => self.new_tab(panels, *active),
             },
         }
+    }
+
+    /// The split opened from the file whose children hold the same panels as `node`'s, in
+    /// the same order, however each child arranges them.
+    fn same_children(&self, node: &Node) -> Option<&'a Made> {
+        let Node::Split {
+            direction,
+            children,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        let wanted: Vec<BTreeSet<String>> = children
+            .iter()
+            .map(|child| {
+                let mut panels = Vec::new();
+                panels_of(child, &mut panels);
+                panels.iter().map(|p| self.layout_id(p)).collect()
+            })
+            .collect();
+        self.splits.iter().copied().find(|made| match made {
+            Made::Split {
+                direction: d,
+                children: theirs,
+                ..
+            } => {
+                d == direction
+                    && theirs.len() == wanted.len()
+                    && theirs.iter().zip(&wanted).all(|(child, panels)| {
+                        child
+                            .panels()
+                            .iter()
+                            .map(|p| self.shown.get(p.as_str()).map_or("", |s| &s.foxglove))
+                            .map(str::to_owned)
+                            .collect::<BTreeSet<String>>()
+                            == *panels
+                    })
+            }
+            Made::Stack { .. } => false,
+        })
+    }
+
+    /// The part of the file `made` came from, with its children's parts replaced by
+    /// `parts`; none if a child's part is not inside it.
+    fn around(&self, made: &Made, parts: &[Value]) -> Option<Value> {
+        let Made::Split {
+            children, origin, ..
+        } = made
+        else {
+            return None;
+        };
+        let mut whole = at(&self.work, origin)?.clone();
+        for (child, part) in children.iter().zip(parts) {
+            let path = within(origin, child.origin())?;
+            *down_mut(&mut whole, &path)? = part.clone();
+        }
+        Some(whole)
     }
 
     fn layout_id(&self, panel: &Panel) -> String {
@@ -247,15 +321,7 @@ impl<'a> Saver<'a> {
                     ..
                 },
             ) => {
-                for lever in levers {
-                    let now = share(sizes, lever.start, lever.mid, lever.end);
-                    let then = share(before, lever.start, lever.mid, lever.end);
-                    if (now - then).abs() > 1e-6
-                        && let Some(Value::Object(split)) = at_mut(&mut self.work, &lever.at)
-                    {
-                        split.insert("splitPercentage", percent(now));
-                    }
-                }
+                self.write_shares(sizes, before, levers);
                 for (child, made_child) in children.iter().zip(made_children) {
                     self.patch(child, made_child);
                 }
@@ -276,6 +342,32 @@ impl<'a> Saver<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Brings the shares of the split `made` came from up to date with `sizes`.
+    fn patch_shares(&mut self, sizes: &[f64], made: &Made) {
+        if let Made::Split {
+            sizes: before,
+            levers,
+            ..
+        } = made
+        {
+            self.write_shares(sizes, before, levers);
+        }
+    }
+
+    /// Writes the share of each binary split in `levers` that `sizes` changed from
+    /// `before`.
+    fn write_shares(&mut self, sizes: &[f64], before: &[f64], levers: &[Lever]) {
+        for lever in levers {
+            let now = share(sizes, lever.start, lever.mid, lever.end);
+            let then = share(before, lever.start, lever.mid, lever.end);
+            if (now - then).abs() > 1e-6
+                && let Some(Value::Object(split)) = at_mut(&mut self.work, &lever.at)
+            {
+                split.insert("splitPercentage", percent(now));
+            }
         }
     }
 
@@ -386,6 +478,54 @@ impl<'a> Saver<'a> {
         false
     }
 
+    /// `top` with each Tab panel the dashboard showed in its place, and no longer reaches,
+    /// put back around the smallest part holding what it held, when that part holds
+    /// nothing else: so its title and its empty tabs are kept when what it held was only
+    /// rearranged.
+    fn rewrap(&mut self, mut top: Option<Value>) -> Option<Value> {
+        for wrapper in &self.projection.wrappers {
+            let Some(tiling) = top.as_mut() else {
+                break;
+            };
+            let mut reach = HashSet::new();
+            open::leaves(&self.work, tiling, &mut reach);
+            if reach.contains(&wrapper.tab) {
+                continue;
+            }
+            let present: HashSet<&str> = wrapper
+                .panels
+                .iter()
+                .map(String::as_str)
+                .filter(|panel| reach.contains(*panel))
+                .collect();
+            let content = Place::InTab {
+                tab: wrapper.tab.clone(),
+                index: wrapper.index,
+                path: Vec::new(),
+            };
+            let mut held = HashSet::new();
+            match at(self.base.json(), &content) {
+                Some(part) if !present.is_empty() && at(&self.work, &content).is_some() => {
+                    open::leaves(self.base.json(), part, &mut held);
+                }
+                _ => continue,
+            }
+            let Some(part) = smallest_holding(tiling, &present, &self.work) else {
+                continue;
+            };
+            let mut inside = HashSet::new();
+            open::leaves(&self.work, part, &mut inside);
+            if !inside.iter().all(|id| held.contains(id)) {
+                continue;
+            }
+            let part = std::mem::replace(part, Value::string(wrapper.tab.clone()));
+            if let Some(slot) = at_mut(&mut self.work, &content) {
+                *slot = part;
+            }
+        }
+        top
+    }
+
     /// The file with `top` as its tiling, and without the settings of panels it no
     /// longer has.
     fn finish(mut self, top: Option<Value>) -> Result<Layout, LayoutError> {
@@ -492,6 +632,35 @@ fn chain(direction: Direction, mut parts: Vec<Value>, sizes: &[f64]) -> Value {
     )
 }
 
+/// The smallest part of `tiling` that holds every panel in `panels`, looking into Tab
+/// panels' tabs in the file `root`.
+fn smallest_holding<'v>(
+    tiling: &'v mut Value,
+    panels: &HashSet<&str>,
+    root: &Object,
+) -> Option<&'v mut Value> {
+    let holds = |part: &Value| {
+        let mut found = HashSet::new();
+        open::leaves(root, part, &mut found);
+        panels.iter().all(|panel| found.contains(*panel))
+    };
+    if !holds(tiling) {
+        return None;
+    }
+    let side = match &*tiling {
+        Value::Object(halves) => ["first", "second"]
+            .into_iter()
+            .find(|side| halves.get(side).is_some_and(holds)),
+        _ => None,
+    };
+    match (side, tiling) {
+        (Some(side), Value::Object(halves)) => halves
+            .get_mut(side)
+            .and_then(|half| smallest_holding(half, panels, root)),
+        (_, tiling) => Some(tiling),
+    }
+}
+
 /// Puts `part` beside the panel `anchor` names in `tiling`; whether it was there.
 fn wrap(tiling: &mut Value, anchor: &Anchor, part: &Value) -> bool {
     match tiling {
@@ -511,6 +680,39 @@ fn wrap(tiling: &mut Value, anchor: &Anchor, part: &Value) -> bool {
         }),
         _ => false,
     }
+}
+
+/// The sides from `outer` down to `inner`, when `inner` is inside it.
+fn within(outer: &Place, inner: &Place) -> Option<Vec<Side>> {
+    match (outer, inner) {
+        (Place::Top(outer), Place::Top(inner)) => {
+            inner.strip_prefix(outer.as_slice()).map(<[Side]>::to_vec)
+        }
+        (
+            Place::InTab {
+                tab,
+                index,
+                path: outer,
+            },
+            Place::InTab {
+                tab: inner_tab,
+                index: inner_index,
+                path: inner,
+            },
+        ) if tab == inner_tab && index == inner_index => {
+            inner.strip_prefix(outer.as_slice()).map(<[Side]>::to_vec)
+        }
+        _ => None,
+    }
+}
+
+/// The part of `tiling` down these sides.
+fn down_mut<'v>(tiling: &'v mut Value, path: &[Side]) -> Option<&'v mut Value> {
+    let mut part = tiling;
+    for side in path {
+        part = part.as_object_mut()?.get_mut(side.key())?;
+    }
+    Some(part)
 }
 
 /// The part of the tiling at `place` in the file `root`.
@@ -841,6 +1043,121 @@ mod tests {
             top.insert("splitPercentage", percent(30.0));
         }
         assert_eq!(written.json(), &expected);
+    }
+
+    const IN_PLACE: &str = r#"{"configById": {"Tab!t": {"activeTabIdx": 0, "tabs": [{"title":
+        "Cams", "layout": {"first": "3D!a", "second": "RosOut!b", "direction": "row"}},
+        {"title": "Spare"}]}}, "layout": {"first": "Tab!t", "second": "3D!c", "direction":
+        "column"}}"#;
+
+    #[test]
+    fn save_should_keep_a_tab_panel_shown_in_its_place_around_what_it_held_rearranged() {
+        let original = layout(IN_PLACE);
+        let mut dashboard = dashboard_of(&original);
+        if let Some(Node::Split { children, .. }) = &mut dashboard.layout
+            && let Some(Node::Split { children, .. }) = children.get_mut(0)
+        {
+            children.swap(0, 1);
+        }
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written,
+            layout(
+                r#"{"configById": {"Tab!t": {"activeTabIdx": 0, "tabs": [{"title": "Cams",
+                "layout": {"first": "RosOut!b", "second": "3D!a", "direction": "row",
+                "splitPercentage": 50}}, {"title": "Spare"}]}}, "layout": {"first": "Tab!t",
+                "second": "3D!c", "direction": "column"}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn save_should_let_a_tab_panel_go_when_what_it_held_is_mixed_with_other_panels() {
+        let original = layout(IN_PLACE);
+        let mut dashboard = dashboard_of(&original);
+        dashboard.layout = Some(Node::Split {
+            direction: Direction::Row,
+            children: vec![
+                tabs(vec![scene("a")], 0),
+                tabs(vec![scene("c")], 0),
+                tabs(vec![Panel::Log { id: "b".to_owned() }], 0),
+            ],
+            sizes: vec![1.0, 1.0, 1.0],
+        });
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            (
+                written.tab("Tab!t").map(|t| t.tabs.len()),
+                written.tiling().map(|t| t.panels().len())
+            ),
+            (Ok(0), Some(3))
+        );
+    }
+
+    const NESTED: &str = r#"{
+  "configById": {},
+  "layout": {
+    "direction": "row",
+    "splitPercentage": 30,
+    "first": "3D!a",
+    "second": {
+      "first": "RosOut!b",
+      "second": "3D!c",
+      "direction": "column"
+    }
+  }
+}"#;
+
+    #[test]
+    fn save_should_rewrite_only_the_split_whose_children_moved() {
+        let original = layout(NESTED);
+        let mut dashboard = dashboard_of(&original);
+        if let Some(Node::Split { children, .. }) = &mut dashboard.layout
+            && let Some(Node::Split { children, .. }) = children.get_mut(1)
+        {
+            children.swap(0, 1);
+        }
+
+        assert_eq!(
+            saved(&dashboard, &original),
+            NESTED.replace(
+                "\"first\": \"RosOut!b\",\n      \"second\": \"3D!c\",\n      \"direction\": \
+                 \"column\"",
+                "\"first\": \"3D!c\",\n      \"second\": \"RosOut!b\",\n      \"direction\": \
+                 \"column\",\n      \"splitPercentage\": 50"
+            )
+        );
+    }
+
+    #[test]
+    fn save_should_put_a_tab_panel_back_around_a_split_it_held_that_was_rewritten() {
+        let original = layout(
+            r#"{"configById": {"Tab!t": {"tabs": [{"title": "All", "layout": {"first": "3D!a",
+            "second": {"first": "3D!b", "second": "3D!c", "direction": "column"}, "direction":
+            "row"}}]}}, "layout": "Tab!t"}"#,
+        );
+        let mut dashboard = dashboard_of(&original);
+        if let Some(Node::Split { children, .. }) = &mut dashboard.layout
+            && let Some(Node::Split { children, .. }) = children.get_mut(1)
+        {
+            children.swap(0, 1);
+        }
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written,
+            layout(
+                r#"{"configById": {"Tab!t": {"tabs": [{"title": "All", "layout": {"first":
+                "3D!a", "second": {"first": "3D!c", "second": "3D!b", "direction": "column",
+                "splitPercentage": 50}, "direction": "row", "splitPercentage": 50}}]}},
+                "layout": "Tab!t"}"#
+            )
+        );
     }
 
     #[test]
