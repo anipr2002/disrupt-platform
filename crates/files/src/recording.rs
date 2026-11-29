@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::disk::Disk;
 use crate::index::Index;
 use crate::read::Reader;
-use crate::{FileError, Format, Message, Messages, Summary, Topics, bag, mcap};
+use crate::{FileError, Format, Message, Messages, Summary, Topics, bag, db3, mcap};
 
 /// What opening a file finds: its index, for reading, and its summary, for showing.
 #[derive(Debug)]
@@ -30,16 +30,26 @@ impl Recording {
     /// Opens the recording at `path`, telling its format by the bytes it starts with.
     ///
     /// Reads only its index (an MCAP file's summary; a bag's header, connections and
-    /// chunk information) when it has one that can be used. Otherwise it reads the whole
-    /// file through and indexes it in memory, and [`Summary::read_through`] says so, why,
-    /// and what it cost. Blocks.
+    /// chunk information; a ROS 2 bag's tables of topics and definitions, and the first
+    /// and last of its messages by time) when it has one that can be used. Otherwise it
+    /// reads the whole file through and indexes it in memory, and
+    /// [`Summary::read_through`] says so, why, and what it cost. Blocks.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, FileError> {
         let disk = Disk::open(path.as_ref())?;
-        let start = disk.read(0, disk.len().min(bag::MAGIC.len() as u64))?;
+        let longest = [mcap::MAGIC, bag::MAGIC, db3::MAGIC]
+            .map(<[u8]>::len)
+            .into_iter()
+            .max();
+        let start = disk.read(0, disk.len().min(longest.unwrap_or(0) as u64))?;
+        let mut database = None;
         let (format, opened) = if start.starts_with(mcap::MAGIC) {
             (Format::Mcap, mcap::open(&disk)?)
         } else if start.starts_with(bag::MAGIC) {
             (Format::Bag, bag::open(&disk)?)
+        } else if start.starts_with(db3::MAGIC) {
+            let (opened, opened_database) = db3::open(&disk)?;
+            database = Some(opened_database);
+            (Format::Db3, opened)
         } else {
             return Err(FileError::Unrecognised {
                 path: path.as_ref().to_owned(),
@@ -50,6 +60,7 @@ impl Recording {
                 disk,
                 format,
                 index: opened.index,
+                database,
             }),
             summary: opened.summary,
         })

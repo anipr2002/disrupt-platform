@@ -144,6 +144,7 @@ fn indexed(disk: &Disk, head: &Head) -> Result<Result<Opened, Unindexed>, FileEr
             .map(|(key, channel)| ChannelSummary {
                 channel: channel.clone(),
                 message_count: Some(counts.get(key).copied().unwrap_or(0)),
+                unreadable: None,
             })
             .collect(),
         time: start.zip(end).map(|(start, end)| start..=end),

@@ -216,6 +216,7 @@ fn indexed(disk: &Disk, summary: &::mcap::Summary) -> Result<Opened, Unindexed> 
                         .copied()
                         .unwrap_or(0)
                 }),
+                unreadable: None,
             })
             .collect(),
         time,

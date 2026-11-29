@@ -14,7 +14,7 @@ use bytes::Bytes;
 use crate::compression::{Undone, decompress};
 use crate::disk::Disk;
 use crate::index::{Block, Index, Key, Stored};
-use crate::{FileError, Format, Message, Topics, bag, mcap};
+use crate::{FileError, Format, Message, Topics, bag, db3, mcap};
 
 /// A message as a format finds it in a block, before its channel is looked up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub(crate) struct Reader {
     pub(crate) disk: Disk,
     pub(crate) format: Format,
     pub(crate) index: Index,
+    /// The database a ROS 2 bag's messages are read through; `None` for other files.
+    pub(crate) database: Option<db3::Database>,
 }
 
 /// What a file's compressed chunk at `offset` failed with, as an error.
@@ -55,8 +57,14 @@ pub(crate) fn undone(disk: &Disk, offset: u64, undone: Undone) -> FileError {
 }
 
 impl Reader {
-    /// A block's bytes, decompressed. Blocks.
-    pub(crate) fn load(&self, block: &Block) -> Result<Bytes, FileError> {
+    /// A block's bytes, decompressed. A block that can be read for some channels only (a
+    /// ROS 2 bag's) holds those of `keys` (every channel when `None`); others hold all
+    /// their channels. Blocks.
+    pub(crate) fn load(
+        &self,
+        block: &Block,
+        keys: Option<&BTreeSet<Key>>,
+    ) -> Result<Bytes, FileError> {
         match &block.stored {
             Stored::At {
                 offset,
@@ -70,6 +78,13 @@ impl Reader {
                     .map_err(|e| undone(&self.disk, block.order, e))
             }
             Stored::BagChunk { pos } => bag::load_chunk(&self.disk, *pos),
+            Stored::Rows { from, to, .. } => match &self.database {
+                Some(database) => db3::load(database, &self.disk, *from, *to, keys),
+                // Only a ROS 2 bag's index has rows, and its reader has its database.
+                None => Err(self
+                    .disk
+                    .damaged(block.order, "rows of a database in a file that is not one")),
+            },
         }
     }
 
@@ -83,6 +98,7 @@ impl Reader {
         match self.format {
             Format::Mcap => mcap::walk(plain, each),
             Format::Bag => bag::walk(plain, each),
+            Format::Db3 => db3::walk(plain, each),
         }
         .map_err(|damage| {
             self.disk.damaged(
@@ -129,6 +145,9 @@ impl Reader {
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
+        if let Some(database) = &self.database {
+            return self.latest_in(database, &wanted, at);
+        }
         let keys: BTreeSet<Key> = wanted.keys().copied().collect();
         let mut candidates: Vec<&Block> = self
             .index
@@ -154,7 +173,7 @@ impl Reader {
             if !worth_reading {
                 continue;
             }
-            let plain = self.load(block)?;
+            let plain = self.load(block, Some(&keys))?;
             let mut place = 0;
             self.walk(block, &plain, |raw| {
                 place += 1;
@@ -173,6 +192,38 @@ impl Reader {
         best.into_values()
             .map(|found| self.message(found.block, found.raw))
             .collect()
+    }
+
+    /// The last message on each topic of `wanted` logged at or before `at`, by topic, in
+    /// a ROS 2 bag, asking its database for each channel's. Blocks.
+    fn latest_in(
+        &self,
+        database: &db3::Database,
+        wanted: &BTreeMap<Key, &str>,
+        at: u64,
+    ) -> Result<Vec<Message>, FileError> {
+        let mut best: BTreeMap<&str, (u64, i64, Message)> = BTreeMap::new();
+        for (key, channel) in &self.index.channels {
+            let Some(&topic) = wanted.get(key) else {
+                continue;
+            };
+            let Some(found) = db3::latest(database, &self.disk, *key, at)? else {
+                continue;
+            };
+            if best
+                .get(topic)
+                .is_none_or(|(time, id, _)| (*time, *id) < (found.time, found.id))
+            {
+                let message = Message {
+                    channel: channel.clone(),
+                    log_time: found.time,
+                    publish_time: found.time,
+                    data: found.data,
+                };
+                best.insert(topic, (found.time, found.id, message));
+            }
+        }
+        Ok(best.into_values().map(|(_, _, message)| message).collect())
     }
 }
 
@@ -225,7 +276,7 @@ struct Loaded {
 /// Reads block `i` and keeps the messages `want` asks for, in log-time order. Blocks.
 fn load(reader: &Reader, want: &Want, i: usize) -> Result<Loaded, FileError> {
     let block = &reader.index.blocks[i];
-    let plain = reader.load(block)?;
+    let plain = reader.load(block, want.keys.as_ref())?;
     let mut found = Vec::new();
     reader.walk(block, &plain, |raw| {
         if want.wants(&raw) {
@@ -686,6 +737,20 @@ mod tests {
         let mut messages = recording
             .messages(&Topics::All, ..)
             .read_ahead(3 * UNREAD_BAG_CHUNK);
+
+        messages.read_ahead_more();
+
+        assert_eq!(messages.ahead.len(), 3);
+    }
+
+    #[test]
+    fn a_ros_2_bag_should_be_read_ahead_by_a_guess_at_the_size_of_its_spans() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("spans.db3");
+        db3::write_test_bag(&path, 5_000, 2_000);
+        let recording = Recording::open(&path).expect("opens");
+        let guess = recording.messages(&Topics::All, ..).cost(0);
+        let mut messages = recording.messages(&Topics::All, ..).read_ahead(3 * guess);
 
         messages.read_ahead_more();
 
