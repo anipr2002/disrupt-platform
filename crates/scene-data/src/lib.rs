@@ -2,10 +2,12 @@
 
 mod drawing;
 mod geometry;
+mod points;
 mod read;
 mod thin;
 
 pub use disrupt_clouds::{Pose, Time};
+pub use points::{ColourBy, MOST_POINTS, PointOptions};
 pub use drawing::{
     Drawing, Grid, GridCells, Group, Instance, LineKind, Lines, Model, PointColours, PointField,
     Points, Rgba, Shape, Text, Triangles, VertexColours,
