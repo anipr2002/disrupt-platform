@@ -30,9 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use disrupt_clouds::{Pose, Time};
 use disrupt_decode::Value;
 
-use crate::drawing::{
-    Instance, LineKind, Lines, Model, Rgba, Shape, Text, Triangles, VertexColours,
-};
+use crate::drawing::{Instance, LineKind, Lines, Model, Shape, Text, Triangles, VertexColours};
 use crate::geometry::{self, IDENTITY, Z_TO_X, f32x3, f32x4};
 use crate::markers::{arrow, instance};
 use crate::read::{
@@ -362,6 +360,7 @@ mod tests {
     use ::foxglove::messages as fox;
 
     use super::*;
+    use crate::drawing::Rgba;
     use crate::testing::sdk;
 
     const NOW: i64 = 5_000;

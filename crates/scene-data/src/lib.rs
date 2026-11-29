@@ -1,4 +1,30 @@
 //! Turns each message Foxglove's 3D panel draws into compact buffers ready to draw.
+//!
+//! A message reaches this crate decoded (a [`disrupt_decode::Value`], from any encoding)
+//! and leaves it as a [`Drawing`]: groups, each in one frame at one stamp, holding points
+//! (positions as `f32` and the value or colour the panel's colour mode needs), instanced
+//! cubes, spheres and cylinders (arrows are a cylinder and a cone), lines and triangles as
+//! vertex arrays, text with poses, models to fetch, and grids as textures. Nothing is
+//! moved between frames here: placing a group in the fixed frame, by the transform at its
+//! stamp or the newest when it is frame-locked, is the panel's job.
+//!
+//! - [`laser_scan`], [`foxglove_laser_scan`], [`point_cloud2`], [`foxglove_point_cloud`]
+//!   and [`compressed_point_cloud`] draw one message, thinned to the [`PointOptions`]'
+//!   budget of points (rule 1: the UI never receives more than it can show), evenly in
+//!   space as the engine thins clouds.
+//! - [`Markers`] and [`Entities`] hold what `visualization_msgs/Marker(Array)` and
+//!   `foxglove.SceneUpdate` add and delete, and draw what is held at a time.
+//! - [`Topic`] does either by a channel's schema name ([`Kind::of`]).
+//! - [`encode`] writes a drawing in the binary layout the renderer reads
+//!   (`apps/desktop/src/lib/scene-data/drawing.ts`), described in the module `wire`.
+//!
+//! What each message's rules are, and where each came from (RViz, laser_geometry,
+//! Foxglove's panel and schemas), is in the module that reads it. A message from a robot
+//! or a file is not trusted: a field holding the wrong thing, or describing more than the
+//! message holds, is an error or a problem, never a panic.
+//!
+//! The crate does no I/O and runs no async. A million-point cloud takes milliseconds of
+//! one core, so callers keep it off async threads.
 
 mod cloud;
 mod drawing;
@@ -11,6 +37,8 @@ mod scan;
 #[cfg(test)]
 mod testing;
 mod thin;
+mod topic;
+mod wire;
 
 pub use cloud::{compressed_point_cloud, foxglove_point_cloud, point_cloud2};
 pub use disrupt_clouds::{Pose, Time};
@@ -22,6 +50,8 @@ pub use entities::Entities;
 pub use markers::Markers;
 pub use points::{ColourBy, MOST_POINTS, PointOptions};
 pub use scan::{foxglove_laser_scan, laser_scan};
+pub use topic::{Kind, Topic};
+pub use wire::{MAGIC, VERSION, encode};
 
 /// Why a message could not be drawn.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

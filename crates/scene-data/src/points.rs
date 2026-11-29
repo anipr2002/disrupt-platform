@@ -113,7 +113,7 @@ pub(crate) struct Layout<'a> {
 
 /// How to read one field: its offset in a point and its type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Reader {
+pub(crate) struct Reader {
     offset: usize,
     numeric_type: NumericType,
 }
