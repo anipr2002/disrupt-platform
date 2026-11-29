@@ -11,6 +11,10 @@ import {
   sourceTitle,
 } from "@/lib/live/recent-bridges";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
+import {
+  SourceDashboard,
+  type SourceDashboardHandle,
+} from "../dashboard/source-dashboard";
 import { AlertTriangleIcon, SquareListIcon } from "../icons/bulk.generated";
 import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";
@@ -18,10 +22,6 @@ import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 import { PlaybackBar } from "./playback-bar";
 import { PROBLEMS_ID, ProblemsPanel } from "./problems-panel";
-import {
-  SourceDashboard,
-  type SourceDashboardHandle,
-} from "./source-dashboard";
 import { TOPICS_ID, TopicsPanel } from "./topics-panel";
 
 /** Where the choice to show the topic list is kept between runs. */
@@ -195,6 +195,7 @@ export function LivePage({
             ref={dashboard}
             link={link}
             session={session}
+            kind={status.kind}
             name={key}
             mac={mac}
             controls={controls}

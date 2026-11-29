@@ -26,7 +26,7 @@ import {
 import { freshPanelId } from "@/lib/dashboard/panels";
 import { DashboardStore } from "@/lib/dashboard/store";
 import type { DataLink } from "@/lib/datalink/client";
-import type { BridgeTopic, PlotStatus } from "@/lib/live/bridge";
+import type { BridgeTopic, PlotStatus, SourceKind } from "@/lib/live/bridge";
 import {
   type SourcePanelData,
   type SourceSession,
@@ -39,15 +39,21 @@ import {
   signalsByPath,
 } from "@/lib/live/panels";
 import type { PlotCursor } from "@/lib/scene/moment";
-import { DashboardGrid } from "../dashboard/grid";
-import { PlotPanel, Plots, PlotsLayer } from "../dashboard/plots";
-import { DashboardSwitcher } from "../dashboard/switcher";
+import type { SourceKind as PanelSourceKind } from "@/panels/context";
 import { PlusIcon } from "../icons/bulk.generated";
+import {
+  type LiveChosen,
+  LivePicker,
+  type LivePicking,
+} from "../live/live-picker";
+import { RawMessagesPanel } from "../live/raw-messages-panel";
 import { TimeStrip } from "../scene/time-strip";
 import type { View } from "../trace-panel/view";
-import { FOCUS, HAIRLINE, PILL_BUTTON } from "../ui/styles";
-import { type LiveChosen, LivePicker, type LivePicking } from "./live-picker";
-import { RawMessagesPanel } from "./raw-messages-panel";
+import { HAIRLINE, PILL_BUTTON } from "../ui/styles";
+import { PanelDashboard } from "./panel-dashboard";
+import { BRIDGE_PANELS } from "./panel-menu";
+import { PlotPanel, Plots, PlotsLayer } from "./plots";
+import { DashboardSwitcher } from "./switcher";
 
 /** How often the engine is asked whether a dashboard changed. */
 const ASK_EVERY_MS = 1000;
@@ -56,6 +62,13 @@ const PLOTS_EVERY_MS = 1000;
 
 const randomId = () => crypto.randomUUID().replaceAll("-", "");
 
+/** What each kind of source is to the panel registry (`src/panels/context.ts`). */
+const PANEL_SOURCE: Record<SourceKind, PanelSourceKind> = {
+  foxglove: "bridge",
+  rosbridge: "rosbridge",
+  files: "file",
+};
+
 /** What the page can ask of the dashboard. */
 export interface SourceDashboardHandle {
   /** Shows a topic's latest message in a Raw Messages panel, near the one focused. */
@@ -63,16 +76,19 @@ export interface SourceDashboardHandle {
 }
 
 /**
- * The source's dashboards: panels tiled over the page (Raw Messages and Plots, in
- * splits and tab stacks, several named dashboards kept per source by the engine). Each
- * panel reaches its data only through its own `PanelData` from `session`. The
- * dashboard switcher and "Add panel" are drawn into the page's bar, at `controls`.
+ * The source's dashboards: any panels tiled over the page (`PanelDashboard`: the
+ * registry's, Plots, Raw Messages, Tab panels, in splits and tab stacks, several named
+ * dashboards kept per source by the engine). Each panel reaches its data only through
+ * its own `PanelData` from `session`, and its topics and moment from the session too.
+ * The dashboard switcher and "Add panel" are drawn into the page's bar, at `controls`.
  */
 export const SourceDashboard = forwardRef<
   SourceDashboardHandle,
   {
     link: DataLink;
     session: SourceSession;
+    /** The kind of source; none before one is open. */
+    kind: SourceKind | null;
     /** What the dashboards are kept under: the source's address or files. */
     name: string;
     mac: boolean;
@@ -90,6 +106,7 @@ export const SourceDashboard = forwardRef<
   {
     link,
     session,
+    kind,
     name,
     mac,
     controls,
@@ -325,6 +342,10 @@ export const SourceDashboard = forwardRef<
   };
 
   const plottedIds = useMemo(() => [...idByName.values()], [idByName]);
+  const source = useMemo(
+    () => ({ kind: PANEL_SOURCE[kind ?? "foxglove"], name }),
+    [kind, name],
+  );
 
   const renderPanel = (panel: Panel) => {
     switch (panel.kind) {
@@ -413,7 +434,13 @@ export const SourceDashboard = forwardRef<
           <p className="text-[13px] text-zinc-500">Making a dashboard…</p>
         </div>
       ) : (
-        <DashboardGrid
+        <PanelDashboard
+          dashboardId={shownId}
+          source={source}
+          link={link}
+          data={dataFor}
+          moment={session.moment}
+          extra={BRIDGE_PANELS}
           layout={layout}
           onLayout={changeLayout}
           focused={focused}
@@ -436,24 +463,6 @@ export const SourceDashboard = forwardRef<
               idByName={idByName}
               onError={onError}
             />
-          }
-          empty={
-            <div className="absolute inset-0 grid place-items-center">
-              <div className="flex max-w-xs flex-col items-center gap-3 text-center">
-                <p className="text-[13px] text-pretty text-zinc-500">
-                  Press a topic to read its latest message, or add a plot of any
-                  number in one.
-                </p>
-                <button
-                  type="button"
-                  onClick={(event) => openAdd(event.detail === 0)}
-                  className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
-                >
-                  <PlusIcon className="size-3.5" />
-                  Add panel
-                </button>
-              </div>
-            </div>
           }
         />
       )}

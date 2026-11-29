@@ -9,19 +9,18 @@ use crate::layout::panel_type;
 
 /// Something in a Foxglove layout that the dashboard made from it does not show. All of
 /// it is kept in the layout and written back when the dashboard is saved.
+///
+/// Every panel of a layout opens with its tile and its settings, whether or not the app
+/// draws its type yet; which types it draws is the UI's registry's to say, so a panel of a
+/// type not drawn yet is not listed here.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unshown {
-    /// A panel of a type this app has no kind for yet.
-    Panel {
-        /// Its id in the layout.
-        panel: String,
-    },
-    /// A panel of a kind shown here whose settings name nothing to show, such as an Image
-    /// panel with no topic.
+    /// A panel of one of this app's own kinds whose settings name nothing to show, such
+    /// as a Control panel with no component.
     Empty {
         /// Its id in the layout.
         panel: String,
-        /// What it would need, such as "an image topic".
+        /// What it would need, such as "component".
         missing: &'static str,
     },
     /// A panel past the most a dashboard holds.
@@ -29,58 +28,41 @@ pub enum Unshown {
         /// Its id in the layout.
         panel: String,
     },
-    /// A panel whose settings are not what its type takes, that is set to show what this
-    /// app cannot show yet, or that appears twice.
+    /// A panel a dashboard cannot hold: its settings are not an object or are too large,
+    /// its type cannot be read, a Tab panel's settings are not what Foxglove writes, or it
+    /// appears twice.
     Broken {
         /// Its id in the layout.
         panel: String,
         /// What is wrong.
         reason: String,
     },
-    /// Settings of a panel that is shown, which this app does not use yet.
+    /// Settings of a panel of one of this app's own kinds that it does not use.
     Settings {
         /// Its id in the layout.
         panel: String,
-        /// The settings, as named in the file: `showLegend`, `imageMode.calibrationTopic`,
-        /// `paths[].color` for a setting of a plot's series.
+        /// The settings, as named in the file.
         names: Vec<String>,
     },
-    /// Series of a plot that are not drawn.
-    Series {
+    /// Signals of a Readings panel past the most it shows.
+    PastLimit {
         /// Its id in the layout.
         panel: String,
-        /// Series hidden in Foxglove, by their paths.
-        hidden: Vec<String>,
-        /// Series past the most a plot here draws.
-        past_limit: Vec<String>,
-    },
-    /// Titles of a Tab panel's tabs, which a dashboard's tabs do not have.
-    TabTitles {
-        /// The Tab panel's id.
-        panel: String,
-        /// In order.
-        titles: Vec<String>,
-    },
-    /// Tabs with nothing in them.
-    EmptyTabs {
-        /// The Tab panel's id.
-        panel: String,
-        /// How many.
-        count: usize,
-    },
-    /// Tabs holding several panels side by side, which a dashboard's tabs cannot: their
-    /// panels are shown one to a tab.
-    Flattened {
-        /// The Tab panel's id.
-        panel: String,
-        /// The titles of those tabs.
-        titles: Vec<String>,
+        /// The signals not shown.
+        signals: Vec<String>,
     },
     /// Splits nested deeper than a dashboard allows: the panels of the deepest are shown
     /// as tabs.
     TooDeep {
         /// Their ids in the layout.
         panels: Vec<String>,
+    },
+    /// Tabs of a Tab panel nested deeper than a dashboard allows: they are shown empty.
+    DeepTabs {
+        /// The Tab panel's id.
+        panel: String,
+        /// The tabs' titles.
+        titles: Vec<String>,
     },
     /// The layout's variables.
     Variables {
@@ -116,12 +98,6 @@ fn list(items: &[String]) -> String {
 impl fmt::Display for Unshown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Panel { panel } => write!(
-                f,
-                "The {} is not shown: this app has no such panel yet. It is kept with its \
-                 settings.",
-                named(panel)
-            ),
             Self::Empty { panel, missing } => {
                 write!(f, "The {} is not shown: it has no {missing}.", named(panel))
             }
@@ -139,46 +115,19 @@ impl fmt::Display for Unshown {
                 named(panel),
                 list(names)
             ),
-            Self::Series {
-                panel,
-                hidden,
-                past_limit,
-            } => {
-                write!(f, "The {} does not draw", named(panel))?;
-                if !hidden.is_empty() {
-                    write!(f, " the series hidden in Foxglove ({})", list(hidden))?;
-                }
-                if !hidden.is_empty() && !past_limit.is_empty() {
-                    write!(f, " or")?;
-                }
-                if !past_limit.is_empty() {
-                    write!(
-                        f,
-                        " the series past the {MOST_SIGNALS} a plot here draws ({})",
-                        list(past_limit)
-                    )?;
-                }
-                write!(f, ". They are kept.")
-            }
-            Self::TabTitles { panel, titles } => write!(
+            Self::PastLimit { panel, signals } => write!(
                 f,
-                "The {} is shown without its tab titles: {}.",
+                "The {} does not show the signals past the {MOST_SIGNALS} it shows ({}). \
+                 They are kept.",
                 named(panel),
-                list(titles)
+                list(signals)
             ),
-            Self::EmptyTabs { panel, count } => write!(
+            Self::DeepTabs { panel, titles } => write!(
                 f,
-                "The {} has {count} empty tab{} that {} not shown.",
-                named(panel),
-                if *count == 1 { "" } else { "s" },
-                if *count == 1 { "is" } else { "are" }
-            ),
-            Self::Flattened { panel, titles } => write!(
-                f,
-                "The {} shows the panels of the tabs {} one to a tab; how they are arranged \
-                 inside those tabs is kept but not shown.",
-                named(panel),
-                list(titles)
+                "The tabs {} of the {} nest deeper than the {DEEPEST} a dashboard allows, so \
+                 they are shown empty; what they hold is kept.",
+                list(titles),
+                named(panel)
             ),
             Self::TooDeep { panels } => write!(
                 f,
@@ -219,28 +168,15 @@ mod tests {
     }
 
     #[test]
-    fn display_should_name_a_panel_by_what_foxglove_calls_it() {
-        let unshown = Unshown::Panel {
-            panel: "CallService!2k".to_owned(),
-        };
-
-        assert_eq!(
-            unshown.to_string(),
-            "The Service Call panel CallService!2k is not shown: this app has no such panel \
-             yet. It is kept with its settings."
-        );
-    }
-
-    #[test]
     fn display_should_say_what_an_empty_panel_lacks() {
         let unshown = Unshown::Empty {
-            panel: "Image!c".to_owned(),
-            missing: "image topic",
+            panel: "disrupt.Control!c".to_owned(),
+            missing: "component",
         };
 
         assert_eq!(
             unshown.to_string(),
-            "The Image panel Image!c is not shown: it has no image topic."
+            "The Control panel disrupt.Control!c is not shown: it has no component."
         );
     }
 
@@ -251,7 +187,7 @@ mod tests {
                 panel: "Plot!p".to_owned()
             }
             .to_string(),
-            "The Plot panel Plot!p is not shown: a dashboard holds at most 32 panels."
+            "The Plot panel Plot!p is not shown: a dashboard holds at most 100 panels."
         );
     }
 
@@ -271,74 +207,38 @@ mod tests {
     fn display_should_list_settings_kept() {
         assert_eq!(
             Unshown::Settings {
-                panel: "Plot!p".to_owned(),
-                names: strings(&["showLegend", "paths[].color"])
+                panel: "disrupt.Control!k".to_owned(),
+                names: strings(&["showLegend"])
             }
             .to_string(),
-            "The Plot panel Plot!p is shown without these settings, which are kept: \
-             showLegend, paths[].color."
+            "The Control panel disrupt.Control!k is shown without these settings, which are \
+             kept: showLegend."
         );
     }
 
     #[test]
-    fn display_should_say_which_series_are_hidden_and_which_past_the_limit() {
-        let both = Unshown::Series {
-            panel: "Plot!p".to_owned(),
-            hidden: strings(&["/a.x"]),
-            past_limit: strings(&["/b.y"]),
-        };
-        let hidden = Unshown::Series {
-            panel: "Plot!p".to_owned(),
-            hidden: strings(&["/a.x"]),
-            past_limit: Vec::new(),
-        };
-        let past = Unshown::Series {
-            panel: "Plot!p".to_owned(),
-            hidden: Vec::new(),
-            past_limit: strings(&["/b.y"]),
-        };
-
+    fn display_should_say_which_readings_are_past_the_limit() {
         assert_eq!(
-            [both, hidden, past].map(|u| u.to_string()),
-            [
-                "The Plot panel Plot!p does not draw the series hidden in Foxglove (/a.x) or \
-                 the series past the 8 a plot here draws (/b.y). They are kept.",
-                "The Plot panel Plot!p does not draw the series hidden in Foxglove (/a.x). They \
-                 are kept.",
-                "The Plot panel Plot!p does not draw the series past the 8 a plot here draws \
-                 (/b.y). They are kept.",
-            ]
+            Unshown::PastLimit {
+                panel: "disrupt.Readings!r".to_owned(),
+                signals: strings(&["s8", "s9"]),
+            }
+            .to_string(),
+            "The Readings panel disrupt.Readings!r does not show the signals past the 8 it \
+             shows (s8, s9). They are kept."
         );
     }
 
     #[test]
-    fn display_should_describe_what_a_tab_panel_loses() {
-        let titles = Unshown::TabTitles {
-            panel: "Tab!t".to_owned(),
-            titles: strings(&["Arm", "Base"]),
-        };
-        let one_empty = Unshown::EmptyTabs {
-            panel: "Tab!t".to_owned(),
-            count: 1,
-        };
-        let two_empty = Unshown::EmptyTabs {
-            panel: "Tab!t".to_owned(),
-            count: 2,
-        };
-        let flattened = Unshown::Flattened {
-            panel: "Tab!t".to_owned(),
-            titles: strings(&["Arm"]),
-        };
-
+    fn display_should_say_which_tabs_nest_too_deep() {
         assert_eq!(
-            [titles, one_empty, two_empty, flattened].map(|u| u.to_string()),
-            [
-                "The Tab panel Tab!t is shown without its tab titles: Arm, Base.",
-                "The Tab panel Tab!t has 1 empty tab that is not shown.",
-                "The Tab panel Tab!t has 2 empty tabs that are not shown.",
-                "The Tab panel Tab!t shows the panels of the tabs Arm one to a tab; how they \
-                 are arranged inside those tabs is kept but not shown.",
-            ]
+            Unshown::DeepTabs {
+                panel: "Tab!t".to_owned(),
+                titles: strings(&["Arm", "Base"]),
+            }
+            .to_string(),
+            "The tabs Arm, Base of the Tab panel Tab!t nest deeper than the 8 a dashboard \
+             allows, so they are shown empty; what they hold is kept."
         );
     }
 

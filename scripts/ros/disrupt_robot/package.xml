@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>disrupt_robot</name>
+  <version>0.1.0</version>
+  <description>A small robot whose links, joints and motion the tests know, for the 3D panel.</description>
+  <maintainer email="noreply@example.com">Disrupt</maintainer>
+  <license>Apache-2.0</license>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

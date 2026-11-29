@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/cloud",
+  "encoding": "cdr",
+  "schema_name": "sensor_msgs/msg/PointCloud2",
+  "schema_encoding": "ros2msg"
+}

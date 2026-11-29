@@ -1,0 +1,106 @@
+/**
+ * What a panel is given: its settings and a way to change them, the source it shows and
+ * that source's topics, the moment the dashboard shows, and a way to ask for its own
+ * data. A panel needs nothing else, and reaches for nothing else: not the data link,
+ * not the dashboard, not another panel.
+ *
+ * Only what changes when a person does something comes as React props (the settings,
+ * the topics). What moves on its own, the moment shown, comes as something to read when
+ * drawing and to subscribe to, so a panel that draws every frame never renders React
+ * every frame (`AGENTS.md`, live data stays out of React state).
+ */
+
+/** The kinds of source a dashboard shows. */
+export type SourceKind =
+  /** A Foxglove WebSocket server: foxglove_bridge on ROS 1 or 2, or the Foxglove SDK. */
+  | "bridge"
+  /** rosbridge, on ROS 1 or 2. */
+  | "rosbridge"
+  /** A recording opened from a file: MCAP, a ROS bag, ULog. */
+  | "file"
+  /** A Viam machine running viam-server. */
+  | "machine";
+
+/** The source a dashboard shows. */
+export interface Source {
+  kind: SourceKind;
+  /** As the person knows it, such as `127.0.0.1:18765`. */
+  name: string;
+}
+
+/** One topic of the source, as Foxglove's panels are told of it. */
+export interface Topic {
+  /** As the source names it, such as `/odom`. */
+  name: string;
+  /** Its schema's name, such as `nav_msgs/msg/Odometry`. */
+  schemaName: string;
+  /** How its messages are written: `cdr`, `ros1`, `protobuf`, `json`, `flatbuffer`. */
+  encoding: string;
+  /** How its schema is written: `ros2msg`, `ros2idl`, `ros1msg`, `protobuf`, … */
+  schemaEncoding: string;
+}
+
+/**
+ * The moment the dashboard shows, which every panel follows. Read `now()` when drawing:
+ * while live it moves every frame, so it is not handed over as a value.
+ */
+export interface PanelMoment {
+  /** The moment shown, nanoseconds since 1970; null before the source has shown any. */
+  now(): bigint | null;
+  /** True while the dashboard follows the source live, false while it stands still. */
+  live(): boolean;
+  /**
+   * Calls `listener` when playback starts or stops following live, or the moment is
+   * moved by hand. Not called as a live moment moves on. Gives back how to stop.
+   */
+  subscribe(listener: () => void): () => void;
+}
+
+/**
+ * A panel's own data, from the source through Rust: the topics it wants, and questions
+ * to its processor. The data link implements it (`src/lib/live/panel-data.ts`, where the
+ * type is declared); a panel only says what it needs.
+ */
+export type { PanelData } from "@/lib/live/panel-data";
+
+import type { PanelData } from "@/lib/live/panel-data";
+
+/** A panel's data where there is none to be had: it wants nothing and is told so. */
+export const NO_DATA: PanelData = {
+  want: () => {},
+  ask: () =>
+    Promise.reject(new Error("this source answers no panel's questions")),
+};
+
+/** A moment that never moves, for a source with no time, such as none at all. */
+export const STILL: PanelMoment = {
+  now: () => null,
+  live: () => false,
+  subscribe: () => () => {},
+};
+
+/** Everything a panel is given. */
+export interface PanelContext<Config extends object = Record<string, unknown>> {
+  /** The panel's id in the dashboard. */
+  id: string;
+  /**
+   * Its settings: what the dashboard keeps, over the registry's defaults for its type,
+   * so a key a layout left out reads as its default.
+   */
+  config: Config;
+  /**
+   * Changes its settings. They are kept with the dashboard at once, undone with the
+   * arrangement, and exported in Foxglove's layout under the same names.
+   */
+  setConfig(next: Config | ((config: Config) => Config)): void;
+  source: Source;
+  /** The source's topics with their schemas, sorted by name. */
+  topics: readonly Topic[];
+  moment: PanelMoment;
+  data: PanelData;
+}
+
+/** What a panel's component is given. */
+export interface PanelProps<Config extends object = Record<string, unknown>> {
+  context: PanelContext<Config>;
+}

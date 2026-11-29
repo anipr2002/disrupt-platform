@@ -1,6 +1,9 @@
 /**
  * The rules of a dashboard's layout: a tree whose inner nodes split their room in a row
- * or a column, in shares, and whose leaves are stacks of panels shown as tabs.
+ * or a column, in shares, and whose leaves are stacks of panels shown as tabs. A Tab
+ * panel (Foxglove's) is a panel whose named tabs each hold a tree of their own, so the
+ * rules below reach into them too: a panel can be moved into a Tab panel's tab, out of
+ * it, or from one tab to another, and the Tab panel moves with everything it holds.
  *
  * Every function here takes a tree and returns a new one, so the rules can be tested on
  * their own and React can tell when something changed. The shape is the one the engine
@@ -11,6 +14,37 @@
  * name a panel, and the tree finds its stack.
  */
 
+/** A panel's settings, as Foxglove keeps them for its type: any JSON object. */
+export type Config = Record<string, unknown>;
+
+/**
+ * Any panel of the registry (`src/panels/`), by the type Foxglove gives it (`"Image"`,
+ * `"3D"`, `"Markdown"`, …), with Foxglove's settings for that type. One whose type the
+ * app does not draw yet keeps its tile and settings.
+ */
+export interface GenericPanel {
+  kind: "panel";
+  id: string;
+  type: string;
+  config: Config;
+}
+
+/** One tab of a Tab panel: its title and what it holds. */
+export interface Page {
+  title: string;
+  /** Null for a tab with nothing in it yet. */
+  layout: Node | null;
+}
+
+/** Foxglove's Tab panel: named tabs, each holding an arrangement of its own. */
+export interface TabPanel {
+  kind: "tab";
+  id: string;
+  tabs: Page[];
+  /** The tab shown; 0 when it has none. */
+  active: number;
+}
+
 /** What a panel shows. */
 export type Panel =
   | { kind: "scene"; id: string }
@@ -19,7 +53,9 @@ export type Panel =
   | { kind: "control"; id: string; component: string }
   | { kind: "log"; id: string }
   | { kind: "readings"; id: string; signals: string[] }
-  | { kind: "raw_messages"; id: string; topic: string };
+  | { kind: "raw_messages"; id: string; topic: string }
+  | GenericPanel
+  | TabPanel;
 
 export type PanelKind = Panel["kind"];
 
@@ -65,8 +101,22 @@ export type Zone = "left" | "right" | "top" | "bottom" | "center";
 /** The way a key moves from one panel to the next. */
 export type Way = "left" | "right" | "up" | "down";
 
-/** Where a node sits in the tree: the index of each child taken from the root. */
-export type Path = readonly number[];
+/**
+ * One step down the tree: into a split's child, by its index, or from a stack into the
+ * tree held by one tab (`page`) of the Tab panel at index `panel` of the stack.
+ */
+export type Step = number | { panel: number; page: number };
+
+/** Where a node sits in the tree: each step taken from the root. */
+export type Path = readonly Step[];
+
+/** A path as text, unique to it, for keys and comparisons. */
+export const pathKey = (path: Path): string =>
+  path
+    .map((step) =>
+      typeof step === "number" ? `${step}` : `p${step.panel}t${step.page}`,
+    )
+    .join(".");
 
 export interface Rect {
   x: number;
@@ -75,10 +125,17 @@ export interface Rect {
   height: number;
 }
 
-/** The most panels a dashboard holds. */
-export const MOST_PANELS = 32;
-/** How deep the tree may go, a stack of tabs counting as one level. */
+/** The most panels a dashboard holds, counting those inside Tab panels. */
+export const MOST_PANELS = 100;
+/**
+ * How deep the tree may go, a stack of tabs counting as one level and a Tab panel's tab
+ * as one more.
+ */
 export const DEEPEST = 8;
+/** The longest title a tab of a Tab panel may have. */
+export const LONGEST_TITLE = 128;
+/** The longest panel type. */
+export const LONGEST_TYPE = 128;
 /** The most signals a plot or a list of readings shows. */
 export const MOST_SIGNALS = 8;
 /** The longest name a dashboard may have. */
@@ -88,12 +145,26 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 // ── Reading the tree ────────────────────────────────────────────────────────────────
 
-/** Every panel, left to right and top to bottom. */
+/** The trees a Tab panel's tabs hold, with their tab's index. */
+function pagesOf(panel: Panel): [number, Node][] {
+  if (panel.kind !== "tab") return [];
+  return panel.tabs.flatMap((page, index): [number, Node][] =>
+    page.layout ? [[index, page.layout]] : [],
+  );
+}
+
+/**
+ * Every panel, left to right and top to bottom, a Tab panel before the panels its tabs
+ * hold, those of hidden tabs too.
+ */
 export function panelsOf(node: Node | null): Panel[] {
   if (!node) return [];
-  return node.kind === "tabs"
-    ? node.panels
-    : node.children.flatMap((child) => panelsOf(child));
+  if (node.kind === "split")
+    return node.children.flatMap((child) => panelsOf(child));
+  return node.panels.flatMap((panel) => [
+    panel,
+    ...pagesOf(panel).flatMap(([, layout]) => panelsOf(layout)),
+  ]);
 }
 
 /** The panel with `id`, if the tree has it. */
@@ -102,10 +173,17 @@ export function findPanel(node: Node | null, id: string): Panel | undefined {
 }
 
 /** The path to the stack that holds `id`, or null. */
-export function stackPath(node: Node | null, id: string): number[] | null {
+export function stackPath(node: Node | null, id: string): Step[] | null {
   if (!node) return null;
   if (node.kind === "tabs") {
-    return node.panels.some((panel) => panel.id === id) ? [] : null;
+    if (node.panels.some((panel) => panel.id === id)) return [];
+    for (let p = 0; p < node.panels.length; p++) {
+      for (const [page, layout] of pagesOf(node.panels[p])) {
+        const below = stackPath(layout, id);
+        if (below) return [{ panel: p, page }, ...below];
+      }
+    }
+    return null;
   }
   for (let i = 0; i < node.children.length; i++) {
     const below = stackPath(node.children[i], id);
@@ -117,27 +195,54 @@ export function stackPath(node: Node | null, id: string): number[] | null {
 /** The node at `path`. */
 export function nodeAt(node: Node, path: Path): Node | undefined {
   let here: Node | undefined = node;
-  for (const index of path) {
-    if (here?.kind !== "split") return undefined;
-    here = here.children[index];
+  for (const step of path) {
+    if (!here) return undefined;
+    if (typeof step === "number") {
+      if (here.kind !== "split") return undefined;
+      here = here.children[step];
+    } else {
+      if (here.kind !== "tabs") return undefined;
+      const panel: Panel | undefined = here.panels[step.panel];
+      here =
+        panel?.kind === "tab"
+          ? (panel.tabs[step.page]?.layout ?? undefined)
+          : undefined;
+    }
   }
   return here;
 }
 
-/** How many levels the tree has, a stack of tabs counting as one. */
+/**
+ * How many levels the tree has, a stack of tabs counting as one and the tree a Tab
+ * panel's tab holds as one more below its stack.
+ */
 export function depthOf(node: Node | null): number {
   if (!node) return 0;
-  return node.kind === "tabs"
-    ? 1
-    : 1 + Math.max(...node.children.map((child) => depthOf(child)));
+  if (node.kind === "split")
+    return 1 + Math.max(...node.children.map((child) => depthOf(child)));
+  const inner = node.panels.flatMap((panel) =>
+    pagesOf(panel).map(([, layout]) => depthOf(layout)),
+  );
+  return 1 + Math.max(0, ...inner);
 }
 
-/** The panels shown: each stack's active one. */
+/** The panels shown: each stack's active one, and what a Tab panel shown shows. */
 export function shownPanels(node: Node | null): Panel[] {
   if (!node) return [];
-  return node.kind === "tabs"
-    ? [node.panels[node.active]].filter(Boolean)
-    : node.children.flatMap((child) => shownPanels(child));
+  if (node.kind === "split")
+    return node.children.flatMap((child) => shownPanels(child));
+  const shown = node.panels[node.active];
+  if (!shown) return [];
+  if (shown.kind !== "tab") return [shown];
+  return [shown, ...shownPanels(shown.tabs[shown.active]?.layout ?? null)];
+}
+
+/** Whether the panel `inner` is `outer` or inside it, in one of its tabs. */
+export function holds(outer: Panel, inner: string): boolean {
+  if (outer.id === inner) return true;
+  return pagesOf(outer).some(([, layout]) =>
+    panelsOf(layout).some((panel) => panel.id === inner),
+  );
 }
 
 // ── Changing the tree ───────────────────────────────────────────────────────────────
@@ -149,20 +254,45 @@ function replaceAt(
   change: (found: Node) => Node | null,
 ): Node | null {
   if (path.length === 0) return change(node);
+  const [step, ...rest] = path;
+  if (typeof step !== "number") {
+    if (node.kind !== "tabs") return node;
+    const panel = node.panels[step.panel];
+    const page = panel?.kind === "tab" ? panel.tabs[step.page] : undefined;
+    if (panel?.kind !== "tab" || !page?.layout) return node;
+    const changed = replaceAt(page.layout, rest, change);
+    const tabs = panel.tabs.map((p, i) =>
+      i === step.page ? { ...p, layout: changed } : p,
+    );
+    const panels = node.panels.map((p, i) =>
+      i === step.panel ? { ...panel, tabs } : p,
+    );
+    return { ...node, panels };
+  }
   if (node.kind !== "split") return node;
-  const [index, ...rest] = path;
-  const child = node.children[index];
+  const child = node.children[step];
   if (!child) return node;
   const changed = replaceAt(child, rest, change);
   const children = [...node.children];
   const sizes = [...node.sizes];
   if (changed === null) {
-    children.splice(index, 1);
-    sizes.splice(index, 1);
+    children.splice(step, 1);
+    sizes.splice(step, 1);
   } else {
-    children[index] = changed;
+    children[step] = changed;
   }
   return tidy({ ...node, children, sizes });
+}
+
+/** `node` with the Tab panel `id` replaced by what `change` makes of it. */
+function changeTabPanel(
+  node: Node | null,
+  id: string,
+  change: (panel: TabPanel) => TabPanel,
+): Node | null {
+  return changePanel(node, id, (panel) =>
+    panel.kind === "tab" ? change(panel) : panel,
+  );
 }
 
 /**
@@ -269,18 +399,23 @@ export function insertPanel(
   const direction = AXIS[zone];
   const before = BEFORE[zone];
   const parentPath = path.slice(0, -1);
-  const parent = path.length > 0 ? nodeAt(node, parentPath) : undefined;
+  const last = path.at(-1);
+  const parent =
+    typeof last === "number" ? nodeAt(node, parentPath) : undefined;
   let made: Node | null;
-  if (parent?.kind === "split" && parent.direction === direction) {
+  if (
+    typeof last === "number" &&
+    parent?.kind === "split" &&
+    parent.direction === direction
+  ) {
     // One more child of the split already along this line.
-    const index = path[path.length - 1];
     made = replaceAt(node, parentPath, (found) => {
       if (found.kind !== "split") return found;
       const children = [...found.children];
       const sizes = [...found.sizes];
-      const half = sizes[index] / 2;
-      sizes[index] = half;
-      const at = before ? index : index + 1;
+      const half = sizes[last] / 2;
+      sizes[last] = half;
+      const at = before ? last : last + 1;
       children.splice(at, 0, alone);
       sizes.splice(at, 0, half);
       return { ...found, children, sizes };
@@ -315,7 +450,7 @@ function intoStack(node: Node, path: Path, panel: Panel): Node {
  * Moves the panel `id` beside the stack holding `target`, as `insertPanel` puts one.
  * Dropped on its own stack's edge, it leaves the stack's other tabs for a stack of its
  * own there; dropped on its own stack's middle, or on the edge of a stack it is alone
- * in, nothing changes.
+ * in, nothing changes. A Tab panel is never put inside itself.
  */
 export function movePanel(
   node: Node | null,
@@ -328,8 +463,9 @@ export function movePanel(
   const from = stackPath(node, id);
   const to = stackPath(node, target);
   if (!panel || !from || !to) return node;
+  if (target !== id && holds(panel, target)) return node;
   let anchor = target;
-  if (samePath(from, to)) {
+  if (pathKey(from) === pathKey(to)) {
     const stack = nodeAt(node, from);
     if (zone === "center" || stack?.kind !== "tabs" || stack.panels.length < 2)
       return node;
@@ -339,9 +475,6 @@ export function movePanel(
   const without = removePanel(node, id);
   return insertPanel(without, panel, anchor, zone);
 }
-
-const samePath = (a: Path, b: Path) =>
-  a.length === b.length && a.every((index, i) => index === b[i]);
 
 /**
  * Adds `panel` beside `near`, splitting its stack along its longer side, or anywhere
@@ -354,9 +487,197 @@ export function addPanel(
   near: string | null,
   zone: Zone,
 ): Node {
-  if (panelsOf(node).length >= MOST_PANELS && node) return node;
+  if (node && panelsOf(node).length + countOf(panel) > MOST_PANELS) return node;
   const target = near ?? panelsOf(node).at(-1)?.id ?? null;
   return insertPanel(node, panel, target, zone);
+}
+
+/** How many panels `panel` is: itself, and what its tabs hold. */
+const countOf = (panel: Panel) =>
+  1 + pagesOf(panel).reduce((n, [, layout]) => n + panelsOf(layout).length, 0);
+
+/**
+ * Puts `panel` into tab `page` of the Tab panel `tab`: alone, when the tab holds
+ * nothing, else at its right, or in its last stack when a split there would nest too
+ * deep. Refused when the Tab panel is the panel or inside it, or the dashboard is full.
+ */
+export function insertIntoPage(
+  node: Node | null,
+  panel: Panel,
+  tab: string,
+  page: number,
+): Node | null {
+  if (!node || holds(panel, tab)) return node;
+  if (panelsOf(node).length + countOf(panel) > MOST_PANELS) return node;
+  const alone: Tabs = { kind: "tabs", panels: [panel], active: 0 };
+  const owner = findPanel(node, tab);
+  if (owner?.kind !== "tab" || !owner.tabs[page]) return node;
+  const inside = owner.tabs[page].layout;
+  const made = changeTabPanel(node, tab, (found) => ({
+    ...found,
+    active: page,
+    tabs: found.tabs.map((p, i) =>
+      i !== page
+        ? p
+        : {
+            ...p,
+            layout: inside
+              ? insertPanel(
+                  inside,
+                  panel,
+                  panelsOf(inside).at(-1)?.id ?? null,
+                  "right",
+                )
+              : alone,
+          },
+    ),
+  }));
+  if (!made || depthOf(made) > DEEPEST) {
+    if (!inside) return node;
+    const last = panelsOf(inside).at(-1)?.id ?? null;
+    return changeTabPanel(node, tab, (found) => ({
+      ...found,
+      active: page,
+      tabs: found.tabs.map((p, i) =>
+        i === page && p.layout
+          ? { ...p, layout: insertPanel(p.layout, panel, last, "center") }
+          : p,
+      ),
+    }));
+  }
+  return made;
+}
+
+/** Moves the panel `id` into tab `page` of the Tab panel `tab`, as `insertIntoPage`. */
+export function movePanelToPage(
+  node: Node | null,
+  id: string,
+  tab: string,
+  page: number,
+): Node | null {
+  if (!node) return node;
+  const panel = findPanel(node, id);
+  if (!panel || holds(panel, tab)) return node;
+  const without = removePanel(node, id);
+  const moved = insertIntoPage(without, panel, tab, page);
+  return moved === without ? node : moved;
+}
+
+/** Shows tab `page` of the Tab panel `tab`. */
+export function activatePage(
+  node: Node | null,
+  tab: string,
+  page: number,
+): Node | null {
+  return changeTabPanel(node, tab, (found) =>
+    found.active === page || !found.tabs[page]
+      ? found
+      : { ...found, active: page },
+  );
+}
+
+/** Adds an empty tab called `title` at the end of the Tab panel `tab`, and shows it. */
+export function addPage(
+  node: Node | null,
+  tab: string,
+  title: string,
+): Node | null {
+  return changeTabPanel(node, tab, (found) => ({
+    ...found,
+    tabs: [
+      ...found.tabs,
+      { title: title.slice(0, LONGEST_TITLE), layout: null },
+    ],
+    active: found.tabs.length,
+  }));
+}
+
+/** Gives tab `page` of the Tab panel `tab` the title `title`. */
+export function renamePage(
+  node: Node | null,
+  tab: string,
+  page: number,
+  title: string,
+): Node | null {
+  const cut = title.trim().slice(0, LONGEST_TITLE);
+  return changeTabPanel(node, tab, (found) =>
+    !found.tabs[page] || found.tabs[page].title === cut
+      ? found
+      : {
+          ...found,
+          tabs: found.tabs.map((p, i) =>
+            i === page ? { ...p, title: cut } : p,
+          ),
+        },
+  );
+}
+
+/**
+ * Takes tab `page` out of the Tab panel `tab`, with everything it holds. The tab beside
+ * it is shown, as a browser does.
+ */
+export function removePage(
+  node: Node | null,
+  tab: string,
+  page: number,
+): Node | null {
+  return changeTabPanel(node, tab, (found) => {
+    if (!found.tabs[page]) return found;
+    const tabs = found.tabs.filter((_, i) => i !== page);
+    const active =
+      found.active > page || found.active === tabs.length
+        ? Math.max(found.active - 1, 0)
+        : found.active;
+    return { ...found, tabs, active };
+  });
+}
+
+/**
+ * Moves tab `from` of the Tab panel `tab` to stand at `to`, keeping the same tab shown.
+ */
+export function movePage(
+  node: Node | null,
+  tab: string,
+  from: number,
+  to: number,
+): Node | null {
+  return changeTabPanel(node, tab, (found) => {
+    if (!found.tabs[from] || to < 0 || to >= found.tabs.length || from === to)
+      return found;
+    const shown = found.tabs[found.active];
+    const tabs = [...found.tabs];
+    const [moving] = tabs.splice(from, 1);
+    tabs.splice(to, 0, moving);
+    return { ...found, tabs, active: Math.max(tabs.indexOf(shown), 0) };
+  });
+}
+
+/**
+ * The panel `id` again, beside itself on `zone`'s edge, with the same settings, as
+ * Foxglove's Split right and Split down make one. A Tab panel is copied with nothing in
+ * its tabs, since every panel's id is unique. Refused, giving back the same tree, when
+ * the panel cannot be copied or the dashboard is full.
+ */
+export function splitPanel(
+  node: Node | null,
+  id: string,
+  zone: Exclude<Zone, "center">,
+  freshId: (panel: Panel) => string,
+): { layout: Node | null; id: string | null } {
+  const panel = findPanel(node, id);
+  if (!node || !panel) return { layout: node, id: null };
+  const copy: Panel =
+    panel.kind === "tab"
+      ? {
+          ...panel,
+          id: freshId(panel),
+          tabs: panel.tabs.map((p) => ({ ...p, layout: null })),
+        }
+      : ({ ...structuredClone(panel), id: freshId(panel) } as Panel);
+  const made = addPanel(node, copy, id, zone);
+  return made === node
+    ? { layout: node, id: null }
+    : { layout: made, id: copy.id };
 }
 
 /** Shows the tab `id` in its stack. */
@@ -440,18 +761,20 @@ export function dragDivider(
 
 /** One stack of tabs, where it is and what its body shows. */
 export interface StackPlace {
-  path: number[];
+  path: Step[];
   /** The whole stack, its tab bar included. */
   rect: Rect;
   /** Under its tab bar: where its panel is shown. */
   body: Rect;
   panels: Panel[];
   active: number;
+  /** How many Tab panels it is inside: 0 on the dashboard itself. */
+  level: number;
 }
 
 /** One divider between two children of a split. */
 export interface DividerPlace {
-  path: number[];
+  path: Step[];
   /** The child before it. */
   index: number;
   direction: Direction;
@@ -459,6 +782,16 @@ export interface DividerPlace {
   rect: Rect;
   /** The whole split, to turn a pointer's travel into a share of it. */
   span: Rect;
+  level: number;
+}
+
+/** A Tab panel's tab with nothing in it, shown: somewhere to drop a panel. */
+export interface EmptyPagePlace {
+  /** The Tab panel's id. */
+  tab: string;
+  page: number;
+  rect: Rect;
+  level: number;
 }
 
 export interface Placed {
@@ -466,6 +799,10 @@ export interface Placed {
   dividers: DividerPlace[];
   /** Where each panel shown is drawn, by id. Panels in hidden tabs have none. */
   panels: Map<string, Rect>;
+  /** How many Tab panels each panel shown is inside, by id. */
+  levels: Map<string, number>;
+  /** Tab panels' tabs shown with nothing in them. */
+  pages: EmptyPagePlace[];
 }
 
 export interface Room {
@@ -473,13 +810,16 @@ export interface Room {
   tabBar: number;
   /** Width of each divider. */
   divider: number;
+  /** Height of a Tab panel's own row of tabs, above what its tab shown holds. */
+  pageBar: number;
 }
 
 /**
  * Where every stack, divider and shown panel sits in `box`. Edges are rounded on their
  * own, so neighbours meet exactly with no gap and no overlap, and every pixel goes to a
- * panel or a divider. With `maximised`, its stack takes the whole box and nothing else
- * is placed.
+ * panel or a divider. A Tab panel shown is placed like any panel, and what its tab shown
+ * holds is placed inside it, under its row of tabs. With `maximised`, its stack takes
+ * the whole box and nothing else is placed.
  */
 export function place(
   node: Node | null,
@@ -487,26 +827,44 @@ export function place(
   room: Room,
   maximised: string | null = null,
 ): Placed {
-  const placed: Placed = { stacks: [], dividers: [], panels: new Map() };
+  const placed: Placed = {
+    stacks: [],
+    dividers: [],
+    panels: new Map(),
+    levels: new Map(),
+    pages: [],
+  };
   if (!node) return placed;
   if (maximised) {
     const path = stackPath(node, maximised);
     const stack = path ? nodeAt(node, path) : undefined;
     if (path && stack?.kind === "tabs") {
-      placeStack(stack, path, box, room, placed);
+      placeStack(stack, path, box, room, placed, 0);
       return placed;
     }
   }
-  placeNode(node, [], box, room, placed);
+  placeNode(node, [], box, room, placed, 0);
   return placed;
+}
+
+/** Where what a Tab panel's tab shown holds goes: its rect under its row of tabs. */
+export function pageRect(rect: Rect, room: Room): Rect {
+  const bar = Math.min(room.pageBar, rect.height);
+  return {
+    x: rect.x,
+    y: rect.y + bar,
+    width: rect.width,
+    height: Math.max(rect.height - bar, 0),
+  };
 }
 
 function placeStack(
   stack: Tabs,
-  path: number[],
+  path: Step[],
   rect: Rect,
   room: Room,
   placed: Placed,
+  level: number,
 ) {
   const bar = Math.min(room.tabBar, rect.height);
   const body = {
@@ -521,20 +879,44 @@ function placeStack(
     body,
     panels: stack.panels,
     active: stack.active,
+    level,
   });
   const shown = stack.panels[stack.active];
-  if (shown) placed.panels.set(shown.id, body);
+  if (!shown) return;
+  placed.panels.set(shown.id, body);
+  placed.levels.set(shown.id, level);
+  if (shown.kind !== "tab" || !shown.tabs[shown.active]) return;
+  const inside = pageRect(body, room);
+  const layout = shown.tabs[shown.active].layout;
+  if (layout) {
+    placeNode(
+      layout,
+      [...path, { panel: stack.active, page: shown.active }],
+      inside,
+      room,
+      placed,
+      level + 1,
+    );
+  } else {
+    placed.pages.push({
+      tab: shown.id,
+      page: shown.active,
+      rect: inside,
+      level: level + 1,
+    });
+  }
 }
 
 function placeNode(
   node: Node,
-  path: number[],
+  path: Step[],
   rect: Rect,
   room: Room,
   placed: Placed,
+  level: number,
 ) {
   if (node.kind === "tabs") {
-    placeStack(node, path, rect, room, placed);
+    placeStack(node, path, rect, room, placed, level);
     return;
   }
   const across = node.direction === "row";
@@ -555,7 +937,7 @@ function placeNode(
     const childRect = across
       ? { x: edge, y: rect.y, width: size, height: rect.height }
       : { x: rect.x, y: edge, width: rect.width, height: size };
-    placeNode(child, [...path, i], childRect, room, placed);
+    placeNode(child, [...path, i], childRect, room, placed, level);
     if (i < node.children.length - 1) {
       placed.dividers.push({
         path,
@@ -565,11 +947,42 @@ function placeNode(
           ? { x: end, y: rect.y, width: room.divider, height: rect.height }
           : { x: rect.x, y: end, width: rect.width, height: room.divider },
         span: rect,
+        level,
       });
     }
     edge = end + room.divider;
   });
 }
+
+/** The stack drawn on top at `point`: the one inside the most Tab panels there. */
+export function stackAt(
+  placed: Placed,
+  point: { x: number; y: number },
+): StackPlace | undefined {
+  let found: StackPlace | undefined;
+  for (const stack of placed.stacks) {
+    if (!within(stack.rect, point)) continue;
+    if (!found || stack.level > found.level) found = stack;
+  }
+  return found;
+}
+
+/** The empty tab of a Tab panel at `point`, if it is above every stack there. */
+export function emptyPageAt(
+  placed: Placed,
+  point: { x: number; y: number },
+): EmptyPagePlace | undefined {
+  const stack = stackAt(placed, point);
+  return placed.pages.find(
+    (page) => within(page.rect, point) && (!stack || page.level > stack.level),
+  );
+}
+
+const within = (rect: Rect, point: { x: number; y: number }) =>
+  point.x >= rect.x &&
+  point.x < rect.x + rect.width &&
+  point.y >= rect.y &&
+  point.y < rect.y + rect.height;
 
 /**
  * Where on `rect` a drop at `point` lands: an edge when the point is within a quarter
@@ -700,13 +1113,51 @@ const names = (value: unknown): string[] =>
     : [];
 
 /** A panel from what was kept, or null for one this app cannot show. */
-function readPanel(value: unknown, ids: Set<string>): Panel | null {
+function readPanel(
+  value: unknown,
+  ids: Set<string>,
+  depth: number,
+): Panel | null {
   if (!isObject(value) || typeof value.id !== "string" || !ID.test(value.id))
     return null;
   if (ids.has(value.id) || ids.size >= MOST_PANELS) return null;
   const id = value.id;
   let panel: Panel | null = null;
   switch (value.kind) {
+    case "panel":
+      if (
+        typeof value.type === "string" &&
+        value.type.trim() !== "" &&
+        value.type !== "Tab" &&
+        value.type.length <= LONGEST_TYPE
+      )
+        panel = {
+          kind: "panel",
+          id,
+          type: value.type,
+          config: isObject(value.config) ? value.config : {},
+        };
+      break;
+    case "tab": {
+      // Its id first, so a panel inside it cannot take it.
+      ids.add(id);
+      const tabs = (Array.isArray(value.tabs) ? value.tabs : [])
+        .filter(isObject)
+        .map(
+          (page): Page => ({
+            title:
+              typeof page.title === "string"
+                ? page.title.slice(0, LONGEST_TITLE)
+                : "",
+            layout: readNode(page.layout, depth + 1, ids),
+          }),
+        );
+      const active =
+        typeof value.active === "number" && Number.isInteger(value.active)
+          ? Math.min(Math.max(value.active, 0), Math.max(tabs.length - 1, 0))
+          : 0;
+      return { kind: "tab", id, tabs, active };
+    }
     case "scene":
       panel = { kind: "scene", id };
       break;
@@ -744,7 +1195,7 @@ function readNode(
   if (!isObject(value) || depth > DEEPEST) return null;
   if (value.kind === "tabs") {
     const panels = (Array.isArray(value.panels) ? value.panels : [])
-      .map((p) => readPanel(p, ids))
+      .map((p) => readPanel(p, ids, depth))
       .filter((p): p is Panel => p !== null);
     if (panels.length === 0) return null;
     const active =
@@ -784,7 +1235,8 @@ function readNode(
  * than the engine's check, since what it reads may be older than this app or written
  * by an agent: a panel this app cannot show is left out, a stack or split left empty
  * goes, missing shares become equal ones, a nested split along the same line joins its
- * parent, and a name too long is cut.
+ * parent, and a name too long is cut. A Tab panel's tab nested deeper than the engine
+ * keeps is read as empty.
  */
 export function loadDashboard(value: unknown): Dashboard | null {
   if (!isObject(value) || typeof value.id !== "string" || !ID.test(value.id))

@@ -2,18 +2,18 @@
 //!
 //! Foxglove splits the room in two at each step; a dashboard splits it among several. A
 //! split whose side is split the same way again becomes one split of several children,
-//! each with its share. A panel shown here becomes a stack of one tab. A `Tab` panel
-//! becomes a stack of tabs when each of its tabs holds one panel; when only one of its
-//! tabs holds anything, what that tab holds is shown in its place; when its tabs hold
-//! panels side by side, a dashboard's tabs cannot, so those panels are shown one to a tab.
-//! A panel not shown is left out and the split around it gives its room to its sibling.
+//! each with its share. Every panel becomes a stack of one tab, of its own kind or
+//! generic (`kinds`). A `Tab` panel becomes the dashboard's Tab panel: each of its tabs
+//! keeps its title and holds what it held, arranged the same way, and an empty tab stays
+//! empty. A panel a dashboard cannot hold is left out and the split around it gives its
+//! room to its sibling.
 //!
 //! Besides the dashboard, the pass remembers where in the file each part came from, so
 //! that saving can change the file in place ([`crate::save`]).
 
 use std::collections::{HashMap, HashSet};
 
-use disrupt_dashboards::{DEEPEST, Dashboard, Direction, MOST_PANELS, Node, Panel};
+use disrupt_dashboards::{DEEPEST, Dashboard, Direction, MOST_PANELS, Node, Page, Panel};
 
 use crate::json::Value;
 use crate::kinds::{self, Read, TAB};
@@ -100,15 +100,6 @@ pub(crate) struct Lever {
     pub end: usize,
 }
 
-/// A stack made from a Tab panel's tabs.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TabStack {
-    /// The Tab panel's id.
-    pub tab: String,
-    /// For each panel of the stack, the tab it is in.
-    pub tab_of: Vec<usize>,
-}
-
 /// A part of the dashboard and where it came from.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Made {
@@ -125,7 +116,6 @@ pub(crate) enum Made {
         panels: Vec<String>,
         active: usize,
         origin: Place,
-        tabs: Option<TabStack>,
     },
 }
 
@@ -179,14 +169,13 @@ pub(crate) struct Anchor {
     pub percentage: Option<f64>,
 }
 
-/// A Tab panel only one of whose tabs holds anything shown, which the dashboard shows in
-/// its place.
+/// What a Tab panel's tabs hold, as opened.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Wrapper {
-    /// The Tab panel's id.
-    pub tab: String,
-    /// The tab.
-    pub index: usize,
+pub(crate) struct Pages {
+    /// Each tab's title, and what it holds; none for a tab that shows nothing.
+    pub pages: Vec<(String, Option<Made>)>,
+    /// The tab shown.
+    pub active: usize,
 }
 
 /// A panel the dashboard shows.
@@ -205,10 +194,8 @@ pub(crate) struct Projection {
     pub unshown: Vec<Unshown>,
     pub shown: Vec<Shown>,
     pub groups: Vec<Group>,
-    /// Titles of tabs that held one panel shown here, by that panel's layout id.
-    pub titles: HashMap<String, String>,
-    /// Tab panels shown in their place, innermost first.
-    pub wrappers: Vec<Wrapper>,
+    /// What each Tab panel's tabs hold, by the Tab panel's dashboard id.
+    pub pages: HashMap<String, Pages>,
 }
 
 pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projection, LayoutError> {
@@ -234,20 +221,36 @@ pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projectio
     let dashboard = disrupt_dashboards::check(Dashboard {
         id: id.to_owned(),
         name: name.to_owned(),
-        layout: made.as_ref().map(|made| node_of(made, &panels)),
+        layout: made
+            .as_ref()
+            .map(|made| node_of(made, &panels, &builder.pages)),
     })?;
+    // A Tab panel is shown as what its tabs came to hold.
+    let mut shown = builder.shown;
+    if let Some(layout) = &dashboard.layout {
+        let made_panels: HashMap<&str, &Panel> = disrupt_dashboards::panels(layout)
+            .into_iter()
+            .map(|p| (p.id(), p))
+            .collect();
+        for s in &mut shown {
+            if matches!(s.panel, Panel::Tab { .. })
+                && let Some(panel) = made_panels.get(s.dashboard.as_str())
+            {
+                s.panel = (*panel).clone();
+            }
+        }
+    }
     Ok(Projection {
         dashboard,
         made,
         unshown: builder.unshown,
-        shown: builder.shown,
+        shown,
         groups: builder.groups,
-        titles: builder.titles,
-        wrappers: builder.wrappers,
+        pages: builder.pages,
     })
 }
 
-fn node_of(made: &Made, panels: &HashMap<&str, &Panel>) -> Node {
+fn node_of(made: &Made, panels: &HashMap<&str, &Panel>, pages: &HashMap<String, Pages>) -> Node {
     match made {
         Made::Split {
             direction,
@@ -256,7 +259,7 @@ fn node_of(made: &Made, panels: &HashMap<&str, &Panel>) -> Node {
             ..
         } => Node::Split {
             direction: *direction,
-            children: children.iter().map(|c| node_of(c, panels)).collect(),
+            children: children.iter().map(|c| node_of(c, panels, pages)).collect(),
             sizes: sizes.clone(),
         },
         Made::Stack {
@@ -266,7 +269,24 @@ fn node_of(made: &Made, panels: &HashMap<&str, &Panel>) -> Node {
         } => Node::Tabs {
             panels: ids
                 .iter()
-                .filter_map(|id| panels.get(id.as_str()).map(|p| (*p).clone()))
+                .filter_map(|id| {
+                    let panel = panels.get(id.as_str())?;
+                    Some(match (panel, pages.get(id)) {
+                        (Panel::Tab { id, .. }, Some(held)) => Panel::Tab {
+                            id: id.clone(),
+                            tabs: held
+                                .pages
+                                .iter()
+                                .map(|(title, made)| Page {
+                                    title: title.clone(),
+                                    layout: made.as_ref().map(|m| node_of(m, panels, pages)),
+                                })
+                                .collect(),
+                            active: held.active,
+                        },
+                        (panel, _) => (*panel).clone(),
+                    })
+                })
                 .collect(),
             active: *active,
         },
@@ -325,8 +345,7 @@ struct Builder<'a> {
     unshown: Vec<Unshown>,
     shown: Vec<Shown>,
     groups: Vec<Group>,
-    titles: HashMap<String, String>,
-    wrappers: Vec<Wrapper>,
+    pages: HashMap<String, Pages>,
     /// How many panels share each part after `!`.
     suffixes: HashMap<String, usize>,
     taken: HashSet<String>,
@@ -348,8 +367,7 @@ impl<'a> Builder<'a> {
             unshown: Vec::new(),
             shown: Vec::new(),
             groups: Vec::new(),
-            titles: HashMap::new(),
-            wrappers: Vec::new(),
+            pages: HashMap::new(),
             suffixes,
             taken: HashSet::new(),
             seen: HashSet::new(),
@@ -413,12 +431,6 @@ impl<'a> Builder<'a> {
             return None;
         }
         match kinds::read(panel_type(id), self.layout.config(id)) {
-            Read::NoKind => {
-                self.unshown.push(Unshown::Panel {
-                    panel: id.to_owned(),
-                });
-                None
-            }
             Read::Empty { missing } => {
                 self.unshown.push(Unshown::Empty {
                     panel: id.to_owned(),
@@ -426,10 +438,10 @@ impl<'a> Builder<'a> {
                 });
                 None
             }
-            Read::Unsupported { reason } => {
+            Read::Broken { reason } => {
                 self.unshown.push(Unshown::Broken {
                     panel: id.to_owned(),
-                    reason: reason.to_owned(),
+                    reason,
                 });
                 None
             }
@@ -442,7 +454,6 @@ impl<'a> Builder<'a> {
             Read::Shown {
                 panel,
                 unused,
-                hidden,
                 past_limit,
             } => {
                 if !unused.is_empty() {
@@ -451,26 +462,29 @@ impl<'a> Builder<'a> {
                         names: unused,
                     });
                 }
-                if !hidden.is_empty() || !past_limit.is_empty() {
-                    self.unshown.push(Unshown::Series {
+                if !past_limit.is_empty() {
+                    self.unshown.push(Unshown::PastLimit {
                         panel: id.to_owned(),
-                        hidden,
-                        past_limit,
+                        signals: past_limit,
                     });
                 }
-                let dashboard = self.dashboard_id(id);
-                self.shown.push(Shown {
-                    dashboard: dashboard.clone(),
-                    foxglove: id.to_owned(),
-                    panel: kinds::with_id(panel, dashboard.clone()),
-                });
-                Some(Made::Stack {
-                    panels: vec![dashboard],
-                    active: 0,
-                    origin: at.clone(),
-                    tabs: None,
-                })
+                Some(self.stack_of(id, panel, at))
             }
+        }
+    }
+
+    /// A stack of the one panel `panel`, opened from the layout's panel `id` at `at`.
+    fn stack_of(&mut self, id: &str, panel: Panel, at: &Place) -> Made {
+        let dashboard = self.dashboard_id(id);
+        self.shown.push(Shown {
+            dashboard: dashboard.clone(),
+            foxglove: id.to_owned(),
+            panel: kinds::with_id(panel, dashboard.clone()),
+        });
+        Made::Stack {
+            panels: vec![dashboard],
+            active: 0,
+            origin: at.clone(),
         }
     }
 
@@ -540,110 +554,62 @@ impl<'a> Builder<'a> {
                 return None;
             }
         };
+        if self.shown.len() >= MOST_PANELS {
+            self.unshown.push(Unshown::TooMany {
+                panel: id.to_owned(),
+            });
+            return None;
+        }
+        // Before what its tabs hold, as a dashboard lists them; what they hold is filled in
+        // once the whole layout is opened.
+        let placeholder = Panel::Tab {
+            id: String::new(),
+            tabs: Vec::new(),
+            active: 0,
+        };
+        let made = self.stack_of(id, placeholder, at);
+        let dashboard = made.panels().remove(0);
         self.opening.push(id.to_owned());
-        let mut held: Vec<(usize, Made)> = Vec::new();
-        let mut empty = 0;
+        let mut pages = Vec::new();
         for (index, item) in tab.tabs.iter().enumerate() {
-            let Some(mosaic) = &item.layout else {
-                empty += 1;
-                continue;
-            };
-            let place = Place::InTab {
-                tab: id.to_owned(),
-                index,
-                path: Vec::new(),
-            };
-            match self.node(mosaic, &place) {
-                Some(made) => held.push((index, made)),
-                None => self.groups.push(Group {
-                    at: place,
-                    anchor: None,
-                }),
-            }
-        }
-        self.opening.pop();
-        let titles: Vec<String> = tab
-            .tabs
-            .iter()
-            .map(|t| t.title.clone())
-            .filter(|t| !t.is_empty())
-            .collect();
-        if !titles.is_empty() && !held.is_empty() {
-            self.unshown.push(Unshown::TabTitles {
-                panel: id.to_owned(),
-                titles,
-            });
-        }
-        if empty > 0 {
-            self.unshown.push(Unshown::EmptyTabs {
-                panel: id.to_owned(),
-                count: empty,
-            });
-        }
-        for (index, made) in &held {
-            if let Made::Stack { panels, .. } = made
-                && let [only] = panels.as_slice()
-                && let Some(item) = tab.tabs.get(*index)
-            {
-                let panel = self.layout_id(only);
-                self.titles.insert(panel, item.title.clone());
-            }
-        }
-        match held.len() {
-            0 => None,
-            1 => held.pop().map(|(index, made)| {
-                self.wrappers.push(Wrapper {
+            let held = item.layout.as_ref().and_then(|mosaic| {
+                let place = Place::InTab {
                     tab: id.to_owned(),
                     index,
-                });
-                made.widen(at.clone())
-            }),
-            _ => {
-                let mut panels = Vec::new();
-                let mut tab_of = Vec::new();
-                let mut flattened = Vec::new();
-                for (index, made) in &held {
-                    if matches!(made, Made::Split { .. }) {
-                        let title = tab.tabs.get(*index).map(|t| t.title.clone());
-                        flattened.push(title.unwrap_or_default());
-                    }
-                    for panel in made.panels() {
-                        panels.push(panel);
-                        tab_of.push(*index);
-                    }
-                }
-                if !flattened.is_empty() {
-                    self.unshown.push(Unshown::Flattened {
-                        panel: id.to_owned(),
-                        titles: flattened,
+                    path: Vec::new(),
+                };
+                let made = self.node(mosaic, &place);
+                if made.is_none() {
+                    self.groups.push(Group {
+                        at: place,
+                        anchor: None,
                     });
                 }
-                let active = tab_of.iter().position(|t| *t == tab.active).unwrap_or(0);
-                Some(Made::Stack {
-                    panels,
-                    active,
-                    origin: at.clone(),
-                    tabs: Some(TabStack {
-                        tab: id.to_owned(),
-                        tab_of,
-                    }),
-                })
-            }
+                made
+            });
+            pages.push((item.title.clone(), held));
         }
+        self.opening.pop();
+        let active = tab.active.min(pages.len().saturating_sub(1));
+        self.pages.insert(dashboard, Pages { pages, active });
+        Some(made)
     }
 
     /// `made` with every split that would nest deeper than a dashboard allows made a
-    /// stack of its panels.
+    /// stack of its panels, and every tab of a Tab panel that would nest deeper shown
+    /// empty, its tiling kept in the file.
     fn limit(&mut self, made: Made, depth: usize) -> Made {
         if depth >= DEEPEST && matches!(made, Made::Split { .. }) {
             let panels = made.panels();
             let ids = panels.iter().map(|p| self.layout_id(p)).collect();
             self.unshown.push(Unshown::TooDeep { panels: ids });
+            for panel in &panels {
+                self.limit_pages(panel, depth);
+            }
             return Made::Stack {
                 panels,
                 active: 0,
                 origin: made.origin().clone(),
-                tabs: None,
             };
         }
         match made {
@@ -663,7 +629,67 @@ impl<'a> Builder<'a> {
                 origin,
                 levers,
             },
-            stack => stack,
+            Made::Stack {
+                panels,
+                active,
+                origin,
+            } => {
+                for panel in &panels {
+                    self.limit_pages(panel, depth);
+                }
+                Made::Stack {
+                    panels,
+                    active,
+                    origin,
+                }
+            }
+        }
+    }
+
+    /// The tabs of the Tab panel `panel`, in a stack at `depth`, limited as `limit` says.
+    fn limit_pages(&mut self, panel: &str, depth: usize) {
+        let Some(mut held) = self.pages.remove(panel) else {
+            return;
+        };
+        let tab = self.layout_id(panel);
+        let mut deep = Vec::new();
+        for (index, (title, made)) in held.pages.iter_mut().enumerate() {
+            let Some(inside) = made.take() else {
+                continue;
+            };
+            if depth + 1 > DEEPEST {
+                deep.push(title.clone());
+                self.groups.push(Group {
+                    at: Place::InTab {
+                        tab: tab.clone(),
+                        index,
+                        path: Vec::new(),
+                    },
+                    anchor: None,
+                });
+                self.forget(&inside);
+            } else {
+                *made = Some(self.limit(inside, depth + 1));
+            }
+        }
+        if !deep.is_empty() {
+            self.unshown.push(Unshown::DeepTabs {
+                panel: tab,
+                titles: deep,
+            });
+        }
+        self.pages.insert(panel.to_owned(), held);
+    }
+
+    /// Takes the panels of `made`, which is not shown after all, out of those shown.
+    fn forget(&mut self, made: &Made) {
+        for panel in made.panels() {
+            if let Some(held) = self.pages.remove(&panel) {
+                for inside in held.pages.iter().filter_map(|(_, m)| m.as_ref()) {
+                    self.forget(inside);
+                }
+            }
+            self.shown.retain(|s| s.dashboard != panel);
         }
     }
 
@@ -797,12 +823,34 @@ mod tests {
         open(&Layout::read(text).expect("a layout"), "d", "Bench").expect("opened")
     }
 
+    fn generic(id: &str, panel_type: &str, config: serde_json::Value) -> Panel {
+        Panel::Generic {
+            id: id.to_owned(),
+            panel_type: panel_type.to_owned(),
+            config,
+        }
+    }
+
     fn scene(id: &str) -> Panel {
-        Panel::Scene { id: id.to_owned() }
+        generic(id, "3D", serde_json::json!({}))
     }
 
     fn log(id: &str) -> Panel {
-        Panel::Log { id: id.to_owned() }
+        generic(id, "RosOut", serde_json::json!({}))
+    }
+
+    fn tab(id: &str, pages: Vec<(&str, Option<Node>)>, active: usize) -> Panel {
+        Panel::Tab {
+            id: id.to_owned(),
+            tabs: pages
+                .into_iter()
+                .map(|(title, layout)| Page {
+                    title: title.to_owned(),
+                    layout,
+                })
+                .collect(),
+            active,
+        }
     }
 
     fn tabs(panels: Vec<Panel>, active: usize) -> Node {
@@ -873,15 +921,18 @@ mod tests {
 
     #[test]
     fn open_should_give_a_panel_not_shown_its_room_to_its_sibling() {
-        let opened =
-            opened(r#"{"layout": {"first": "Teleop!t", "second": "3D!a", "direction": "row"}}"#);
+        let opened = opened(
+            r#"{"configById": {"Teleop!t": [1]}, "layout": {"first": "Teleop!t", "second":
+            "3D!a", "direction": "row"}}"#,
+        );
 
         assert_eq!(
             (opened.dashboard.layout, opened.unshown),
             (
                 Some(tabs(vec![scene("a")], 0)),
-                vec![Unshown::Panel {
-                    panel: "Teleop!t".to_owned()
+                vec![Unshown::Broken {
+                    panel: "Teleop!t".to_owned(),
+                    reason: "its settings are not a JSON object".to_owned()
                 }]
             )
         );
@@ -924,19 +975,34 @@ mod tests {
     }
 
     #[test]
-    fn open_should_say_which_series_of_a_plot_are_not_drawn() {
+    fn open_should_keep_every_panels_settings_whole_and_say_nothing_is_missing() {
         let opened = opened(
-            r#"{"configById": {"Plot!p": {"paths": [{"value": "/a", "enabled": false}]}},
-            "layout": "Plot!p"}"#,
+            r#"{"configById": {"Plot!p": {"paths": [{"value": "/a", "enabled": false}],
+            "showLegend": true}}, "layout": {"first": "Plot!p", "second": "Teleop!t",
+            "direction": "row"}}"#,
         );
 
         assert_eq!(
-            opened.unshown,
-            vec![Unshown::Series {
-                panel: "Plot!p".to_owned(),
-                hidden: vec!["/a".to_owned()],
-                past_limit: Vec::new()
-            }]
+            (opened.dashboard.layout, opened.unshown),
+            (
+                Some(Node::Split {
+                    direction: Direction::Row,
+                    children: vec![
+                        tabs(
+                            vec![generic(
+                                "p",
+                                "Plot",
+                                serde_json::json!({"paths": [{"value": "/a",
+                                "enabled": false}], "showLegend": true})
+                            )],
+                            0
+                        ),
+                        tabs(vec![generic("t", "Teleop", serde_json::json!({}))], 0),
+                    ],
+                    sizes: vec![0.5, 0.5],
+                }),
+                vec![]
+            )
         );
     }
 
@@ -982,67 +1048,98 @@ mod tests {
     }
 
     #[test]
-    fn open_should_stack_a_tab_panels_tabs_of_one_panel_each() {
+    fn open_should_open_a_tab_panel_with_its_tabs_titles_and_what_each_holds() {
         let opened = opened(
-            r#"{"configById": {"Tab!t": {"activeTabIdx": 1, "tabs": [{"title": "", "layout":
-            "3D!a"}, {"title": "", "layout": "RosOut!b"}]}}, "layout": "Tab!t"}"#,
+            r#"{"configById": {"Tab!t": {"activeTabIdx": 1, "tabs": [{"title": "Arm", "layout":
+            "3D!a"}, {"title": "Base", "layout": {"first": "3D!b", "second": "RosOut!c",
+            "direction": "column", "splitPercentage": 30}}]}}, "layout": "Tab!t"}"#,
         );
 
         assert_eq!(
             (opened.dashboard.layout, opened.unshown),
-            (Some(tabs(vec![scene("a"), log("b")], 1)), vec![])
-        );
-    }
-
-    #[test]
-    fn open_should_show_what_a_tab_panels_only_full_tab_holds_in_its_place() {
-        let opened = opened(
-            r#"{"configById": {"Tab!t": {"activeTabIdx": 0, "tabs": [{"title": "Cams",
-            "layout": {"first": "3D!a", "second": "RosOut!b", "direction": "row"}},
-            {"title": "Spare"}]}}, "layout": "Tab!t"}"#,
-        );
-
-        assert_eq!(
             (
-                opened
-                    .dashboard
-                    .layout
-                    .map(|l| matches!(l, Node::Split { .. })),
-                opened.unshown
-            ),
-            (
-                Some(true),
-                vec![
-                    Unshown::TabTitles {
-                        panel: "Tab!t".to_owned(),
-                        titles: vec!["Cams".to_owned(), "Spare".to_owned()]
-                    },
-                    Unshown::EmptyTabs {
-                        panel: "Tab!t".to_owned(),
-                        count: 1
-                    }
-                ]
+                Some(tabs(
+                    vec![tab(
+                        "t",
+                        vec![
+                            ("Arm", Some(tabs(vec![scene("a")], 0))),
+                            (
+                                "Base",
+                                Some(Node::Split {
+                                    direction: Direction::Column,
+                                    children: vec![
+                                        tabs(vec![scene("b")], 0),
+                                        tabs(vec![log("c")], 0)
+                                    ],
+                                    sizes: vec![0.3, 0.7],
+                                })
+                            ),
+                        ],
+                        1
+                    )],
+                    0
+                )),
+                vec![]
             )
         );
     }
 
     #[test]
-    fn open_should_show_the_panels_of_tabs_holding_several_one_to_a_tab() {
+    fn open_should_list_a_tab_panel_before_what_its_tabs_hold() {
         let opened = opened(
-            r#"{"configById": {"Tab!t": {"activeTabIdx": 1, "tabs": [{"title": "A", "layout":
-            "3D!a"}, {"title": "B", "layout": {"first": "3D!b", "second": "RosOut!c",
-            "direction": "row"}}]}}, "layout": "Tab!t"}"#,
+            r#"{"configById": {"Tab!t": {"tabs": [{"title": "A", "layout": "3D!a"}]}},
+            "layout": {"first": "Tab!t", "second": "RosOut!b", "direction": "row"}}"#,
+        );
+
+        let ids: Vec<&str> = opened.panels.iter().map(|(d, _)| d.as_str()).collect();
+        assert_eq!(ids, ["t", "a", "b"]);
+    }
+
+    #[test]
+    fn open_should_keep_a_tab_panels_empty_tabs_and_show_the_first_for_one_not_there() {
+        let opened = opened(
+            r#"{"configById": {"Tab!t": {"activeTabIdx": 4, "tabs": [{"title": "Cams"},
+            {"title": "Spare", "layout": null}]}}, "layout": "Tab!t"}"#,
         );
 
         assert_eq!(
-            (opened.dashboard.layout, opened.unshown.last()),
+            (opened.dashboard.layout, opened.unshown),
             (
-                Some(tabs(vec![scene("a"), scene("b"), log("c")], 1)),
-                Some(&Unshown::Flattened {
-                    panel: "Tab!t".to_owned(),
-                    titles: vec!["B".to_owned()]
-                })
+                Some(tabs(
+                    vec![tab("t", vec![("Cams", None), ("Spare", None)], 0)],
+                    0
+                )),
+                vec![]
             )
+        );
+    }
+
+    #[test]
+    fn open_should_show_tabs_nested_deeper_than_a_dashboard_allows_empty() {
+        let mut configs = Vec::new();
+        for n in 0..DEEPEST {
+            let inside = if n + 1 == DEEPEST {
+                "\"3D!leaf\"".to_owned()
+            } else {
+                format!("\"Tab!t{}\"", n + 1)
+            };
+            configs.push(format!(
+                r#""Tab!t{n}": {{"tabs": [{{"title": "x{n}", "layout": {inside}}}]}}"#
+            ));
+        }
+        let opened = opened(&format!(
+            r#"{{"configById": {{{}}}, "layout": "Tab!t0"}}"#,
+            configs.join(",")
+        ));
+
+        let ids: Vec<&str> = opened.panels.iter().map(|(d, _)| d.as_str()).collect();
+        assert!(!ids.contains(&"leaf"), "{ids:?}");
+        assert_eq!(
+            opened.unshown,
+            vec![Unshown::DeepTabs {
+                panel: format!("Tab!t{}", DEEPEST - 1),
+                titles: vec![format!("x{}", DEEPEST - 1)]
+            }]
         );
     }
 
@@ -1056,7 +1153,14 @@ mod tests {
         assert_eq!(
             (opened.dashboard.layout, opened.unshown.first()),
             (
-                Some(tabs(vec![scene("a")], 0)),
+                Some(tabs(
+                    vec![tab(
+                        "t",
+                        vec![("", None), ("", Some(tabs(vec![scene("a")], 0)))],
+                        0
+                    )],
+                    0
+                )),
                 Some(&Unshown::Broken {
                     panel: "Tab!t".to_owned(),
                     reason: "it holds itself".to_owned()

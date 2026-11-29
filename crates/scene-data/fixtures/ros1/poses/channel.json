@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/poses",
+  "encoding": "ros1",
+  "schema_name": "geometry_msgs/PoseArray",
+  "schema_encoding": "ros1msg"
+}
