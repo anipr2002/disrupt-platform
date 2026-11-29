@@ -13,7 +13,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  addPanel,
   changePanel,
   findPanel,
   LONGEST_NAME,
@@ -23,7 +22,6 @@ import {
   panelsOf,
   removePanel,
 } from "@/lib/dashboard/layout";
-import { freshPanelId } from "@/lib/dashboard/panels";
 import { DashboardStore } from "@/lib/dashboard/store";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeTopic, PlotStatus, SourceKind } from "@/lib/live/bridge";
@@ -41,16 +39,12 @@ import {
 import type { PlotCursor } from "@/lib/scene/moment";
 import type { SourceKind as PanelSourceKind } from "@/panels/context";
 import { PlusIcon } from "../icons/bulk.generated";
-import {
-  type LiveChosen,
-  LivePicker,
-  type LivePicking,
-} from "../live/live-picker";
+import { type LiveChosen, LivePicker } from "../live/live-picker";
 import { RawMessagesPanel } from "../live/raw-messages-panel";
 import { TimeStrip } from "../scene/time-strip";
 import type { View } from "../trace-panel/view";
 import { HAIRLINE, PILL_BUTTON } from "../ui/styles";
-import { PanelDashboard } from "./panel-dashboard";
+import { PanelDashboard, type PanelDashboardHandle } from "./panel-dashboard";
 import { BRIDGE_PANELS } from "./panel-menu";
 import { PlotPanel, Plots, PlotsLayer } from "./plots";
 import { DashboardSwitcher } from "./switcher";
@@ -71,7 +65,10 @@ const PANEL_SOURCE: Record<SourceKind, PanelSourceKind> = {
 
 /** What the page can ask of the dashboard. */
 export interface SourceDashboardHandle {
-  /** Shows a topic's latest message in a Raw Messages panel, near the one focused. */
+  /**
+   * Shows a topic's latest message: the Raw Messages panel showing it brought forward,
+   * or a new one of the registry's beside the panel last selected.
+   */
   showTopic(topic: string): void;
 }
 
@@ -80,7 +77,8 @@ export interface SourceDashboardHandle {
  * registry's, Plots, Raw Messages, Tab panels, in splits and tab stacks, several named
  * dashboards kept per source by the engine). Each panel reaches its data only through
  * its own `PanelData` from `session`, and its topics and moment from the session too.
- * The dashboard switcher and "Add panel" are drawn into the page's bar, at `controls`.
+ * The dashboard switcher and "Add panel" are drawn into the page's bar, at `controls`;
+ * "Add panel" opens the dashboard's own menu of the registry's panels.
  */
 export const SourceDashboard = forwardRef<
   SourceDashboardHandle,
@@ -268,6 +266,7 @@ export const SourceDashboard = forwardRef<
     [viewRef, pointerRef],
   );
 
+  const panelDashboard = useRef<PanelDashboardHandle>(null);
   useImperativeHandle(
     ref,
     () => ({
@@ -289,47 +288,33 @@ export const SourceDashboard = forwardRef<
   useEffect(() => onShownTopics(marked), [marked, onShownTopics]);
 
   // ── Choosing panels ─────────────────────────────────────────────────────────────
-  const [picking, setPicking] = useState<LivePicking | null>(null);
-  const [anchor, setAnchor] = useState<Element | null>(null);
-  const [instant, setInstant] = useState(false);
-  const [pickerTopics, setPickerTopics] = useState<BridgeTopic[]>([]);
+  // "Add panel" opens the dashboard's own menu. The bridge's own Plot and Raw Messages,
+  // which dashboards made before the registry drew them still hold, are changed with
+  // the picker they were made with.
   const addButton = useRef<HTMLButtonElement>(null);
+  const [editing, setEditing] = useState<Panel | null>(null);
+  const [anchor, setAnchor] = useState<Element | null>(null);
+  const [pickerTopics, setPickerTopics] = useState<BridgeTopic[]>([]);
   useEffect(() => {
-    if (!picking) return;
+    if (!editing) return;
     link
       .sourceTopics()
       .then(setPickerTopics)
       .catch(() => {});
-  }, [link, picking]);
-  const openAdd = (fromKeys: boolean) => {
-    setAnchor(addButton.current);
-    setInstant(fromKeys);
-    setPicking({ kind: "add" });
-  };
+  }, [link, editing]);
   const openEdit = (panel: Panel) => {
     const tab = document.querySelector(
       `[role=tab][data-panel-id="${CSS.escape(panel.id)}"]`,
     );
     setAnchor(tab ?? addButton.current);
-    setInstant(false);
-    setPicking({ kind: "edit", panel });
+    setEditing(panel);
   };
   const onChosen = (chosen: LiveChosen) => {
-    const now = layoutRef.current;
-    if (picking?.kind === "edit") {
-      const id = picking.panel.id;
-      changeLayout(changePanel(now, id, () => ({ ...chosen, id }) as Panel));
-      return;
-    }
-    const panel = {
-      ...chosen,
-      id: freshPanelId(chosen.kind, now, randomId),
-    } as Panel;
-    const near = focused && findPanel(now, focused) ? focused : null;
-    const rect = near ? placedRef.current?.panels.get(near) : undefined;
-    const zone = rect && rect.height > rect.width ? "bottom" : "right";
-    changeLayout(addPanel(now, panel, near, zone));
-    setFocused(panel.id);
+    if (!editing) return;
+    const id = editing.id;
+    changeLayout(
+      changePanel(layoutRef.current, id, () => ({ ...chosen, id }) as Panel),
+    );
   };
 
   const freshName = (base: string) => {
@@ -408,7 +393,12 @@ export const SourceDashboard = forwardRef<
         type="button"
         data-testid="add-panel"
         disabled={!shown}
-        onClick={(event) => openAdd(event.detail === 0)}
+        onClick={(event) =>
+          panelDashboard.current?.openMenu(
+            addButton.current,
+            event.detail === 0,
+          )
+        }
         className={clsx(
           PILL_BUTTON,
           HAIRLINE,
@@ -435,6 +425,7 @@ export const SourceDashboard = forwardRef<
         </div>
       ) : (
         <PanelDashboard
+          handle={panelDashboard}
           dashboardId={shownId}
           source={source}
           link={link}
@@ -480,12 +471,11 @@ export const SourceDashboard = forwardRef<
       )}
       <LivePicker
         link={link}
-        picking={picking}
+        editing={editing}
         anchor={anchor}
         topics={pickerTopics}
-        onClose={() => setPicking(null)}
+        onClose={() => setEditing(null)}
         onChosen={onChosen}
-        instant={instant}
       />
     </>
   );

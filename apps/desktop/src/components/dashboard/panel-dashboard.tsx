@@ -3,8 +3,10 @@
 import { clsx } from "clsx";
 import {
   type ReactNode,
+  type Ref,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -54,6 +56,17 @@ const randomId = () => crypto.randomUUID().replaceAll("-", "");
 
 type GridProps = Parameters<typeof DashboardGrid>[0];
 
+/** What the page around a dashboard can ask of it. */
+export interface PanelDashboardHandle {
+  /**
+   * Opens the "Add panel" menu at `anchor`, a button of the page's own; what is chosen
+   * goes beside the panel focused. From the keyboard (`instant`) it appears at once.
+   */
+  openMenu(anchor: Element | null, instant: boolean): void;
+  /** Puts `next` in place, to be undone like any other change, and focuses `focus`. */
+  change(next: Node | null, focus: string | null): void;
+}
+
 interface Props
   extends Omit<
     GridProps,
@@ -72,6 +85,8 @@ interface Props
   extra?: readonly MenuItem[];
   /** Shown with no panels, under what the dashboard says itself. */
   empty?: ReactNode;
+  /** For the page around it: its "Add panel" menu, and changes made from outside. */
+  handle?: Ref<PanelDashboardHandle>;
 }
 
 /**
@@ -102,6 +117,7 @@ export function PanelDashboard({
   placedRef,
   renderPanel,
   mac,
+  handle,
   ...grid
 }: Props) {
   // ── Changes, undone and done again ──────────────────────────────────────────────
@@ -266,6 +282,17 @@ export function PanelDashboard({
     instant: boolean;
   } | null>(null);
   const emptyButton = useRef<HTMLButtonElement>(null);
+  useImperativeHandle(
+    handle,
+    () => ({
+      openMenu: (anchor, instant) => setMenu({ anchor, near: null, instant }),
+      change: (next, focus) => {
+        change(next);
+        if (focus) onFocus(focus);
+      },
+    }),
+    [change, onFocus],
+  );
   const add = (made: NewPanel, near: string | null) => {
     const now = layoutRef.current;
     const base = made.kind === "panel" ? made.type : made.kind;
