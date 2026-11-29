@@ -3,6 +3,7 @@
 mod cloud;
 mod drawing;
 mod geometry;
+mod markers;
 mod points;
 mod read;
 mod scan;
@@ -16,6 +17,7 @@ pub use drawing::{
     Drawing, Grid, GridCells, Group, Instance, LineKind, Lines, Model, PointColours, PointField,
     Points, Rgba, Shape, Text, Triangles, VertexColours,
 };
+pub use markers::Markers;
 pub use points::{ColourBy, MOST_POINTS, PointOptions};
 pub use scan::{foxglove_laser_scan, laser_scan};
 
