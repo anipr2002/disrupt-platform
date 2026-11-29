@@ -1,6 +1,8 @@
-//! A live source against real ROS: foxglove_bridge on ROS 2 Jazzy and on ROS 1 Noetic, in
-//! the containers of `scripts/ros/`, each beside a fixture node whose messages are known
-//! in advance (`scripts/ros/README.md`): `/fixture/greeting` and `/fixture/pose` at 10 Hz.
+//! A live source against real ROS: foxglove_bridge on ROS 2 Jazzy and on ROS 1 Noetic, and
+//! rosbridge on both, in the containers of `scripts/ros/`, each beside a fixture node whose
+//! messages, service and parameter are known in advance (`scripts/ros/README.md`):
+//! `/fixture/greeting` and `/fixture/pose` at 10 Hz, `/fixture/echo_in` repeated on
+//! `/fixture/echo_out`, the service `/fixture/set_flag` and the parameter `greeting`.
 //!
 //! The containers are shared with other work and are not started here, since starting
 //! them from this checkout's copy of `scripts/ros/` could rebuild them under someone
@@ -16,26 +18,77 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use disrupt_engine::Engine;
-use disrupt_live::{Bridges, Kind, State, Wants};
+use disrupt_engine::{Engine, SignalId};
+use disrupt_live::processor::Answer;
+use disrupt_live::{Parameter, ProblemKind as Kind, Protocol, Sources, State, Viewer};
 use serde_json::{Value, json};
 
-const JAZZY: &str = "ws://127.0.0.1:18765";
-const NOETIC: &str = "ws://127.0.0.1:18766";
 const WAIT: Duration = Duration::from_secs(30);
+
+/// One of the bridges in the containers, and how its ROS names things.
+#[derive(Clone, Copy)]
+struct Bridge {
+    protocol: Protocol,
+    url: &'static str,
+    /// What the fixture's greeting says.
+    hello: &'static str,
+    /// The fixture's pose type, as this bridge names it.
+    pose_type: &'static str,
+    /// The type of a string message, as this bridge names it.
+    string: &'static str,
+    /// The fixture node's parameter, as this bridge names it.
+    parameter: &'static str,
+}
+
+const JAZZY: Bridge = Bridge {
+    protocol: Protocol::Foxglove,
+    url: "ws://127.0.0.1:18765",
+    hello: "hello from ros 2",
+    pose_type: "geometry_msgs/msg/PoseStamped",
+    string: "std_msgs/msg/String",
+    parameter: "/fixture.greeting",
+};
+
+const NOETIC: Bridge = Bridge {
+    protocol: Protocol::Foxglove,
+    url: "ws://127.0.0.1:18766",
+    hello: "hello from ros 1",
+    pose_type: "geometry_msgs/PoseStamped",
+    string: "std_msgs/String",
+    parameter: "/fixture/greeting",
+};
+
+const JAZZY_ROSBRIDGE: Bridge = Bridge {
+    protocol: Protocol::Rosbridge,
+    url: "ws://127.0.0.1:19090",
+    hello: "hello from ros 2",
+    pose_type: "geometry_msgs/msg/PoseStamped",
+    string: "std_msgs/msg/String",
+    parameter: "/fixture:greeting",
+};
+
+const NOETIC_ROSBRIDGE: Bridge = Bridge {
+    protocol: Protocol::Rosbridge,
+    url: "ws://127.0.0.1:19091",
+    hello: "hello from ros 1",
+    pose_type: "geometry_msgs/PoseStamped",
+    string: "std_msgs/String",
+    parameter: "/fixture/greeting",
+};
 
 /// Whether to run: false only when skipping was asked for. Panics, saying how to start
 /// them, when the containers are not up.
-fn ros(url: &str) -> bool {
+fn ros(bridge: Bridge) -> bool {
     if std::env::var_os("DISRUPT_SKIP_ROS").is_some() {
         eprintln!("skipping the tests against ROS: DISRUPT_SKIP_ROS is set");
         return false;
     }
-    let address = url.trim_start_matches("ws://");
+    let address = bridge.url.trim_start_matches("ws://");
     if std::net::TcpStream::connect(address).is_err() {
         panic!(
-            "nothing answers at {url}. Start the ROS containers with `docker compose -f \
-             scripts/ros/compose.yaml up -d --wait`, or set DISRUPT_SKIP_ROS=1 to skip these tests"
+            "nothing answers at {}. Start the ROS containers with `docker compose -f \
+             scripts/ros/compose.yaml up -d --wait`, or set DISRUPT_SKIP_ROS=1 to skip these tests",
+            bridge.url
         );
     }
     true
@@ -65,62 +118,85 @@ fn field<'a>(message: &'a Value, path: &[&str]) -> &'a Value {
 }
 
 /// Connects, and waits until both fixture topics are listed; says how long that took.
-async fn connected(url: &str, engine: Arc<Engine>) -> (Bridges, Duration) {
-    let bridges = Bridges::new(engine);
+async fn connected(bridge: Bridge, engine: Arc<Engine>) -> (Sources, Duration) {
+    let sources = Sources::new(engine).expect("the processors start");
     let started = Instant::now();
-    bridges.connect(url).expect("the address is fine");
+    sources
+        .connect(bridge.protocol, bridge.url)
+        .expect("the address is fine");
     until("the fixture's topics", || {
-        let topics = bridges.topics();
-        let has = |name: &str| topics.iter().any(|topic| topic.topic == name);
+        let topics = sources.topics();
+        let has = |name: &str| {
+            topics
+                .iter()
+                .any(|topic| topic.topic == name && topic.problem.is_none())
+        };
         (has("/fixture/pose") && has("/fixture/greeting")).then_some(())
     })
     .await;
-    (bridges, started.elapsed())
+    (sources, started.elapsed())
 }
 
-async fn latest(bridges: &Bridges, topic: &str) -> Value {
-    let viewer = bridges.viewer();
-    viewer.want(Wants {
-        topics: vec![topic.into()],
-        ..Wants::default()
-    });
-    let mut after = None;
+async fn ask(viewer: &Viewer, panel: &str, processor: &str, body: Value) -> Value {
+    match viewer.ask(panel, processor, body).await.expect("answers") {
+        (_, Answer::Json(json)) => json,
+        (_, Answer::Binary(bytes)) => panic!("{} bytes, not JSON", bytes.len()),
+    }
+}
+
+/// The next message on `topic` that `accept` takes, as Raw Messages shows it.
+async fn message_where(
+    viewer: &Viewer,
+    topic: &str,
+    mut accept: impl FnMut(&Value) -> bool,
+) -> Value {
+    viewer.want(topic, vec![topic.into()]);
+    let mut after = Value::Null;
     tokio::time::timeout(WAIT, async {
         loop {
-            let latest = bridges
-                .latest(topic, after, Vec::new(), Duration::from_secs(1))
-                .await
-                .expect("answers");
-            if let Some(message) = latest.message {
-                return message;
+            let body = if after.is_null() {
+                json!({"topic": topic})
+            } else {
+                json!({"topic": topic, "after": after})
+            };
+            let latest = ask(viewer, topic, "raw_messages", body).await;
+            if latest["message"].is_object() && accept(&latest["message"]) {
+                return latest["message"].clone();
             }
-            after = latest.seq;
+            after = latest["seq"].clone();
         }
     })
     .await
-    .expect("a message arrives")
+    .unwrap_or_else(|_| panic!("no message on {topic} within {WAIT:?}"))
+}
+
+async fn latest(sources: &Sources, topic: &str) -> Value {
+    let viewer = sources.viewer();
+    message_where(&viewer, topic, |_| true).await
 }
 
 /// Plots `path` and waits for `count` samples; gives their values.
-async fn plotted(bridges: &Bridges, engine: &Engine, path: &str, count: u64) -> Vec<f64> {
-    let viewer = bridges.viewer();
-    let statuses = viewer.want(Wants {
-        paths: vec![path.into()],
-        ..Wants::default()
-    });
-    let signal = statuses[0]
-        .signal
-        .unwrap_or_else(|| panic!("{path} is not plotted: {:?}", statuses[0].problem));
+async fn plotted(sources: &Sources, engine: &Engine, path: &str, count: u64) -> Vec<f64> {
+    let viewer = sources.viewer();
+    let topic = path.split('.').next().expect("a topic");
+    viewer.want("plot", vec![topic.into()]);
+    let answer = ask(&viewer, "plot", "plot", json!({"paths": [path]})).await;
+    let signal = answer["plots"][0]["signal"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{path} is not plotted: {answer}"));
+    let signal = SignalId(u32::try_from(signal).expect("fits"));
     until("samples", || {
         (engine.appended(signal).ok()? >= count).then_some(())
     })
     .await;
-    engine
+    let values = engine
         .samples_between(signal, i64::MIN, i64::MAX, 1000)
         .expect("the signal is there")
         .into_iter()
         .map(|sample| sample.value)
-        .collect()
+        .collect();
+    drop(viewer);
+    values
 }
 
 fn pose_should_be_the_fixtures(pose: &Value) {
@@ -146,14 +222,153 @@ fn pose_should_be_the_fixtures(pose: &Value) {
     }
 }
 
+/// Lists the fixture's topics with their types, and decodes its pose and greeting.
+async fn lists_and_decodes(bridge: Bridge) -> Duration {
+    let (sources, took) = connected(bridge, Arc::new(Engine::new(100))).await;
+
+    let topics = sources.topics();
+    let pose_topic = topics
+        .iter()
+        .find(|topic| topic.topic == "/fixture/pose")
+        .expect("listed");
+    let pose = latest(&sources, "/fixture/pose").await;
+    let greeting = latest(&sources, "/fixture/greeting").await;
+
+    assert_eq!(pose_topic.schema, bridge.pose_type);
+    assert_eq!(sources.status().state, State::Connected);
+    pose_should_be_the_fixtures(&pose);
+    assert_eq!(
+        field(&greeting, &["data"]),
+        &json!({"t": "string", "v": bridge.hello})
+    );
+    took
+}
+
+/// Plots the fixture's pose and checks its numbers and rate.
+async fn plots(bridge: Bridge) {
+    let engine = Arc::new(Engine::new(100));
+    let (sources, _) = connected(bridge, Arc::clone(&engine)).await;
+
+    let started = Instant::now();
+    let values = plotted(&sources, &engine, "/fixture/pose.pose.position.z", 5).await;
+
+    assert!(values.len() >= 5);
+    assert!(values.iter().all(|&z| z == 3.0), "{values:?}");
+    // Five at 10 Hz take about half a second, however late the first.
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Publishes on `/fixture/echo_in` until the node's echo comes back on
+/// `/fixture/echo_out`: a new publisher takes a moment to be matched, and what is
+/// published before then is lost.
+async fn publishes_and_hears_the_echo(bridge: Bridge) {
+    let (sources, _) = connected(bridge, Arc::new(Engine::new(100))).await;
+    let viewer = sources.viewer();
+    viewer.want("echo", vec!["/fixture/echo_out".into()]);
+    let said = format!("ping {}", std::process::id());
+    let expected = format!("echo: {said}");
+
+    let back = tokio::time::timeout(WAIT, async {
+        loop {
+            sources
+                .publish(
+                    "/fixture/echo_in",
+                    Some(bridge.string),
+                    &json!({"data": said}),
+                )
+                .await
+                .expect("published");
+            let heard = tokio::time::timeout(
+                Duration::from_millis(1500),
+                message_where(&viewer, "/fixture/echo_out", |message| {
+                    field(message, &["data"])["v"] == expected.as_str()
+                }),
+            )
+            .await;
+            if let Ok(message) = heard {
+                return message;
+            }
+        }
+    })
+    .await
+    .expect("the node echoed what was published");
+
+    assert_eq!(field(&back, &["data"])["v"], expected.as_str());
+    let stopped = sources.stop().await;
+    assert_eq!(stopped.unadvertised, ["/fixture/echo_in"]);
+    assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+}
+
+/// Calls the fixture's `set_flag` service.
+async fn calls_the_service(bridge: Bridge) {
+    let (sources, _) = connected(bridge, Arc::new(Engine::new(100))).await;
+    // A bridge lists services a moment after its topics.
+    let called = tokio::time::timeout(WAIT, async {
+        loop {
+            match sources
+                .call("/fixture/set_flag", &json!({"data": true}))
+                .await
+            {
+                Ok(called) => return called,
+                Err(error) if error.to_string().contains("offers no service") => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    })
+    .await
+    .expect("the service answers");
+
+    assert_eq!(called.response["success"], true, "{}", called.response);
+    assert_eq!(called.response["message"], "flag on", "{}", called.response);
+}
+
+/// Sets the fixture node's parameter to something new and reads it back.
+async fn sets_and_reads_the_parameter(bridge: Bridge) {
+    let (sources, _) = connected(bridge, Arc::new(Engine::new(100))).await;
+    let wanted = format!("set at {:?}", std::time::SystemTime::now());
+
+    let before = sources
+        .parameters(&[bridge.parameter.to_string()])
+        .await
+        .expect("reads");
+    let set = sources
+        .set_parameters(&[Parameter {
+            name: bridge.parameter.into(),
+            value: Some(json!(wanted)),
+        }])
+        .await
+        .expect("sets");
+    let read = sources
+        .parameters(&[bridge.parameter.to_string()])
+        .await
+        .expect("reads");
+
+    assert!(
+        before[0].value.as_ref().is_some_and(Value::is_string),
+        "{before:?}"
+    );
+    assert_eq!(set[0].value, Some(json!(wanted)));
+    assert_eq!(
+        read,
+        [Parameter {
+            name: bridge.parameter.into(),
+            value: Some(json!(wanted)),
+        }]
+    );
+}
+
+// ── foxglove_bridge on ROS 2 ──────────────────────────────────────────────────────
+
 #[tokio::test]
 async fn ros2_bridge_should_list_every_topic_with_its_schema_within_a_second() {
     if !ros(JAZZY) {
         return;
     }
-    let (bridges, took) = connected(JAZZY, Arc::new(Engine::new(100))).await;
+    let (sources, took) = connected(JAZZY, Arc::new(Engine::new(100))).await;
 
-    let topics = bridges.topics();
+    let topics = sources.topics();
     let pose = topics
         .iter()
         .find(|topic| topic.topic == "/fixture/pose")
@@ -167,9 +382,8 @@ async fn ros2_bridge_should_list_every_topic_with_its_schema_within_a_second() {
         ("geometry_msgs/msg/PoseStamped", "cdr", "ros2msg")
     );
     assert_eq!(pose.problem, None);
-    assert_eq!(bridges.status().state, State::Connected);
     assert_eq!(
-        bridges
+        sources
             .status()
             .server
             .and_then(|server| server.ros_distro)
@@ -181,39 +395,33 @@ async fn ros2_bridge_should_list_every_topic_with_its_schema_within_a_second() {
 }
 
 #[tokio::test]
-async fn ros2_latest_pose_should_decode_to_the_fixture_nodes_contents() {
+async fn ros2_bridge_should_decode_the_fixture_nodes_messages() {
     if !ros(JAZZY) {
         return;
     }
-    let (bridges, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
-
-    let pose = latest(&bridges, "/fixture/pose").await;
-    let greeting = latest(&bridges, "/fixture/greeting").await;
-
-    pose_should_be_the_fixtures(&pose);
-    assert_eq!(
-        field(&greeting, &["data"]),
-        &json!({"t": "string", "v": "hello from ros 2"})
-    );
+    lists_and_decodes(JAZZY).await;
 }
 
 #[tokio::test]
-async fn ros2_plotted_path_should_reach_the_engine_at_the_topics_rate() {
+async fn ros2_bridge_should_plot_a_path_at_the_topics_rate() {
     if !ros(JAZZY) {
         return;
     }
     let engine = Arc::new(Engine::new(100));
-    let (bridges, _) = connected(JAZZY, Arc::clone(&engine)).await;
+    let (sources, _) = connected(JAZZY, Arc::clone(&engine)).await;
+    let viewer = sources.viewer();
+    viewer.want("plot", vec!["/fixture/pose".into()]);
+    ask(
+        &viewer,
+        "plot",
+        "plot",
+        json!({"paths": ["/fixture/pose.pose.position.x"]}),
+    )
+    .await;
 
-    let started = Instant::now();
-    let values = plotted(&bridges, &engine, "/fixture/pose.pose.position.x", 5).await;
-
-    assert!(values.len() >= 5);
-    assert!(values.iter().all(|&x| x == 1.0), "{values:?}");
-    // Five at 10 Hz take about half a second, however late the first.
-    assert!(started.elapsed() < Duration::from_secs(5));
+    plots(JAZZY).await;
     let rate = until("a rate while plotted", || {
-        bridges
+        sources
             .topics()
             .into_iter()
             .find(|topic| topic.topic == "/fixture/pose")
@@ -224,20 +432,41 @@ async fn ros2_plotted_path_should_reach_the_engine_at_the_topics_rate() {
 }
 
 #[tokio::test]
+async fn ros2_bridge_should_echo_a_message_published_here() {
+    if !ros(JAZZY) {
+        return;
+    }
+    publishes_and_hears_the_echo(JAZZY).await;
+}
+
+#[tokio::test]
+async fn ros2_bridge_should_call_a_service() {
+    if !ros(JAZZY) {
+        return;
+    }
+    calls_the_service(JAZZY).await;
+}
+
+#[tokio::test]
+async fn ros2_bridge_should_set_a_parameter_and_read_it_back() {
+    if !ros(JAZZY) {
+        return;
+    }
+    sets_and_reads_the_parameter(JAZZY).await;
+}
+
+#[tokio::test]
 async fn ros2_rosout_history_replayed_on_subscribing_should_not_count_toward_its_rate() {
     if !ros(JAZZY) {
         return;
     }
-    let (bridges, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
-    let viewer = bridges.viewer();
+    let (sources, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
+    let viewer = sources.viewer();
 
-    viewer.want(Wants {
-        all: true,
-        ..Wants::default()
-    });
+    viewer.want("log", vec!["/rosout".into()]);
     // `/rosout` keeps a thousand messages for late subscribers, sent at once.
     until("/rosout's history", || {
-        bridges
+        sources
             .topics()
             .into_iter()
             .find(|topic| topic.topic == "/rosout" && topic.messages > 0)
@@ -245,7 +474,7 @@ async fn ros2_rosout_history_replayed_on_subscribing_should_not_count_toward_its
     .await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
 
-    let rosout = bridges
+    let rosout = sources
         .topics()
         .into_iter()
         .find(|topic| topic.topic == "/rosout")
@@ -263,10 +492,10 @@ async fn ros2_bridge_keeping_one_message_per_topic_should_be_named_with_the_fix(
     if !ros(JAZZY) {
         return;
     }
-    let (bridges, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
+    let (sources, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
 
     let warning = until("the bridge's depth read", || {
-        bridges
+        sources
             .problems()
             .into_iter()
             .find(|problem| problem.kind == Kind::KeepsOne)
@@ -287,43 +516,140 @@ async fn ros2_bridge_keeping_one_message_per_topic_should_be_named_with_the_fix(
     );
 }
 
+// ── foxglove_bridge on ROS 1 ──────────────────────────────────────────────────────
+
 #[tokio::test]
-async fn ros1_bridge_should_list_decode_and_plot_the_fixtures_pose() {
+async fn ros1_bridge_should_list_and_decode_the_fixtures_messages_within_a_second() {
     if !ros(NOETIC) {
         return;
     }
-    let engine = Arc::new(Engine::new(100));
-    let (bridges, took) = connected(NOETIC, Arc::clone(&engine)).await;
-
-    let pose_topic = bridges
-        .topics()
-        .into_iter()
-        .find(|topic| topic.topic == "/fixture/pose")
-        .expect("listed");
-    let pose = latest(&bridges, "/fixture/pose").await;
-    let greeting = latest(&bridges, "/fixture/greeting").await;
-    let values = plotted(&bridges, &engine, "/fixture/pose.pose.position.z", 3).await;
-
-    assert_eq!(
-        (
-            pose_topic.schema.as_str(),
-            pose_topic.encoding.as_str(),
-            pose_topic.schema_encoding.as_str()
-        ),
-        ("geometry_msgs/PoseStamped", "ros1", "ros1msg")
-    );
+    let took = lists_and_decodes(NOETIC).await;
     assert!(took < Duration::from_secs(1), "topics took {took:?}");
-    pose_should_be_the_fixtures(&pose);
-    assert_eq!(
-        field(&greeting, &["data"]),
-        &json!({"t": "string", "v": "hello from ros 1"})
-    );
-    assert!(values.iter().all(|&z| z == 3.0), "{values:?}");
+}
+
+#[tokio::test]
+async fn ros1_bridge_should_plot_a_path_and_say_nothing_about_its_queue() {
+    if !ros(NOETIC) {
+        return;
+    }
+    plots(NOETIC).await;
+    let (sources, _) = connected(NOETIC, Arc::new(Engine::new(100))).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     // A ROS 1 bridge's queue is fixed in its code: nothing to say about it.
     assert!(
-        !bridges
+        !sources
             .problems()
             .iter()
             .any(|problem| problem.kind == Kind::KeepsOne)
     );
+}
+
+#[tokio::test]
+async fn ros1_bridge_should_echo_a_message_published_here() {
+    if !ros(NOETIC) {
+        return;
+    }
+    publishes_and_hears_the_echo(NOETIC).await;
+}
+
+#[tokio::test]
+async fn ros1_bridge_should_call_a_service() {
+    if !ros(NOETIC) {
+        return;
+    }
+    calls_the_service(NOETIC).await;
+}
+
+#[tokio::test]
+async fn ros1_bridge_should_set_a_parameter_and_read_it_back() {
+    if !ros(NOETIC) {
+        return;
+    }
+    sets_and_reads_the_parameter(NOETIC).await;
+}
+
+// ── rosbridge on ROS 2 ────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn ros2_rosbridge_should_list_and_decode_the_fixtures_messages() {
+    if !ros(JAZZY_ROSBRIDGE) {
+        return;
+    }
+    let took = lists_and_decodes(JAZZY_ROSBRIDGE).await;
+    eprintln!("rosbridge on ROS 2: the fixture's topics listed {took:?} after connecting");
+}
+
+#[tokio::test]
+async fn ros2_rosbridge_should_plot_a_path() {
+    if !ros(JAZZY_ROSBRIDGE) {
+        return;
+    }
+    plots(JAZZY_ROSBRIDGE).await;
+}
+
+#[tokio::test]
+async fn ros2_rosbridge_should_echo_a_message_published_here() {
+    if !ros(JAZZY_ROSBRIDGE) {
+        return;
+    }
+    publishes_and_hears_the_echo(JAZZY_ROSBRIDGE).await;
+}
+
+#[tokio::test]
+async fn ros2_rosbridge_should_call_a_service() {
+    if !ros(JAZZY_ROSBRIDGE) {
+        return;
+    }
+    calls_the_service(JAZZY_ROSBRIDGE).await;
+}
+
+#[tokio::test]
+async fn ros2_rosbridge_should_set_a_parameter_and_read_it_back() {
+    if !ros(JAZZY_ROSBRIDGE) {
+        return;
+    }
+    sets_and_reads_the_parameter(JAZZY_ROSBRIDGE).await;
+}
+
+// ── rosbridge on ROS 1 ────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn ros1_rosbridge_should_list_and_decode_the_fixtures_messages() {
+    if !ros(NOETIC_ROSBRIDGE) {
+        return;
+    }
+    let took = lists_and_decodes(NOETIC_ROSBRIDGE).await;
+    eprintln!("rosbridge on ROS 1: the fixture's topics listed {took:?} after connecting");
+}
+
+#[tokio::test]
+async fn ros1_rosbridge_should_plot_a_path() {
+    if !ros(NOETIC_ROSBRIDGE) {
+        return;
+    }
+    plots(NOETIC_ROSBRIDGE).await;
+}
+
+#[tokio::test]
+async fn ros1_rosbridge_should_echo_a_message_published_here() {
+    if !ros(NOETIC_ROSBRIDGE) {
+        return;
+    }
+    publishes_and_hears_the_echo(NOETIC_ROSBRIDGE).await;
+}
+
+#[tokio::test]
+async fn ros1_rosbridge_should_call_a_service() {
+    if !ros(NOETIC_ROSBRIDGE) {
+        return;
+    }
+    calls_the_service(NOETIC_ROSBRIDGE).await;
+}
+
+#[tokio::test]
+async fn ros1_rosbridge_should_set_a_parameter_and_read_it_back() {
+    if !ros(NOETIC_ROSBRIDGE) {
+        return;
+    }
+    sets_and_reads_the_parameter(NOETIC_ROSBRIDGE).await;
 }

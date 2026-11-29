@@ -1,8 +1,9 @@
-//! What the app knows is wrong with a live source, for the Problems list (rule 13 of
-//! `docs/plan.md`): what the server itself says, the stretches without a connection, the
-//! times this app held the server back, and a bridge set up to drop bursts. Problems
-//! about one topic (a channel that cannot be read, messages that would not decode) are
-//! kept with the topic and added when the list is asked for.
+//! What the app knows is wrong with a source, for the Problems list (rule 13 of
+//! `docs/plan.md`): what a live source's server itself says, the stretches without a
+//! connection, the times this app held the server back, and a bridge set up to drop
+//! bursts; for files, what could not be read. Problems about one topic (a channel that
+//! cannot be read, messages that would not decode) are kept with the topic, and the
+//! panels' own with their processors, and added when the list is asked for.
 //!
 //! Nothing here promises a count of what was lost: a server that drops messages while
 //! held back does not say how many, and neither can we.
@@ -63,6 +64,10 @@ pub enum Kind {
     Late,
     /// This app stopped reading the server for a while.
     HeldBack,
+    /// A panel's processor could not keep up, so messages were left out of its panels.
+    FellBehind,
+    /// Something in the files open could not be read, or had to be read through.
+    File,
 }
 
 impl Kind {
@@ -77,6 +82,8 @@ impl Kind {
             Kind::Decoding => "decoding",
             Kind::Late => "late",
             Kind::HeldBack => "held_back",
+            Kind::FellBehind => "fell_behind",
+            Kind::File => "file",
         }
     }
 }
@@ -140,19 +147,24 @@ pub struct Book {
 }
 
 impl Book {
-    /// The server said something for the person.
+    /// A Foxglove WebSocket server said something for the person.
     pub fn status(&mut self, status: Status, at_ns: i64) {
-        // A status sent again under the same id replaces the one before.
-        if let Some(id) = &status.id {
+        self.said(status.level.into(), status.message, status.id, at_ns);
+    }
+
+    /// The server said `message` for the person, at `level`; one said again under the same
+    /// `id` replaces the one before.
+    pub fn said(&mut self, level: Level, message: String, id: Option<String>, at_ns: i64) {
+        if let Some(id) = &id {
             self.said.retain(|said| said.id.as_ref() != Some(id));
         }
         if self.said.len() == MOST_STATUSES {
             self.said.pop_front();
         }
         self.said.push_back(Said {
-            id: status.id,
-            level: status.level.into(),
-            message: status.message,
+            id,
+            level,
+            message,
             at_ns,
         });
     }

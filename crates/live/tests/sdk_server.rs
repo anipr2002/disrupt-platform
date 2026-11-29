@@ -1,20 +1,28 @@
 //! A live source against a real server: Foxglove's own SDK, which foxglove_bridge builds
 //! on. Each test runs its own server on a free port, with a context of its own, and an
-//! engine of its own to plot into.
+//! engine of its own to plot into. Panels are reached as the UI reaches them: by wanting
+//! topics and asking processors through a [`Viewer`].
 
 #![allow(
     clippy::expect_used,
     reason = "test setup should fail loudly; helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use disrupt_engine::Engine;
-use disrupt_live::{Bridges, Kind, Level, State, Wants};
-use foxglove::websocket::{ChannelView, Client as ServerSide, ServerListener, Status};
+use disrupt_live::processor::Answer;
+use disrupt_live::{
+    Level, LiveError, Parameter, ProblemKind as Kind, Protocol, Sources, State, Viewer,
+};
+use foxglove::websocket::service::{Service, ServiceSchema};
+use foxglove::websocket::{
+    AnyClient, Capability as Offers, ChannelView, Client as ServerSide, ClientChannel,
+    GetParametersResponder, ParameterHandler, ServerListener, SetParametersResponder, Status,
+};
 use foxglove::{Context, PartialMetadata, RawChannel, WebSocketServer, WebSocketServerHandle};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 /// geometry_msgs/PoseStamped as foxglove_bridge on ROS 2 describes it.
@@ -40,6 +48,17 @@ float64 x 0
 float64 y 0
 float64 z 0
 float64 w 1
+";
+
+/// geometry_msgs/Twist as foxglove_bridge on ROS 1 describes it.
+const TWIST: &str = "\
+geometry_msgs/Vector3 linear
+geometry_msgs/Vector3 angular
+================================================================================
+MSG: geometry_msgs/Vector3
+float64 x
+float64 y
+float64 z
 ";
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -72,6 +91,9 @@ fn text(text: &str) -> Vec<u8> {
 enum Heard {
     Subscribed(String),
     Unsubscribed(String),
+    Advertised(String, String),
+    Published(String, Vec<u8>),
+    Unadvertised(String),
 }
 
 struct Listener(mpsc::UnboundedSender<Heard>);
@@ -85,6 +107,20 @@ impl ServerListener for Listener {
             .0
             .send(Heard::Unsubscribed(channel.topic().to_string()));
     }
+    fn on_client_advertise(&self, _: ServerSide, channel: &ClientChannel) {
+        let _ = self.0.send(Heard::Advertised(
+            channel.topic.clone(),
+            channel.encoding.clone(),
+        ));
+    }
+    fn on_message_data(&self, _: ServerSide, channel: &ClientChannel, payload: &[u8]) {
+        let _ = self
+            .0
+            .send(Heard::Published(channel.topic.clone(), payload.to_vec()));
+    }
+    fn on_client_unadvertise(&self, _: ServerSide, channel: &ClientChannel) {
+        let _ = self.0.send(Heard::Unadvertised(channel.topic.clone()));
+    }
 }
 
 struct Server {
@@ -94,17 +130,22 @@ struct Server {
     heard: mpsc::UnboundedReceiver<Heard>,
 }
 
-async fn server_on(port: u16) -> Server {
+async fn server_with(
+    port: u16,
+    configure: impl FnOnce(WebSocketServer) -> WebSocketServer,
+) -> Server {
     let context = Context::new();
     let (tell, heard) = mpsc::unbounded_channel();
-    let handle = WebSocketServer::new()
-        .name("bench")
-        .context(&context)
-        .bind("127.0.0.1", port)
-        .listener(Arc::new(Listener(tell)))
-        .start()
-        .await
-        .expect("the server starts");
+    let handle = configure(
+        WebSocketServer::new()
+            .name("bench")
+            .context(&context)
+            .bind("127.0.0.1", port)
+            .listener(Arc::new(Listener(tell))),
+    )
+    .start()
+    .await
+    .expect("the server starts");
     let port = handle.port();
     Server {
         context,
@@ -112,6 +153,10 @@ async fn server_on(port: u16) -> Server {
         port,
         heard,
     }
+}
+
+async fn server_on(port: u16) -> Server {
+    server_with(port, |s| s).await
 }
 
 async fn server() -> Server {
@@ -123,17 +168,21 @@ impl Server {
         format!("ws://127.0.0.1:{}", self.port)
     }
 
-    fn channel(&self, topic: &str, name: &str, definition: &str) -> Arc<RawChannel> {
+    fn channel_in(&self, topic: &str, encoding: &str, schema: foxglove::Schema) -> Arc<RawChannel> {
         foxglove::ChannelBuilder::new(topic)
             .context(&self.context)
-            .message_encoding("cdr")
-            .schema(foxglove::Schema::new(
-                name,
-                "ros2msg",
-                definition.as_bytes().to_vec(),
-            ))
+            .message_encoding(encoding)
+            .schema(schema)
             .build_raw()
             .expect("the channel is made")
+    }
+
+    fn channel(&self, topic: &str, name: &str, definition: &str) -> Arc<RawChannel> {
+        self.channel_in(
+            topic,
+            "cdr",
+            foxglove::Schema::new(name, "ros2msg", definition.as_bytes().to_vec()),
+        )
     }
 
     fn pose(&self) -> Arc<RawChannel> {
@@ -186,8 +235,28 @@ async fn until<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
     .unwrap_or_else(|_| panic!("{what} within {WAIT:?}"))
 }
 
-fn connected(bridges: &Bridges) -> Option<()> {
-    (bridges.status().state == State::Connected).then_some(())
+fn sources() -> Sources {
+    Sources::new(Arc::new(Engine::new(100))).expect("the processors start")
+}
+
+fn connected(sources: &Sources) -> Option<()> {
+    (sources.status().state == State::Connected).then_some(())
+}
+
+/// Connects to `server` and waits for it to offer a topic.
+async fn connect(sources: &Sources, server: &Server) {
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("the address is fine");
+    until("a topic", || (!sources.topics().is_empty()).then_some(())).await;
+}
+
+/// Asks `processor` for panel `panel`, expecting JSON.
+async fn ask(viewer: &Viewer, panel: &str, processor: &str, body: Value) -> Value {
+    match viewer.ask(panel, processor, body).await.expect("answers") {
+        (_, Answer::Json(json)) => json,
+        (_, Answer::Binary(bytes)) => panic!("{} bytes, not JSON", bytes.len()),
+    }
 }
 
 /// A field of a summarised message, by field names.
@@ -202,21 +271,24 @@ fn field<'a>(message: &'a Value, path: &[&str]) -> &'a Value {
 }
 
 #[tokio::test]
-async fn bridge_should_connect_and_list_every_topic_with_its_schema_and_whether_it_reads() {
+async fn source_should_connect_and_list_every_topic_with_its_schema_and_whether_it_reads() {
     let server = server().await;
     let _pose = server.pose();
     let _broken = server.channel("/broken", "pkg/Broken", "not a ( definition");
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
+    let sources = sources();
 
-    bridges.connect(&server.url()).expect("the address is fine");
-    until("connected", || connected(&bridges)).await;
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("the address is fine");
+    until("connected", || connected(&sources)).await;
     let topics = until("both topics", || {
-        let topics = bridges.topics();
+        let topics = sources.topics();
         (topics.len() == 2).then_some(topics)
     })
     .await;
 
-    let status = bridges.status();
+    let status = sources.status();
+    assert_eq!(status.kind, Some(disrupt_live::Kind::Foxglove));
     let summary = status.server.expect("the server said who it is");
     assert_eq!(summary.name, "bench");
     assert!(
@@ -239,10 +311,11 @@ async fn bridge_should_connect_and_list_every_topic_with_its_schema_and_whether_
         ("/pose", "geometry_msgs/msg/PoseStamped", "cdr", "ros2msg")
     );
     assert_eq!(pose.problem, None);
-    // Nothing shows a topic yet, so nothing is subscribed.
+    // Nothing shows a topic yet, so nothing is subscribed and no rate is known.
     assert!(!pose.subscribed);
+    assert_eq!(pose.rate_hz, None);
     assert!(
-        bridges
+        sources
             .problems()
             .iter()
             .any(|p| p.kind == Kind::Unreadable && p.topic.as_deref() == Some("/broken"))
@@ -250,26 +323,24 @@ async fn bridge_should_connect_and_list_every_topic_with_its_schema_and_whether_
 }
 
 #[tokio::test]
-async fn open_topic_list_should_subscribe_every_readable_topic_and_give_its_rate() {
+async fn topic_a_panel_wants_should_be_subscribed_and_give_its_rate_and_no_other() {
     let mut server = server().await;
     let _logging = logging(server.pose(), |n| pose(n as f64));
-    let _broken = server.channel("/broken", "pkg/Broken", "not a ( definition");
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
+    let greeting = server.channel("/greeting", "std_msgs/msg/String", "string data\n");
+    let _greeting = logging(greeting, |_| text("hello"));
+    let sources = sources();
+    connect(&sources, &server).await;
     until("both topics", || {
-        (bridges.topics().len() == 2).then_some(())
+        (sources.topics().len() == 2).then_some(())
     })
     .await;
-    let viewer = bridges.viewer();
+    let viewer = sources.viewer();
 
-    viewer.want(Wants {
-        all: true,
-        ..Wants::default()
-    });
+    viewer.want("raw-1", vec!["/pose".into()]);
 
     assert_eq!(server.heard().await, Heard::Subscribed("/pose".into()));
     let rate = until("a rate", || {
-        bridges
+        sources
             .topics()
             .into_iter()
             .find(|topic| topic.topic == "/pose")
@@ -278,109 +349,105 @@ async fn open_topic_list_should_subscribe_every_readable_topic_and_give_its_rate
     .await;
     // Logged every 20 ms, plus however long logging takes: under 50 a second.
     assert!((20.0..=55.0).contains(&rate), "{rate}");
-    let broken = bridges
+    let greeting = sources
         .topics()
         .into_iter()
-        .find(|topic| topic.topic == "/broken")
+        .find(|topic| topic.topic == "/greeting")
         .expect("listed");
-    assert!(!broken.subscribed);
+    assert!(!greeting.subscribed);
+    assert_eq!(greeting.rate_hz, None);
 }
 
 #[tokio::test]
 async fn topic_should_be_unsubscribed_once_nothing_shows_it() {
     let mut server = server().await;
     let _pose = server.pose();
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
-    viewer.want(Wants {
-        topics: vec!["/pose".into()],
-        ..Wants::default()
-    });
+    let sources = sources();
+    connect(&sources, &server).await;
+    let first = sources.viewer();
+    let second = sources.viewer();
+    first.want("raw-1", vec!["/pose".into()]);
+    second.want("raw-1", vec!["/pose".into()]);
     assert_eq!(server.heard().await, Heard::Subscribed("/pose".into()));
 
-    drop(viewer);
+    // A panel that wants nothing, and a renderer that goes, take their wants with them.
+    first.want("raw-1", Vec::new());
+    drop(second);
 
     assert_eq!(server.heard().await, Heard::Unsubscribed("/pose".into()));
 }
 
 #[tokio::test]
-async fn latest_should_decode_the_shown_topics_newest_message() {
+async fn raw_messages_should_decode_the_wanted_topics_newest_message() {
     let server = server().await;
     let _logging = logging(server.pose(), |n| pose(n as f64));
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
-    viewer.want(Wants {
-        topics: vec!["/pose".into()],
-        ..Wants::default()
-    });
+    let sources = sources();
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
+    viewer.want("raw-1", vec!["/pose".into()]);
 
-    let first = bridges
-        .latest("/pose", None, Vec::new(), Duration::from_secs(1))
-        .await
-        .expect("answers");
-    let message = first.message.clone().expect("a message");
-    let next = bridges
-        .latest("/pose", first.seq, Vec::new(), Duration::from_secs(1))
-        .await
-        .expect("answers");
+    let first = ask(&viewer, "raw-1", "raw_messages", json!({"topic": "/pose"})).await;
+    let message = first["message"].clone();
+    let next = ask(
+        &viewer,
+        "raw-1",
+        "raw_messages",
+        json!({"topic": "/pose", "after": first["seq"]}),
+    )
+    .await;
 
     assert_eq!(
         field(&message, &["header", "frame_id"]),
-        &serde_json::json!({"t": "string", "v": "map"})
+        &json!({"t": "string", "v": "map"})
     );
     assert_eq!(
         field(&message, &["header", "stamp", "nsec"]),
-        &serde_json::json!({"t": "int", "v": "2"})
+        &json!({"t": "int", "v": "2"})
     );
     assert_eq!(field(&message, &["pose", "position", "y"])["v"], 2.0);
     assert_eq!(field(&message, &["pose", "orientation", "w"])["v"], 1.0);
-    assert_eq!(first.bytes, Some(pose(0.0).len()));
-    assert!(next.seq > first.seq, "{:?} after {:?}", next.seq, first.seq);
-    assert!(next.message.is_some());
+    assert_eq!(first["bytes"], pose(0.0).len());
+    let seq = |answer: &Value| -> u64 {
+        answer["seq"]
+            .as_str()
+            .and_then(|seq| seq.parse().ok())
+            .expect("a seq")
+    };
+    assert!(seq(&next) > seq(&first), "{next} after {first}");
+    assert!(next["message"].is_object());
 }
 
 #[tokio::test]
-async fn latest_should_say_no_newer_message_came_in_time() {
+async fn raw_messages_should_say_no_newer_message_came_in_time() {
     let server = server().await;
     let channel = server.pose();
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
-    viewer.want(Wants {
-        topics: vec!["/pose".into()],
-        ..Wants::default()
-    });
+    let sources = sources();
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
+    viewer.want("raw-1", vec!["/pose".into()]);
     let first = {
         let logging = logging(Arc::clone(&channel), |n| pose(n as f64));
-        let first = bridges
-            .latest("/pose", None, Vec::new(), Duration::from_secs(1))
-            .await
-            .expect("answers");
+        let first = ask(&viewer, "raw-1", "raw_messages", json!({"topic": "/pose"})).await;
         drop(logging);
         first
     };
     // Let whatever was on its way arrive.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let newest = bridges
-        .latest("/pose", None, Vec::new(), Duration::from_secs(1))
-        .await
-        .expect("answers");
+    let newest = ask(&viewer, "raw-1", "raw_messages", json!({"topic": "/pose"})).await;
 
     let started = tokio::time::Instant::now();
-    let none = bridges
-        .latest("/pose", newest.seq, Vec::new(), Duration::from_millis(300))
-        .await
-        .expect("answers");
+    let none = ask(
+        &viewer,
+        "raw-1",
+        "raw_messages",
+        json!({"topic": "/pose", "after": newest["seq"]}),
+    )
+    .await;
 
-    assert!(first.message.is_some());
-    assert_eq!(none.message, None);
-    assert_eq!(none.seq, newest.seq);
-    assert!(started.elapsed() >= Duration::from_millis(250));
+    assert!(first["message"].is_object());
+    assert_eq!(none["message"], Value::Null);
+    assert_eq!(none["seq"], newest["seq"]);
+    assert!(started.elapsed() >= Duration::from_millis(900));
 }
 
 #[tokio::test]
@@ -392,22 +459,21 @@ async fn picture_should_reach_the_screen_as_its_length_and_first_bytes() {
     bytes.extend_from_slice(&(size as u32).to_le_bytes());
     bytes.extend((0..size).map(|i| (i % 251) as u8));
     let _logging = logging(picture, move |_| bytes.clone());
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
-    viewer.want(Wants {
-        topics: vec!["/camera".into()],
-        ..Wants::default()
-    });
+    let sources = sources();
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
+    viewer.want("raw-1", vec!["/camera".into()]);
 
-    let latest = bridges
-        .latest("/camera", None, Vec::new(), Duration::from_secs(1))
-        .await
-        .expect("answers");
+    let latest = ask(
+        &viewer,
+        "raw-1",
+        "raw_messages",
+        json!({"topic": "/camera"}),
+    )
+    .await;
 
-    let message = latest.message.expect("a message");
-    let data = field(&message, &["data"]);
+    let message = &latest["message"];
+    let data = field(message, &["data"]);
     assert_eq!(data["len"], size);
     assert_eq!(
         data["items"].as_array().map(Vec::len),
@@ -424,23 +490,16 @@ async fn picture_should_reach_the_screen_as_its_length_and_first_bytes() {
 async fn message_that_does_not_decode_should_be_counted_in_problems() {
     let server = server().await;
     let _logging = logging(server.pose(), |_| vec![0x00, 0x01, 0x00, 0x00, 1, 2]);
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
-    viewer.want(Wants {
-        topics: vec!["/pose".into()],
-        ..Wants::default()
-    });
+    let sources = sources();
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
+    viewer.want("raw-1", vec!["/pose".into()]);
 
-    let latest = bridges
-        .latest("/pose", None, Vec::new(), Duration::from_secs(1))
-        .await
-        .expect("answers");
+    let latest = ask(&viewer, "raw-1", "raw_messages", json!({"topic": "/pose"})).await;
 
-    assert_eq!(latest.message, None);
-    assert!(latest.problem.is_some());
-    let problem = bridges
+    assert_eq!(latest["message"], Value::Null);
+    assert!(latest["problem"].is_string());
+    let problem = sources
         .problems()
         .into_iter()
         .find(|p| p.kind == Kind::Decoding)
@@ -456,19 +515,24 @@ async fn plotted_path_should_read_each_message_into_an_engine_signal() {
     let server = server().await;
     let channel = server.pose();
     let engine = Arc::new(Engine::new(100));
-    let bridges = Bridges::new(Arc::clone(&engine));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
+    let sources = Sources::new(Arc::clone(&engine)).expect("starts");
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
 
-    let statuses = viewer.want(Wants {
-        paths: vec!["/pose.pose.position.x".into()],
-        ..Wants::default()
-    });
-    let signal = statuses[0].signal.expect("plotted");
+    viewer.want("plot-1", vec!["/pose".into()]);
+    let answer = ask(
+        &viewer,
+        "plot-1",
+        "plot",
+        json!({"paths": ["/pose.pose.position.x"]}),
+    )
+    .await;
+    let signal = disrupt_engine::SignalId(
+        u32::try_from(answer["plots"][0]["signal"].as_u64().expect("plotted")).expect("fits"),
+    );
     // Logged with known times once the subscription is in, so every one arrives.
     until("subscribed", || {
-        bridges
+        sources
             .topics()
             .iter()
             .any(|topic| topic.subscribed)
@@ -518,61 +582,97 @@ async fn plotted_path_should_read_each_message_into_an_engine_signal() {
 async fn path_that_cannot_be_plotted_should_say_why() {
     let server = server().await;
     let _pose = server.pose();
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
+    let sources = sources();
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
 
-    let statuses = viewer.want(Wants {
-        paths: vec!["/pose.header.frame_id".into(), "/nowhere.x".into()],
-        ..Wants::default()
-    });
+    let answer = ask(
+        &viewer,
+        "plot-1",
+        "plot",
+        json!({"paths": ["/pose.header.frame_id", "/nowhere.x"]}),
+    )
+    .await;
 
-    assert_eq!(statuses[0].signal, None);
+    let plots = &answer["plots"];
+    assert_eq!(plots[0]["signal"], Value::Null);
     assert!(
-        statuses[0]
-            .problem
-            .as_deref()
-            .is_some_and(|why| why.contains("a plot needs a number"))
+        plots[0]["problem"]
+            .as_str()
+            .is_some_and(|why| why.contains("a plot needs a number")),
+        "{answer}"
     );
     assert!(
-        statuses[1]
-            .problem
-            .as_deref()
-            .is_some_and(|why| why.contains("no topic `/nowhere`"))
+        plots[1]["problem"]
+            .as_str()
+            .is_some_and(|why| why.contains("no topic `/nowhere`")),
+        "{answer}"
     );
 }
 
 #[tokio::test]
-async fn path_check_should_complete_against_the_bridges_topics() {
+async fn path_check_should_complete_against_the_sources_topics() {
     let server = server().await;
     let _pose = server.pose();
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
+    let sources = sources();
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
 
-    let topic = bridges.check("/po");
-    let fields = bridges.check("/pose.pose.position.");
-    let wrong = bridges.check("/pose.header.frame_id");
+    let topic = ask(&viewer, "plot-1", "plot", json!({"check": "/po"})).await;
+    let fields = ask(
+        &viewer,
+        "plot-1",
+        "plot",
+        json!({"check": "/pose.pose.position."}),
+    )
+    .await;
+    let wrong = ask(
+        &viewer,
+        "plot-1",
+        "plot",
+        json!({"check": "/pose.header.frame_id"}),
+    )
+    .await;
 
-    assert_eq!(topic.suggestions[0].text, "/pose");
-    let names: Vec<&str> = fields.suggestions.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(topic["suggestions"][0]["text"], "/pose");
+    let names: Vec<&str> = fields["suggestions"]
+        .as_array()
+        .expect("suggestions")
+        .iter()
+        .filter_map(|s| s["text"].as_str())
+        .collect();
     assert_eq!(names, ["x", "y", "z"]);
-    assert!(wrong.problem.is_some());
+    assert!(wrong["problem"].is_object());
+}
+
+#[tokio::test]
+async fn unknown_processor_should_be_refused_naming_it() {
+    let sources = sources();
+    let viewer = sources.viewer();
+
+    let refused = viewer.ask("p", "teapot", json!({})).await;
+
+    assert!(
+        matches!(&refused, Err(LiveError::UnknownProcessor(name)) if name == "teapot"),
+        "{:?}",
+        refused.err()
+    );
 }
 
 #[tokio::test]
 async fn servers_statuses_should_be_problems_until_taken_back() {
     let server = server().await;
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("connected", || connected(&bridges)).await;
+    let sources = sources();
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("connected", || connected(&sources)).await;
 
     server
         .handle()
         .publish_status(Status::warning("disk nearly full").with_id("disk"));
     let problem = until("the status", || {
-        bridges
+        sources
             .problems()
             .into_iter()
             .find(|p| p.kind == Kind::Status)
@@ -585,7 +685,7 @@ async fn servers_statuses_should_be_problems_until_taken_back() {
         (Level::Warning, "disk nearly full")
     );
     until("taken back", || {
-        (!bridges.problems().iter().any(|p| p.kind == Kind::Status)).then_some(())
+        (!sources.problems().iter().any(|p| p.kind == Kind::Status)).then_some(())
     })
     .await;
 }
@@ -596,30 +696,31 @@ async fn lost_connection_should_be_reached_for_again_and_said() {
     let port = server.port;
     let _pose = server.pose();
     let engine = Arc::new(Engine::new(100));
-    let bridges = Bridges::new(Arc::clone(&engine));
-    bridges.connect(&server.url()).expect("connects");
-    until("connected", || connected(&bridges)).await;
-    let viewer = bridges.viewer();
-    let signal = until("plotted", || {
-        viewer
-            .want(Wants {
-                paths: vec!["/pose.pose.position.x".into()],
-                ..Wants::default()
-            })
-            .first()?
-            .signal
-    })
+    let sources = Sources::new(Arc::clone(&engine)).expect("starts");
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
+    let epoch = sources.status().epoch;
+    viewer.want("plot-1", vec!["/pose".into()]);
+    let answer = ask(
+        &viewer,
+        "plot-1",
+        "plot",
+        json!({"paths": ["/pose.pose.position.x"]}),
+    )
     .await;
+    let signal = disrupt_engine::SignalId(
+        u32::try_from(answer["plots"][0]["signal"].as_u64().expect("plotted")).expect("fits"),
+    );
 
     if let Some(handle) = server.handle.take() {
         handle.stop().detach_all();
     }
     let lost = until("reconnecting", || {
-        let status = bridges.status();
+        let status = sources.status();
         (status.state == State::Reconnecting).then_some(status)
     })
     .await;
-    let problem = bridges
+    let problem = sources
         .problems()
         .into_iter()
         .find(|p| p.kind == Kind::Lost)
@@ -627,9 +728,9 @@ async fn lost_connection_should_be_reached_for_again_and_said() {
     // The same port again, as a bridge restarted on the robot would be.
     let again = server_on(port).await;
     let channel = again.pose();
-    until("connected again", || connected(&bridges)).await;
+    until("connected again", || connected(&sources)).await;
     until("subscribed again", || {
-        bridges
+        sources
             .topics()
             .iter()
             .any(|topic| topic.subscribed)
@@ -650,28 +751,30 @@ async fn lost_connection_should_be_reached_for_again_and_said() {
         (engine.appended(signal).ok()? >= 1).then_some(())
     })
     .await;
-    let back = bridges
+    let back = sources
         .problems()
         .into_iter()
         .find(|p| p.kind == Kind::Lost)
         .expect("still listed");
     assert!(back.until_ns.is_some());
+    // Connecting again restarted the processors.
+    assert!(sources.status().epoch > epoch);
 }
 
 #[tokio::test]
-async fn bridge_that_cannot_be_reached_should_say_why_and_keep_trying() {
+async fn source_that_cannot_be_reached_should_say_why_and_keep_trying() {
     // A port nothing listens on: take one, then let it go.
     let port = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
         listener.local_addr().expect("has an address").port()
     };
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
+    let sources = sources();
 
-    bridges
-        .connect(&format!("127.0.0.1:{port}"))
+    sources
+        .connect(Protocol::Foxglove, &format!("127.0.0.1:{port}"))
         .expect("the address is fine");
     let status = until("a problem", || {
-        let status = bridges.status();
+        let status = sources.status();
         status.problem.is_some().then_some(status)
     })
     .await;
@@ -682,28 +785,24 @@ async fn bridge_that_cannot_be_reached_should_say_why_and_keep_trying() {
         Some(format!("ws://127.0.0.1:{port}").as_str())
     );
     let server = server_on(port).await;
-    until("connected once it is there", || connected(&bridges)).await;
+    until("connected once it is there", || connected(&sources)).await;
     drop(server);
 }
 
 #[tokio::test]
-async fn disconnect_should_let_go_of_the_bridge() {
+async fn close_should_let_go_of_the_source() {
     let mut server = server().await;
     let _pose = server.pose();
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
-    viewer.want(Wants {
-        topics: vec!["/pose".into()],
-        ..Wants::default()
-    });
+    let sources = sources();
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
+    viewer.want("raw-1", vec!["/pose".into()]);
     assert_eq!(server.heard().await, Heard::Subscribed("/pose".into()));
 
-    bridges.disconnect();
+    sources.close();
 
-    assert_eq!(bridges.status().state, State::Idle);
-    assert!(bridges.topics().is_empty());
+    assert_eq!(sources.status().state, State::Idle);
+    assert!(sources.topics().is_empty());
     assert_eq!(server.heard().await, Heard::Unsubscribed("/pose".into()));
     until("the server sees no client", || {
         (server.handle().client_count() == 0).then_some(())
@@ -712,30 +811,355 @@ async fn disconnect_should_let_go_of_the_bridge() {
 }
 
 #[tokio::test]
-async fn latest_should_show_text_and_refuse_a_topic_not_offered() {
+async fn raw_messages_should_show_text_and_refuse_a_topic_not_offered() {
     let server = server().await;
     let greeting = server.channel("/greeting", "std_msgs/msg/String", "string data\n");
     let _logging = logging(greeting, |_| text("hello"));
-    let bridges = Bridges::new(Arc::new(Engine::new(100)));
-    bridges.connect(&server.url()).expect("connects");
-    until("the topic", || (!bridges.topics().is_empty()).then_some(())).await;
-    let viewer = bridges.viewer();
-    viewer.want(Wants {
-        topics: vec!["/greeting".into()],
-        ..Wants::default()
-    });
+    let sources = sources();
+    connect(&sources, &server).await;
+    let viewer = sources.viewer();
+    viewer.want("raw-1", vec!["/greeting".into()]);
 
-    let latest = bridges
-        .latest("/greeting", None, Vec::new(), Duration::from_secs(1))
-        .await
-        .expect("answers");
-    let missing = bridges
-        .latest("/nowhere", None, Vec::new(), Duration::from_secs(1))
+    let latest = ask(
+        &viewer,
+        "raw-1",
+        "raw_messages",
+        json!({"topic": "/greeting"}),
+    )
+    .await;
+    let missing = viewer
+        .ask("raw-1", "raw_messages", json!({"topic": "/nowhere"}))
         .await;
 
     assert_eq!(
-        field(&latest.message.expect("a message"), &["data"]),
-        &serde_json::json!({"t": "string", "v": "hello"})
+        field(&latest["message"], &["data"]),
+        &json!({"t": "string", "v": "hello"})
     );
-    assert!(missing.is_err());
+    assert!(
+        matches!(&missing, Err(LiveError::Refused(why)) if why.contains("no topic `/nowhere`")),
+        "{:?}",
+        missing.err()
+    );
+}
+
+// ── Acting on the source ──────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn publish_should_send_json_where_the_server_takes_it() {
+    let mut server = server_with(0, |s| {
+        s.capabilities([Offers::ClientPublish])
+            .supported_encodings(["json"])
+    })
+    .await;
+    let sources = sources();
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("connected", || connected(&sources)).await;
+
+    let published = sources
+        .publish(
+            "/cmd_vel",
+            Some("geometry_msgs/msg/Twist"),
+            &json!({"linear": {"x": 0.5}}),
+        )
+        .await
+        .expect("published");
+
+    assert_eq!(
+        server.heard().await,
+        Heard::Advertised("/cmd_vel".into(), "json".into())
+    );
+    assert_eq!(
+        server.heard().await,
+        Heard::Published("/cmd_vel".into(), br#"{"linear":{"x":0.5}}"#.to_vec())
+    );
+    assert_eq!(published.encoding, "json");
+}
+
+#[tokio::test]
+async fn publish_should_encode_ros1_from_the_definition_the_server_offers() {
+    // As foxglove_bridge on ROS 1: it takes only ROS 1's own encoding.
+    let mut server = server_with(0, |s| {
+        s.capabilities([Offers::ClientPublish])
+            .supported_encodings(["ros1"])
+    })
+    .await;
+    let _odom = server.channel_in(
+        "/turtle/cmd_vel",
+        "ros1",
+        foxglove::Schema::new("geometry_msgs/Twist", "ros1msg", TWIST.as_bytes().to_vec()),
+    );
+    let sources = sources();
+    connect(&sources, &server).await;
+
+    sources
+        .publish(
+            "/cmd_vel",
+            Some("geometry_msgs/Twist"),
+            &json!({"linear": {"x": 0.5}, "angular": {"z": -1.0}}),
+        )
+        .await
+        .expect("published");
+
+    assert_eq!(
+        server.heard().await,
+        Heard::Advertised("/cmd_vel".into(), "ros1".into())
+    );
+    let mut expected = Vec::new();
+    for v in [0.5f64, 0.0, 0.0, 0.0, 0.0, -1.0] {
+        expected.extend_from_slice(&v.to_le_bytes());
+    }
+    assert_eq!(
+        server.heard().await,
+        Heard::Published("/cmd_vel".into(), expected)
+    );
+}
+
+#[tokio::test]
+async fn publish_should_be_refused_with_the_reason_when_the_server_takes_no_messages() {
+    let server = server().await;
+    let sources = sources();
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("connected", || connected(&sources)).await;
+
+    let refused = sources
+        .publish("/cmd_vel", Some("geometry_msgs/msg/Twist"), &json!({}))
+        .await;
+
+    assert!(
+        matches!(&refused, Err(LiveError::NotOffered(why)) if why.contains("clientPublish")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn stop_should_zero_velocities_and_unadvertise_everything_this_app_published() {
+    let mut server = server_with(0, |s| {
+        s.capabilities([Offers::ClientPublish])
+            .supported_encodings(["json"])
+    })
+    .await;
+    let sources = sources();
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("connected", || connected(&sources)).await;
+    sources
+        .publish(
+            "/cmd_vel",
+            Some("geometry_msgs/msg/Twist"),
+            &json!({"linear": {"x": 0.5}}),
+        )
+        .await
+        .expect("published");
+    sources
+        .advertise("/chatter", "std_msgs/msg/String")
+        .await
+        .expect("advertised");
+    let mut heard = Vec::new();
+    for _ in 0..3 {
+        heard.push(server.heard().await);
+    }
+
+    let stopped = sources.stop().await;
+
+    assert_eq!(stopped.zeroed, ["/cmd_vel"]);
+    let mut unadvertised = stopped.unadvertised.clone();
+    unadvertised.sort();
+    assert_eq!(unadvertised, ["/chatter", "/cmd_vel"]);
+    assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+    assert_eq!(
+        server.heard().await,
+        Heard::Published("/cmd_vel".into(), b"{}".to_vec())
+    );
+    let mut gone = vec![server.heard().await, server.heard().await];
+    gone.sort_by_key(|heard| format!("{heard:?}"));
+    assert_eq!(
+        gone,
+        [
+            Heard::Unadvertised("/chatter".into()),
+            Heard::Unadvertised("/cmd_vel".into())
+        ]
+    );
+    // Nothing is left to stop.
+    assert_eq!(sources.stop().await, disrupt_live::Stopped::default());
+}
+
+fn echo_service() -> Service {
+    Service::builder("/echo", ServiceSchema::new("std_srvs/Echo")).handler_fn(|request| {
+        if request.payload() == br#""fail""# {
+            Err("the arm is not homed".to_string())
+        } else {
+            Ok(br#"{"echoed":true}"#.to_vec())
+        }
+    })
+}
+
+#[tokio::test]
+async fn call_should_give_the_services_answer_or_its_reason() {
+    let server = server_with(0, |s| {
+        s.capabilities([Offers::Services])
+            .supported_encodings(["json"])
+            .services([echo_service()])
+    })
+    .await;
+    let sources = sources();
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("the service", || {
+        (sources.status().state == State::Connected).then_some(())
+    })
+    .await;
+    let services = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Ok(listed) = sources.services().await
+                && !listed.is_empty()
+            {
+                return listed;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the service is listed in time");
+
+    let called = sources
+        .call("/echo", &json!({"x": 1}))
+        .await
+        .expect("answers");
+    let refused = sources.call("/echo", &json!("fail")).await;
+    let missing = sources.call("/nowhere", &json!({})).await;
+
+    assert_eq!(
+        services,
+        [("/echo".to_string(), "std_srvs/Echo".to_string())]
+    );
+    assert_eq!(called.response, json!({"echoed": true}));
+    assert!(
+        matches!(&refused, Err(LiveError::Source(why)) if why.contains("the arm is not homed")),
+        "{refused:?}"
+    );
+    assert!(
+        matches!(&missing, Err(LiveError::Source(why)) if why.contains("no service `/nowhere`")),
+        "{missing:?}"
+    );
+}
+
+/// Parameters kept in memory, as a ROS node keeps its own; a parameter named
+/// `/locked` keeps its value whatever it is set to, as a node refusing a change does.
+#[derive(Default)]
+struct Kept(Mutex<Vec<foxglove::websocket::Parameter>>);
+
+impl ParameterHandler for Kept {
+    fn get(
+        &self,
+        _: AnyClient,
+        names: Vec<String>,
+        _: Option<String>,
+        responder: GetParametersResponder,
+    ) {
+        let kept = self.0.lock().expect("not poisoned");
+        responder.respond(
+            kept.iter()
+                .filter(|p| names.is_empty() || names.contains(&p.name))
+                .cloned()
+                .collect(),
+        );
+    }
+
+    fn set(
+        &self,
+        _: AnyClient,
+        parameters: Vec<foxglove::websocket::Parameter>,
+        _: Option<String>,
+        responder: SetParametersResponder,
+    ) {
+        let mut kept = self.0.lock().expect("not poisoned");
+        let mut answer = Vec::new();
+        for parameter in parameters {
+            if parameter.name == "/locked" {
+                answer.extend(kept.iter().filter(|p| p.name == "/locked").cloned());
+                continue;
+            }
+            kept.retain(|p| p.name != parameter.name);
+            kept.push(parameter.clone());
+            answer.push(parameter);
+        }
+        responder.respond(answer);
+    }
+}
+
+#[tokio::test]
+async fn parameters_should_be_set_and_read_back_and_a_refusal_said() {
+    let kept = Arc::new(Kept::default());
+    kept.0
+        .lock()
+        .expect("not poisoned")
+        .push(foxglove::websocket::Parameter {
+            name: "/locked".into(),
+            value: Some(foxglove::websocket::ParameterValue::Integer(1)),
+            r#type: None,
+        });
+    let server = server_with(0, |s| {
+        s.capabilities([Offers::Parameters]).parameter_handler(kept)
+    })
+    .await;
+    let sources = sources();
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("connected", || connected(&sources)).await;
+
+    let set = sources
+        .set_parameters(&[
+            Parameter {
+                name: "/camera/exposure".into(),
+                value: Some(json!(2.5)),
+            },
+            Parameter {
+                name: "/camera/name".into(),
+                value: Some(json!("left")),
+            },
+        ])
+        .await
+        .expect("sets");
+    let read = sources
+        .parameters(&["/camera/exposure".into()])
+        .await
+        .expect("reads");
+    let refused = sources
+        .set_parameters(&[Parameter {
+            name: "/locked".into(),
+            value: Some(json!(7)),
+        }])
+        .await;
+
+    assert_eq!(set.len(), 2);
+    assert_eq!(
+        read,
+        [Parameter {
+            name: "/camera/exposure".into(),
+            value: Some(json!(2.5)),
+        }]
+    );
+    assert!(
+        matches!(&refused, Err(LiveError::Source(why)) if why.contains("did not set `/locked`") && why.contains("still 1")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn acting_with_no_source_should_be_refused_saying_so() {
+    let sources = sources();
+
+    let refused = sources.publish("/cmd_vel", None, &json!({})).await;
+
+    assert!(
+        matches!(refused, Err(LiveError::NotConnected)),
+        "{refused:?}"
+    );
 }

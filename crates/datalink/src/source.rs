@@ -1,0 +1,523 @@
+//! The source on the data link (see `disrupt_live`): opening a Foxglove WebSocket server,
+//! rosbridge or recordings, how it stands, its topics and problems, playback of files,
+//! what each panel wants of it, every panel's questions to its processor, and acting on
+//! a live source.
+//!
+//! The source belongs to the data link, not to a renderer: it outlives a page reloaded,
+//! as a machine connection does. What each panel wants of it is that panel's own, said
+//! with `source_want` and taken back when its renderer's connection closes.
+//!
+//! These requests are told apart from the rest by their `type`, which starts with
+//! `source` or is `playback`, and are answered out of order, each on a task of its own: a
+//! question to a processor may wait a second for a message, and must hold up nothing.
+//!
+//! A processor's binary answer is sent as bytes laid out so, little endian; decoded by
+//! `apps/desktop/src/lib/datalink/answer.ts`, so change both together, and the magic
+//! number when the layout changes:
+//!
+//! | Offset | Size | What |
+//! |---|---|---|
+//! | 0 | 4 | magic, `DPA1` |
+//! | 4 | 4 | the request's id |
+//! | 8 | 8 | the source's epoch when it was asked |
+//! | 16 | the rest | the processor's bytes, laid out as it and its panel agree |
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use disrupt_live::processor::Answer;
+use disrupt_live::{
+    Kind, Parameter, Playback, PlaybackChange, Problem, Protocol, Sources, Status, Stopped,
+    TopicInfo, Viewer,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::protocol::Reply;
+
+/// The first four bytes of a processor's binary answer: `DPA1`.
+pub(crate) const ANSWER_MAGIC: u32 = u32::from_le_bytes(*b"DPA1");
+
+/// Every request of this module, by `type`.
+const TYPES: [&str; 16] = [
+    "source_open",
+    "source_close",
+    "source",
+    "source_topics",
+    "source_problems",
+    "source_want",
+    "source_ask",
+    "playback",
+    "source_advertise",
+    "source_publish",
+    "source_unadvertise",
+    "source_services",
+    "source_call",
+    "source_parameters",
+    "source_set_parameters",
+    "source_stop",
+];
+
+/// A parameter, as it travels.
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct WireParameter {
+    name: String,
+    #[serde(default)]
+    value: Option<Value>,
+}
+
+/// One request about the source.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum Request {
+    SourceOpen {
+        id: u32,
+        kind: String,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        paths: Vec<String>,
+    },
+    SourceClose {
+        id: u32,
+    },
+    Source {
+        id: u32,
+    },
+    SourceTopics {
+        id: u32,
+    },
+    SourceProblems {
+        id: u32,
+    },
+    SourceWant {
+        id: u32,
+        panel: String,
+        #[serde(default)]
+        topics: Vec<String>,
+    },
+    SourceAsk {
+        id: u32,
+        panel: String,
+        processor: String,
+        #[serde(default)]
+        body: Value,
+    },
+    Playback {
+        id: u32,
+        #[serde(default)]
+        playing: Option<bool>,
+        /// A log time in nanoseconds, as a decimal string.
+        #[serde(default)]
+        seek_ns: Option<String>,
+        #[serde(default)]
+        speed: Option<f64>,
+        #[serde(default)]
+        looping: Option<bool>,
+    },
+    SourceAdvertise {
+        id: u32,
+        topic: String,
+        schema: String,
+    },
+    SourcePublish {
+        id: u32,
+        topic: String,
+        #[serde(default)]
+        schema: Option<String>,
+        message: Value,
+    },
+    SourceUnadvertise {
+        id: u32,
+        topic: String,
+    },
+    SourceServices {
+        id: u32,
+    },
+    SourceCall {
+        id: u32,
+        service: String,
+        #[serde(default)]
+        request: Value,
+    },
+    SourceParameters {
+        id: u32,
+        #[serde(default)]
+        names: Vec<String>,
+    },
+    SourceSetParameters {
+        id: u32,
+        parameters: Vec<WireParameter>,
+    },
+    SourceStop {
+        id: u32,
+    },
+}
+
+/// The request in `text`, if it is one of this module's: `None` for any other.
+pub(crate) fn parse(text: &str) -> Option<Result<Request, Reply>> {
+    #[derive(Deserialize)]
+    struct Tag<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: Cow<'a, str>,
+        #[serde(default)]
+        id: Option<u32>,
+    }
+    let tag: Tag<'_> = serde_json::from_str(text).ok()?;
+    if !TYPES.contains(&tag.kind.as_ref()) {
+        return None;
+    }
+    Some(serde_json::from_str(text).map_err(|e| error(tag.id, format!("malformed request: {e}"))))
+}
+
+fn error(id: Option<u32>, message: impl Into<String>) -> Reply {
+    text(&json!({"type": "error", "id": id, "message": message.into()}))
+}
+
+fn text(value: &impl Serialize) -> Reply {
+    match serde_json::to_string(value) {
+        Ok(json) => Reply::Text(json),
+        Err(e) => Reply::Text(format!(
+            r#"{{"type":"error","id":null,"message":"could not write the reply: {e}"}}"#
+        )),
+    }
+}
+
+/// A processor's binary answer, laid out as the module says.
+pub(crate) fn encode_answer(id: u32, epoch: u64, bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + bytes.len());
+    out.extend_from_slice(&ANSWER_MAGIC.to_le_bytes());
+    out.extend_from_slice(&id.to_le_bytes());
+    out.extend_from_slice(&epoch.to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn playback_json(playback: &Playback) -> Value {
+    json!({
+        "start_ns": playback.start_ns.to_string(),
+        "end_ns": playback.end_ns.to_string(),
+        "at_ns": playback.at_ns.to_string(),
+        "playing": playback.playing,
+        "speed": playback.speed,
+        "looping": playback.looping,
+    })
+}
+
+fn status_reply(id: u32, status: &Status) -> Reply {
+    text(&json!({
+        "type": "source",
+        "id": id,
+        "kind": status.kind.map(Kind::name),
+        "state": status.state.name(),
+        "name": status.name,
+        "url": status.url,
+        "paths": status.paths,
+        "problem": status.problem,
+        "server": status.server.as_ref().map(|server| json!({
+            "name": server.name,
+            "protocol": server.protocol,
+            "ros_distro": server.ros_distro,
+            "ros": server.ros,
+            "capabilities": server.capabilities,
+        })),
+        "since_ns": status.since_ns.map(|ns| ns.to_string()),
+        "topics": status.topics,
+        "problems": status.problems,
+        "epoch": status.epoch,
+        "playback": status.playback.as_ref().map(playback_json),
+    }))
+}
+
+#[derive(Serialize)]
+struct WireTopic<'a> {
+    topic: &'a str,
+    schema: &'a str,
+    encoding: &'a str,
+    schema_encoding: &'a str,
+    problem: Option<&'a str>,
+    subscribed: bool,
+    rate_hz: Option<f64>,
+    messages: u64,
+}
+
+fn topics_reply(id: u32, topics: &[TopicInfo]) -> Reply {
+    let topics: Vec<WireTopic<'_>> = topics
+        .iter()
+        .map(|topic| WireTopic {
+            topic: &topic.topic,
+            schema: &topic.schema,
+            encoding: &topic.encoding,
+            schema_encoding: &topic.schema_encoding,
+            problem: topic.problem.as_deref(),
+            subscribed: topic.subscribed,
+            rate_hz: topic.rate_hz,
+            messages: topic.messages,
+        })
+        .collect();
+    text(&json!({"type": "source_topics", "id": id, "topics": topics}))
+}
+
+#[derive(Serialize)]
+struct WireProblem<'a> {
+    level: &'a str,
+    kind: &'a str,
+    topic: Option<&'a str>,
+    message: &'a str,
+    count: Option<u64>,
+    from_ns: Option<String>,
+    until_ns: Option<String>,
+}
+
+fn problems_reply(id: u32, problems: &[Problem]) -> Reply {
+    let problems: Vec<WireProblem<'_>> = problems
+        .iter()
+        .map(|problem| WireProblem {
+            level: problem.level.name(),
+            kind: problem.kind.name(),
+            topic: problem.topic.as_deref(),
+            message: &problem.message,
+            count: problem.count,
+            from_ns: problem.from_ns.map(|ns| ns.to_string()),
+            until_ns: problem.until_ns.map(|ns| ns.to_string()),
+        })
+        .collect();
+    text(&json!({"type": "source_problems", "id": id, "problems": problems}))
+}
+
+fn stopped_reply(id: u32, stopped: &Stopped) -> Reply {
+    text(&json!({
+        "type": "source_stopped",
+        "id": id,
+        "zeroed": stopped.zeroed,
+        "unadvertised": stopped.unadvertised,
+        "failed": stopped.failed.iter().map(|(topic, why)| json!({"topic": topic, "why": why})).collect::<Vec<_>>(),
+        "cannot": "This app can stop only what it publishes itself, not another program publishing to the robot",
+    }))
+}
+
+fn parameters_reply(id: u32, parameters: &[Parameter]) -> Reply {
+    text(&json!({
+        "type": "source_parameters",
+        "id": id,
+        "parameters": parameters.iter().map(|p| json!({"name": p.name, "value": p.value})).collect::<Vec<_>>(),
+    }))
+}
+
+/// Answers one request about the source, for `viewer`'s renderer.
+pub(crate) async fn answer(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Request) -> Reply {
+    match request {
+        Request::SourceOpen {
+            id,
+            kind,
+            url,
+            paths,
+        } => {
+            let opened = match Kind::from_name(&kind) {
+                Some(Kind::Foxglove) => {
+                    sources.connect(Protocol::Foxglove, url.as_deref().unwrap_or(""))
+                }
+                Some(Kind::Rosbridge) => {
+                    sources.connect(Protocol::Rosbridge, url.as_deref().unwrap_or(""))
+                }
+                Some(Kind::Files) => sources.open_files(paths).await,
+                None => {
+                    return error(
+                        Some(id),
+                        format!(
+                            "`{kind}` is not a kind of source; open `foxglove`, `rosbridge` or `files`"
+                        ),
+                    );
+                }
+            };
+            match opened {
+                Ok(status) => status_reply(id, &status),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourceClose { id } => {
+            sources.close();
+            status_reply(id, &sources.status())
+        }
+        Request::Source { id } => status_reply(id, &sources.status()),
+        Request::SourceTopics { id } => topics_reply(id, &sources.topics()),
+        Request::SourceProblems { id } => problems_reply(id, &sources.problems()),
+        Request::SourceWant { id, panel, topics } => {
+            viewer.want(&panel, topics);
+            text(&json!({"type": "source_wanted", "id": id}))
+        }
+        Request::SourceAsk {
+            id,
+            panel,
+            processor,
+            body,
+        } => match viewer.ask(&panel, &processor, body).await {
+            Ok((epoch, Answer::Json(body))) => text(&json!({
+                "type": "source_answer",
+                "id": id,
+                "epoch": epoch,
+                "body": body,
+            })),
+            Ok((epoch, Answer::Binary(bytes))) => Reply::Binary(encode_answer(id, epoch, &bytes)),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+        Request::Playback {
+            id,
+            playing,
+            seek_ns,
+            speed,
+            looping,
+        } => {
+            let seek_ns = match seek_ns.as_deref().map(str::parse::<u64>).transpose() {
+                Ok(seek) => seek,
+                Err(_) => return error(Some(id), "seek_ns must be a whole number in a string"),
+            };
+            match sources.playback(PlaybackChange {
+                playing,
+                seek_ns,
+                speed,
+                looping,
+            }) {
+                Ok(playback) => text(&json!({
+                    "type": "playback",
+                    "id": id,
+                    "playback": playback_json(&playback),
+                    "epoch": sources.status().epoch,
+                })),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourceAdvertise { id, topic, schema } => {
+            match sources.advertise(&topic, &schema).await {
+                Ok(published) => text(&json!({
+                    "type": "source_published",
+                    "id": id,
+                    "topic": published.topic,
+                    "schema": published.schema,
+                    "encoding": published.encoding,
+                })),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourcePublish {
+            id,
+            topic,
+            schema,
+            message,
+        } => match sources.publish(&topic, schema.as_deref(), &message).await {
+            Ok(published) => text(&json!({
+                "type": "source_published",
+                "id": id,
+                "topic": published.topic,
+                "schema": published.schema,
+                "encoding": published.encoding,
+            })),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+        Request::SourceUnadvertise { id, topic } => match sources.unadvertise(&topic).await {
+            Ok(()) => text(&json!({"type": "source_unadvertised", "id": id})),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+        Request::SourceServices { id } => match sources.services().await {
+            Ok(services) => text(&json!({
+                "type": "source_services",
+                "id": id,
+                "services": services.iter().map(|(name, ty)| json!({"name": name, "type": ty})).collect::<Vec<_>>(),
+            })),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+        Request::SourceCall {
+            id,
+            service,
+            request,
+        } => match sources.call(&service, &request).await {
+            Ok(called) => {
+                text(&json!({"type": "source_called", "id": id, "response": called.response}))
+            }
+            Err(e) => error(Some(id), e.to_string()),
+        },
+        Request::SourceParameters { id, names } => match sources.parameters(&names).await {
+            Ok(parameters) => parameters_reply(id, &parameters),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+        Request::SourceSetParameters { id, parameters } => {
+            let parameters: Vec<Parameter> = parameters
+                .into_iter()
+                .map(|p| Parameter {
+                    name: p.name,
+                    value: p.value,
+                })
+                .collect();
+            match sources.set_parameters(&parameters).await {
+                Ok(parameters) => parameters_reply(id, &parameters),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourceStop { id } => stopped_reply(id, &sources.stop().await),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_should_leave_other_requests_alone() {
+        assert!(parse(r#"{"type":"frame","id":1,"signals":[],"span_ns":1,"buckets":1}"#).is_none());
+        assert!(parse(r#"{"type":"catalog"}"#).is_none());
+        assert!(parse(r#"{"type":"stop","id":3}"#).is_none());
+        assert!(parse("not json").is_none());
+    }
+
+    #[test]
+    fn parse_should_take_its_own_requests() {
+        let parsed = parse(
+            r#"{"type":"source_ask","id":3,"panel":"p1","processor":"raw_messages","body":{"topic":"/a"}}"#,
+        );
+
+        assert!(matches!(
+            parsed,
+            Some(Ok(Request::SourceAsk { id: 3, ref panel, ref processor, ref body }))
+                if panel == "p1" && processor == "raw_messages" && body["topic"] == "/a"
+        ));
+    }
+
+    #[test]
+    fn parse_should_say_what_is_wrong_with_a_malformed_request_of_its_own_naming_its_id() {
+        let parsed = parse(r#"{"type":"source_ask","id":3}"#);
+
+        let Some(Err(Reply::Text(reply))) = parsed else {
+            panic!("{parsed:?}");
+        };
+        let reply: Value = serde_json::from_str(&reply).expect("JSON");
+        assert_eq!(reply["id"], 3);
+        assert!(
+            reply["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("malformed request")),
+            "{reply}"
+        );
+    }
+
+    /// The bytes in `fixtures/answer.bin` are what the renderer's decoder is tested
+    /// against (`apps/desktop/src/lib/datalink/answer.test.ts`). After a deliberate
+    /// change to the layout, regenerate them with
+    /// `UPDATE_FIXTURES=1 cargo test -p disrupt-datalink fixture`, and update the
+    /// decoder and its magic number.
+    #[test]
+    fn encode_answer_should_match_the_fixture_shared_with_the_decoder() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/answer.bin");
+        let bytes = encode_answer(0x0102_0304, 7, &[0xde, 0xad, 0xbe, 0xef, 0x00, 0x01]);
+        if std::env::var_os("UPDATE_FIXTURES").is_some() {
+            std::fs::write(path, &bytes).expect("the fixture can be written");
+        }
+
+        let stored = std::fs::read(path).expect("the fixture exists");
+
+        assert_eq!(bytes, stored);
+        assert_eq!(&bytes[..4], b"DPA1");
+        assert_eq!(&bytes[4..8], &0x0102_0304u32.to_le_bytes());
+        assert_eq!(&bytes[8..16], &7u64.to_le_bytes());
+        assert_eq!(&bytes[16..], &[0xde, 0xad, 0xbe, 0xef, 0x00, 0x01]);
+    }
+}

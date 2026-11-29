@@ -1,6 +1,6 @@
 [package]
 name = "disrupt-live"
-description = "A live source: a connection to foxglove_bridge or any server of the Foxglove WebSocket protocol, its topics, their latest messages and rates, and message paths read into the engine."
+description = "The source the app shows (a Foxglove WebSocket server, rosbridge, or recordings played back), the Rust side of every panel that shows it, and acting on a live source."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,10 +8,13 @@ publish.workspace = true
 [dependencies]
 disrupt-decode = { path = "../decode" }
 disrupt-engine.workspace = true
+disrupt-files = { path = "../files" }
 disrupt-foxglove-ws = { path = "../foxglove-ws" }
 disrupt-paths = { path = "../paths" }
+disrupt-rosbridge = { path = "../rosbridge" }
 # A message's bytes stay the slice of the frame they arrived in, the latest one too.
 bytes = "1"
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true }
@@ -20,6 +23,9 @@ tracing.workspace = true
 [dev-dependencies]
 # A real server to test against: Foxglove's own SDK, which foxglove_bridge builds on.
 foxglove = { version = "0.31", default-features = false, features = ["websocket"] }
+# Recordings written for tests, by MCAP's own writer.
+mcap = "0.26"
+tempfile = "3"
 
 [lints]
 workspace = true
