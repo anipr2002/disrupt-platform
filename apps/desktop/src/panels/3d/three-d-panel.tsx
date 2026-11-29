@@ -19,7 +19,7 @@ import {
   zoomed,
 } from "@/lib/scene/view";
 import type { PanelProps, Topic } from "../context";
-import { decodeAnswer, type ThreeDAnswer } from "./answer";
+import { decodeAnswer, type FrameEntry, type ThreeDAnswer } from "./answer";
 import {
   cameraOf,
   DEFAULT_CAMERA,
@@ -65,6 +65,8 @@ function question(
   topics: readonly Topic[],
   after: string | null,
   budget: number,
+  known: Record<string, string>,
+  framesKnown: string | null,
 ) {
   const urdf = urdfLayer(config)?.layer ?? DEFAULT_URDF;
   const asked: Record<string, unknown> = {};
@@ -92,6 +94,8 @@ function question(
       filePath: urdf.filePath ?? "",
       displayMode: urdf.displayMode ?? "auto",
     },
+    known,
+    framesKnown,
   };
 }
 
@@ -117,6 +121,7 @@ function wantedTopics(
 
 function statusOf(
   answer: ThreeDAnswer,
+  frames: readonly FrameEntry[],
   meshFailures: { url: string; why: string }[],
 ): Status {
   const { head } = answer;
@@ -144,10 +149,10 @@ function statusOf(
   return {
     displayFrame: head.displayFrame,
     fixedFrame: head.fixedFrame,
-    frames: head.frames.map((f) => f.name),
+    frames: frames.map((f) => f.name),
     problems,
     waiting:
-      head.frames.length === 0
+      frames.length === 0
         ? "Waiting for transforms"
         : head.fixedFrame === null
           ? "No display frame yet"
@@ -199,7 +204,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
     );
     rendererRef.current = renderer;
     renderer.setOrbit(orbitRef.current);
-    renderer.set(null, configRef.current);
+    renderer.setConfig(configRef.current);
     let frame = 0;
     const draw = () => {
       if (renderer.resize()) dirtyRef.current = true;
@@ -230,10 +235,15 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
     let seq: string | null = null;
     let asked = 0;
     let applied = 0;
+    // The view's pixels, as a power of two, so a panel resized a little does not change
+    // the budget, which would send every cloud again.
     const budget = () =>
       Math.max(
-        10_000,
-        Math.min(MOST_POINTS, rendererRef.current?.pixels ?? 300_000),
+        16_384,
+        Math.min(
+          MOST_POINTS,
+          2 ** Math.floor(Math.log2(rendererRef.current?.pixels || 262_144)),
+        ),
       );
     const ask = async (fresh: boolean): Promise<void> => {
       const number = ++asked;
@@ -242,6 +252,8 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
         topicsRef.current,
         fresh ? null : seq,
         budget(),
+        rendererRef.current?.known() ?? {},
+        rendererRef.current?.framesKnown() ?? null,
       );
       try {
         const reply = await data.ask("three_d", body);
@@ -255,7 +267,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
         seq = answer.head.seq;
         const renderer = rendererRef.current;
         if (!renderer) return;
-        renderer.set(answer, configRef.current);
+        renderer.apply(answer, configRef.current);
         dirtyRef.current = true;
         if (measuring())
           performance.measure("three-d:apply", {
@@ -263,7 +275,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
             end: performance.now(),
             detail: { bytes: reply.byteLength },
           });
-        report(statusOf(answer, renderer.meshFailures()));
+        report(statusOf(answer, renderer.frameList(), renderer.meshFailures()));
         setProblem(null);
       } catch (error) {
         if (!alive) return;
@@ -288,7 +300,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
 
   // New settings: drawn again from the last answer at once, and asked for afresh.
   useEffect(() => {
-    rendererRef.current?.set(null, config);
+    rendererRef.current?.setConfig(config);
     dirtyRef.current = true;
     askNowRef.current();
   }, [config]);
@@ -306,6 +318,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: forgets when the source changes
   useEffect(() => {
     rendererRef.current?.forgetMeshes();
+    rendererRef.current?.forgetAll();
   }, [source.name]);
 
   // What the panel needs from the source.

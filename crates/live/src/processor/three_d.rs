@@ -22,30 +22,41 @@
 //!  "topics":{"/scan":{"visible":true,"colorMode":"colormap","colorField":"intensity",
 //!  "decayTime":0}},
 //!  "urdf":{"visible":true,"sourceType":"topic","topic":"/robot_description",
-//!  "displayMode":"auto"}}
+//!  "displayMode":"auto"},
+//!  "known":{"/scan":"41:1:…","urdf":"7:auto"},"framesKnown":"12-…"}
 //! ```
 //!
-//! it waits up to [`CHANGE_WAIT`] for anything newer than `after`, then answers with
-//! bytes laid out so, little endian, every part starting on a four-byte boundary:
+//! it waits up to [`CHANGE_WAIT`] for anything newer than `after`, then answers. The
+//! drawing is in sections: each asked-for topic in order, then the robot's links as
+//! `urdf`. Each section has a version that changes with its geometry (a new message, other
+//! colour settings, decay or budget, markers expiring, another robot), and the panel says
+//! which version of each it holds (`known`): a section's geometry is sent only when its
+//! version differs, and every group's place in the fixed frame always, so a transform or
+//! a joint that moved costs a few bytes for each group, never the clouds again. Frame
+//! names are sent only when the tree changed (`framesKnown`, `framesKey`). The bytes are
+//! laid out so, little endian, every part starting on a four-byte boundary:
 //!
 //! ```text
-//!      0  4  magic        "D3D1"
+//!      0  4  magic        "D3D2"
 //!      4  4  JSON length  n
 //!      8  n  JSON         UTF-8, zeros to four
-//!         4  frames       m, in the order of the JSON's `frames`
+//!         4  frames       m, in the order of the frame list
 //!            poses        f32 × 7m: each frame's place in the fixed frame, x y z,
 //!                         qx qy qz qw; x is NaN for a frame with no place
-//!            drawing      the rest: `disrupt_scene_data`'s "DSCN" layout, each group's
-//!                         pose its place in the fixed frame
+//!         4  groups       g, every section's groups in order
+//!            poses        f32 × 7g: each group's place, x NaN where it has none
+//!            drawing      the rest: `disrupt_scene_data`'s "DSCN" layout, holding the
+//!                         groups of the sections sent, in order
 //! ```
 //!
 //! The JSON says `seq` (later answers larger), `fixedFrame`, `displayFrame`, `view` (the
 //! follow mode's frame in the fixed frame, `[x,y,z,qx,qy,qz,qw]`, or null when the view
-//! does not move), `frames` (`{name, parent, depth}`, as Foxglove lists them), `groups`
-//! (the topic each group of the drawing came from, the URDF's as `urdf`), `topics` (each
-//! asked for: its kind, messages taken, points drawn of how many, its cloud's fields and
-//! its problems), `missing` (`{topic, frame, why}`: what has no place in the fixed frame),
-//! `robot` (its name, source, links and problem) and `transforms` (problems with them).
+//! does not move), `frames` (`{name, parent, depth}`, as Foxglove lists them; null when
+//! the panel's are current) and `framesKey`, `sections` (`{topic, version, sent, groups}`),
+//! `topics` (each asked for: its kind, messages taken, points drawn of how many, its
+//! cloud's fields and its problems), `missing` (`{topic, frame, why}`: what has no place in
+//! the fixed frame), `robot` (its name, source, links and problem) and `transforms`
+//! (problems with them).
 //!
 //! **Asked for a file** a URDF names, `{"asset":"package://robot/meshes/base.stl"}`, it
 //! answers with the file's bytes, fetched as `disrupt_urdf::resolve` says: through the
@@ -53,6 +64,7 @@
 //! `ROS_PACKAGE_PATH`, from disk, or over HTTP. The window's security policy lets the UI
 //! reach none of those itself.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -90,7 +102,7 @@ const MOST_ASSET_BYTES: u64 = 256 << 20;
 /// The most frames whose places an answer carries, Foxglove's limit of transforms.
 const MOST_FRAMES: usize = 10_000;
 /// The first four bytes of an answer.
-const MAGIC: &[u8; 4] = b"D3D1";
+const MAGIC: &[u8; 4] = b"D3D2";
 /// A URDF part without a colour of its own: zinc-300, as the Scene draws shapes.
 const UNCOLOURED: Rgba = Rgba([212, 212, 216, 255]);
 
@@ -170,6 +182,8 @@ struct Drawn {
     held: scene::Topic,
     /// Scans and clouds, newest last.
     kept: VecDeque<Arc<Kept>>,
+    /// Changes with every message that changes what the topic draws.
+    version: u64,
     messages: u64,
     /// Messages that would not decode or draw, and the last reason.
     failures: u64,
@@ -182,6 +196,7 @@ impl Drawn {
             kind,
             held: scene::Topic::new(kind),
             kept: VecDeque::new(),
+            version: 0,
             messages: 0,
             failures: 0,
             last_failure: None,
@@ -227,6 +242,8 @@ struct State {
     /// The latest URDF text each `std_msgs/String` topic carried.
     descriptions: HashMap<Arc<str>, Arc<str>>,
     robot: Option<Active>,
+    /// Changes whenever another robot is drawn.
+    robot_version: u64,
     /// The latest joint positions and their stamp.
     joints: Option<(Vec<(String, f64)>, i64)>,
     topics: HashMap<Arc<str>, Drawn>,
@@ -311,6 +328,7 @@ impl State {
                 .entry(Arc::clone(&topic.name))
                 .or_insert_with(|| Drawn::new(kind));
             entry.messages += 1;
+            entry.version = self.seq + 1;
             entry.kept.push_back(Arc::new(Kept {
                 received_ns: message.received_ns,
                 topic: Arc::clone(topic),
@@ -389,6 +407,7 @@ impl State {
                 .entry(Arc::clone(&topic.name))
                 .or_insert_with(|| Drawn::new(kind));
             entry.messages += 1;
+            entry.version = self.seq + 1;
             if let Err(error) =
                 entry
                     .held
@@ -512,6 +531,11 @@ struct Question {
     topics: BTreeMap<String, TopicSettings>,
     urdf: UrdfSettings,
     asset: Option<String>,
+    /// The version of each section of the drawing the panel holds, by topic (`urdf` for
+    /// the robot): geometry is sent only for sections whose version is different now.
+    known: BTreeMap<String, String>,
+    /// The key of the frame list the panel holds: the names are sent when it changes.
+    frames_known: Option<String>,
 }
 
 /// The disk, as `disrupt_urdf::find_package` reads it.
@@ -655,6 +679,7 @@ impl ThreeD {
         let robot = text.and_then(|text| disrupt_urdf::parse(&text).map_err(|e| e.to_string()));
         let mut state = lock(&self.state);
         state.robot = Some(Active { key, url, robot });
+        state.robot_version = state.seq + 1;
         state.place_robot();
         state.changed();
     }
@@ -694,7 +719,8 @@ impl ThreeD {
             .filter(|(_, s)| s.visible.unwrap_or(true))
             .collect();
 
-        // Scans and clouds are drawn outside the lock: a million points take milliseconds.
+        // Scans and clouds are drawn outside the lock, and only when a new one came or the
+        // settings changed: what each drew is kept with it.
         let clouds: Vec<(String, Vec<Arc<Kept>>, PointOptions)> = {
             let mut state = lock(&self.state);
             for (topic, settings) in &question.topics {
@@ -736,10 +762,10 @@ impl ThreeD {
                 })
                 .collect()
         };
-        let mut cloud_drawings: HashMap<String, Vec<Made>> = HashMap::new();
+        let mut cloud_drawings: HashMap<String, (Vec<Made>, String)> = HashMap::new();
         for (topic, kept, options) in &clouds {
             let drawings = kept.iter().map(|k| k.drawing(options)).collect();
-            cloud_drawings.insert(topic.clone(), drawings);
+            cloud_drawings.insert(topic.clone(), (drawings, format!("{options:?}")));
         }
 
         let mut guard = lock(&self.state);
@@ -771,28 +797,45 @@ impl ThreeD {
         }
 
         // Every frame in the fixed frame, at its newest, held past its ends as Foxglove holds.
+        // Their names go only when the tree changed since the panel last had them.
         let mut placement = std::mem::take(&mut state.placement);
         let tree = state.buffer.frame_tree();
-        let mut frames_json = Vec::with_capacity(tree.len().min(MOST_FRAMES));
-        let mut poses: Vec<f32> = Vec::with_capacity(tree.len().min(MOST_FRAMES) * 7);
+        let shown_tree = &tree[..tree.len().min(MOST_FRAMES)];
+        let frames_key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            for (id, depth) in shown_tree {
+                state.buffer.name(*id).hash(&mut hasher);
+                depth.hash(&mut hasher);
+            }
+            format!("{}-{:x}", shown_tree.len(), hasher.finish())
+        };
+        let frames_json: Option<Vec<Json>> =
+            (question.frames_known.as_deref() != Some(frames_key.as_str())).then(|| {
+                shown_tree
+                    .iter()
+                    .map(|(id, depth)| {
+                        let name = state
+                            .buffer
+                            .name(*id)
+                            .map(|n| n.to_string())
+                            .unwrap_or_default();
+                        let parent = state
+                            .buffer
+                            .parent(*id)
+                            .and_then(|p| state.buffer.name(p).map(|n| n.to_string()));
+                        json!({ "name": name, "parent": parent, "depth": depth })
+                    })
+                    .collect()
+            });
+        let mut frame_poses: Vec<f32> = Vec::with_capacity(shown_tree.len() * 7);
         if let Some(fixed) = fixed {
             state.buffer.place(fixed, 0, i64::MAX, &mut placement);
         }
-        for (id, depth) in tree.iter().take(MOST_FRAMES) {
-            let name = state
-                .buffer
-                .name(*id)
-                .map(|n| n.to_string())
-                .unwrap_or_default();
-            let parent = state
-                .buffer
-                .parent(*id)
-                .and_then(|p| state.buffer.name(p).map(|n| n.to_string()));
-            frames_json.push(json!({ "name": name, "parent": parent, "depth": depth }));
-            let placed = fixed.and_then(|_| placement.get(*id).ok());
-            match placed {
-                Some(t) => push_pose(&mut poses, &t),
-                None => poses.extend_from_slice(&[f32::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+        for (id, _) in shown_tree {
+            match fixed.and_then(|_| placement.get(*id).ok()) {
+                Some(t) => push_pose(&mut frame_poses, &t),
+                None => push_nowhere(&mut frame_poses),
             }
         }
         let follow = match question.follow_mode.as_deref() {
@@ -810,9 +853,9 @@ impl ThreeD {
                 json!([x, y, z, qx, qy, qz, qw])
             });
 
-        // Each topic's groups, placed in the fixed frame at their stamps.
-        let mut drawing = Drawing::default();
-        let mut group_topics: Vec<String> = Vec::new();
+        // Each topic's groups, placed in the fixed frame at their stamps: their geometry
+        // only when it changed since the panel's last answer, their places always.
+        let mut sections: Vec<Section<'_>> = Vec::new();
         let mut topics_json = Vec::new();
         for (topic, settings) in &question.topics {
             let shown = settings.visible.unwrap_or(true);
@@ -844,53 +887,72 @@ impl ThreeD {
                     }
                 ));
             }
-            let mut drawings: Vec<Drawing> = Vec::new();
+            let mut groups: Vec<Cow<'_, Group>> = Vec::new();
+            let mut version = String::from("none");
             if shown && let Some(held) = held {
                 if held.holds_markers() {
-                    drawings.push(held.held.drawing(now, budget));
-                } else if let Some(made) = cloud_drawings.get(topic.as_str()) {
+                    let made = held.held.drawing(now, budget);
+                    let primitives: usize = made.groups.iter().map(primitive_count).sum();
+                    version = format!(
+                        "{}:{budget}:{}:{primitives}",
+                        held.version,
+                        made.groups.len()
+                    );
+                    for problem in made.problems {
+                        if !problems.contains(&problem) {
+                            problems.push(problem);
+                        }
+                    }
+                    groups.extend(made.groups.into_iter().map(Cow::Owned));
+                } else if let Some((made, options)) = cloud_drawings.get(topic.as_str()) {
+                    version = format!("{}:{}:{options}", held.version, made.len());
                     for made in made {
                         match made.as_ref() {
-                            Ok(d) => drawings.push(d.clone()),
+                            Ok(d) => {
+                                for problem in &d.problems {
+                                    if !problems.contains(problem) {
+                                        problems.push(problem.clone());
+                                    }
+                                }
+                                groups.extend(d.groups.iter().map(Cow::Borrowed));
+                            }
                             Err(why) => problems.push(why.clone()),
                         }
                     }
                 }
             }
-            for made in drawings {
-                for problem in made.problems {
-                    if !problems.contains(&problem) {
-                        problems.push(problem);
+            let mut poses = Vec::with_capacity(groups.len());
+            for group in &groups {
+                for p in &group.points {
+                    points += p.len();
+                    of += p.of;
+                    if fields.is_empty() {
+                        fields = p
+                            .fields
+                            .iter()
+                            .map(|f| json!({"name": f.name, "type": f.numeric_type}))
+                            .collect();
                     }
                 }
-                for mut group in made.groups {
-                    for p in &group.points {
-                        points += p.len();
-                        of += p.of;
-                        if fields.is_empty() {
-                            fields = p
-                                .fields
-                                .iter()
-                                .map(|f| json!({"name": f.name, "type": f.numeric_type}))
-                                .collect();
-                        }
-                    }
-                    match place_group(&state.buffer, fixed_name.as_deref(), &group) {
-                        Ok(pose) => {
-                            group.pose = pose;
-                            drawing.groups.push(group);
-                            group_topics.push(topic.clone());
-                        }
-                        Err(why) => {
-                            let entry =
-                                json!({"topic": topic, "frame": group.frame_id, "why": why});
-                            if !missing.contains(&entry) {
-                                missing.push(entry);
-                            }
+                match place_group(&state.buffer, fixed_name.as_deref(), group) {
+                    Ok(pose) => poses.push(Some(pose)),
+                    Err(why) => {
+                        poses.push(None);
+                        let entry = json!({"topic": topic, "frame": group.frame_id, "why": why});
+                        if !missing.contains(&entry) {
+                            missing.push(entry);
                         }
                     }
                 }
             }
+            let send = question.known.get(topic.as_str()) != Some(&version);
+            sections.push(Section {
+                topic: topic.clone(),
+                version,
+                send,
+                groups,
+                poses,
+            });
             topics_json.push(json!({
                 "topic": topic,
                 "schema": schema,
@@ -905,28 +967,34 @@ impl ThreeD {
 
         // The robot, a group for each link, where the buffer places the link now.
         let mut robot_json = Json::Null;
+        let mut robot = Section {
+            topic: "urdf".into(),
+            version: "none".into(),
+            send: false,
+            groups: Vec::new(),
+            poses: Vec::new(),
+        };
         if question.urdf.visible
             && let Some(active) = state.robot.as_ref()
         {
             match &active.robot {
-                Ok(robot) => {
+                Ok(model) => {
                     let mut unplaced = Vec::new();
-                    for link in &robot.links {
-                        let Some(mut group) = link_group(robot, link, &question.urdf.display_mode)
+                    robot.version =
+                        format!("{}:{}", state.robot_version, question.urdf.display_mode);
+                    for link in &model.links {
+                        let Some(group) = link_group(model, link, &question.urdf.display_mode)
                         else {
                             continue;
                         };
                         let placed = fixed
                             .and(state.buffer.frame(&link.name))
                             .and_then(|id| placement.get(id).ok());
-                        match placed {
-                            Some(t) => {
-                                group.pose = pose_of(&t);
-                                drawing.groups.push(group);
-                                group_topics.push("urdf".into());
-                            }
-                            None => unplaced.push(link.name.clone()),
+                        if placed.is_none() {
+                            unplaced.push(link.name.clone());
                         }
+                        robot.poses.push(placed.as_ref().map(pose_of));
+                        robot.groups.push(Cow::Owned(group));
                     }
                     if !unplaced.is_empty() {
                         missing.push(json!({
@@ -939,12 +1007,12 @@ impl ThreeD {
                         }));
                     }
                     robot_json = json!({
-                        "name": robot.name,
+                        "name": model.name,
                         "source": active.key,
                         "url": active.url,
-                        "links": robot.links.len(),
-                        "joints": robot.joints.len(),
-                        "warnings": robot.warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                        "links": model.links.len(),
+                        "joints": model.joints.len(),
+                        "warnings": model.warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
                         "problem": null,
                     });
                 }
@@ -978,6 +1046,8 @@ impl ThreeD {
                 "problem": "A URDF from a parameter is not read yet; use its topic, a URL or a file",
             });
         }
+        robot.send = question.known.get("urdf") != Some(&robot.version);
+        sections.push(robot);
         state.placement = placement;
 
         let transforms_json: Vec<Json> = state
@@ -985,13 +1055,25 @@ impl ThreeD {
             .iter()
             .map(|(topic, r)| json!({"topic": topic, "count": r.count, "last": r.last}))
             .collect();
+        let sections_json: Vec<Json> = sections
+            .iter()
+            .map(|s| {
+                json!({
+                    "topic": s.topic,
+                    "version": s.version,
+                    "sent": s.send,
+                    "groups": s.groups.len(),
+                })
+            })
+            .collect();
         let head = json!({
             "seq": state.seq.to_string(),
             "fixedFrame": fixed_name,
             "displayFrame": display_name,
             "view": view,
             "frames": frames_json,
-            "groups": group_topics,
+            "framesKey": frames_key,
+            "sections": sections_json,
             "topics": topics_json,
             "missing": missing,
             "robot": robot_json,
@@ -999,23 +1081,66 @@ impl ThreeD {
         });
         drop(guard);
 
+        // Every group's place, then the geometry of the sections that changed.
+        let mut group_poses: Vec<f32> = Vec::new();
+        let mut sent: Vec<(&Group, Pose)> = Vec::new();
+        for section in &sections {
+            for (group, pose) in section.groups.iter().zip(&section.poses) {
+                match pose {
+                    Some(p) => {
+                        push_pose(&mut group_poses, &Transform::new(p.position, p.orientation))
+                    }
+                    None => push_nowhere(&mut group_poses),
+                }
+                if section.send {
+                    sent.push((group.as_ref(), pose.unwrap_or_default()));
+                }
+            }
+        }
         let head = serde_json::to_vec(&head).map_err(|e| e.to_string())?;
-        let body = scene::encode(&drawing);
-        let mut out = Vec::with_capacity(16 + head.len() + poses.len() * 4 + body.len());
+        let body = scene::encode_placed(&sent, &[]);
+        let mut out = Vec::with_capacity(
+            24 + head.len() + (frame_poses.len() + group_poses.len()) * 4 + body.len(),
+        );
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&u32::try_from(head.len()).unwrap_or(u32::MAX).to_le_bytes());
         out.extend_from_slice(&head);
         while !out.len().is_multiple_of(4) {
             out.push(0);
         }
-        let frames = u32::try_from(poses.len() / 7).unwrap_or(u32::MAX);
-        out.extend_from_slice(&frames.to_le_bytes());
-        for v in &poses {
-            out.extend_from_slice(&v.to_le_bytes());
+        for poses in [&frame_poses, &group_poses] {
+            let count = u32::try_from(poses.len() / 7).unwrap_or(u32::MAX);
+            out.extend_from_slice(&count.to_le_bytes());
+            for v in poses.iter() {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
         }
         out.extend_from_slice(&body);
         Ok(Answer::Binary(out))
     }
+}
+
+/// One section of a drawing: a topic's groups, or the robot's links, each with its place,
+/// and whether the panel needs its geometry.
+struct Section<'a> {
+    topic: String,
+    version: String,
+    send: bool,
+    groups: Vec<Cow<'a, Group>>,
+    poses: Vec<Option<Pose>>,
+}
+
+/// How many primitives a group holds, so that markers expiring change a section's version.
+fn primitive_count(group: &Group) -> usize {
+    group.cubes.len()
+        + group.spheres.len()
+        + group.cylinders.len()
+        + group.lines.len()
+        + group.triangles.len()
+        + group.texts.len()
+        + group.models.len()
+        + group.points.len()
+        + group.grids.len()
 }
 
 fn now_ns() -> i64 {
@@ -1042,6 +1167,11 @@ fn kind_name(kind: SceneKind) -> &'static str {
         SceneKind::FoxglovePose => "foxglove_pose",
         SceneKind::FoxglovePoses => "foxglove_poses",
     }
+}
+
+/// A place for something that has none: x is NaN, and the renderer hides it.
+fn push_nowhere(out: &mut Vec<f32>) {
+    out.extend_from_slice(&[f32::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
 }
 
 fn push_pose(out: &mut Vec<f32>, t: &Transform) {

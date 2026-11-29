@@ -58,7 +58,7 @@ pub use points::{ColourBy, MOST_POINTS, PointOptions};
 pub use poses::{foxglove_pose, foxglove_poses, path, pose_array, pose_stamped};
 pub use scan::{foxglove_laser_scan, laser_scan};
 pub use topic::{Kind, Topic, grid_field};
-pub use wire::{MAGIC, VERSION, encode};
+pub use wire::{MAGIC, VERSION, encode, encode_placed};
 
 /// Why a message could not be drawn.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

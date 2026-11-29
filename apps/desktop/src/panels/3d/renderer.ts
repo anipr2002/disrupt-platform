@@ -1,14 +1,20 @@
 /**
  * Draws the 3D processor's answer with three.js: a light grid, every frame's axes, and
- * each group of the drawing where the processor placed it in the fixed frame (points,
- * instanced cubes, spheres, cylinders and cones, lines, triangles, text, meshes and
- * grids). The camera orbits a target in the view frame, which the follow mode moves.
+ * each section of the drawing (a topic's groups, or the robot's links) where the
+ * processor placed it in the fixed frame: points, instanced cubes, spheres, cylinders and
+ * cones, lines, triangles, text, meshes and grids. The camera orbits a target in the view
+ * frame, which the follow mode moves.
+ *
+ * Each section keeps its objects and their buffers between answers, as Foxglove keeps a
+ * topic's. Its geometry is built again only when the answer carries it (the topic had
+ * something new) or its look changed in the settings, and a cloud's points then refill
+ * the buffers they already have; every other answer only moves objects by their
+ * matrices. Rendering is the caller's, at the display's rate, whatever the answers do.
  *
  * It only draws. Where things are comes from Rust; how they look from the panel's
- * settings; where the eye is from `lib/scene/view.ts`'s orbit, in millimetres. It draws
- * only when asked, so a view that is not changing costs nothing. The look is the
- * Scene's (`components/scene/renderer.ts`): white, a zinc grid, muted red, green and
- * blue axes, soft light from above.
+ * settings; where the eye is from `lib/scene/view.ts`'s orbit, in millimetres. The look
+ * is the Scene's (`components/scene/renderer.ts`): white, a zinc grid, muted red, green
+ * and blue axes, soft light from above.
  */
 
 import * as THREE from "three";
@@ -26,7 +32,7 @@ import type {
 } from "@/lib/scene-data/drawing";
 import { INSTANCE_FLOATS } from "@/lib/scene-data/drawing";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
-import type { ThreeDAnswer } from "./answer";
+import type { FrameEntry, ThreeDAnswer } from "./answer";
 import { colourValues, parseHex, type Rgba, table } from "./colours";
 import {
   axesVisible,
@@ -44,6 +50,9 @@ const GRID_CENTRE = 0xd4d4d8; // zinc-300
 const AXIS_LENGTH = 0.154;
 /** Points with no colour of their own, and no flat colour set: the first signal colour. */
 const FLAT_DEFAULT = parseHex(SERIES_COLORS[0], [109, 116, 242, 255]);
+/** Room a refilled buffer is given beyond what it holds, so a cloud that grows a little
+ * refills it rather than making another. */
+const ROOM = 1.25;
 
 const ONE = new THREE.Vector3(1, 1, 1);
 const POSITION = new THREE.Vector3();
@@ -52,8 +61,10 @@ const SCALE = new THREE.Vector3();
 const MATRIX = new THREE.Matrix4();
 const COLOUR = new THREE.Color();
 const UP = new THREE.Vector3();
+const TIP = new THREE.Vector3();
+const TARGET = new THREE.Vector3();
 
-/** What one answer built, to free when the next replaces it. */
+/** What a section's geometry made, to free when it is built again. */
 interface Built {
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
@@ -68,6 +79,36 @@ const emptyBuilt = (): Built => ({
   instanced: [],
 });
 
+/** One section as drawn: what it was built from, its objects and what they hold. */
+interface Held {
+  version: string;
+  /** Its groups, views onto the answer that carried them, to build again from. */
+  groups: Group[];
+  /** One object for each group, moved by its matrix. */
+  objects: THREE.Group[];
+  built: Built;
+  /** Its look in the settings when built. */
+  look: string;
+  /** Its groups' places as last given, seven floats each. */
+  poses: Float32Array;
+  /** Its points, kept to be refilled when its geometry comes again. */
+  pool: THREE.Points[];
+}
+
+/** What in a topic's settings changes how its geometry looks, but not what Rust sends. */
+function lookOf(settings: TopicConfig | undefined): string {
+  if (!settings) return "";
+  return JSON.stringify([
+    settings.pointSize,
+    settings.flatColor,
+    settings.colorMap,
+    settings.gradient,
+    settings.colorMode,
+    settings.minValue,
+    settings.maxValue,
+  ]);
+}
+
 export class ThreeDRenderer {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
@@ -75,9 +116,18 @@ export class ThreeDRenderer {
   /** Everything in the fixed frame. */
   private readonly content = new THREE.Group();
   private readonly axes: THREE.LineSegments;
+  /** How many frames the axes' buffers have room for. */
+  private axesRoom = 0;
   private grid: THREE.GridHelper | null = null;
   private gridKey = "";
+  private readonly sections = new Map<string, Held>();
+  /** The section being built: where its resources go, and its points to refill. */
   private built: Built = emptyBuilt();
+  private pool: THREE.Points[] = [];
+  private poolUsed = 0;
+  private frames: FrameEntry[] = [];
+  private framesKey: string | null = null;
+  private framePoses: Float32Array<ArrayBufferLike> = new Float32Array(0);
   private readonly meshes: MeshCache;
   /** Unit shapes, shared by every instance. */
   private readonly cube = new THREE.BoxGeometry(1, 1, 1);
@@ -92,7 +142,6 @@ export class ThreeDRenderer {
     azimuth: -135,
     elevation: 30,
   };
-  private last: ThreeDAnswer | null = null;
   private config: ThreeDConfig | null = null;
 
   constructor(
@@ -112,16 +161,12 @@ export class ThreeDRenderer {
     this.camera.up.set(0, 0, 1);
     this.content.matrixAutoUpdate = false;
 
-    const axesGeometry = new THREE.BufferGeometry();
-    axesGeometry.setAttribute(
-      "position",
-      new THREE.BufferAttribute(new Float32Array(0), 3),
-    );
     this.axes = new THREE.LineSegments(
-      axesGeometry,
+      new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ vertexColors: true }),
     );
     this.axes.frustumCulled = false;
+    this.axes.visible = false;
 
     this.scene.add(this.content, this.axes);
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0xe4e4e7, 2.2));
@@ -130,7 +175,11 @@ export class ThreeDRenderer {
     this.scene.add(sun);
 
     this.meshes = new MeshCache(fetchAsset, () => {
-      this.rebuild();
+      // A mesh came: the sections that name meshes are built again to hold it.
+      for (const [topic, held] of this.sections) {
+        if (held.groups.some((g) => g.models.length > 0))
+          this.build(topic, held.version, held.groups);
+      }
       this.onChange();
     });
   }
@@ -162,11 +211,100 @@ export class ThreeDRenderer {
     this.orbit = orbit;
   }
 
-  /** Takes a new answer, or new settings for the last one, and builds what they draw. */
-  set(answer: ThreeDAnswer | null, config: ThreeDConfig): void {
-    if (answer) this.last = answer;
+  /** The version of each section held, by topic, for the next question. */
+  known(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [topic, held] of this.sections) out[topic] = held.version;
+    return out;
+  }
+
+  /** The key of the frame list held, for the next question. */
+  framesKnown(): string | null {
+    return this.framesKey;
+  }
+
+  /** The frames, as the processor last listed them. */
+  frameList(): readonly FrameEntry[] {
+    return this.frames;
+  }
+
+  /** Forgets every section, so the next answer carries all of them again. */
+  forgetAll(): void {
+    for (const topic of [...this.sections.keys()]) this.drop(topic);
+    this.frames = [];
+    this.framesKey = null;
+  }
+
+  /**
+   * Takes an answer: builds the sections whose geometry it carries, and moves every
+   * section's objects to where it places them.
+   */
+  apply(answer: ThreeDAnswer, config: ThreeDConfig): void {
     this.config = config;
-    this.rebuild();
+    const { head, groupPoses, drawing } = answer;
+    if (head.frames) {
+      this.frames = head.frames;
+      this.framesKey = head.framesKey;
+    }
+    this.framePoses = answer.framePoses;
+    if (head.view) {
+      const v = head.view;
+      this.viewMatrix.compose(
+        POSITION.set(v[0], v[1], v[2]),
+        QUATERNION.set(v[3], v[4], v[5], v[6]),
+        ONE,
+      );
+    }
+    const seen = new Set<string>();
+    let pose = 0;
+    let sent = 0;
+    for (const section of head.sections) {
+      seen.add(section.topic);
+      if (section.sent) {
+        const groups = drawing.groups.slice(sent, sent + section.groups);
+        sent += section.groups;
+        if (groups.length === 0) this.drop(section.topic);
+        else this.build(section.topic, section.version, groups);
+        if (groups.length === 0) {
+          // Held as empty, so the processor knows the panel has it.
+          this.sections.set(section.topic, {
+            version: section.version,
+            groups: [],
+            objects: [],
+            built: emptyBuilt(),
+            look: lookOf(config.topics?.[section.topic]),
+            poses: new Float32Array(0),
+            pool: [],
+          });
+        }
+      }
+      const held = this.sections.get(section.topic);
+      if (held) {
+        held.poses = groupPoses.slice(pose * 7, (pose + section.groups) * 7);
+        this.place(held);
+      }
+      pose += section.groups;
+    }
+    for (const topic of [...this.sections.keys()]) {
+      if (!seen.has(topic)) this.drop(topic);
+    }
+    this.placeGrid(config);
+    this.placeAxes(config);
+  }
+
+  /**
+   * Takes new settings: builds again only the sections whose look changed, and the grid
+   * and axes. A camera moved or a panel resized changes nothing here.
+   */
+  setConfig(config: ThreeDConfig): void {
+    this.config = config;
+    for (const [topic, held] of this.sections) {
+      if (held.look !== lookOf(config.topics?.[topic])) {
+        this.build(topic, held.version, held.groups);
+      }
+    }
+    this.placeGrid(config);
+    this.placeAxes(config);
   }
 
   /** Meshes that could not be loaded, and why. */
@@ -185,7 +323,7 @@ export class ThreeDRenderer {
     POSITION.set(eye[0] / 1000, eye[1] / 1000, eye[2] / 1000).applyMatrix4(
       view,
     );
-    const target = new THREE.Vector3(
+    TARGET.set(
       this.orbit.target[0] / 1000,
       this.orbit.target[1] / 1000,
       this.orbit.target[2] / 1000,
@@ -193,7 +331,7 @@ export class ThreeDRenderer {
     UP.set(0, 0, 1).transformDirection(view);
     this.camera.position.copy(POSITION);
     this.camera.up.copy(UP);
-    this.camera.lookAt(target);
+    this.camera.lookAt(TARGET);
     // Near and far follow the distance, so a robot a metre away and a map a kilometre
     // across both draw without fighting for depth.
     const distance = this.orbit.distance / 1000;
@@ -204,7 +342,7 @@ export class ThreeDRenderer {
   }
 
   dispose(): void {
-    this.free(this.built);
+    for (const topic of [...this.sections.keys()]) this.drop(topic);
     this.meshes.clear();
     for (const material of this.tints.values()) material.dispose();
     for (const geometry of this.cones.values()) geometry.dispose();
@@ -217,36 +355,77 @@ export class ThreeDRenderer {
     this.renderer.dispose();
   }
 
-  // ── Building ────────────────────────────────────────────────────────────────────
+  // ── Sections ────────────────────────────────────────────────────────────────────
 
-  private rebuild(): void {
-    const answer = this.last;
-    const config = this.config;
-    if (!config) return;
-    const old = this.built;
-    this.built = emptyBuilt();
-    for (const child of [...this.content.children]) {
-      this.content.remove(child);
+  /** Builds a section's objects from its groups, refilling the points it had. */
+  private build(topic: string, version: string, groups: Group[]): void {
+    const old = this.sections.get(topic);
+    const pool = old?.pool ?? [];
+    if (old) {
+      for (const object of old.objects) this.content.remove(object);
+      this.free(old.built);
     }
-    this.free(old);
+    this.built = emptyBuilt();
+    this.pool = pool;
+    this.poolUsed = 0;
+    const settings = this.config?.topics?.[topic] ?? {};
+    const objects = groups.map((group) => {
+      const object = this.group(group, settings);
+      this.content.add(object);
+      return object;
+    });
+    // Points it had and no longer draws.
+    for (const points of pool.splice(this.poolUsed)) {
+      points.removeFromParent();
+      points.geometry.dispose();
+      (points.material as THREE.Material).dispose();
+    }
+    const held: Held = {
+      version,
+      groups,
+      objects,
+      built: this.built,
+      look: lookOf(this.config?.topics?.[topic]),
+      poses: old?.poses ?? new Float32Array(0),
+      pool,
+    };
+    this.sections.set(topic, held);
+    this.built = emptyBuilt();
+    this.pool = [];
+    this.place(held);
+  }
 
-    const view = answer?.head.view;
-    if (view) {
-      this.viewMatrix.compose(
-        POSITION.set(view[0], view[1], view[2]),
-        QUATERNION.set(view[3], view[4], view[5], view[6]),
+  /** Puts a section's objects where its poses say; one with no place is hidden. */
+  private place(held: Held): void {
+    const { objects, poses } = held;
+    const count = Math.min(objects.length, poses.length / 7);
+    for (let i = 0; i < count; i++) {
+      const o = i * 7;
+      const object = objects[i];
+      if (Number.isNaN(poses[o])) {
+        object.visible = false;
+        continue;
+      }
+      object.visible = true;
+      object.matrix.compose(
+        POSITION.set(poses[o], poses[o + 1], poses[o + 2]),
+        QUATERNION.set(poses[o + 3], poses[o + 4], poses[o + 5], poses[o + 6]),
         ONE,
       );
+      object.matrixWorldNeedsUpdate = true;
     }
-    this.placeGrid(config);
-    this.placeAxes(answer, config);
-    if (!answer) return;
-    const { drawing, head } = answer;
-    drawing.groups.forEach((group, i) => {
-      const topic = head.groups[i] ?? "";
-      const settings = config.topics?.[topic] ?? {};
-      this.content.add(this.group(group, settings));
-    });
+  }
+
+  private drop(topic: string): void {
+    const held = this.sections.get(topic);
+    if (!held) return;
+    for (const object of held.objects) this.content.remove(object);
+    this.free(held.built);
+    for (const points of held.pool) {
+      points.geometry.dispose();
+      (points.material as THREE.Material).dispose();
+    }
+    this.sections.delete(topic);
   }
 
   private free(built: Built): void {
@@ -279,62 +458,80 @@ export class ThreeDRenderer {
     this.grid.visible = shown;
     // In the fixed frame, under where the view is, on whole cells so it never slides.
     const cell = size / divisions;
-    const at = new THREE.Vector3().setFromMatrixPosition(this.viewMatrix);
+    POSITION.setFromMatrixPosition(this.viewMatrix);
     this.grid.position.set(
-      Math.round(at.x / cell) * cell,
-      Math.round(at.y / cell) * cell,
+      Math.round(POSITION.x / cell) * cell,
+      Math.round(POSITION.y / cell) * cell,
       0,
     );
   }
 
-  private placeAxes(answer: ThreeDAnswer | null, config: ThreeDConfig): void {
-    // Made anew each time: replacing a geometry's attributes would leave their GPU
-    // buffers behind until the geometry is disposed.
-    this.axes.geometry.dispose();
-    const geometry = new THREE.BufferGeometry();
-    this.axes.geometry = geometry;
-    this.axes.visible = axesVisible(config) && answer !== null;
-    if (!answer || !this.axes.visible) return;
-    const scale = Number(config.scene?.transforms?.axisScale) || 1;
-    const length = AXIS_LENGTH * scale;
-    const { frames } = answer.head;
-    const { poses } = answer;
-    const positions = new Float32Array(frames.length * 18);
-    const colours = new Float32Array(frames.length * 18);
-    const axisColours = AXIS_COLOURS.map((hex) => new THREE.Color(hex));
+  /** Writes every frame's axes into buffers kept between answers, refilled in place. */
+  private placeAxes(config: ThreeDConfig): void {
+    const frames = this.frames;
+    const poses = this.framePoses;
+    const count = Math.min(frames.length, poses.length / 7);
+    this.axes.visible = axesVisible(config) && count > 0;
+    if (!this.axes.visible) return;
+    if (count > this.axesRoom) {
+      // More frames than there is room for: buffers anew, with room to grow.
+      this.axes.geometry.dispose();
+      const room = Math.ceil(count * ROOM);
+      const geometry = new THREE.BufferGeometry();
+      const colours = new Float32Array(room * 18);
+      const axisColours = AXIS_COLOURS.map((hex) => new THREE.Color(hex));
+      for (let f = 0; f < room; f++) {
+        for (let axis = 0; axis < 3; axis++) {
+          const c = axisColours[axis];
+          colours.set([c.r, c.g, c.b, c.r, c.g, c.b], (f * 3 + axis) * 6);
+        }
+      }
+      geometry.setAttribute(
+        "position",
+        new THREE.BufferAttribute(new Float32Array(room * 18), 3).setUsage(
+          THREE.DynamicDrawUsage,
+        ),
+      );
+      geometry.setAttribute("color", new THREE.BufferAttribute(colours, 3));
+      this.axes.geometry = geometry;
+      this.axesRoom = room;
+    }
+    const attribute = this.axes.geometry.getAttribute(
+      "position",
+    ) as THREE.BufferAttribute;
+    const positions = attribute.array as Float32Array;
+    const length =
+      AXIS_LENGTH * (Number(config.scene?.transforms?.axisScale) || 1);
     let n = 0;
-    for (let f = 0; f < frames.length; f++) {
+    for (let f = 0; f < count; f++) {
       const o = f * 7;
       if (Number.isNaN(poses[o])) continue;
       if (!frameVisible(config, frames[f].name)) continue;
       POSITION.set(poses[o], poses[o + 1], poses[o + 2]);
       QUATERNION.set(poses[o + 3], poses[o + 4], poses[o + 5], poses[o + 6]);
       for (let axis = 0; axis < 3; axis++) {
-        const tip = new THREE.Vector3(
+        TIP.set(
           axis === 0 ? length : 0,
           axis === 1 ? length : 0,
           axis === 2 ? length : 0,
         )
           .applyQuaternion(QUATERNION)
           .add(POSITION);
-        positions.set([POSITION.x, POSITION.y, POSITION.z], n * 6);
-        positions.set([tip.x, tip.y, tip.z], n * 6 + 3);
-        const c = axisColours[axis];
-        colours.set([c.r, c.g, c.b, c.r, c.g, c.b], n * 6);
-        n++;
+        const at = (n * 3 + axis) * 6;
+        positions[at] = POSITION.x;
+        positions[at + 1] = POSITION.y;
+        positions[at + 2] = POSITION.z;
+        positions[at + 3] = TIP.x;
+        positions[at + 4] = TIP.y;
+        positions[at + 5] = TIP.z;
       }
+      n++;
     }
-    geometry.setAttribute(
-      "position",
-      new THREE.BufferAttribute(positions.subarray(0, n * 6), 3),
-    );
-    geometry.setAttribute(
-      "color",
-      new THREE.BufferAttribute(colours.subarray(0, n * 6), 3),
-    );
+    attribute.needsUpdate = true;
+    this.axes.geometry.setDrawRange(0, n * 6);
   }
 
-  private group(group: Group, settings: TopicConfig): THREE.Object3D {
+  private group(group: Group, settings: TopicConfig): THREE.Group {
     const object = new THREE.Group();
     object.matrixAutoUpdate = false;
     const [x, y, z, qx, qy, qz, qw] = group.pose;
@@ -521,27 +718,68 @@ export class ThreeDRenderer {
     return new THREE.Mesh(geometry, material);
   }
 
+  /**
+   * A cloud's or scan's points, in a `THREE.Points` the section kept from its last
+   * geometry when it has one: its buffers are refilled in place, so the GPU is sent the
+   * new values without making buffers again, and made larger only when the points
+   * outgrow them.
+   */
   private points(points: Points, settings: TopicConfig): THREE.Object3D {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute(
-      "position",
-      new THREE.BufferAttribute(points.positions, 3),
-    );
-    const metres = points.size > 0;
-    const size = metres
-      ? points.size
-      : Math.max(1, Number(settings.pointSize) || DEFAULT_POINT_SIZE);
-    const material = new THREE.PointsMaterial({
-      size,
-      sizeAttenuation: metres,
-    });
-    if (points.rgba) {
+    const n = points.count;
+    let drawn = this.pool[this.poolUsed];
+    if (!drawn) {
+      drawn = new THREE.Points(
+        new THREE.BufferGeometry(),
+        new THREE.PointsMaterial(),
+      );
+      drawn.frustumCulled = false;
+      this.pool.push(drawn);
+    }
+    this.poolUsed++;
+    let geometry = drawn.geometry;
+    const room = geometry.getAttribute("position") as
+      | THREE.BufferAttribute
+      | undefined;
+    if (!room || room.array.length < n * 3) {
+      // Too small: buffers anew, with room to grow, as a new geometry so the old one's
+      // GPU buffers are freed.
+      geometry.dispose();
+      geometry = new THREE.BufferGeometry();
+      const size = Math.max(1, Math.ceil(n * ROOM));
+      geometry.setAttribute(
+        "position",
+        new THREE.BufferAttribute(new Float32Array(size * 3), 3).setUsage(
+          THREE.DynamicDrawUsage,
+        ),
+      );
       geometry.setAttribute(
         "color",
-        new THREE.BufferAttribute(points.rgba, 4, true),
+        new THREE.BufferAttribute(new Uint8Array(size * 4), 4, true).setUsage(
+          THREE.DynamicDrawUsage,
+        ),
       );
-      material.vertexColors = true;
-      material.transparent = true;
+      drawn.geometry = geometry;
+    }
+    const positions = geometry.getAttribute(
+      "position",
+    ) as THREE.BufferAttribute;
+    (positions.array as Float32Array).set(points.positions);
+    positions.clearUpdateRanges();
+    positions.addUpdateRange(0, n * 3);
+    positions.needsUpdate = true;
+    geometry.setDrawRange(0, n);
+
+    const material = drawn.material as THREE.PointsMaterial;
+    const metres = points.size > 0;
+    material.size = metres
+      ? points.size
+      : Math.max(1, Number(settings.pointSize) || DEFAULT_POINT_SIZE);
+    material.sizeAttenuation = metres;
+    const colourBytes = geometry.getAttribute("color") as THREE.BufferAttribute;
+    const colours = (colourBytes.array as Uint8Array).subarray(0, n * 4);
+    let vertexColours = true;
+    if (points.rgba) {
+      colours.set(points.rgba);
     } else if (points.values && settings.colorMode !== "flat") {
       const min =
         typeof settings.minValue === "number" ? settings.minValue : points.min;
@@ -558,23 +796,29 @@ export class ThreeDRenderer {
               kind: "map",
               map: settings.colorMap === "rainbow" ? "rainbow" : "turbo",
             });
-      const colours = colourValues(points.values, min, max, lut);
-      geometry.setAttribute(
-        "color",
-        new THREE.BufferAttribute(colours, 4, true),
-      );
-      material.vertexColors = true;
-      material.transparent = true;
+      colourValues(points.values, min, max, lut, colours);
     } else {
+      vertexColours = false;
       const [r, g, b, a] = parseHex(settings.flatColor, FLAT_DEFAULT);
       material.color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
-      material.transparent = a < 255;
       material.opacity = a / 255;
     }
-    this.built.geometries.push(geometry);
-    this.built.materials.push(material);
-    const drawn = new THREE.Points(geometry, material);
-    drawn.frustumCulled = false;
+    if (vertexColours) {
+      material.color.setRGB(1, 1, 1);
+      material.opacity = 1;
+      colourBytes.clearUpdateRanges();
+      colourBytes.addUpdateRange(0, n * 4);
+      colourBytes.needsUpdate = true;
+    }
+    const transparent = vertexColours || material.opacity < 1;
+    if (
+      material.vertexColors !== vertexColours ||
+      material.transparent !== transparent
+    ) {
+      material.vertexColors = vertexColours;
+      material.transparent = transparent;
+      material.needsUpdate = true;
+    }
     return drawn;
   }
 

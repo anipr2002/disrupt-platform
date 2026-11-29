@@ -90,6 +90,8 @@
 //! The renderer's reader is `apps/desktop/src/lib/scene-data/drawing.ts`. Change both
 //! together, and the version with any change to the layout.
 
+use disrupt_clouds::Pose;
+
 use crate::Drawing;
 use crate::drawing::{GridCells, Group, Instance, LineKind, PointColours, Rgba, VertexColours};
 
@@ -176,32 +178,48 @@ pub fn encode(drawing: &Drawing) -> Vec<u8> {
     out.0
 }
 
+/// Encodes groups held elsewhere, each with the pose given in place of its own, and the
+/// problems, as [`encode`] encodes a drawing of them; nothing is copied to make one.
+pub fn encode_placed(groups: &[(&Group, Pose)], problems: &[String]) -> Vec<u8> {
+    let size: usize = groups.iter().map(|(g, _)| group_estimate(g)).sum();
+    let mut out = Out(Vec::with_capacity(size + 64));
+    out.u32(MAGIC);
+    out.u32(VERSION);
+    out.len32(groups.len());
+    out.len32(problems.len());
+    for problem in problems {
+        out.string(problem);
+    }
+    for (group, pose) in groups {
+        write_group_at(&mut out, group, pose);
+    }
+    out.0
+}
+
 /// Roughly how many bytes a drawing takes, so its buffer is reserved once.
 fn estimate(drawing: &Drawing) -> usize {
-    drawing
-        .groups
-        .iter()
-        .map(|g| {
-            256 + (g.cubes.len() + g.spheres.len() + g.cylinders.len()) * 56
-                + g.lines
-                    .iter()
-                    .map(|l| l.positions.len() * 8 + 32)
-                    .sum::<usize>()
-                + g.triangles
-                    .iter()
-                    .map(|t| t.positions.len() * 8 + 32)
-                    .sum::<usize>()
-                + g.points
-                    .iter()
-                    .map(|p| p.positions.len() * 6 + 256)
-                    .sum::<usize>()
-                + g.grids
-                    .iter()
-                    .map(|grid| grid.width as usize * grid.height as usize * 4 + 1100)
-                    .sum::<usize>()
-        })
-        .sum::<usize>()
-        + 64
+    drawing.groups.iter().map(group_estimate).sum::<usize>() + 64
+}
+
+/// Roughly how many bytes a group takes.
+fn group_estimate(g: &Group) -> usize {
+    256 + (g.cubes.len() + g.spheres.len() + g.cylinders.len()) * 56
+        + g.lines
+            .iter()
+            .map(|l| l.positions.len() * 8 + 32)
+            .sum::<usize>()
+        + g.triangles
+            .iter()
+            .map(|t| t.positions.len() * 8 + 32)
+            .sum::<usize>()
+        + g.points
+            .iter()
+            .map(|p| p.positions.len() * 6 + 256)
+            .sum::<usize>()
+        + g.grids
+            .iter()
+            .map(|grid| grid.width as usize * grid.height as usize * 4 + 1100)
+            .sum::<usize>()
 }
 
 fn sections(group: &Group) -> usize {
@@ -218,11 +236,16 @@ fn sections(group: &Group) -> usize {
 }
 
 fn write_group(out: &mut Out, group: &Group) {
+    write_group_at(out, group, &group.pose);
+}
+
+/// Writes a group with `pose` in place of its own, as when it has been placed elsewhere.
+fn write_group_at(out: &mut Out, group: &Group, pose: &Pose) {
     out.string(&group.frame_id);
     out.0.extend_from_slice(&group.stamp.sec.to_le_bytes());
     out.u32(u32::try_from(group.stamp.nsec.clamp(0, i64::from(u32::MAX))).unwrap_or(0));
     out.u32(u32::from(group.frame_locked));
-    for v in group.pose.position.iter().chain(&group.pose.orientation) {
+    for v in pose.position.iter().chain(&pose.orientation) {
         out.f64(*v);
     }
     out.len32(group.owners.len());
