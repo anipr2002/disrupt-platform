@@ -18,7 +18,7 @@ export const MACHINE_PAGES = [
 export type MachinePage = (typeof MACHINE_PAGES)[number];
 
 /** The app's areas, which are about no one machine. */
-export const APP_AREAS = ["machines", "agents", "recordings"] as const;
+export const APP_AREAS = ["machines", "floor", "agents", "recordings"] as const;
 export type AppArea = (typeof APP_AREAS)[number];
 
 /** The pages of the open live source, a ROS bridge: its panels, live. */
@@ -41,6 +41,7 @@ export const ROUTE_TITLES: Record<Route, string> = {
   logs: "Logs",
   configure: "Configure",
   connect: "Connect",
+  floor: "Factory floor",
   agents: "Agents",
   recordings: "Recordings",
   live: "Live",
