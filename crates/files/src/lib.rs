@@ -22,6 +22,21 @@
 //! time", which is how a seek shows latched data (a map, a robot description) at once.
 //! [`Source`] opens several files as one, merged by log time.
 //!
+//! ```no_run
+//! use disrupt_files::{Recording, Topics};
+//!
+//! # fn main() -> Result<(), disrupt_files::FileError> {
+//! let recording = Recording::open("drive.mcap")?;
+//! let start = recording.summary().time.as_ref().map_or(0, |t| *t.start());
+//! // Ten seconds of the IMU, reading only the chunks that hold it.
+//! for message in recording.messages(&Topics::only(["/imu"]), start..start + 10_000_000_000) {
+//!     let message = message?;
+//!     // `message.channel` says how to decode `message.data`.
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! Times are nanoseconds since the Unix epoch, as MCAP stores them; a bag's seconds and
 //! nanoseconds are converted. Every call that reads a file blocks, so none of them
 //! belongs on an async thread. A [`Recording`] reads with positioned reads and holds no
