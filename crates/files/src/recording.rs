@@ -2,11 +2,13 @@
 
 use std::ops::RangeBounds;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::disk::Disk;
 use crate::index::Index;
-use crate::read::Reader;
-use crate::{FileError, Format, Message, Messages, Summary, Topics, bag, mcap};
+use crate::read::{Kind, Reader};
+use crate::remote::Http;
+use crate::{FileError, Format, Message, Messages, Summary, Topics, bag, db3, mcap, ulog};
 
 /// What opening a file finds: its index, for reading, and its summary, for showing.
 #[derive(Debug)]
@@ -20,7 +22,8 @@ pub(crate) struct Opened {
 /// reading its own range at once.
 #[derive(Debug)]
 pub struct Recording {
-    reader: Reader,
+    /// Shared with the threads that read blocks ahead for [`Recording::messages`].
+    reader: Arc<Reader>,
     summary: Summary,
 }
 
@@ -28,39 +31,69 @@ impl Recording {
     /// Opens the recording at `path`, telling its format by the bytes it starts with.
     ///
     /// Reads only its index (an MCAP file's summary; a bag's header, connections and
-    /// chunk information) when it has one that can be used. Otherwise it reads the whole
-    /// file through and indexes it in memory, and [`Summary::read_through`] says so, why,
-    /// and what it cost. Blocks.
+    /// chunk information; a ROS 2 bag's tables of topics and definitions, and the first
+    /// and last of its messages by time) when it has one that can be used. Otherwise,
+    /// and always for a ULog file, which has none, it reads the whole file through and
+    /// indexes it in memory, and [`Summary::read_through`] says so, why, and what it
+    /// cost. Blocks.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, FileError> {
-        let disk = Disk::open(path.as_ref())?;
-        let start = disk.read(0, disk.len().min(bag::MAGIC.len() as u64))?;
-        let (format, opened) = if start.starts_with(mcap::MAGIC) {
-            (Format::Mcap, mcap::open(&disk)?)
+        Self::read(Disk::open(path.as_ref())?)
+    }
+
+    /// Opens the recording at `url` over HTTP, as [`Recording::open`] opens a file, by
+    /// range requests through one cache of pages shared by every read of it, as `options`
+    /// say ([`Http`]). Opening an MCAP file or a bag fetches its first page and its index;
+    /// a ULog file is fetched whole. A ROS 2 bag in SQLite cannot be read this way.
+    /// [`Recording::path`] then gives the URL. Blocks.
+    pub fn open_url(url: &str, options: &Http) -> Result<Self, FileError> {
+        Self::read(Disk::remote(url, options)?)
+    }
+
+    /// Opens the recording `disk` holds, telling its format by the bytes it starts with.
+    fn read(disk: Disk) -> Result<Self, FileError> {
+        let longest = [mcap::MAGIC, bag::MAGIC, db3::MAGIC, ulog::MAGIC]
+            .map(<[u8]>::len)
+            .into_iter()
+            .max();
+        let start = disk.read(0, disk.len().min(longest.unwrap_or(0) as u64))?;
+        let (kind, opened) = if start.starts_with(mcap::MAGIC) {
+            (Kind::Mcap, mcap::open(&disk)?)
         } else if start.starts_with(bag::MAGIC) {
-            (Format::Bag, bag::open(&disk)?)
+            (Kind::Bag, bag::open(&disk)?)
+        } else if start.starts_with(db3::MAGIC) && disk.is_remote() {
+            return Err(FileError::Unsupported {
+                path: disk.path().to_owned(),
+                what: "a ROS 2 bag in SQLite over HTTP; SQLite reads files on this computer".into(),
+            });
+        } else if start.starts_with(db3::MAGIC) {
+            let (opened, database) = db3::open(&disk)?;
+            (Kind::Db3(database), opened)
+        } else if start.starts_with(ulog::MAGIC) {
+            let (opened, layouts) = ulog::open(&disk)?;
+            (Kind::Ulog(layouts), opened)
         } else {
             return Err(FileError::Unrecognised {
-                path: path.as_ref().to_owned(),
+                path: disk.path().to_owned(),
             });
         };
         Ok(Self {
-            reader: Reader {
+            reader: Arc::new(Reader {
                 disk,
-                format,
+                kind,
                 index: opened.index,
-            },
+            }),
             summary: opened.summary,
         })
     }
 
-    /// The file.
+    /// The file, or the URL it is read from.
     pub fn path(&self) -> &Path {
         self.reader.disk.path()
     }
 
     /// What kind of file it is.
     pub fn format(&self) -> Format {
-        self.reader.format
+        self.reader.format()
     }
 
     /// What it holds, as its index says, or as reading it through found.
@@ -70,9 +103,12 @@ impl Recording {
 
     /// The messages on `topics` logged within `range` (nanoseconds since the Unix epoch),
     /// in log-time order. Reads nothing until it is iterated; then reads and decompresses
-    /// only the blocks that can hold such messages, one at a time, so iterating blocks.
-    pub fn messages(&self, topics: &Topics, range: impl RangeBounds<u64>) -> Messages<'_> {
-        Messages::new(&self.reader, topics, range)
+    /// only the blocks that can hold such messages, several at once on rayon's threads
+    /// and ahead of need, within a budget of memory ([`Messages`] says how). Iterating
+    /// blocks. The messages keep the file open, not the recording, so they can outlive it
+    /// and be moved to another thread.
+    pub fn messages(&self, topics: &Topics, range: impl RangeBounds<u64>) -> Messages {
+        Messages::new(self.reader.clone(), topics, range)
     }
 
     /// The last message on each of `topics` logged at or before `at`, one per topic, in

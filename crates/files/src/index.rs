@@ -27,6 +27,9 @@ pub(crate) enum Stored {
     /// index gives only where each chunk starts, and reading every chunk's header to
     /// open the file would cost one read per chunk.
     BagChunk { pos: u64 },
+    /// The messages of a ROS 2 bag in SQLite received from `from` to `to`, both included,
+    /// thought to come to about `guess` bytes.
+    Rows { from: u64, to: u64, guess: u64 },
 }
 
 /// A run of messages read and decompressed as one.
@@ -49,6 +52,15 @@ impl Block {
         match (keys, &self.channels) {
             (None, _) | (_, None) => true,
             (Some(keys), Some(held)) => !keys.is_disjoint(held),
+        }
+    }
+
+    /// How many bytes it decompresses to, when the index says, or a guess at it.
+    pub(crate) fn plain(&self) -> Option<u64> {
+        match self.stored {
+            Stored::At { plain, .. } => Some(plain),
+            Stored::Rows { guess, .. } => Some(guess),
+            Stored::BagChunk { .. } => None,
         }
     }
 
@@ -109,6 +121,7 @@ impl Tally {
                 .map(|(key, channel)| ChannelSummary {
                     channel: channel.clone(),
                     message_count: Some(self.counts.get(key).copied().unwrap_or(0)),
+                    unreadable: None,
                 })
                 .collect(),
             time: self.time.map(|(start, end)| start..=end),

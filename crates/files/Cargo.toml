@@ -1,6 +1,6 @@
 [package]
 name = "disrupt-files"
-description = "Reads recordings (MCAP, ROS 1 bags) by their index and hands back their messages as bytes, with the channel and schema to decode them by."
+description = "Reads recordings (MCAP, ROS 1 bags, ROS 2 bags in SQLite, PX4 ULog) by their index and hands back their messages as bytes, with the channel and schema to decode them by."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -16,7 +16,17 @@ bytes = "1"
 mcap = "0.26"
 # MCAP and ROS 1 bags compress chunks with LZ4 frames; the same crate as `mcap` uses.
 lz4 = "1.28"
+# ROS 2 bags in SQLite are read through SQLite itself, built in, so nothing has to be
+# installed for it.
+rusqlite = { version = "0.43", features = ["bundled"] }
+# Chunks are decompressed on its thread pool, several at once, so a topic over a whole
+# file reads in the time of the file divided by the cores.
+rayon.workspace = true
 thiserror.workspace = true
+# Recordings over HTTP are read by range requests with a blocking client, since every
+# read here blocks. Its rustls and ring are already in the workspace's lockfile; gzip is
+# left out, since a compressed answer to a range request is not the range.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 # MCAP compresses chunks with zstd; the same crate as `mcap` uses.
 zstd = "0.14"
 

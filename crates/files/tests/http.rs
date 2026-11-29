@@ -1,0 +1,504 @@
+//! Recordings read over HTTP from a server started in each test on this computer's
+//! loopback (`support/server.rs`), which honours `Range` and can be slow, ignore ranges
+//! or fail, and says what it was asked for.
+
+#![expect(clippy::expect_used, reason = "tests")]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use disrupt_files::{FileError, Http, Recording, Topics};
+use support::server::{Behaviour, Server};
+use support::{as_seen, fixture, rosbag_read, seen};
+
+const T0: u64 = 1_700_000_000_000_000_000;
+const MS: u64 = 1_000_000;
+
+/// An MCAP file of `chunks` zstd chunks of about `chunk` bytes, two topics in each: an
+/// IMU at 1 kHz and a log line every 10 ms, of bytes that do not compress.
+fn mcap(chunks: usize, chunk: u64) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut writer = mcap::Writer::with_options(
+        &mut out,
+        mcap::WriteOptions::new()
+            .chunk_size(Some(chunk))
+            .compression(Some(mcap::Compression::Zstd)),
+    )
+    .expect("writer");
+    let schema = writer
+        .add_schema("Blob", "jsonschema", b"{}")
+        .expect("schema");
+    let imu = writer
+        .add_channel(schema, "/imu", "json", &BTreeMap::new())
+        .expect("channel");
+    let log = writer
+        .add_channel(schema, "/log", "json", &BTreeMap::new())
+        .expect("channel");
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut written = 0u64;
+    let mut i = 0u64;
+    while written < chunks as u64 * chunk {
+        let data: Vec<u8> = (0..1_000)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        let channel = if i % 10 == 9 { log } else { imu };
+        let header = mcap::records::MessageHeader {
+            channel_id: channel,
+            sequence: 0,
+            log_time: T0 + i * MS,
+            publish_time: T0 + i * MS,
+        };
+        writer
+            .write_to_known_channel(&header, &data)
+            .expect("written");
+        written += data.len() as u64;
+        i += 1;
+    }
+    writer.finish().expect("finished");
+    drop(writer);
+    out.into_inner()
+}
+
+/// The same bytes as a file on disk, to read them the usual way.
+fn on_disk(bytes: &[u8]) -> (tempfile::TempDir, Recording) {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("local.mcap");
+    std::fs::write(&path, bytes).expect("written");
+    let recording = Recording::open(&path).expect("opens");
+    (folder, recording)
+}
+
+fn options(page: u64) -> Http {
+    Http {
+        page,
+        ..Http::default()
+    }
+}
+
+/// The pages each request the server answered covered, in order.
+fn pages(server: &Server, page: u64) -> Vec<Vec<u64>> {
+    server
+        .served()
+        .iter()
+        .filter_map(|served| served.range)
+        .map(|(first, last)| (first / page..=last / page).collect())
+        .collect()
+}
+
+#[test]
+fn a_remote_mcap_should_read_back_as_the_same_file_on_disk() {
+    let bytes = mcap(20, 64 << 10);
+    let (_folder, local) = on_disk(&bytes);
+    let server = Server::start(bytes, Behaviour::default());
+
+    let remote = Recording::open_url(&server.url, &options(16 << 10)).expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        seen(local.messages(&Topics::All, ..))
+    );
+}
+
+#[test]
+fn a_remote_bag_should_read_back_as_rosbag_reads_it() {
+    let bytes = std::fs::read(fixture("bags/lz4.bag")).expect("read");
+    let server = Server::start(bytes, Behaviour::default());
+
+    let remote = Recording::open_url(&server.url, &options(4 << 10)).expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        as_seen(&rosbag_read("lz4.bag"))
+    );
+}
+
+#[test]
+fn a_remote_ulog_should_read_back_as_the_same_file_on_disk() {
+    let path = fixture("ulog/sample_log_small.ulg");
+    let local = Recording::open(&path).expect("opens");
+    let server = Server::start(std::fs::read(&path).expect("read"), Behaviour::default());
+
+    let remote = Recording::open_url(&server.url, &Http::default()).expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        seen(local.messages(&Topics::All, ..))
+    );
+}
+
+#[test]
+fn a_remote_recording_should_say_where_it_was_read_from() {
+    let server = Server::start(mcap(2, 64 << 10), Behaviour::default());
+
+    let remote = Recording::open_url(&server.url, &Http::default()).expect("opens");
+
+    assert_eq!(remote.path(), Path::new(&server.url));
+}
+
+#[test]
+fn opening_a_remote_mcap_should_fetch_only_its_first_page_and_its_summary() {
+    let bytes = mcap(40, 64 << 10);
+    let len = bytes.len() as u64;
+    let page = 4 << 10;
+    let server = Server::start(bytes, Behaviour::default());
+
+    let remote = Recording::open_url(&server.url, &options(page)).expect("opens");
+
+    let fetched: u64 = server
+        .served()
+        .iter()
+        .filter_map(|s| s.range)
+        .map(|(first, last)| last.min(len - 1) - first + 1)
+        .sum();
+    assert!(
+        remote.summary().topics().len() == 2 && fetched < len / 20,
+        "fetched {fetched} of {len} bytes in {:?}",
+        server.served()
+    );
+}
+
+#[test]
+fn a_remote_topic_should_fetch_only_the_pages_its_range_needs() {
+    let bytes = mcap(40, 64 << 10);
+    let len = bytes.len() as u64;
+    let server = Server::start(bytes, Behaviour::default());
+    let remote = Recording::open_url(&server.url, &options(4 << 10)).expect("opens");
+
+    let read = seen(remote.messages(&Topics::only(["/imu"]), T0..T0 + 100 * MS));
+
+    let fetched: u64 = server
+        .served()
+        .iter()
+        .filter_map(|s| s.range)
+        .map(|(first, last)| last.min(len - 1) - first + 1)
+        .sum();
+    assert!(
+        read.len() == 90 && fetched < len / 5,
+        "read {} messages, fetched {fetched} of {len} bytes",
+        read.len()
+    );
+}
+
+#[test]
+fn pages_side_by_side_should_be_fetched_in_one_request() {
+    let page = 4 << 10;
+    let server = Server::start(mcap(10, 64 << 10), Behaviour::default());
+    let remote = Recording::open_url(&server.url, &options(page)).expect("opens");
+    let opened = server.served().len();
+
+    seen(remote.messages(&Topics::All, ..).read_ahead(0));
+
+    let reads = &pages(&server, page)[opened..];
+    let fetched: usize = reads.iter().map(Vec::len).sum();
+    assert!(
+        reads.len() * 4 < fetched,
+        "{} requests for {fetched} pages",
+        reads.len()
+    );
+}
+
+#[test]
+fn topics_read_at_once_should_fetch_each_page_once() {
+    let page = 4 << 10;
+    let server = Server::start(mcap(20, 64 << 10), Behaviour::default());
+    let remote = Arc::new(Recording::open_url(&server.url, &options(page)).expect("opens"));
+
+    let readers: Vec<_> = ["/imu", "/log", "/imu", "/log"]
+        .into_iter()
+        .map(|topic| {
+            let remote = remote.clone();
+            std::thread::spawn(move || seen(remote.messages(&Topics::only([topic]), ..)).len())
+        })
+        .collect();
+    let counts: Vec<usize> = readers
+        .into_iter()
+        .map(|reader| reader.join().expect("read"))
+        .collect();
+
+    let mut fetched: Vec<u64> = pages(&server, page).into_iter().flatten().collect();
+    let all = fetched.len();
+    fetched.sort_unstable();
+    fetched.dedup();
+    assert!(
+        counts[0] == counts[2] && counts[1] == counts[3] && fetched.len() == all,
+        "{counts:?}, {all} pages fetched, {} of them different",
+        fetched.len()
+    );
+}
+
+#[test]
+fn a_slow_server_should_be_asked_for_several_parts_at_once() {
+    let page = 64 << 10;
+    let delay = Duration::from_millis(100);
+    let server = Server::start(
+        mcap(24, 128 << 10),
+        Behaviour {
+            delay,
+            ..Behaviour::default()
+        },
+    );
+    let remote = Recording::open_url(&server.url, &options(page)).expect("opens");
+    let opened = server.served().len();
+
+    let started = Instant::now();
+    seen(remote.messages(&Topics::All, ..));
+    let took = started.elapsed();
+
+    let requests = server.served().len() - opened;
+    assert!(
+        requests >= 12 && took < delay * requests as u32 / 3,
+        "{requests} requests of {delay:?} each in {took:?}"
+    );
+}
+
+#[test]
+fn reading_one_block_at_a_time_from_a_slow_server_should_wait_for_each_request() {
+    let page = 64 << 10;
+    let delay = Duration::from_millis(50);
+    let server = Server::start(
+        mcap(8, 128 << 10),
+        Behaviour {
+            delay,
+            ..Behaviour::default()
+        },
+    );
+    let remote = Recording::open_url(&server.url, &options(page)).expect("opens");
+    let opened = server.served().len();
+
+    let started = Instant::now();
+    seen(remote.messages(&Topics::All, ..).read_ahead(0));
+    let took = started.elapsed();
+
+    let requests = server.served().len() - opened;
+    assert!(
+        requests >= 4 && took >= delay * requests as u32,
+        "{requests} requests of {delay:?} each in {took:?}"
+    );
+}
+
+#[test]
+fn pages_used_longest_ago_should_be_dropped_beyond_the_cache() {
+    let page = 4 << 10;
+    let server = Server::start(mcap(10, 64 << 10), Behaviour::default());
+    let remote = Recording::open_url(
+        &server.url,
+        &Http {
+            page,
+            cache: 8 * page,
+            ..Http::default()
+        },
+    )
+    .expect("opens");
+
+    seen(remote.messages(&Topics::All, ..).read_ahead(0));
+    seen(
+        remote
+            .messages(&Topics::All, T0..T0 + 10 * MS)
+            .read_ahead(0),
+    );
+
+    let mut fetched: Vec<u64> = pages(&server, page).into_iter().flatten().collect();
+    let all = fetched.len();
+    fetched.sort_unstable();
+    fetched.dedup();
+    assert!(fetched.len() < all, "no page was fetched twice");
+}
+
+#[test]
+fn a_read_should_keep_the_pages_it_needs_whatever_the_cache_holds() {
+    let bytes = mcap(4, 256 << 10);
+    let (_folder, local) = on_disk(&bytes);
+    let server = Server::start(bytes, Behaviour::default());
+
+    let remote = Recording::open_url(
+        &server.url,
+        &Http {
+            page: 4 << 10,
+            cache: 0,
+            ..Http::default()
+        },
+    )
+    .expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        seen(local.messages(&Topics::All, ..))
+    );
+}
+
+#[test]
+fn a_server_that_sends_whole_files_should_be_refused() {
+    let server = Server::start(
+        mcap(4, 64 << 10),
+        Behaviour {
+            whole: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let error = Recording::open_url(&server.url, &options(4 << 10)).expect_err("refused");
+
+    assert!(
+        matches!(&error, FileError::Http { what, .. } if what.contains("whole files")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_file_no_longer_than_a_page_may_come_whole() {
+    let bytes = std::fs::read(fixture("bags/plain.bag")).expect("read");
+    let server = Server::start(
+        bytes,
+        Behaviour {
+            whole: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let remote = Recording::open_url(&server.url, &options(1 << 20)).expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        as_seen(&rosbag_read("plain.bag"))
+    );
+}
+
+#[test]
+fn a_server_that_sends_less_than_was_asked_for_should_be_refused() {
+    let server = Server::start(
+        mcap(4, 64 << 10),
+        Behaviour {
+            most: Some(1_000),
+            ..Behaviour::default()
+        },
+    );
+
+    let error = Recording::open_url(&server.url, &options(4 << 10)).expect_err("refused");
+
+    assert!(
+        matches!(&error, FileError::Http { what, .. } if what.contains("asked for bytes 0 to 4095")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_server_that_answers_not_found_should_say_so() {
+    let server = Server::start(
+        Vec::new(),
+        Behaviour {
+            status: Some(404),
+            ..Behaviour::default()
+        },
+    );
+
+    let error = Recording::open_url(&server.url, &Http::default()).expect_err("refused");
+
+    assert!(
+        matches!(&error, FileError::Http { url, what } if *url == server.url && what.contains("404")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_empty_remote_file_should_not_be_a_recording() {
+    let server = Server::start(Vec::new(), Behaviour::default());
+
+    let error = Recording::open_url(&server.url, &Http::default()).expect_err("refused");
+
+    assert!(matches!(error, FileError::Unrecognised { .. }), "{error:?}");
+}
+
+#[test]
+fn a_server_that_cannot_be_reached_should_say_so() {
+    let error = Recording::open_url("http://127.0.0.1:9/nothing.mcap", &Http::default())
+        .expect_err("refused");
+
+    assert!(matches!(error, FileError::Http { .. }), "{error:?}");
+}
+
+#[test]
+fn a_remote_file_that_changes_while_it_is_read_should_be_refused() {
+    let server = Server::start(mcap(10, 64 << 10), Behaviour::default());
+    let remote = Recording::open_url(&server.url, &options(4 << 10)).expect("opens");
+    server.replace(mcap(12, 64 << 10));
+
+    let result: Result<Vec<_>, _> = remote.messages(&Topics::All, ..).collect();
+
+    assert!(
+        matches!(&result, Err(FileError::Http { what, .. }) if what.contains("changed")),
+        "{:?}",
+        result.as_ref().map(Vec::len)
+    );
+}
+
+#[test]
+fn a_remote_ros_2_bag_should_be_refused() {
+    let bytes = std::fs::read(fixture("db3/plain.db3")).expect("read");
+    let server = Server::start(bytes, Behaviour::default());
+
+    let error = Recording::open_url(&server.url, &Http::default()).expect_err("refused");
+
+    assert!(matches!(error, FileError::Unsupported { .. }), "{error:?}");
+}
+
+#[test]
+fn a_fetch_that_fails_should_leave_its_pages_for_the_next_read() {
+    let page = 4 << 10;
+    let server = Server::start(mcap(6, 64 << 10), Behaviour::default());
+    let remote = Recording::open_url(&server.url, &options(page)).expect("opens");
+    server.fail_next();
+
+    let first: Result<Vec<_>, _> = remote.messages(&Topics::All, ..).read_ahead(0).collect();
+    let second = seen(remote.messages(&Topics::All, ..).read_ahead(0));
+
+    assert!(
+        matches!(&first, Err(FileError::Http { what, .. }) if what.contains("500"))
+            && second.len() > 300,
+        "{:?}, then {} messages",
+        first.as_ref().map(Vec::len),
+        second.len()
+    );
+}
+
+#[test]
+fn a_read_waiting_on_a_fetch_that_fails_should_fetch_the_pages_itself() {
+    let server = Server::start(
+        mcap(6, 64 << 10),
+        Behaviour {
+            delay: Duration::from_millis(300),
+            ..Behaviour::default()
+        },
+    );
+    let remote = Arc::new(Recording::open_url(&server.url, &options(4 << 10)).expect("opens"));
+    server.fail_next();
+    let first_read = |remote: Arc<Recording>| {
+        std::thread::spawn(move || {
+            remote
+                .messages(&Topics::All, ..)
+                .read_ahead(0)
+                .next()
+                .expect("a message")
+                .map(|m| m.log_time)
+        })
+    };
+
+    // The first asks, and its request fails; the second asks while it is in flight.
+    let first = first_read(remote.clone());
+    std::thread::sleep(Duration::from_millis(100));
+    let second = first_read(remote);
+    let results = [first, second].map(|reader| reader.join().expect("read"));
+
+    assert!(
+        matches!(&results, [Err(FileError::Http { .. }), Ok(T0)]),
+        "{results:?}"
+    );
+}

@@ -5,6 +5,8 @@
 
 pub mod bag;
 pub mod records;
+pub mod server;
+pub mod ulog;
 
 use std::path::{Path, PathBuf};
 
@@ -57,8 +59,13 @@ pub struct Rosbag {
 
 /// What `rosbag` read from the fixture bag `name`.
 pub fn rosbag_read(name: &str) -> Vec<Rosbag> {
-    let text = std::fs::read_to_string(fixture(&format!("bags/{name}.messages.tsv")))
-        .expect("what rosbag read");
+    read_tsv(&format!("bags/{name}.messages.tsv"))
+}
+
+/// What a ROS tool read from a fixture, kept in `fixtures/` at `path` as lines of topic,
+/// time in nanoseconds, type, and the bytes in hex.
+pub fn read_tsv(path: &str) -> Vec<Rosbag> {
+    let text = std::fs::read_to_string(fixture(path)).expect("what the ROS tool read");
     text.lines()
         .map(|line| {
             let fields: Vec<&str> = line.split('\t').collect();

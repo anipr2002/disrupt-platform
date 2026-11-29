@@ -2,7 +2,7 @@
 //! bytes, with the channel and schema to decode them by. Decoding is `disrupt-decode`'s
 //! job; nothing here looks inside a message.
 //!
-//! Two formats so far:
+//! Four formats:
 //!
 //! - **MCAP**, read by its index. [`Recording::open`] reads only the summary at the end
 //!   of the file (topics, schemas, time range, and message counts from its Statistics
@@ -13,6 +13,16 @@
 //!   information records of its index, and chunks stored plain or compressed with bz2 or
 //!   lz4. Their messages come back exactly like MCAP's, in the `ros1` encoding with
 //!   `ros1msg` schemas.
+//! - **ROS 2 bags in SQLite** (`.db3`), through SQLite itself: their topics, the
+//!   definitions rosbag2 has written into them since Iron, and their messages by the
+//!   index on time, as `cdr` with `ros2msg` or `ros2idl` schemas, decompressed when
+//!   rosbag2 compressed each message. A topic with no definition is listed and said to
+//!   be unreadable ([`ChannelSummary::unreadable`]), and its messages come back as bytes.
+//! - **PX4 ULog**, by a reader of our own, read through once when opened, since it has no
+//!   index. Each format becomes a `ros1msg` definition, since a sample is laid out as
+//!   ROS 1 writes fixed-size fields, and samples come back in the `ros1` encoding; text
+//!   is rewritten as ROS strings. Strings logged come back on `Log` as
+//!   `rosgraph_msgs/Log`.
 //!
 //! A file with no usable index, such as one whose writing was cut off, is read through
 //! once when it is opened and indexed in memory. Its summary says so, why, and what it
@@ -42,19 +52,31 @@
 //! belongs on an async thread. A [`Recording`] reads with positioned reads and holds no
 //! cursor, so it can be shared between threads.
 //!
-//! ROS 2 `.db3` and PX4 ULog files are to come. [`Format`] is where they will be told
-//! apart, and each will be one more way of finding a file's blocks of messages (MCAP's
-//! chunks, a bag's chunks) and the messages in a block; reading ranges, finding the
-//! latest messages and merging files are shared by every format.
+//! [`Recording::open_url`] reads MCAP files, bags and ULog files over HTTP, by range
+//! requests through one cache of the file's pages shared by every read of it, so many
+//! topics read at once fetch each page once ([`Http`]).
+//!
+//! A read of many blocks, such as one topic over a whole file, decompresses them on
+//! rayon's thread pool, several at once and ahead of need, so it takes the time of the
+//! file divided by the cores; what it holds ahead is bounded by bytes ([`Messages`],
+//! [`READ_AHEAD`]).
+//!
+//! [`Format`] is where formats are told apart, and each is one more way of finding a
+//! file's blocks of messages (MCAP's chunks, a bag's chunks, spans of a ROS 2 bag's time,
+//! runs of a ULog file) and the messages in a block; reading ranges, finding the latest
+//! messages and merging files are shared by every format.
 
 mod bag;
 mod compression;
+mod db3;
 mod disk;
 mod index;
 mod mcap;
 mod read;
 mod recording;
+mod remote;
 mod source;
+mod ulog;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
@@ -64,8 +86,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
-pub use read::Messages;
+pub use read::{Messages, READ_AHEAD};
 pub use recording::Recording;
+pub use remote::Http;
 pub use source::{Merged, Source};
 
 /// What kind of file a recording is.
@@ -76,6 +99,10 @@ pub enum Format {
     Mcap,
     /// A ROS 1 bag, version 2.0.
     Bag,
+    /// A ROS 2 bag in rosbag2's SQLite storage (`.db3`).
+    Db3,
+    /// A PX4 ULog file (`.ulg`).
+    Ulog,
 }
 
 /// How the messages of a channel are laid out: what a decoder needs besides the bytes.
@@ -125,8 +152,38 @@ pub struct ChannelSummary {
     /// The channel.
     pub channel: Arc<Channel>,
     /// How many messages it holds, or `None` when the file does not say (an MCAP
-    /// summary without a Statistics record).
+    /// summary without a Statistics record; a ROS 2 bag whose recording was killed).
     pub message_count: Option<u64>,
+    /// Why its messages cannot be decoded, though they can still be read as bytes, or
+    /// `None` when they can be.
+    pub unreadable: Option<Unreadable>,
+}
+
+/// Why a channel's messages cannot be decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unreadable {
+    /// The file holds no definition of the channel's type. ROS 2 bags in SQLite hold
+    /// none if they were recorded before Iron, and none for a type rosbag2 could not
+    /// find; converting such a bag to MCAP on a computer with its types installed adds
+    /// them.
+    NoDefinition,
+    /// The format the file gives the channel cannot be made a definition to decode it
+    /// by, or its messages cannot be placed in time: a ULog format that names one never
+    /// given, holds itself, or does not start with its time.
+    Format(String),
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoDefinition => write!(
+                f,
+                "the recording holds no definition of its message type, so its messages cannot be decoded"
+            ),
+            Self::Format(what) => write!(f, "its format cannot be read: {what}"),
+        }
+    }
 }
 
 /// What a recording holds, known without reading its messages.
@@ -238,7 +295,10 @@ pub enum FileError {
         source: std::io::Error,
     },
     /// The file is not in a format read here.
-    #[error("{} is neither an MCAP file nor a ROS 1 bag of version 2.0", path.display())]
+    #[error(
+        "{} is not an MCAP file, a ROS 1 bag of version 2.0, a ROS 2 bag in SQLite or a ULog file",
+        path.display()
+    )]
     Unrecognised {
         /// The file.
         path: PathBuf,
@@ -251,6 +311,30 @@ pub enum FileError {
         /// Where in the file.
         offset: u64,
         /// What is wrong there.
+        what: String,
+    },
+    /// The file asks for something this reader does not know.
+    #[error("{} uses {what}, which cannot be read", path.display())]
+    Unsupported {
+        /// The file.
+        path: PathBuf,
+        /// What it uses.
+        what: String,
+    },
+    /// A recording could not be read over HTTP.
+    #[error("could not read {url} over HTTP: {what}")]
+    Http {
+        /// Where it was read from.
+        url: String,
+        /// What went wrong.
+        what: String,
+    },
+    /// SQLite could not read a ROS 2 bag.
+    #[error("SQLite could not read {}: {what}", path.display())]
+    Database {
+        /// The file.
+        path: PathBuf,
+        /// What SQLite said.
         what: String,
     },
     /// A chunk is compressed in a way not read here.

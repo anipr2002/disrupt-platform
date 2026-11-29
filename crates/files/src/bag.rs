@@ -144,6 +144,7 @@ fn indexed(disk: &Disk, head: &Head) -> Result<Result<Opened, Unindexed>, FileEr
             .map(|(key, channel)| ChannelSummary {
                 channel: channel.clone(),
                 message_count: Some(counts.get(key).copied().unwrap_or(0)),
+                unreadable: None,
             })
             .collect(),
         time: start.zip(end).map(|(start, end)| start..=end),
@@ -335,7 +336,7 @@ fn through(
                     .map_err(|what| disk.damaged(at, what))?;
             }
             _ => {
-                if !through.skip(u64::from(data_len))? {
+                if !through.skip(u64::from(data_len)) {
                     break cut;
                 }
             }
