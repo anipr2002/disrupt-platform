@@ -42,6 +42,14 @@ const MOST_POINTS = 1_000_000;
 /** How long after the camera stops moving it is kept in the settings. */
 const KEEP_CAMERA_MS = 400;
 
+/**
+ * Whether someone measuring the panel asked, by setting `__measureThreeD` on the window,
+ * for what applying an answer and drawing a frame cost: User Timing entries pile up, so
+ * they are written only then.
+ */
+const measuring = (): boolean =>
+  (globalThis as { __measureThreeD?: boolean }).__measureThreeD === true;
+
 /** What the overlays show; changes only when what is missing or chosen changes. */
 interface Status {
   displayFrame: string | null;
@@ -197,7 +205,13 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
       if (renderer.resize()) dirtyRef.current = true;
       if (dirtyRef.current) {
         dirtyRef.current = false;
+        const started = performance.now();
         renderer.render();
+        if (measuring())
+          performance.measure("three-d:render", {
+            start: started,
+            end: performance.now(),
+          });
       }
       frame = requestAnimationFrame(draw);
     };
@@ -236,12 +250,19 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
           throw new Error("the 3D processor did not answer with a drawing");
         }
         applied = number;
+        const started = performance.now();
         const answer = decodeAnswer(reply);
         seq = answer.head.seq;
         const renderer = rendererRef.current;
         if (!renderer) return;
         renderer.set(answer, configRef.current);
         dirtyRef.current = true;
+        if (measuring())
+          performance.measure("three-d:apply", {
+            start: started,
+            end: performance.now(),
+            detail: { bytes: reply.byteLength },
+          });
         report(statusOf(answer, renderer.meshFailures()));
         setProblem(null);
       } catch (error) {
