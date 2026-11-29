@@ -446,8 +446,13 @@ fn check_node(node: &mut Node, depth: usize, ids: &mut Vec<String>) -> Result<()
                 return Err(invalid("every size must be a number above 0"));
             }
             let total: f64 = sizes.iter().sum();
-            for size in sizes.iter_mut() {
-                *size /= total;
+            // Shares that already add up to one, to within rounding, are left as they are:
+            // their sum is rarely exactly 1.0, and dividing by it again would change them
+            // each time a dashboard is checked.
+            if (total - 1.0).abs() > 1e-9 {
+                for size in sizes.iter_mut() {
+                    *size /= total;
+                }
             }
             for child in children {
                 check_node(child, depth + 1, ids)?;
@@ -783,6 +788,29 @@ mod tests {
             checked.layout,
             Some(Node::Split { sizes, .. }) if sizes == [0.75, 0.25]
         ));
+    }
+
+    #[test]
+    fn check_should_leave_sizes_that_add_up_to_one_to_within_rounding() {
+        // These add up to 0.9999999999999999; divided by that, each changes in its last digit.
+        let sizes = vec![0.2736926094848468, 0.4144610080945897, 0.3118463824205634];
+        let layout = Node::Split {
+            direction: Direction::Row,
+            children: vec![
+                tabs(vec![plot("a")]),
+                tabs(vec![plot("b")]),
+                tabs(vec![plot("c")]),
+            ],
+            sizes: sizes.clone(),
+        };
+
+        let checked = check(dashboard("d", Some(layout))).expect("valid");
+
+        assert!(
+            matches!(&checked.layout, Some(Node::Split { sizes: s, .. }) if *s == sizes),
+            "{:?}",
+            checked.layout
+        );
     }
 
     #[test]
