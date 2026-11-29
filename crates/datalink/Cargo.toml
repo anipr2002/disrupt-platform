@@ -11,6 +11,8 @@ disrupt-calibration.workspace = true
 disrupt-dashboards.workspace = true
 disrupt-draw.workspace = true
 disrupt-engine.workspace = true
+# Foxglove layouts imported as dashboards and exported from them.
+disrupt-layouts = { path = "../layouts" }
 # A live source: a ROS bridge or anything else that serves the Foxglove WebSocket protocol.
 disrupt-live = { path = "../live" }
 disrupt-machine.workspace = true

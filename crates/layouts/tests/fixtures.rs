@@ -74,8 +74,7 @@ fn left_out(opened: &Opened) -> BTreeSet<String> {
         .unshown
         .iter()
         .filter_map(|unshown| match unshown {
-            Unshown::Panel { panel }
-            | Unshown::Empty { panel, .. }
+            Unshown::Empty { panel, .. }
             | Unshown::TooMany { panel }
             | Unshown::Broken { panel, .. } => Some(panel.clone()),
             _ => None,
@@ -186,7 +185,39 @@ fn first_panel(node: &Node) -> &Panel {
     }
 }
 
-/// Every plot given one more signal and every camera another topic.
+/// `config` with one more series, as a person adds one in a plot's settings.
+fn with_series(config: &serde_json::Value) -> serde_json::Value {
+    let mut config = config.clone();
+    if let Some(settings) = config.as_object_mut() {
+        let paths = settings
+            .entry("paths")
+            .or_insert_with(|| serde_json::json!([]));
+        if let Some(paths) = paths.as_array_mut() {
+            paths.push(serde_json::json!({"value": "/disrupt/test.value", "enabled": true}));
+        }
+    }
+    config
+}
+
+/// `config` showing another topic, as a person picks one in an Image panel's settings.
+fn with_topic(config: &serde_json::Value) -> serde_json::Value {
+    let mut config = config.clone();
+    if let Some(settings) = config.as_object_mut() {
+        let mode = settings
+            .entry("imageMode")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(mode) = mode.as_object_mut() {
+            mode.insert(
+                "imageTopic".to_owned(),
+                serde_json::json!("/disrupt/camera"),
+            );
+        }
+    }
+    config
+}
+
+/// Every plot given one more series and every Image panel another topic, in Tab panels'
+/// tabs too.
 fn retuned(node: &Node) -> Node {
     match node {
         Node::Split {
@@ -202,18 +233,29 @@ fn retuned(node: &Node) -> Node {
             panels: panels
                 .iter()
                 .map(|panel| match panel {
-                    Panel::Plot { id, signals } => {
-                        let mut signals = signals.clone();
-                        signals.truncate(7);
-                        signals.push("/disrupt/test.value".to_owned());
-                        Panel::Plot {
-                            id: id.clone(),
-                            signals,
-                        }
-                    }
-                    Panel::Camera { id, .. } => Panel::Camera {
+                    Panel::Generic {
+                        id,
+                        panel_type,
+                        config,
+                    } if panel_type == "Plot" || panel_type == "Image" => Panel::Generic {
                         id: id.clone(),
-                        camera: "/disrupt/camera".to_owned(),
+                        panel_type: panel_type.clone(),
+                        config: if panel_type == "Plot" {
+                            with_series(config)
+                        } else {
+                            with_topic(config)
+                        },
+                    },
+                    Panel::Tab { id, tabs, active } => Panel::Tab {
+                        id: id.clone(),
+                        tabs: tabs
+                            .iter()
+                            .map(|page| disrupt_dashboards::Page {
+                                title: page.title.clone(),
+                                layout: page.layout.as_ref().map(retuned),
+                            })
+                            .collect(),
+                        active: *active,
                     },
                     other => other.clone(),
                 })
@@ -300,11 +342,7 @@ fn every_fixture_should_show_or_say_it_leaves_out_every_panel() {
 
         let mut accounted: BTreeSet<String> = left_out(&opened);
         accounted.extend(opened.panels.iter().map(|(_, layout_id)| layout_id.clone()));
-        let panels: BTreeSet<String> = reached(&layout)
-            .into_iter()
-            .filter(|id| disrupt_layouts::panel_type(id) != "Tab")
-            .collect();
-        assert_eq!(accounted, panels, "{name}");
+        assert_eq!(accounted, reached(&layout), "{name}");
     }
 }
 
@@ -439,26 +477,27 @@ fn every_fixture_should_open_as_the_same_dashboard_after_a_save() {
     }
 }
 
-/// What each layout opens as: how many panels are shown and how many left out, read off
-/// the files by hand.
+/// What each layout opens as: every panel it reaches, Tab panels included, with nothing
+/// left out, counted off the files by hand. Before panels were generic, 44 of these 76
+/// were left out for having no kind here.
 #[test]
-fn each_fixture_should_show_the_panels_this_app_has_kinds_for() {
+fn each_fixture_should_open_every_panel_it_reaches() {
     let expected: [(&str, usize, usize); 15] = [
-        ("aos-camera-feeds.json", 4, 0),
-        ("aos-sent-too-fast-analysis.json", 2, 4),
-        ("bitbots-monitoring.json", 5, 15),
-        ("carlafox.json", 7, 1),
+        ("aos-camera-feeds.json", 5, 0),
+        ("aos-sent-too-fast-analysis.json", 6, 0),
+        ("bitbots-monitoring.json", 22, 0),
+        ("carlafox.json", 8, 0),
         ("fleetwise-vision-system-data.json", 3, 0),
-        ("foxglove-diy-dvr-panel.json", 4, 1),
+        ("foxglove-diy-dvr-panel.json", 5, 0),
         ("foxglove-sdk-lerobot-with-tf.json", 4, 0),
         ("foxglove-sdk-lerobot.json", 4, 0),
-        ("foxglove-sdk-oak-camera.json", 4, 0),
+        ("foxglove-sdk-oak-camera.json", 5, 0),
         ("jetracer-layout.json", 3, 0),
-        ("mrpt-mvsim-3d-nav.json", 4, 2),
-        ("nova-carter-virtual-joystick.json", 1, 1),
-        ("openmowernext-default.json", 4, 8),
+        ("mrpt-mvsim-3d-nav.json", 6, 0),
+        ("nova-carter-virtual-joystick.json", 2, 0),
+        ("openmowernext-default.json", 13, 0),
         ("viam-rover-ros-speed-debug.json", 1, 0),
-        ("zed-display.json", 3, 1),
+        ("zed-display.json", 4, 0),
     ];
 
     let found: Vec<(&str, usize, usize)> = FIXTURES
@@ -471,75 +510,99 @@ fn each_fixture_should_show_the_panels_this_app_has_kinds_for() {
     assert_eq!(found, expected);
 }
 
+/// A tree as text: `[Type id]` a stack, `row(…)` and `col(…)` splits, a Tab panel's tabs
+/// as `Tab id{"title": …}`.
+fn shape(node: &Node) -> String {
+    match node {
+        Node::Tabs { panels, .. } => {
+            let panels: Vec<String> = panels
+                .iter()
+                .map(|panel| match panel {
+                    Panel::Generic { id, panel_type, .. } => format!("{panel_type} {id}"),
+                    Panel::Tab { id, tabs, .. } => {
+                        let tabs: Vec<String> = tabs
+                            .iter()
+                            .map(|page| {
+                                let held = page.layout.as_ref().map_or("∅".to_owned(), shape);
+                                format!("{:?}: {held}", page.title)
+                            })
+                            .collect();
+                        format!("Tab {id}{{{}}}", tabs.join(", "))
+                    }
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            format!("[{}]", panels.join(" "))
+        }
+        Node::Split {
+            direction,
+            children,
+            ..
+        } => {
+            let way = match direction {
+                disrupt_dashboards::Direction::Row => "row",
+                disrupt_dashboards::Direction::Column => "col",
+            };
+            let children: Vec<String> = children.iter().map(shape).collect();
+            format!("{way}({})", children.join(", "))
+        }
+    }
+}
+
 #[test]
 fn foxglove_sdk_lerobot_should_open_as_foxglove_shows_it() {
     let (name, text) = FIXTURES[7];
     let opened = opened(name, &read(name, text));
+    let layout = opened.dashboard.layout.expect("a layout");
 
-    let plot = |id: &str, signal: &str| Node::Tabs {
-        panels: vec![Panel::Plot {
-            id: id.to_owned(),
-            signals: vec![signal.to_owned()],
-        }],
-        active: 0,
-    };
     assert_eq!(
-        opened.dashboard.layout,
-        Some(Node::Split {
-            direction: disrupt_dashboards::Direction::Row,
-            children: vec![
-                Node::Split {
-                    direction: disrupt_dashboards::Direction::Column,
-                    children: vec![
-                        plot("l295fh", "/action/state.scalars[:]"),
-                        plot("15ur4re", "/observation/state.scalars[:]"),
-                    ],
-                    sizes: vec![0.5, 0.5],
-                },
-                // The picture over the latest state, at the file's 76.51…%.
-                Node::Split {
-                    direction: disrupt_dashboards::Direction::Column,
-                    children: vec![
-                        Node::Tabs {
-                            panels: vec![Panel::Camera {
-                                id: "1ein5c3".to_owned(),
-                                camera: "/observation/images/front".to_owned(),
-                            }],
-                            active: 0,
-                        },
-                        Node::Tabs {
-                            panels: vec![Panel::RawMessages {
-                                id: "33bjzas".to_owned(),
-                                topic: "/observation/state".to_owned(),
-                            }],
-                            active: 0,
-                        },
-                    ],
-                    sizes: vec![0.7651006711409396, 0.2348993288590604],
-                },
-            ],
-            sizes: vec![0.5, 0.5],
-        })
+        shape(&layout),
+        "row(col([Plot l295fh], [Plot 15ur4re]), col([Image 1ein5c3], [RawMessages 33bjzas]))"
+    );
+    // The picture over the latest state, at the file's 76.51…%.
+    let Node::Split { children, .. } = &layout else {
+        panic!("a split");
+    };
+    let Node::Split { sizes, .. } = &children[1] else {
+        panic!("a split");
+    };
+    assert_eq!(sizes, &[0.7651006711409396, 0.2348993288590604]);
+    let image = disrupt_dashboards::panels(&layout)
+        .into_iter()
+        .find_map(|panel| match panel {
+            Panel::Generic {
+                panel_type, config, ..
+            } if panel_type == "Image" => Some(config.clone()),
+            _ => None,
+        });
+    assert_eq!(
+        image.and_then(|c| c.pointer("/imageMode/imageTopic").cloned()),
+        Some(serde_json::json!("/observation/images/front"))
     );
 }
 
 #[test]
-fn openmowernext_should_show_its_tab_panels_tabs_as_one_stack_on_the_tab_shown() {
+fn openmowernext_should_open_its_tab_panel_with_its_tabs_as_foxglove_shows_them() {
     let (name, text) = FIXTURES[12];
     let opened = opened(name, &read(name, text));
+    let layout = opened.dashboard.layout.expect("a layout");
 
-    let stack: Option<(Vec<&str>, usize)> = match &opened.dashboard.layout {
-        Some(Node::Tabs { panels, active }) => {
-            Some((panels.iter().map(Panel::id).collect(), *active))
-        }
+    assert_eq!(
+        shape(&layout),
+        concat!(
+            r#"[Tab 3h75d6h{"settings": row([Parameters 2tk0ho3], col([SourceInfo f2w7h8], "#,
+            r#"[RosOut 1anfqcv])), "3D": col(row([3D 2gz3kf4], [map 3i1j9xz]), "#,
+            r#"row([virtual-joystick.Virtual Joystick 1bz242v], col([Gauge 1nkddo2], "#,
+            r#"row([Indicator 1otv6hv], [Plot 1rdecvu])), [DiagnosticSummary dqya88], "#,
+            r#"[DiagnosticStatusPanel 42w5qw9], [RawMessages 28hnlsl]))}]"#
+        )
+    );
+    // The file shows its second tab, "3D".
+    let shown = match disrupt_dashboards::panels(&layout).first() {
+        Some(Panel::Tab { active, .. }) => Some(*active),
         _ => None,
     };
-    // The file shows its second tab, "3D", whose first panel shown here is the 3D panel;
-    // that tab's Plot and Raw Messages of `/gps/fix` follow it.
-    assert_eq!(
-        stack,
-        Some((vec!["1anfqcv", "2gz3kf4", "1rdecvu", "28hnlsl"], 1))
-    );
+    assert_eq!(shown, Some(1));
 }
 
 #[test]

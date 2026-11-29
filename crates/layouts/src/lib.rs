@@ -7,31 +7,30 @@
 //!   changed rewritten. Nothing in the file is dropped, understood or not ([`layout`]
 //!   describes the format as real files hold it).
 //! - [`open`] turns a layout into a [`Dashboard`]: Foxglove's splits in two into splits
-//!   of several children with their shares, `Tab` panels into stacks of tabs, and each
-//!   panel into this app's kind for it where there is one. It says, in [`Unshown`], what
-//!   the dashboard does not show: panels of kinds this app does not have yet, settings
-//!   it does not use, plot series it does not draw, tab titles, variables, user scripts.
+//!   of several children with their shares, `Tab` panels into the dashboard's Tab panels
+//!   with their titled tabs, and every other panel into a panel of its type with
+//!   Foxglove's settings for it, whole. It says, in [`Unshown`], what the dashboard does
+//!   not show: panels it cannot hold (settings that are not an object, a Tab panel that
+//!   holds itself, past 100 panels), variables, user scripts, playback settings. Which
+//!   panel types the app draws is the UI's registry's to say; a type it does not draw yet
+//!   keeps its tile and settings.
 //! - [`save`] writes a dashboard back into the layout it was opened from, changing only
 //!   what the dashboard changed, and keeping everything it does not show, or into a layout
 //!   of its own.
 //!
-//! | Foxglove panel | Shown as |
+//! | Foxglove panel | Opened as |
 //! |---|---|
-//! | `3D`, `3D Panel` | Scene |
-//! | `Plot` | Plot, of the paths of the series Foxglove draws (at most 8) |
-//! | `Image`, `ImageViewPanel` | Camera, of the image topic |
-//! | `RosOut` (Log) | Log |
-//! | `RawMessages` | Raw Messages, of a whole topic; one showing a field or a filter of a message is not shown yet |
-//! | `Tab` | Stacks of tabs |
-//! | `disrupt.Control`, `disrupt.Readings` | Control, Readings: this app's own, so that a dashboard saved as a layout keeps them |
-//! | State Transitions, Map, Gauge, Indicator, Table, Teleop, Publish, Service Call, Parameters, Diagnostics, Data Source Info, User Scripts, Variable Slider, Markdown, Audio, Topic Graph, Transform Tree, extension panels | not shown yet; kept with their settings |
+//! | `Tab` | a Tab panel: each tab's title, what it holds arranged as it was, the tab shown |
+//! | `disrupt.Control`, `disrupt.Readings` | Control, Readings: this app's own, so that a machine dashboard saved as a layout keeps them |
+//! | every other type, extension panels too | a generic panel of that type, with its settings whole |
 //!
-//! A plot's series and a camera's topic are message paths and topics, which the app does
-//! not plot or show from yet; they are carried across as the signal names and camera
-//! names the dashboard holds.
+//! A dashboard's own kinds that no layout opens as are written as Foxglove's: a Scene as
+//! `3D`, a plot as `Plot` of its signals' paths, a camera as `Image`, the log as `RosOut`,
+//! Raw Messages as `RawMessages` of its topic.
 //!
 //! The crate does no I/O and runs no async: text in, text out.
 
+mod convert;
 pub mod json;
 mod kinds;
 pub mod layout;

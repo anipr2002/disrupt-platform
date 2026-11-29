@@ -24,6 +24,7 @@ import {
   type Panel,
   type Placed,
   panelsOf,
+  pathKey,
   place,
   type Rect,
   type Room,
@@ -42,7 +43,7 @@ import {
 import { FOCUS, ICON_BUTTON } from "../ui/styles";
 
 /** Room each stack's tab bar takes, and each divider. */
-export const ROOM: Room = { tabBar: 32, divider: 1 };
+export const ROOM: Room = { tabBar: 32, divider: 1, pageBar: 32 };
 
 /** Least room a stack keeps along a split: across a row, and down a column. */
 const LEAST_PX = { row: 160, column: 96 };
@@ -54,7 +55,6 @@ const DRAG_THRESHOLD = 4;
 const KEY_STEP = 0.02;
 const KEY_STEP_SHIFT = 0.1;
 
-const pathKey = (path: readonly number[]) => path.join(".");
 const dividerKey = (d: Pick<DividerPlace, "path" | "index">) =>
   `${pathKey(d.path)}|${d.index}`;
 

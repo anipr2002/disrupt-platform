@@ -7,11 +7,9 @@ publish.workspace = true
 
 [dependencies]
 disrupt-dashboards = { path = "../dashboards" }
-thiserror.workspace = true
-
-[dev-dependencies]
-# Only to check that this crate's own JSON reader decodes what serde_json decodes.
+# Panels' settings, as dashboards keep them.
 serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
