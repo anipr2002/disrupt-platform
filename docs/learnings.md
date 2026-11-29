@@ -4687,3 +4687,33 @@ Jazzy in `scripts/ros/`, one Mac.
 - **A side panel's inner width is not the end of its slide.** `SidePanel` keeps its
   content at full width while the outer container animates, so a test waiting on the
   inner width took its screenshot mid-slide; wait on `[data-panel=…]`.
+
+## 2026-11-29: reading and writing Foxglove's layouts (`crates/layouts`)
+
+Foxglove layout files read, written back byte for byte, opened as dashboards and saved
+back, on 15 real layouts from 12 repositories, four of them Foxglove's own.
+
+- **serde_json cannot keep a file as written without changing the whole workspace.**
+  `preserve_order` and `arbitrary_precision` are Cargo features, unified across every
+  crate built together, so the crate reads JSON itself: keys in order (twice when written
+  twice), numbers as their text, and the text of every unchanged value copied back.
+- **Real layouts' Tab panels hold arrangements, not panels.** More Tab panels in the
+  fixtures hold splits of several panels than one panel per tab; a dashboard's tab stacks
+  hold panels, so those are flattened (and said to be) until dashboards can hold an
+  arrangement per tab.
+- **Raw Messages is common and often shows a field.** 7 of the 15 layouts have one; in
+  bitbots' all nine show a field (`….data`) or a filter, which a panel of whole messages
+  cannot. Those are kept and said to be not shown; the rest open.
+- **A check that rescales should leave what it already rescaled alone.** Shares that add
+  up to one rarely sum to exactly 1.0, so dividing by their sum again changed them by a
+  rounding step each time a dashboard was checked; found when a layout's Raw Messages
+  panel stopped being left out and its split took three shares.
+- **GitHub's licence summary is wrong often enough to matter.** Of 14 repositories with
+  permissive-looking licences, two were not (CC BY-NC; no commercial redistribution), one
+  listed as MIT has an Apache-2.0 file, and one file's last commit carried a proprietary
+  notice the head has since replaced with MIT. Read the licence file at the commit copied.
+- **Foxglove now has two layout formats.** The app exports `configById` with a
+  react-mosaic tree; the SDK (0.77) builds a `content` tree of splits, tabs and stacks with
+  other panel names (`ThreeDee`, `Map`, `Log`), for notebooks. Only the first is read.
+- **Saving in place keeps a diff to what changed.** Each part of the file that holds the
+  same panels the same way, splits whose children do included, is written as it was.

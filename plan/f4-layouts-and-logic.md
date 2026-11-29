@@ -10,7 +10,13 @@ variables, write user scripts in TypeScript, and install the extensions they alr
   tree, global variables, user scripts and playback settings. It reads into today's
   Dashboards (splits and tab stacks) and writes back, unchanged where nothing changed.
   A panel or setting we do not have yet is kept as it was and shown as such, never
-  dropped.
+  dropped. *Built* in `crates/layouts` (2026-11-29), not yet in the app: 15 real layouts,
+  4 of them Foxglove's own, open and save back byte for byte where nothing changed. Until
+  dashboards can hold them, a panel with no kind here is left out of the dashboard and
+  put back beside its neighbour on saving (a placeholder kind would keep its tile), Tab
+  panels whose tabs hold splits show one panel per tab with no titles, and panels past a
+  dashboard's 32 are kept but not shown. A Raw Messages panel of a field or a filtered
+  part of a message is not shown yet.
 - Layouts are kept per person on this computer, in folders, with history; shared layouts
   come from the platform (F6). Generating a layout for the open data, as Foxglove 3.2
   does, follows.
