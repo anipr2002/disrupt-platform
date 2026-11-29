@@ -1736,6 +1736,7 @@ dependencies = [
  "foxglove",
  "lz4",
  "mcap",
+ "rayon",
  "tempfile",
  "thiserror 2.0.21",
  "zstd",

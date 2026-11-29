@@ -16,6 +16,9 @@ bytes = "1"
 mcap = "0.26"
 # MCAP and ROS 1 bags compress chunks with LZ4 frames; the same crate as `mcap` uses.
 lz4 = "1.28"
+# Chunks are decompressed on its thread pool, several at once, so a topic over a whole
+# file reads in the time of the file divided by the cores.
+rayon.workspace = true
 thiserror.workspace = true
 # MCAP compresses chunks with zstd; the same crate as `mcap` uses.
 zstd = "0.14"

@@ -42,6 +42,11 @@
 //! belongs on an async thread. A [`Recording`] reads with positioned reads and holds no
 //! cursor, so it can be shared between threads.
 //!
+//! A read of many blocks, such as one topic over a whole file, decompresses them on
+//! rayon's thread pool, several at once and ahead of need, so it takes the time of the
+//! file divided by the cores; what it holds ahead is bounded by bytes ([`Messages`],
+//! [`READ_AHEAD`]).
+//!
 //! ROS 2 `.db3` and PX4 ULog files are to come. [`Format`] is where they will be told
 //! apart, and each will be one more way of finding a file's blocks of messages (MCAP's
 //! chunks, a bag's chunks) and the messages in a block; reading ranges, finding the
@@ -64,7 +69,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
-pub use read::Messages;
+pub use read::{Messages, READ_AHEAD};
 pub use recording::Recording;
 pub use source::{Merged, Source};
 

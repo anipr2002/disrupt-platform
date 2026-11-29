@@ -2,7 +2,7 @@
 //! reading it through in order:
 //!
 //! ```sh
-//! scripts/agents/slot.sh heavy -- cargo run --release -p disrupt-files --example large -- <folder> [gigabytes]
+//! scripts/agents/slot.sh heavy -- cargo run --release -p disrupt-files --example large -- <folder> [gigabytes] [one]
 //! ```
 //!
 //! Writes `<folder>/large.mcap` the first time, about `gigabytes` (default 3) on disk: a
@@ -13,7 +13,11 @@
 //! ten seconds and over the whole file, the camera over one second, the latest message on
 //! every topic halfway through; the `mcap` crate's linear reader going through the whole
 //! file for one topic, as a reader with no index must; and opening a copy (an APFS clone)
-//! whose summary is cut off. Delete the folder afterwards: the file is gigabytes.
+//! whose summary is cut off. Reads decompress chunks on every core, reading ahead by the
+//! default budget; with `one` after the size, they read one chunk at a time on the calling
+//! thread instead, and the rest is left out. To compare the memory each way holds, run the
+//! built example under `/usr/bin/time -l` once each way, after the file is written. Delete
+//! the folder afterwards: the file is gigabytes.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -22,7 +26,7 @@ use std::io::{BufReader, BufWriter, Read, Seek};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use disrupt_files::{Recording, Topics};
+use disrupt_files::{READ_AHEAD, Recording, Topics};
 use mcap::records::MessageHeader;
 use mcap::sans_io::{SummaryReadEvent, SummaryReader};
 use mcap::{Compression, WriteOptions, Writer};
@@ -215,8 +219,12 @@ fn ms(d: Duration) -> String {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
-    let folder = args.next().ok_or("usage: large <folder> [gigabytes]")?;
+    let folder = args
+        .next()
+        .ok_or("usage: large <folder> [gigabytes] [one]")?;
     let gigabytes: f64 = args.next().map_or(Ok(3.0), |g| g.parse())?;
+    let one_at_a_time = args.next().is_some_and(|a| a == "one");
+    let read_ahead = if one_at_a_time { 0 } else { READ_AHEAD };
     let path = Path::new(&folder).join("large.mcap");
     if !path.exists() {
         std::fs::create_dir_all(&folder)?;
@@ -249,6 +257,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         summary_len as f64 / 1e3,
     );
     println!("open, listing topics, counts and time range: {}", ms(open));
+    println!(
+        "reading {}",
+        if one_at_a_time {
+            "one chunk at a time".to_owned()
+        } else {
+            format!("ahead on every core, by up to {} MiB", read_ahead >> 20)
+        }
+    );
 
     let middle = time.start() + (time.end() - time.start()) / 2;
     let reads = [
@@ -277,7 +293,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (took, (count, bytes)) = median(|| {
             let mut count = 0u64;
             let mut bytes = 0u64;
-            for message in recording.messages(&topics, from..=to) {
+            for message in recording
+                .messages(&topics, from..=to)
+                .read_ahead(read_ahead)
+            {
                 count += 1;
                 bytes += message?.data.len() as u64;
             }
@@ -299,6 +318,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
 
+    if one_at_a_time {
+        return Ok(());
+    }
     let (took, latest) = median(|| Ok(recording.latest(&Topics::All, middle)?))?;
     println!(
         "latest on every topic halfway through: {} messages in {}",

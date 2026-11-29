@@ -449,6 +449,53 @@ fn a_damaged_chunk_should_end_the_messages_with_where_it_is() {
 }
 
 #[test]
+fn a_damaged_chunk_read_ahead_should_fail_only_in_its_place() {
+    let file = robot_file();
+    let start = chunks(&file.path)[10].2;
+    damage_chunks(&file.path, |i, _, _| i == 10);
+
+    let results: Vec<_> = open(&file).messages(&Topics::All, ..).collect();
+
+    let (read, failed) = results.split_at(results.len() - 1);
+    assert_eq!(
+        (
+            read.iter()
+                .map(|r| Seen::from(r.as_ref().expect("read before the damage")))
+                .collect::<Vec<_>>(),
+            matches!(failed, [Err(FileError::Damaged { .. })])
+        ),
+        (expected(&file.logged, |l| l.log_time < start), true)
+    );
+}
+
+#[test]
+fn reading_one_block_at_a_time_should_give_the_same_messages() {
+    let mut logged = robot();
+    for (i, message) in logged.iter_mut().enumerate() {
+        if message.topic == "/camera" {
+            message.log_time -= 300 * MS + (i as u64 % 7);
+        }
+    }
+    let file = written(Some(McapCompression::Zstd), logged);
+
+    assert_eq!(
+        seen(open(&file).messages(&Topics::All, ..).read_ahead(0)),
+        expected(&file.logged, |_| true)
+    );
+}
+
+#[test]
+fn messages_should_outlive_their_recording() {
+    let file = robot_file();
+    let messages = open(&file).messages(&Topics::only(["/log"]), ..);
+
+    assert_eq!(
+        seen(messages),
+        expected(&file.logged, |l| l.topic == "/log")
+    );
+}
+
+#[test]
 fn the_latest_should_be_the_last_message_on_each_topic_by_then() {
     let file = robot_file();
     let at = T0 + 2_222 * MS;

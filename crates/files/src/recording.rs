@@ -2,6 +2,7 @@
 
 use std::ops::RangeBounds;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::disk::Disk;
 use crate::index::Index;
@@ -20,7 +21,8 @@ pub(crate) struct Opened {
 /// reading its own range at once.
 #[derive(Debug)]
 pub struct Recording {
-    reader: Reader,
+    /// Shared with the threads that read blocks ahead for [`Recording::messages`].
+    reader: Arc<Reader>,
     summary: Summary,
 }
 
@@ -44,11 +46,11 @@ impl Recording {
             });
         };
         Ok(Self {
-            reader: Reader {
+            reader: Arc::new(Reader {
                 disk,
                 format,
                 index: opened.index,
-            },
+            }),
             summary: opened.summary,
         })
     }
@@ -70,9 +72,12 @@ impl Recording {
 
     /// The messages on `topics` logged within `range` (nanoseconds since the Unix epoch),
     /// in log-time order. Reads nothing until it is iterated; then reads and decompresses
-    /// only the blocks that can hold such messages, one at a time, so iterating blocks.
-    pub fn messages(&self, topics: &Topics, range: impl RangeBounds<u64>) -> Messages<'_> {
-        Messages::new(&self.reader, topics, range)
+    /// only the blocks that can hold such messages, several at once on rayon's threads
+    /// and ahead of need, within a budget of memory ([`Messages`] says how). Iterating
+    /// blocks. The messages keep the file open, not the recording, so they can outlive it
+    /// and be moved to another thread.
+    pub fn messages(&self, topics: &Topics, range: impl RangeBounds<u64>) -> Messages {
+        Messages::new(self.reader.clone(), topics, range)
     }
 
     /// The last message on each of `topics` logged at or before `at`, one per topic, in

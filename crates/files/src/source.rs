@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::ops::RangeBounds;
 use std::path::Path;
 
-use crate::{FileError, Message, Messages, Recording, Summary, Topics};
+use crate::{FileError, Message, Messages, READ_AHEAD, Recording, Summary, Topics};
 
 /// Recordings opened as one, as when a robot's day is split across files, or a bag and
 /// an MCAP file were recorded side by side. Their messages are merged into one stream in
@@ -62,8 +62,9 @@ impl Source {
 
     /// The messages on `topics` logged within `range`, from every recording, in log-time
     /// order. Of messages logged at the same time, those of a recording given earlier
-    /// come first. Reads as [`Recording::messages`] does, so iterating blocks.
-    pub fn messages(&self, topics: &Topics, range: impl RangeBounds<u64> + Clone) -> Merged<'_> {
+    /// come first. Reads as [`Recording::messages`] does, the recordings sharing one
+    /// budget for reading ahead, so iterating blocks.
+    pub fn messages(&self, topics: &Topics, range: impl RangeBounds<u64> + Clone) -> Merged {
         Merged::new(
             self.recordings
                 .iter()
@@ -98,11 +99,12 @@ impl From<Vec<Recording>> for Source {
 }
 
 /// The messages of several recordings merged into log-time order, read as they are asked
-/// for, so iterating blocks.
+/// for, so iterating blocks. Each recording reads ahead as [`Messages`] does, within an
+/// equal share of one budget ([`READ_AHEAD`] unless set by [`Merged::read_ahead`]).
 ///
 /// An error from any recording ends the iteration: after one, nothing more is returned.
-pub struct Merged<'a> {
-    streams: Vec<Messages<'a>>,
+pub struct Merged {
+    streams: Vec<Messages>,
     /// The next message of each stream, once it has been read.
     heads: Vec<Option<Message>>,
     /// The log time of each stream's next message, and which stream.
@@ -113,8 +115,8 @@ pub struct Merged<'a> {
     failed: bool,
 }
 
-impl<'a> Merged<'a> {
-    fn new(streams: Vec<Messages<'a>>) -> Self {
+impl Merged {
+    fn new(streams: Vec<Messages>) -> Self {
         let heads = streams.iter().map(|_| None).collect();
         Self {
             streams,
@@ -124,6 +126,21 @@ impl<'a> Merged<'a> {
             error: None,
             failed: false,
         }
+        .read_ahead(READ_AHEAD)
+    }
+
+    /// Reads ahead by at most `bytes` of decompressed blocks in all, each recording by an
+    /// equal share, instead of [`READ_AHEAD`]. Zero reads each recording one block at a
+    /// time, on the calling thread. Takes effect from the next block read.
+    #[must_use]
+    pub fn read_ahead(mut self, bytes: u64) -> Self {
+        let share = bytes / u64::try_from(self.streams.len().max(1)).unwrap_or(u64::MAX);
+        self.streams = self
+            .streams
+            .into_iter()
+            .map(|stream| stream.read_ahead(share))
+            .collect();
+        self
     }
 
     /// Reads the next message of stream `i` into its place.
@@ -136,7 +153,7 @@ impl<'a> Merged<'a> {
     }
 }
 
-impl Iterator for Merged<'_> {
+impl Iterator for Merged {
     type Item = Result<Message, FileError>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -162,5 +179,38 @@ impl Iterator for Merged<'_> {
             self.error = Some(error);
         }
         Some(Ok(message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    fn bag() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/bags/plain.bag")
+    }
+
+    fn budgets(merged: &Merged) -> Vec<u64> {
+        merged.streams.iter().map(Messages::budget).collect()
+    }
+
+    #[test]
+    fn merged_recordings_should_share_the_default_read_ahead() {
+        let source = Source::open([bag(), bag()]).expect("opens");
+
+        let merged = source.messages(&Topics::All, ..);
+
+        assert_eq!(budgets(&merged), [READ_AHEAD / 2, READ_AHEAD / 2]);
+    }
+
+    #[test]
+    fn merged_recordings_should_share_a_read_ahead_given() {
+        let source = Source::open([bag(), bag(), bag()]).expect("opens");
+
+        let merged = source.messages(&Topics::All, ..).read_ahead(30);
+
+        assert_eq!(budgets(&merged), [10, 10, 10]);
     }
 }

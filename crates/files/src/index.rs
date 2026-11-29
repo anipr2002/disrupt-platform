@@ -52,6 +52,14 @@ impl Block {
         }
     }
 
+    /// How many bytes it decompresses to, when the index says.
+    pub(crate) fn plain(&self) -> Option<u64> {
+        match self.stored {
+            Stored::At { plain, .. } => Some(plain),
+            Stored::BagChunk { .. } => None,
+        }
+    }
+
     /// Whether the block can hold messages logged from `lo` to `hi`, both included.
     pub(crate) fn overlaps(&self, lo: u64, hi: u64) -> bool {
         self.start <= hi && self.end >= lo
