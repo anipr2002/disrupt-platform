@@ -189,7 +189,7 @@ impl Reader {
 
 /// What colours the points, resolved against the cloud's fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Plan {
+pub(crate) enum Plan {
     Flat,
     Value(Reader, String),
     Packed(Reader, String, bool),
@@ -228,7 +228,7 @@ pub(crate) fn auto_colour(names: &[&str], packed: bool, separate: bool) -> Colou
 }
 
 impl Layout<'_> {
-    fn usable(&self, name: &str) -> Option<Reader> {
+    pub(crate) fn usable(&self, name: &str) -> Option<Reader> {
         self.fields
             .iter()
             .find(|f| f.name == name && f.usable(self.point_step))
@@ -261,7 +261,9 @@ impl Layout<'_> {
         whole.min(self.height)
     }
 
-    fn plan(&self, colour: &ColourBy, problems: &mut Vec<String>) -> Plan {
+    /// What colours the points: `colour` resolved against the fields, Foxglove's automatic
+    /// choice offering packed colours only when `packed` allows them.
+    pub(crate) fn plan(&self, colour: &ColourBy, packed: bool, problems: &mut Vec<String>) -> Plan {
         let names: Vec<&str> = self
             .fields
             .iter()
@@ -269,7 +271,7 @@ impl Layout<'_> {
             .map(|f| f.name.as_str())
             .collect();
         let colour = match colour {
-            ColourBy::Auto => auto_colour(&names, true, true),
+            ColourBy::Auto => auto_colour(&names, packed, true),
             other => other.clone(),
         };
         let alpha = matches!(colour, ColourBy::Rgba(_));
@@ -344,7 +346,7 @@ pub(crate) fn read_points(
             "{total} points are more than can be drawn"
         )));
     }
-    let plan = layout.plan(&options.colour, problems);
+    let plan = layout.plan(&options.colour, true, problems);
     let big = layout.big_endian;
     let data = layout.data;
 
@@ -397,34 +399,7 @@ pub(crate) fn read_points(
         ),
     };
 
-    let (colours, colour_field) = match &plan {
-        Plan::Flat => (PointColours::Flat, String::new()),
-        Plan::Value(reader, name) => {
-            let values: Vec<f32> = offsets
-                .iter()
-                .map(|&at| reader.read(data, at, big) as f32)
-                .collect();
-            let (min, max) = finite_range(&values);
-            (PointColours::Values { values, min, max }, name.clone())
-        }
-        Plan::Packed(reader, name, alpha) => {
-            let mut rgba = Vec::with_capacity(offsets.len() * 4);
-            for &at in &offsets {
-                let [b, g, r, a] = reader.read_packed(data, at, big).to_le_bytes();
-                rgba.extend_from_slice(&[r, g, b, if *alpha { a } else { 255 }]);
-            }
-            (PointColours::Rgba(rgba), name.clone())
-        }
-        Plan::Fields(readers) => {
-            let mut rgba = Vec::with_capacity(offsets.len() * 4);
-            for &at in &offsets {
-                for reader in readers {
-                    rgba.push(reader.map_or(0, |r| unit_byte(r.read_normalised(data, at, big))));
-                }
-            }
-            (PointColours::Rgba(rgba), String::new())
-        }
-    };
+    let (colours, colour_field) = colours(&plan, data, big, offsets.iter().copied(), offsets.len());
 
     Ok(Points {
         owner: 0,
@@ -445,6 +420,44 @@ pub(crate) fn read_points(
         voxel_m: thinned.voxel_m,
         size: 0.0,
     })
+}
+
+/// The colour data `plan` needs for the `n` points at `offsets`, and the field it came
+/// from.
+pub(crate) fn colours(
+    plan: &Plan,
+    data: &[u8],
+    big: bool,
+    offsets: impl Iterator<Item = usize>,
+    n: usize,
+) -> (PointColours, String) {
+    match plan {
+        Plan::Flat => (PointColours::Flat, String::new()),
+        Plan::Value(reader, name) => {
+            let values: Vec<f32> = offsets
+                .map(|at| reader.read(data, at, big) as f32)
+                .collect();
+            let (min, max) = finite_range(&values);
+            (PointColours::Values { values, min, max }, name.clone())
+        }
+        Plan::Packed(reader, name, alpha) => {
+            let mut rgba = Vec::with_capacity(n * 4);
+            for at in offsets {
+                let [b, g, r, a] = reader.read_packed(data, at, big).to_le_bytes();
+                rgba.extend_from_slice(&[r, g, b, if *alpha { a } else { 255 }]);
+            }
+            (PointColours::Rgba(rgba), name.clone())
+        }
+        Plan::Fields(readers) => {
+            let mut rgba = Vec::with_capacity(n * 4);
+            for at in offsets {
+                for reader in readers {
+                    rgba.push(reader.map_or(0, |r| unit_byte(r.read_normalised(data, at, big))));
+                }
+            }
+            (PointColours::Rgba(rgba), String::new())
+        }
+    }
 }
 
 /// The smallest and largest finite values, or NaN and NaN when none is finite.
