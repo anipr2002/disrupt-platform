@@ -339,18 +339,60 @@ pub(crate) mod tests {
         assert_eq!(Reader::new(&frame).skip(), Err(CborError::Segmented(0)));
     }
 
-    #[test]
-    fn skip_should_give_up_on_nesting_deeper_than_any_message() {
-        let mut writer = Writer::default();
-        for _ in 0..=MOST_NESTING + 1 {
-            writer = writer.header(Header::Array(Some(1)));
-        }
-        let frame = writer.unsigned(0).frame();
+    /// Every way one item holds another.
+    const HOLDERS: [&str; 6] = [
+        "array",
+        "map key",
+        "map value",
+        "array of unknown length",
+        "map of unknown length",
+        "tag",
+    ];
 
-        assert!(matches!(
-            Reader::new(&frame).skip(),
-            Err(CborError::TooDeep(_))
-        ));
+    /// Items held one inside another `levels` deep, with a number at the bottom.
+    fn nested(holder: &str, levels: usize) -> Vec<u8> {
+        if levels == 0 {
+            return Writer::default().unsigned(0).0;
+        }
+        let inner = nested(holder, levels - 1);
+        let writer = Writer::default();
+        match holder {
+            "array" => writer.header(Header::Array(Some(1))).raw(&inner),
+            "map key" => writer.map(1).raw(&inner).unsigned(0),
+            "map value" => writer.map(1).text("k").raw(&inner),
+            "array of unknown length" => writer
+                .header(Header::Array(None))
+                .raw(&inner)
+                .header(Header::Break),
+            "map of unknown length" => writer
+                .header(Header::Map(None))
+                .text("k")
+                .raw(&inner)
+                .header(Header::Break),
+            _ => writer.header(Header::Tag(1)).raw(&inner),
+        }
+        .0
+    }
+
+    #[test]
+    fn skip_should_step_over_items_nested_as_deep_as_allowed() {
+        for holder in HOLDERS {
+            let frame = Bytes::from(nested(holder, MOST_NESTING));
+
+            assert_eq!(Reader::new(&frame).skip(), Ok(()), "{holder}");
+        }
+    }
+
+    #[test]
+    fn skip_should_give_up_on_nesting_deeper_than_allowed() {
+        for holder in HOLDERS {
+            let frame = Bytes::from(nested(holder, MOST_NESTING + 1));
+
+            assert!(
+                matches!(Reader::new(&frame).skip(), Err(CborError::TooDeep(_))),
+                "{holder}"
+            );
+        }
     }
 
     #[test]

@@ -26,9 +26,17 @@
 //!
 //! **When the reader falls behind**, the connection stops reading the socket, exactly as
 //! `crates/foxglove-ws` does, and counts each wait in [`Stats`]; waits that matter arrive
-//! as [`Event::HeldBack`]. rosbridge on ROS 2 then fills its write queue of 1,000 messages
-//! and drops the newest, writing a warning to its log; on ROS 1 it keeps everything in
-//! memory.
+//! as [`Event::HeldBack`]. rosbridge on ROS 2 then fills this client's write queue of 1,000
+//! messages and drops the newest. It writes a warning to its log, but the warning goes into
+//! the same full queue, so this client never sees it; the hold is the only sign. rosbridge
+//! on ROS 1 drops nothing itself: the one thread that serves a topic waits for this
+//! client's socket, which stalls the topic for every client of that rosbridge, and the
+//! publishing node's own queue overflows instead.
+//!
+//! **Messages too long for rosbridge.** rosbridge 2.7 cannot split a `cbor-raw` message
+//! longer than its `max_message_size` (10 MB as launched), so it drops it and logs the
+//! message's bytes as text, naming the client but no request. Such a message never
+//! arrives. rosbridge 0.11 on ROS 1 has no such limit.
 
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
@@ -84,13 +92,20 @@ pub struct Options {
     /// How often to list the topics again.
     pub refresh_every: Duration,
     /// Whether to read rosbridge's log on `/rosout` to find what it refused.
+    ///
+    /// Beware one thing it costs rosbridge 2.7: when any of its clients is sent a `cbor-raw`
+    /// message too long to send, the line it logs about it is longer still, and sending
+    /// that line to a client reading `/rosout` raw fails the same way. Each failure logs a
+    /// longer line, until no client reads `/rosout` raw: rosbridge's log grew by 225 MB in
+    /// 4 s that way (`docs/learnings.md`, 2026-11-29).
     pub watch_log: bool,
     /// The topic to take the robot's time from, when it is published.
     pub clock_topic: Option<String>,
     /// Asks rosbridge to split anything it sends this connection that is longer than this
     /// many characters into fragments, which the client puts back together. rosbridge
-    /// splits JSON this way; see `docs/learnings.md` on what it does to a `cbor-raw`
-    /// message that long. Unset, rosbridge splits only past its own `max_message_size`.
+    /// splits JSON this way, but drops a `cbor-raw` message that long instead (see
+    /// [`watch_log`](Self::watch_log) for what else that does). Unset, rosbridge splits
+    /// only past its own `max_message_size`, which it will not let a client raise.
     pub fragment_size: Option<usize>,
 }
 
@@ -167,8 +182,9 @@ pub enum Event {
         /// rosbridge's words.
         reason: String,
     },
-    /// rosbridge warned about something not tied to one request, such as dropping
-    /// messages because a client's queue was full, or sent a `status` message.
+    /// rosbridge warned about something not tied to one request, or sent a `status`
+    /// message. "Write queue full, dropping outgoing message" says some client's queue was
+    /// full, not whose; it never reaches the client whose queue it is.
     BridgeLog {
         /// How serious it is.
         level: Level,
@@ -1265,6 +1281,16 @@ mod tests {
                 .map(|(name, value)| (Arc::from(*name), value.clone()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn connections_should_be_numbered_apart() {
+        // Their requests' ids must differ, since every client of a rosbridge reads the same
+        // log lines naming them.
+        let numbers: std::collections::HashSet<u64> =
+            (0..100).map(|_| connection_number()).collect();
+
+        assert_eq!(numbers.len(), 100);
     }
 
     #[test]
