@@ -228,7 +228,6 @@ pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projectio
     });
     let made = made.map(|made| builder.limit(made, 1));
     builder.whole_layout();
-    let made = made.map(normalise);
     let panels: HashMap<&str, &Panel> = builder
         .shown
         .iter()
@@ -248,29 +247,6 @@ pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projectio
         titles: builder.titles,
         wrappers: builder.wrappers,
     })
-}
-
-/// Shares made to add up to 1, as the dashboard's check makes them.
-fn normalise(made: Made) -> Made {
-    match made {
-        Made::Split {
-            direction,
-            children,
-            sizes,
-            origin,
-            levers,
-        } => {
-            let total: f64 = sizes.iter().sum();
-            Made::Split {
-                direction,
-                children: children.into_iter().map(normalise).collect(),
-                sizes: sizes.iter().map(|s| s / total).collect(),
-                origin,
-                levers,
-            }
-        }
-        stack => stack,
-    }
 }
 
 fn node_of(made: &Made, panels: &HashMap<&str, &Panel>) -> Node {
@@ -935,24 +911,61 @@ mod tests {
     }
 
     #[test]
-    fn open_should_give_panels_whose_ids_read_the_same_ids_of_their_own() {
-        let opened =
-            opened(r#"{"layout": {"first": "3D!a b", "second": "3D!a?b", "direction": "row"}}"#);
+    fn open_should_keep_dashes_and_underscores_after_the_bang() {
+        let opened = opened(
+            r#"{"layout": {"first": "3D!a-b", "second": "RosOut!c_d", "direction": "row"}}"#,
+        );
 
         let ids: Vec<&str> = opened.panels.iter().map(|(d, _)| d.as_str()).collect();
-        assert_eq!(ids, ["3D-a_b", "3D-a_b-2"]);
+        assert_eq!(ids, ["a-b", "c_d"]);
+    }
+
+    #[test]
+    fn open_should_say_which_series_of_a_plot_are_not_drawn() {
+        let opened = opened(
+            r#"{"configById": {"Plot!p": {"paths": [{"value": "/a", "enabled": false}]}},
+            "layout": "Plot!p"}"#,
+        );
+
+        assert_eq!(
+            opened.unshown,
+            vec![Unshown::Series {
+                panel: "Plot!p".to_owned(),
+                hidden: vec!["/a".to_owned()],
+                past_limit: Vec::new()
+            }]
+        );
+    }
+
+    #[test]
+    fn open_should_give_panels_whose_ids_read_the_same_ids_of_their_own() {
+        let opened = opened(
+            r#"{"layout": {"first": "3D!a b", "second": {"first": "3D!a?b", "second":
+            "3D!a#b", "direction": "row"}, "direction": "row"}}"#,
+        );
+
+        let ids: Vec<&str> = opened.panels.iter().map(|(d, _)| d.as_str()).collect();
+        assert_eq!(ids, ["3D-a_b", "3D-a_b-2", "3D-a_b-3"]);
+    }
+
+    #[test]
+    fn open_should_keep_dashes_and_underscores_in_an_id_it_rewrites() {
+        let opened = opened(r#"{"layout": "3D!a b-c_d"}"#);
+
+        assert_eq!(opened.panels[0].0, "3D-a_b-c_d");
     }
 
     #[test]
     fn open_should_shorten_ids_too_long_for_a_dashboard() {
         let long = "x".repeat(70);
         let opened = opened(&format!(
-            r#"{{"layout": {{"first": "3D!{long}", "second": "RosOut!{long}",
+            r#"{{"layout": {{"first": "3D!{long} a", "second": "3D!{long} b",
             "direction": "row"}}}}"#
         ));
 
-        let lengths: Vec<usize> = opened.panels.iter().map(|(d, _)| d.len()).collect();
-        assert_eq!(lengths, [64, 64]);
+        let ids: Vec<&str> = opened.panels.iter().map(|(d, _)| d.as_str()).collect();
+        let expected = format!("3D-{}", "x".repeat(61));
+        assert_eq!(ids, [expected.clone(), format!("{}-2", &expected[..62])]);
     }
 
     #[test]
@@ -1145,6 +1158,25 @@ mod tests {
                     names: vec!["version".to_owned()]
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn open_should_say_which_playback_settings_are_not_foxgloves_defaults() {
+        let opened = opened(
+            r#"{"configById": {}, "playbackConfig": {"speed": 1, "messageOrder":
+            "headerStamp", "loop": 1, "repeat": true}}"#,
+        );
+
+        assert_eq!(
+            opened.unshown,
+            vec![Unshown::Playback {
+                settings: vec![
+                    "messageOrder headerStamp".to_owned(),
+                    "loop 1".to_owned(),
+                    "repeat".to_owned()
+                ]
+            }]
         );
     }
 

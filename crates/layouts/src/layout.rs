@@ -497,6 +497,15 @@ mod tests {
     }
 
     #[test]
+    fn layouts_should_be_equal_when_their_files_hold_the_same_however_written() {
+        let one = read(r#"{"layout": "3D!a"}"#);
+        let spaced = read("{\n  \"layout\" : \"3D!a\"\n}");
+        let other = read(r#"{"layout": "3D!b"}"#);
+
+        assert_eq!((one == spaced, one == other), (true, false));
+    }
+
+    #[test]
     fn write_should_give_back_the_text_read() {
         let text = "{\n  \"configById\": {\n    \"3D!a\": {}\n  },\n  \"layout\": \"3D!a\"\n}\n";
 
@@ -560,12 +569,18 @@ mod tests {
 
     #[test]
     fn tab_should_show_the_first_tab_when_the_active_one_does_not_exist() {
-        let layout = read(
-            r#"{"configById": {"Tab!t": {"activeTabIdx": 5, "tabs": [{"title": "A"}]}},
-            "layout": "Tab!t"}"#,
-        );
+        let active = |index: &str| {
+            let layout = read(&format!(
+                r#"{{"configById": {{"Tab!t": {{"activeTabIdx": {index}, "tabs": [{{"title":
+                "A"}}, {{"title": "B"}}]}}}}, "layout": "Tab!t"}}"#
+            ));
+            layout.tab("Tab!t").map(|t| t.active)
+        };
 
-        assert_eq!(layout.tab("Tab!t").map(|t| t.active), Ok(0));
+        assert_eq!(
+            ["1", "2", "5", "-1", "0.5", "\"1\""].map(active),
+            [Ok(1), Ok(0), Ok(0), Ok(0), Ok(0), Ok(0)]
+        );
     }
 
     #[test]

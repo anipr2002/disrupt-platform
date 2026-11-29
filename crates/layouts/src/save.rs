@@ -830,6 +830,33 @@ mod tests {
     }
 
     #[test]
+    fn save_should_write_the_share_of_a_split_merged_from_the_second_side() {
+        let text = r#"{
+  "layout": {
+    "first": "3D!a",
+    "second": {
+      "first": "3D!b",
+      "second": "3D!c",
+      "direction": "row",
+      "splitPercentage": 25
+    },
+    "direction": "row",
+    "splitPercentage": 60
+  }
+}"#;
+        let original = layout(text);
+        let mut dashboard = dashboard_of(&original);
+        if let Some(Node::Split { sizes, .. }) = &mut dashboard.layout {
+            *sizes = vec![0.6, 0.2, 0.2];
+        }
+
+        assert_eq!(
+            saved(&dashboard, &original),
+            text.replace("\"splitPercentage\": 25", "\"splitPercentage\": 50")
+        );
+    }
+
+    #[test]
     fn save_should_rewrite_only_what_a_plot_shows() {
         let original = layout(SPLIT);
         let mut dashboard = dashboard_of(&original);
@@ -878,6 +905,64 @@ mod tests {
                 .json()
                 .get("layout")
         );
+    }
+
+    #[test]
+    fn save_should_put_a_panel_not_shown_back_beside_its_neighbour_in_a_new_tab_panel() {
+        let original = layout(SPLIT);
+        let mut dashboard = dashboard_of(&original);
+        let plot = Panel::Plot {
+            id: "p".to_owned(),
+            signals: vec!["/a.x".to_owned()],
+        };
+        dashboard.layout = Some(tabs(vec![scene("s"), plot], 0));
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        let tab = written.tab("Tab!s-tabs").expect("a new Tab panel");
+        assert_eq!(
+            tab.tabs.get(1).and_then(|t| t.layout.clone()),
+            layout(
+                r#"{"layout": {"first": "Plot!p", "second": "Teleop!t", "direction":
+                "column", "splitPercentage": 40}}"#
+            )
+            .tiling()
+            .cloned()
+        );
+    }
+
+    #[test]
+    fn save_should_put_a_panel_not_shown_back_beside_its_neighbour_taken_out_of_a_tab() {
+        let original = layout(
+            r#"{"configById": {"Tab!t": {"tabs": [{"title": "A", "layout": "3D!a"},
+            {"title": "B", "layout": {"first": "3D!b", "second": "Teleop!x", "direction":
+            "row", "splitPercentage": 70}}]}}, "layout": "Tab!t"}"#,
+        );
+        let mut dashboard = dashboard_of(&original);
+        dashboard.layout = Some(Node::Split {
+            direction: Direction::Column,
+            children: vec![tabs(vec![scene("a")], 0), tabs(vec![scene("b")], 0)],
+            sizes: vec![0.5, 0.5],
+        });
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written,
+            layout(
+                r#"{"configById": {}, "layout": {"first": "3D!a", "second": {"first":
+                "3D!b", "second": "Teleop!x", "direction": "row", "splitPercentage": 70},
+                "direction": "column", "splitPercentage": 50}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn save_should_add_no_tiling_to_a_layout_that_had_none() {
+        let text = r#"{"configById": {"3D!a": {}}}"#;
+        let original = layout(text);
+
+        assert_eq!(saved(&dashboard_of(&original), &original), text);
     }
 
     #[test]
@@ -954,6 +1039,30 @@ mod tests {
     }
 
     #[test]
+    fn save_should_not_give_a_new_panel_what_follows_the_bang_of_another() {
+        let original = layout(
+            r#"{"configById": {"Gauge!x-2": {}}, "layout": {"first": "Teleop!x", "second":
+            "RosOut!l", "direction": "row"}}"#,
+        );
+        let mut dashboard = dashboard_of(&original);
+        dashboard.layout = Some(Node::Split {
+            direction: Direction::Row,
+            children: vec![
+                tabs(vec![Panel::Log { id: "l".to_owned() }], 0),
+                tabs(vec![scene("x")], 0),
+            ],
+            sizes: vec![0.5, 0.5],
+        });
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written.panel_ids().collect::<Vec<_>>(),
+            ["Gauge!x-2", "3D!x-3"]
+        );
+    }
+
+    #[test]
     fn save_should_take_out_the_settings_of_a_panel_taken_out() {
         let original = layout(
             r#"{"configById": {"3D!s": {"followTf": "a"}, "RosOut!l": {}, "Orphan!o": {}},
@@ -998,6 +1107,15 @@ mod tests {
         let written = save(&dashboard, Some(&original)).expect("saved");
 
         assert_eq!(written.tab("Tab!t").map(|t| t.active), Ok(1));
+    }
+
+    #[test]
+    fn save_should_leave_a_tab_panel_that_names_no_tab_shown_as_it_was() {
+        let text = r#"{"configById": {"Tab!t": {"tabs": [{"title": "A", "layout": "3D!a"},
+            {"title": "B", "layout": "3D!b"}]}}, "layout": "Tab!t"}"#;
+        let original = layout(text);
+
+        assert_eq!(saved(&dashboard_of(&original), &original), text);
     }
 
     #[test]

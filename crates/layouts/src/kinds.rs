@@ -737,14 +737,58 @@ mod tests {
 
     #[test]
     fn same_kind_should_hold_only_for_types_that_show_the_same() {
-        let camera = Panel::Camera {
-            id: "c".to_owned(),
-            camera: "/c".to_owned(),
-        };
+        let types = [
+            "3D",
+            "3D Panel",
+            "Plot",
+            "Image",
+            "ImageViewPanel",
+            "RosOut",
+            "disrupt.Control",
+            "disrupt.Readings",
+            "Teleop",
+        ];
+        let panels = [
+            Panel::Scene { id: "s".to_owned() },
+            Panel::Plot {
+                id: "p".to_owned(),
+                signals: Vec::new(),
+            },
+            Panel::Camera {
+                id: "c".to_owned(),
+                camera: "/c".to_owned(),
+            },
+            Panel::Log { id: "l".to_owned() },
+            Panel::Control {
+                id: "k".to_owned(),
+                component: "arm".to_owned(),
+            },
+            Panel::Readings {
+                id: "r".to_owned(),
+                signals: Vec::new(),
+            },
+        ];
 
+        let matching: Vec<Vec<&str>> = panels
+            .iter()
+            .map(|panel| {
+                types
+                    .iter()
+                    .copied()
+                    .filter(|t| same_kind(t, panel))
+                    .collect()
+            })
+            .collect();
         assert_eq!(
-            ["Image", "ImageViewPanel", "Plot", "3D"].map(|t| same_kind(t, &camera)),
-            [true, true, false, false]
+            matching,
+            [
+                vec!["3D", "3D Panel"],
+                vec!["Plot"],
+                vec!["Image", "ImageViewPanel"],
+                vec!["RosOut"],
+                vec!["disrupt.Control"],
+                vec!["disrupt.Readings"],
+            ]
         );
     }
 
