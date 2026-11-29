@@ -4,6 +4,8 @@
  */
 
 import callService from "./call-service";
+import diagnosticStatus from "./diagnostic-status-panel";
+import diagnosticSummary from "./diagnostic-summary";
 import gauge from "./gauge";
 import indicator from "./indicator";
 import markdown from "./markdown";
@@ -12,6 +14,7 @@ import publish from "./publish";
 import type { AnyPanel } from "./registry";
 import rosOut from "./ros-out";
 import sourceInfo from "./source-info";
+import stateTransitions from "./state-transitions";
 import table from "./table";
 import teleop from "./teleop";
 
@@ -20,6 +23,9 @@ export const PANELS: readonly AnyPanel[] = [
   gauge,
   indicator,
   table,
+  stateTransitions,
+  diagnosticSummary,
+  diagnosticStatus,
   teleop,
   publish,
   callService,
