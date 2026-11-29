@@ -1968,6 +1968,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "disrupt-scene-data"
+version = "0.1.0"
+dependencies = [
+ "disrupt-clouds",
+ "disrupt-decode",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dlopen2"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
