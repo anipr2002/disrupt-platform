@@ -102,6 +102,14 @@
 //! | `{"type":"calibrate","id":72,"board":{…},"width_px":640,"height_px":480,"pictures":[[[u,v]…]…]}` | text: `{"type":"calibration","id":72,"intrinsics","distortion","spread","error_px","pictures","solve_ms"}`, the camera's lens from those corners; see `calibration.rs` |
 //! | `{"type":"place_camera","id":73,"board":{…},"intrinsics":{…},"distortion":{…},"sightings":[…]}` | text: `{"type":"camera_placed","id":73,"camera_in_parent","error_px","pictures","solve_ms"}`, where the camera is from pictures of the board at a known place; see `calibration.rs` |
 //! | `{"type":"camera_lens","id":74,"camera":"cam1"}` | text: `{"type":"camera_lens","id":74,"intrinsics","distortion","distortion_model"}`, what the camera says of its lens |
+//! | `{"type":"bridge_connect","id":94,"url":"ws://localhost:8765"}` | text: a `bridge` reply, at once, with the connection still being made; `ws://` and port 8765 are added when left out. Any other bridge is let go of first |
+//! | `{"type":"bridge_disconnect","id":95}` | text: a `bridge` reply, `idle` |
+//! | `{"type":"bridge","id":96}` | text: `{"type":"bridge","id":96,"state","url","problem","server":{"name","protocol","ros_distro","capabilities"},"since_ns":"…","topics":n,"problems":n,"plots":[{"path","signal","problem"}]}`; see "A ROS bridge" below |
+//! | `{"type":"bridge_topics","id":97}` | text: `{"type":"bridge_topics","id":97,"topics":[{"topic","schema","encoding","schema_encoding","problem","subscribed","rate_hz","messages"}]}`, by name |
+//! | `{"type":"bridge_problems","id":98}` | text: `{"type":"bridge_problems","id":98,"problems":[{"level","kind","topic","message","count","from_ns","until_ns"}]}` |
+//! | `{"type":"bridge_wants","id":99,"topics":["/scan"],"paths":["/odom.pose.pose.position.x"],"all":false}` | text: `{"type":"bridge_wants","id":99,"plots":[{"path","signal","problem"}]}`: everything this connection shows, replacing what it said before |
+//! | `{"type":"bridge_latest","id":100,"topic":"/scan","after":"41","open":[{"path":["ranges"],"count":200}]}` | text: `{"type":"bridge_latest","id":100,"topic","seq":"42","log_time_ns":"…","received_ns":"…","bytes":n,"message":{…},"problem":null}`, the topic's latest message cut down for the screen; `after` and `open` are optional |
+//! | `{"type":"bridge_path","id":101,"text":"/odom.pose.po"}` | text: `{"type":"bridge_path","id":101,"problem":{"message","start","end"},"type_name","replace":[s,e],"suggestions":[{"text","detail"}]}`, the path checked as one to plot, and what can come next |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
@@ -400,6 +408,50 @@
 //! back a recording may change them too. All four requests read or write files and are
 //! answered out of order.
 //!
+//! # A ROS bridge
+//!
+//! The data link has one live source at a time besides the machine connection: a ROS
+//! bridge (foxglove_bridge on ROS 1 or ROS 2) or anything else that serves the Foxglove
+//! WebSocket protocol, reached from here, never from the webview, so the window's
+//! security policy is not involved (see `disrupt_live`). It belongs to the data link and
+//! outlives a renderer. `bridge_connect` replies at once; `state` is `idle`,
+//! `connecting`, `connected` or `reconnecting`, and `problem` says why the last attempt
+//! failed or the connection was lost. A connection that drops is reached for again, from
+//! a quarter of a second to five seconds apart, for as long as the bridge is asked for.
+//!
+//! What a renderer shows is its own: `bridge_wants` names the topics of its Raw
+//! Messages panels, the message paths it plots, and with `"all":true` that its topic
+//! list is open, which shows every topic's rate and so takes every topic that can be
+//! read. A topic is subscribed to only while some renderer wants it, and a renderer's
+//! wants go when its connection closes. `rate_hz` is null for a topic not subscribed to.
+//! A topic's `problem` says why it cannot be read: no schema, or one that does not parse.
+//!
+//! `bridge_latest` gives the topic's latest message, decoded off the async threads and
+//! cut down so that no picture or cloud is sent whole (rule 1): every field, but arrays,
+//! bytes and text only to their first elements and length, shown further where `open`
+//! names them (at most 1,000 elements each). The tree's form is in
+//! `disrupt_live::summary`. With `after`, the `seq` of the message the renderer has, it
+//! waits up to a second for a newer one, and otherwise replies with `message` null and
+//! `seq` unchanged. A message that does not decode has `problem` and is counted.
+//!
+//! A plotted path's numbers go into an engine signal named by the path, whose source is
+//! the bridge's `url`, so `catalog`, `frame` and `read` serve it like any other; `signal`
+//! is its id, or null with `problem` saying why it cannot be plotted. `bridge_path`
+//! checks a path being typed against the bridge's topics, as one to plot: `problem` is
+//! null once it reaches a single number, and its `start` and `end` are where the text is
+//! wrong; `suggestions` complete the topic, then fields and functions, replacing the
+//! text from `replace[0]` to `replace[1]`. Offsets count UTF-16 units, as JavaScript does.
+//!
+//! A problem's `level` is `info`, `warning` or `error`; its `kind` is `status` (the
+//! bridge's own, gone when it takes it back), `lost` (a stretch without a connection,
+//! `until_ns` null while it lasts), `keeps_one` (a ROS 2 bridge keeping one message per
+//! topic, read from its `get_parameters` service on connecting), `unreadable`,
+//! `duplicate`, `decoding` (with `count`), `late` (messages that came after a later one
+//! and are left out of a plot) or `held_back` (this app stopped reading the bridge from
+//! `from_ns` to `until_ns`, `count` times, and it may have dropped messages then).
+//!
+//! These requests are answered out of order, like `image`; match replies by `id`.
+//!
 //! # Machines this app made
 //!
 //! The home screen can make a machine to run on this computer: a configuration file
@@ -416,6 +468,7 @@
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
+mod bridge;
 mod calibration;
 mod cloud;
 mod drawn;
@@ -447,6 +500,8 @@ use protocol::{Reply, View};
 /// Returns only if the listener itself fails. A failure on one connection is logged
 /// and ends that connection alone.
 pub async fn serve(link: Arc<Link>, listener: TcpListener, token: Arc<str>) -> std::io::Result<()> {
+    // The live source, shared by every renderer and kept while serving.
+    let bridges = Arc::new(disrupt_live::Bridges::new(Arc::clone(&link.engine)));
     // Ends when serving does.
     let recording = tokio::spawn(video::record_pictures(
         Arc::clone(&link.connector),
@@ -456,9 +511,10 @@ pub async fn serve(link: Arc<Link>, listener: TcpListener, token: Arc<str>) -> s
     loop {
         let (stream, peer) = listener.accept().await?;
         let link = Arc::clone(&link);
+        let bridges = Arc::clone(&bridges);
         let token = Arc::clone(&token);
         tokio::spawn(async move {
-            if let Err(error) = handle_connection(link, stream, &token).await {
+            if let Err(error) = handle_connection(link, bridges, stream, &token).await {
                 tracing::debug!(%peer, %error, "connection ended");
             }
         });
@@ -523,6 +579,7 @@ fn percent_decode(text: &str) -> Option<String> {
 
 async fn handle_connection(
     link: Arc<Link>,
+    bridges: Arc<disrupt_live::Bridges>,
     stream: TcpStream,
     token: &str,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
@@ -553,6 +610,8 @@ async fn handle_connection(
     // the cameras it has on screen are forgotten.
     let live = protocol::Live::new(&link.connector);
     let _closing = shells::CloseOnDrop(live.shells.clone());
+    // What this renderer shows of the live source, taken back when it goes.
+    let viewer = Arc::new(bridges.viewer());
     let view = match recording {
         None => View::Live(live),
         Some(file) => {
@@ -593,6 +652,23 @@ async fn handle_connection(
                     // protocol.
                     continue;
                 };
+                if let Some(asked) = bridge::parse(text.as_str()) {
+                    match asked {
+                        Err(reply) => reply,
+                        Ok(request) => {
+                            let answering = bridge::answer(
+                                Arc::clone(&bridges),
+                                Arc::clone(&viewer),
+                                request,
+                            );
+                            let finished = finished.clone();
+                            tokio::spawn(async move {
+                                let _ = finished.send(answering.await);
+                            });
+                            continue;
+                        }
+                    }
+                } else {
                 match protocol::parse(text.as_str()) {
                     Err(reply) => reply,
                     Ok(request) if request.runs_long() => {
@@ -607,6 +683,7 @@ async fn handle_connection(
                         continue;
                     }
                     Ok(request) => protocol::answer(&link, &view, request).await,
+                }
                 }
             }
             Some(reply) = later.recv() => reply,
