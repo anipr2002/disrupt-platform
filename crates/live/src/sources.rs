@@ -240,11 +240,17 @@ struct Hub {
 impl Hub {
     /// Says what every panel wants, together, to the source.
     fn wanted_changed(&self) {
-        let wanted: BTreeSet<String> = lock(&self.wants).values().flatten().cloned().collect();
-        if wanted == self.feed.wanted() {
-            return;
+        {
+            // Held until the feed has it, so a view taken earlier on another thread
+            // cannot be written over a later one, and the source always ends up with
+            // what was wanted last.
+            let wants = lock(&self.wants);
+            let wanted: BTreeSet<String> = wants.values().flatten().cloned().collect();
+            if wanted == self.feed.wanted() {
+                return;
+            }
+            self.feed.set_wanted(wanted);
         }
-        self.feed.set_wanted(wanted);
         if let Some(current) = lock(&self.current).as_ref() {
             current.wanted_changed();
         }

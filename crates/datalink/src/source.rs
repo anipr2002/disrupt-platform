@@ -305,7 +305,32 @@ fn parameters_reply(id: u32, parameters: &[Parameter]) -> Reply {
 }
 
 /// Answers one request about the source, for `viewer`'s renderer.
-pub(crate) async fn answer(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Request) -> Reply {
+///
+/// A panel's wants are taken in here, as the request is read, and not on the task its
+/// reply is sent from: the tasks run in no particular order, and a panel that wants a
+/// topic, then nothing, then the topic again (as React's development double mount says
+/// it) would otherwise be left wanting whichever came last to run.
+pub(crate) fn answer(
+    sources: Arc<Sources>,
+    viewer: Arc<Viewer>,
+    request: Request,
+) -> impl Future<Output = Reply> + Send + 'static {
+    let taken = match request {
+        Request::SourceWant { id, panel, topics } => {
+            viewer.want(&panel, topics);
+            Ok(text(&json!({"type": "source_wanted", "id": id})))
+        }
+        request => Err(request),
+    };
+    async move {
+        match taken {
+            Ok(reply) => reply,
+            Err(request) => answer_later(sources, viewer, request).await,
+        }
+    }
+}
+
+async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Request) -> Reply {
     match request {
         Request::SourceOpen {
             id,
@@ -342,10 +367,10 @@ pub(crate) async fn answer(sources: Arc<Sources>, viewer: Arc<Viewer>, request: 
         Request::Source { id } => status_reply(id, &sources.status()),
         Request::SourceTopics { id } => topics_reply(id, &sources.topics()),
         Request::SourceProblems { id } => problems_reply(id, &sources.problems()),
-        Request::SourceWant { id, panel, topics } => {
-            viewer.want(&panel, topics);
-            text(&json!({"type": "source_wanted", "id": id}))
-        }
+        Request::SourceWant { id, .. } => error(
+            Some(id),
+            "a panel's wants are taken in as they are read",
+        ),
         Request::SourceAsk {
             id,
             panel,
