@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/path",
+  "encoding": "cdr",
+  "schema_name": "nav_msgs/msg/Path",
+  "schema_encoding": "ros2msg"
+}

@@ -1,0 +1,130 @@
+<?xml version="1.0"?>
+<!-- A small robot of Disrupt's own whose every link is known: a base on two wheels, a
+     turret (a mesh fetched through foxglove_bridge's assets), an arm, a slider on it and a
+     finger that mimics the arm, and a laser turned to face backwards. robot.py moves its
+     joints by the clock. -->
+<robot name="disrupt_robot">
+  <material name="grey">
+    <color rgba="0.6 0.6 0.62 1"/>
+  </material>
+  <material name="indigo">
+    <color rgba="0.31 0.27 0.9 1"/>
+  </material>
+
+  <link name="base_footprint"/>
+
+  <link name="base_link">
+    <visual>
+      <geometry><box size="0.4 0.3 0.1"/></geometry>
+      <material name="grey"/>
+    </visual>
+    <collision>
+      <geometry><box size="0.4 0.3 0.1"/></geometry>
+    </collision>
+  </link>
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 0.1" rpy="0 0 0"/>
+  </joint>
+
+  <link name="left_wheel">
+    <visual>
+      <origin xyz="0 0 0" rpy="-1.5707963267948966 0 0"/>
+      <geometry><cylinder radius="0.08" length="0.04"/></geometry>
+      <material name="grey"/>
+    </visual>
+  </link>
+  <joint name="left_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="left_wheel"/>
+    <origin xyz="0 0.17 -0.02" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+  <link name="right_wheel">
+    <visual>
+      <origin xyz="0 0 0" rpy="-1.5707963267948966 0 0"/>
+      <geometry><cylinder radius="0.08" length="0.04"/></geometry>
+      <material name="grey"/>
+    </visual>
+  </link>
+  <joint name="right_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="right_wheel"/>
+    <origin xyz="0 -0.17 -0.02" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+  <link name="turret">
+    <visual>
+      <geometry><mesh filename="package://disrupt_robot/meshes/turret.stl"/></geometry>
+      <material name="indigo"/>
+    </visual>
+  </link>
+  <joint name="turret_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="turret"/>
+    <origin xyz="0.05 0 0.05" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3" upper="3" effort="10" velocity="2"/>
+  </joint>
+
+  <link name="arm">
+    <visual>
+      <origin xyz="0.15 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.3 0.04 0.04"/></geometry>
+      <material name="indigo"/>
+    </visual>
+  </link>
+  <joint name="arm_joint" type="revolute">
+    <parent link="turret"/>
+    <child link="arm"/>
+    <origin xyz="0 0 0.08" rpy="0 0 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-0.5" upper="1.5" effort="10" velocity="2"/>
+  </joint>
+
+  <link name="slider">
+    <visual>
+      <geometry><box size="0.06 0.06 0.06"/></geometry>
+      <material name="grey"/>
+    </visual>
+  </link>
+  <joint name="slider_joint" type="prismatic">
+    <parent link="arm"/>
+    <child link="slider"/>
+    <origin xyz="0.3 0 0" rpy="0 0 0"/>
+    <!-- Not unit length on purpose: KDL, and so robot_state_publisher, scales it to one. -->
+    <axis xyz="2 0 0"/>
+    <limit lower="0" upper="0.1" effort="10" velocity="0.5"/>
+  </joint>
+
+  <link name="finger">
+    <visual>
+      <origin xyz="0.04 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.08 0.015 0.015"/></geometry>
+      <material name="indigo"/>
+    </visual>
+  </link>
+  <joint name="finger_joint" type="revolute">
+    <parent link="slider"/>
+    <child link="finger"/>
+    <origin xyz="0.03 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2" upper="2" effort="1" velocity="2"/>
+    <mimic joint="arm_joint" multiplier="-1" offset="0.2"/>
+  </joint>
+
+  <link name="laser">
+    <visual>
+      <geometry><cylinder radius="0.03" length="0.04"/></geometry>
+      <material name="grey"/>
+    </visual>
+  </link>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser"/>
+    <origin xyz="0.15 0 0.08" rpy="0 0 3.141592653589793"/>
+  </joint>
+</robot>

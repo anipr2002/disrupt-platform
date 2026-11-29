@@ -1,0 +1,21 @@
+[package]
+name = "disrupt-transforms"
+description = "A transform buffer as tf2 keeps one: frames, their parents and their transforms over time, looked up through a common ancestor, with tf2's rules and errors and Foxglove's limits."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Transforms arrive as decoded messages: tf2_msgs/TFMessage and foxglove.FrameTransform(s).
+disrupt-decode = { path = "../decode" }
+thiserror.workspace = true
+
+[dev-dependencies]
+# The cases tf2 answered, recorded as JSON in fixtures/.
+serde_json.workspace = true
+# Random trees, times and transforms, for the properties that placing many frames at once
+# agrees with looking each one up, and that composing and inverting undo each other.
+proptest = "1.12"
+
+[lints]
+workspace = true

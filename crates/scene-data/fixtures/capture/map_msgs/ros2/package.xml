@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!-- Only OccupancyGridUpdate of map_msgs (ros-planning/navigation_msgs, branch jazzy,
+     111e0b84, BSD), built in the container's /tmp, which has no map_msgs of its own. -->
+<package format="3">
+  <name>map_msgs</name>
+  <version>0.0.0</version>
+  <description>map_msgs/OccupancyGridUpdate, for capturing fixtures.</description>
+  <maintainer email="nobody@example.com">nobody</maintainer>
+  <license>BSD</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+  <depend>std_msgs</depend>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

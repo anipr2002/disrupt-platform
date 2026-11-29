@@ -1,0 +1,18 @@
+[package]
+name = "disrupt-urdf"
+description = "A robot from its URDF: links, joints, visuals and collisions read with errors a person can act on; joint positions turned into each link's transform as robot_state_publisher computes them; and where each mesh is to be fetched from."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Each link's transform is handed on as the transform buffer takes it.
+disrupt-transforms = { path = "../transforms" }
+# Joint states arrive decoded.
+disrupt-decode = { path = "../decode" }
+# XML with the position of every node, for errors that give the line. No unsafe code.
+roxmltree = "0.21"
+thiserror.workspace = true
+
+[lints]
+workspace = true

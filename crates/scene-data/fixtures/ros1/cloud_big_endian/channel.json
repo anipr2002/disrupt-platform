@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/cloud_big_endian",
+  "encoding": "ros1",
+  "schema_name": "sensor_msgs/PointCloud2",
+  "schema_encoding": "ros1msg"
+}

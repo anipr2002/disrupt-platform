@@ -57,3 +57,23 @@ services:
       interval: 1s
       timeout: 2s
       retries: 90
+
+  # disrupt_robot (disrupt_robot/, robot_ros2.py) for the 3D panel: /robot_description,
+  # /tf, /tf_static and /joint_states, and its mesh through foxglove_bridge's assets. A
+  # service of its own on ROS domain 17, kept to its own container, so the services above
+  # and the topics their bridges list do not change.
+  jazzy-robot:
+    build:
+      context: .
+      dockerfile: robot.Dockerfile
+    image: disrupt-ros:jazzy-robot
+    environment:
+      ROS_DOMAIN_ID: "17"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+    ports:
+      - "127.0.0.1:18768:8765" # foxglove_bridge
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8765"]
+      interval: 1s
+      timeout: 2s
+      retries: 90

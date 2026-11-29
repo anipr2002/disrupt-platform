@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/polygon",
+  "encoding": "cdr",
+  "schema_name": "geometry_msgs/msg/PolygonStamped",
+  "schema_encoding": "ros2msg"
+}
