@@ -3,8 +3,21 @@
  * entry each, in the order the "Add panel" menu shows them.
  */
 
+import callService from "./call-service";
 import markdown from "./markdown";
+import parameters from "./parameters";
+import publish from "./publish";
 import type { AnyPanel } from "./registry";
+import rosOut from "./ros-out";
 import sourceInfo from "./source-info";
+import teleop from "./teleop";
 
-export const PANELS: readonly AnyPanel[] = [markdown, sourceInfo];
+export const PANELS: readonly AnyPanel[] = [
+  rosOut,
+  teleop,
+  publish,
+  callService,
+  parameters,
+  markdown,
+  sourceInfo,
+];

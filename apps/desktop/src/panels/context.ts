@@ -79,6 +79,52 @@ export const STILL: PanelMoment = {
   subscribe: () => () => {},
 };
 
+/**
+ * How a panel acts on the source: publishing, services, parameters and Stop. Only a live
+ * connection can act; where the source cannot (files), a panel is given none. Each
+ * refusal rejects with the server's own reason. The data link implements it
+ * (`src/lib/live/panel-act.ts`).
+ */
+export interface PanelAct {
+  /**
+   * Publishes one message, written as JSON with its type's field names, advertising the
+   * topic first if this app does not yet. `schema` may be left out for a topic the
+   * source offers or this app advertised already.
+   */
+  publish(
+    topic: string,
+    schema: string | undefined,
+    message: unknown,
+  ): Promise<void>;
+  /** Says this app will publish on `topic`, as `schema`. */
+  advertise(topic: string, schema: string): Promise<void>;
+  /** Stops publishing on `topic`. */
+  unadvertise(topic: string): Promise<void>;
+  /** The services the source answers, with their types. */
+  services(): Promise<{ name: string; type: string }[]>;
+  /** Calls `service` with a request written as JSON; gives its answer as JSON. */
+  call(service: string, request: unknown): Promise<unknown>;
+  /** The parameters named, or every one for none. */
+  parameters(
+    names?: readonly string[],
+  ): Promise<{ name: string; value: unknown }[]>;
+  /** Sets parameters; gives them as the source then has them. */
+  setParameters(
+    parameters: readonly { name: string; value: unknown }[],
+  ): Promise<{ name: string; value: unknown }[]>;
+  /**
+   * Stops everything this app publishes, at once: a zero velocity on each topic it
+   * advertised as one, then every topic let go of. Says what it did, what failed, and
+   * that it cannot stop anything else.
+   */
+  stop(): Promise<{
+    zeroed: string[];
+    unadvertised: string[];
+    failed: { topic: string; why: string }[];
+    cannot: string;
+  }>;
+}
+
 /** Everything a panel is given. */
 export interface PanelContext<Config extends object = Record<string, unknown>> {
   /** The panel's id in the dashboard. */
@@ -98,6 +144,8 @@ export interface PanelContext<Config extends object = Record<string, unknown>> {
   topics: readonly Topic[];
   moment: PanelMoment;
   data: PanelData;
+  /** How it acts on the source; absent where the source cannot act, such as files. */
+  act?: PanelAct;
 }
 
 /** What a panel's component is given. */
