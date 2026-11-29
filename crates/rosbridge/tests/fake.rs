@@ -1157,6 +1157,30 @@ async fn silence_on_rosout_should_be_said_once() {
 }
 
 #[tokio::test]
+async fn the_log_should_be_live_only_once_rosbridge_is_heard_on_it() {
+    let c = connected(
+        Script {
+            greeting: Vec::new(),
+            ..Script::default()
+        },
+        Options::default(),
+    )
+    .await;
+    assert!(c.client.watching_log());
+    assert!(!c.client.log_live());
+
+    c.fake.log(T, 20, "[Client fake] Subscribed to /rosout");
+
+    tokio::time::timeout(WAIT, async {
+        while !c.client.log_live() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("live once rosbridge's line came");
+}
+
+#[tokio::test]
 async fn a_refused_watch_on_the_log_should_be_a_problem() {
     let mut c = robot_connected().await;
     let id = c.fake.subscribed("/rosout").await;

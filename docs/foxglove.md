@@ -180,7 +180,9 @@ the remote-access relay themselves at any price.
 - **rosbridge v2**: Foxglove's own rosbridge source subscribed with `cbor-raw` (the
   message's raw ROS bytes inside CBOR), listed topics and their full definitions with
   `/rosapi/topics_and_raw_types` every 3 s, and took time from `/clock`. rosbridge on ROS 2
-  has no `status` op. Not yet built here.
+  has no `status` op. Built here as `crates/rosbridge`. rosbridge 0.11 on ROS 1 has no
+  `status` op either, and neither has `/rosapi/get_ros_version` on ROS 1; both log what
+  they refuse.
 - **Decoding from a schema known only at run time**, in Rust: protobuf has
   `prost-reflect` (active); JSON has `serde_json`. ROS 1, CDR (all three ROS 2 middleware
   write XCDR1) and OMG IDL have no maintained crate worth depending on, and FlatBuffers'

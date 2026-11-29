@@ -17,6 +17,10 @@ a service and change a parameter, from the same connection Foxglove would use.
    topics and their full definitions with `/rosapi/topics_and_raw_types`, again every
    few seconds; take time from `/clock` when there is one; call services with JSON; tell
    ROS 1 from ROS 2 by which log type exists, as Foxglove did.
+   *Built:* `crates/rosbridge`, tested against rosbridge 2.7 on ROS 2 Jazzy and 0.11 on
+   ROS 1 Noetic in containers (`scripts/ros/`): messages byte for byte, definitions read
+   by `crates/decode`, publishing and services, refusals read from rosbridge's log, which
+   is its only report on either ROS. Not yet in the app.
 3. **Native ROS 1** (`ROS_MASTER_URI`), desktop only in Foxglove too: the master's XML-RPC
    and TCPROS. Last, since ROS 1 reached its end of life in May 2025.
 
@@ -75,6 +79,11 @@ it can see, without promising a count (`decisions.md`, 2026-11-28).
 | A ROS 2 bridge's subscription | foxglove_bridge keeps `min_qos_depth` messages per topic, 1 as installed, so a burst becomes its last message | On connecting, reads `min_qos_depth` through `/<bridge>/get_parameters`, and when it is 1 says that bursts will be lost and how to fix it (`min_qos_depth:=1000`). The biggest loss found, and one Foxglove's users meet too |
 | A ROS 1 bridge's subscription | A queue of ten, fixed in its code | Nothing to change, so nothing to say |
 | The bridge's buffer to this app | The SDK drops the oldest past 1,024 messages and says nothing; the ROS 1 bridge drops the newest past 10 MB and warns | The bridge's warning, as Foxglove shows it; and when and for how long the app held the bridge back (`Event::HeldBack`), the only time this happens |
+| rosbridge's ROS 2 subscription | 10 deep and best effort unless the client asks; one subscription per topic for all clients, with the first one's QoS, and a client joining it late gets only the first message the topic kept (a second client misses `/tf_static` transforms) | Nothing to read on connecting; the app may ask for depth where it knows the publishers are reliable |
+| rosbridge's write queue to this app (ROS 2) | 1,000 messages, the newest dropped; its warning never reaches the client losing them | When and for how long the app held rosbridge back (`Event::HeldBack`), the only sign |
+| rosbridge to another client (ROS 1) | A client that stops reading stalls the topic for every client; the publisher's queue overflows | Nothing the app can see but a topic going quiet |
+| A message over rosbridge's `max_message_size` (ROS 2, 10 MB) | Dropped; rosbridge logs its bytes as text | Nothing arrives; the app should say rosbridge cannot send messages that long |
+| Another client asking for a topic in the other form (JSON against `cbor-raw`) | Whoever subscribed second gets nothing | A subscription with no `Event::Receiving` |
 | The link | A dropped connection loses everything until it is back | The stretch without a connection |
 | Decoding | A message that cannot be read | The topic and the reason, in Problems |
 

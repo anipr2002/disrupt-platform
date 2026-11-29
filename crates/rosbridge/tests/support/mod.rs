@@ -129,6 +129,20 @@ impl Bridge {
         .unwrap_or_else(|_| panic!("{what} within {WAIT:?}"))
     }
 
+    /// Waits, for at most [`WAIT`], until rosbridge's log has been heard, so that a refusal
+    /// asked for next is not logged before this client is listening. `connect` waits only a
+    /// few seconds, which a loaded computer can outlast.
+    pub async fn until_log_live(&mut self, what: &str) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while !self.client.log_live() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{what}: rosbridge's log heard within {WAIT:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     pub async fn topic(&mut self, topic: &str) -> Arc<Channel> {
         if let Some(channel) = self
             .client

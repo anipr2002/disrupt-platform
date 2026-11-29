@@ -4507,3 +4507,111 @@ From the Decoder gap agent's work on `crates/decode` (merged 2026-11-29).
   7.3.1.2.1.8); ours is final. In XCDR2 with a delimited or parameter-list encapsulation
   they disagree about a delimiter header before an unannotated nested struct. Not changed
   yet: for the owner to decide.
+
+## 2026-11-29: a client for rosbridge, and where rosbridge loses messages
+
+`crates/rosbridge` speaks rosbridge's v2 protocol the way Foxglove's own rosbridge source
+did: topics and full definitions from `/rosapi/topics_and_raw_types` every 3 s, every
+subscription `cbor-raw`, messages handed on as ROS bytes with a channel described as
+`crates/foxglove-ws` describes one. Tested against rosbridge 2.7.1 on ROS 2 Jazzy and
+0.11.17 on ROS 1 Noetic in `scripts/ros/`, which now runs the second in a container of its
+own (`noetic-rosbridge`, 127.0.0.1:19091). One Mac, OrbStack, Python publishers.
+
+- **The bytes are the bytes.** `cbor-raw` delivered `std_msgs/String` and `PoseStamped`
+  byte for byte as rclpy and rospy wrote them, the same bytes foxglove_bridge forwards, and
+  rosapi's definitions (`MSG:` sections, ROS 2 defaults, comments) decode with
+  `crates/decode` unchanged. `secs`/`nsecs` beside the bytes is rosbridge's clock when it
+  sent the message on, not when ROS received it.
+- **Telling ROS 1 from ROS 2.** By the log type among the topics, as Foxglove did.
+  `/rosapi/get_ros_version` exists only on ROS 2; on ROS 1 it answers "does not exist".
+- **No `status` op on either.** Not only ROS 2: rosbridge 0.11 on ROS 1 also only logs.
+  What it refuses (an unloadable type, a topic already established as another type, a
+  field of the wrong type, an unknown op) goes to its log as `[Client <its id>] [id: <the
+  request's id>] <op>: <why>`, and so to `/rosout`. The client gives every request an id
+  of its own (`disrupt-<connection>-<kind><n>`), reads rosbridge's lines on `/rosout`
+  (decoded with `crates/decode`), and reports `Event::Refused`. Service calls are the
+  exception: their failure comes back in `service_response`.
+- **rosbridge on ROS 2 keeps one subscription per topic for all its clients, and gives a
+  client that joins it late only the first message the topic kept.** With two
+  `static_transform_publisher`s, a first client got both `/tf_static` messages and a second
+  got one; on `/rosout` 14 against 1. A second rosbridge client therefore misses static
+  transforms. It is in rosbridge's `MultiSubscriber.subscribe`: the late client's first
+  message comes through a temporary subscription, which is then destroyed with the rest of
+  its history unread. It also lost refusals logged right after connecting, under load,
+  until `connect` waited for the first line on `/rosout`. That wait is 3 s, and at a load
+  average of 12 (five agents building at once) rosbridge took longer to join the
+  subscription, so two refusal tests failed now and then; they wait for
+  `Client::log_live` first. A refusal asked for in the first seconds after connecting to
+  a busy rosbridge can still go unseen.
+- **One form per topic, for every client.** The first subscription to a topic, by any
+  client, decides whether rosbridge takes it raw; a later client asking for the other form
+  (JSON against `cbor-raw`) receives nothing on that topic, and rosbridge logs "Exception
+  calling subscribe callback". A web page on roslibjs subscribed to a topic first leaves
+  this app nothing on it.
+- **Fragment totals from ROS 1 are fractions.** rosbridge 0.11 on Python 3 computes
+  `(len - 1) / size + 1` with true division, so 36 fragments come announced as 36.71; the
+  count is the whole part. On ROS 2 they are whole.
+- **rosbridge on ROS 1 refuses a forwarded port.** It runs on Autobahn, which answers HTTP
+  400 when the `Host` header names a port other than the one it listens on: forwarded
+  19091 → 9090, every handshake failed. The same will happen through an SSH tunnel to a
+  robot unless rosbridge was started with `websocket_external_port`; the container listens
+  on 19091 inside too.
+- **A `cbor-raw` message over `max_message_size` never arrives on ROS 2.** rosbridge 2.7
+  (10 MB as launched) tries to split it, cannot serialize the bytes as JSON, drops it, and
+  logs the message's bytes as text, naming the client but no request. Two 11 MB messages:
+  0 arrived on ROS 2, 2 on ROS 1, which has no limit. A client cannot raise the limit:
+  `fragment_size` is capped at it.
+- **…and a client reading `/rosout` raw turns that into a runaway log.** The line logged
+  is longer than the message, so sending it raw fails the same way, and logs a longer
+  line. On a rosbridge started with a 100 KB limit (isolated, its own ROS domain), one
+  200 KB message a second with a client reading `/rosout` raw grew rosbridge's log by
+  225 MB in 4 s, stopping when the client left. With the default 10 MB, any client sent a
+  message over 10 MB sets it off while this client watches the log. It happened once to
+  the shared containers: a test that sent an 11 MB message left the `jazzy` container's
+  rosbridge at a full core and 900 MB, and every checkout's rosbridge tests slow, until
+  rosbridge was restarted inside the container. That test was removed; `Options::watch_log`
+  says what it costs.
+- **Time to the first message**: 33 to 107 ms on ROS 2 and 76 to 91 ms on ROS 1 for a
+  10 Hz topic, so subscribing itself is quick. On ROS 2 the first message is the only sign
+  a subscription works (`Event::Receiving`).
+
+Stress runs (`crates/rosbridge/tests/ros_loss.rs`, three runs each unless said):
+
+| Run | ROS (count.py, 10,000 deep, no bridge) | rosbridge |
+|---|---|---|
+| ROS 2, 3,000 × 1 KiB at 1 kHz, rosbridge's default subscription (10 deep, best effort) | 3,000 | 3,000, 3,000, 2,918 |
+| ROS 2, same, subscription asking for 1,000 deep and reliable | 3,000 | 3,000 every time (4 runs) |
+| ROS 2, 20,000 × 1 KiB as fast as Python publishes | 5,304 | 1,568, 1,585, 1,501 |
+| ROS 2, 8,000 × 1 KiB at 1 kHz, reader paused 3 s | 8,000 | 8,000 every time |
+| ROS 2, 4,000 × 64 KiB at 1 kHz, reader paused 3 s | 4,000 | 2,376, 2,363, 2,225 |
+| ROS 2, 1,000 × 1 KiB at 1 kHz, `throttle_rate` 10 ms | — | 86, 85, 85 |
+| ROS 2, same with `queue_length` 100 | — | 190, 192, 192, the last 100 unbroken |
+| ROS 2, 3,000 × 64 KiB at 1 kHz beside a client reading nothing | — | 2,912, 2,998, 2,937, 2,998 |
+| ROS 1, 3,000 × 1 KiB at 1 kHz | 3,000 | 3,000 every time |
+| ROS 1, 2,000 × 64 KiB at 500 Hz | 2,000 | 2,000 every time |
+| ROS 1, 2,000 × 64 KiB as fast as Python publishes | 1,800 | 1,068, 1,110, 1,902 |
+| ROS 1, 2,000 × 64 KiB at 500 Hz, reader paused 3 s | — | 1,930, 1,872, 2,000 |
+| ROS 1, 2,000 × 64 KiB at 1 kHz beside a client reading nothing | — | 225, 247, 209, 265, then nothing |
+
+- **At a rate rosbridge keeps up with, it loses nothing**, on either ROS; at 1 kHz its
+  default ROS 2 subscription is marginal (one run of three lost 82), a deep reliable one
+  is not. rosbridge's defaults are `queue_length` 0 and `throttle_rate` 0: no queue and no
+  throttle of its own, each message straight to the connection's write queue.
+- **Where ROS 2 rosbridge loses**: its ROS subscription (10 deep, best effort, unless the
+  client asks), and its write queue of 1,000 messages per client, which drops the newest
+  when the client's socket is full. It logs "Write queue full, dropping outgoing
+  message" at most once a second, without saying whose queue; the warning goes into the
+  same full queue, so the client losing never sees it: rosbridge logged it in both kinds of
+  run, and a client received it only when the full queue was another client's. The client's own record of holding back (`Event::HeldBack`) is
+  the only sign, as with foxglove_bridge.
+- **Where ROS 1 rosbridge loses**: nowhere of its own. Its one thread per topic writes to
+  each client under a lock held until the write completes, so a client that stops reading
+  stalls the topic for every client of that rosbridge, and the publisher's own queue
+  (`queue_size`) overflows. One stuck client cost a client beside it nearly everything.
+- **Faster than rosbridge takes them**: sent as fast as Python publishes, rosbridge on ROS 2
+  delivered about 1,550 of 20,000, against 5,304 for a Python subscriber with no bridge;
+  a full-speed Python publisher outruns any Python reader, bridge or not.
+- **Every message was accounted for** in every run: received plus counted missing plus
+  lost at the ends equals what the node sent, and the findings add up to the count.
+- **Not measured:** Linux, a real robot over Wi-Fi, C++ publishers, rosbridge's `png` and
+  `cbor` compressions, the Foxglove app against the same rosbridge.

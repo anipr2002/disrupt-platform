@@ -266,6 +266,12 @@ Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
   disrupt-foxglove-ws --test ros_loss -- --nocapture` and the ground-truth counters on
   Linux and compare: how much the bridges lose as installed, how much reordering, and
   whether a bridge set to keep 1,000 still delivers every message at 1 kHz.
+- **Where rosbridge loses messages.** `crates/rosbridge`'s stress runs
+  (`tests/ros_loss.rs`) were measured through OrbStack's port forwarding on a Mac. A
+  reader paused 3 s at 1 kHz of 1 KiB lost nothing there, because the forwarding and the
+  sockets buffered more than rosbridge's queue of 1,000; on Linux, with the container's
+  port reached directly, the buffers are smaller and the same pause may lose messages.
+  Check the numbers again on Linux.
 
 ## The timeline mock-up (`apps/desktop/src/app/design/timeline/`)
 

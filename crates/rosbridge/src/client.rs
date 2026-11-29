@@ -888,6 +888,13 @@ impl Client {
         self.inner.state().stats.clone()
     }
 
+    /// Whether rosbridge's log has been heard since subscribing to it, after which what
+    /// rosbridge refuses is sure to be seen. [`connect`] waits a few seconds for this; on a
+    /// busy computer rosbridge can take longer to join the subscription.
+    pub fn log_live(&self) -> bool {
+        *self.inner.log_ready.borrow()
+    }
+
     /// Whether the connection has ended.
     pub fn is_closed(&self) -> bool {
         self.inner.state().closed.is_some()

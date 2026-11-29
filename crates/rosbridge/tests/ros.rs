@@ -343,6 +343,7 @@ async fn advertising_a_topic_as_another_type_should_be_refused_with_rosbridges_r
     for (url, wrong) in [(ROS2, "std_msgs/msg/Int32"), (ROS1, "std_msgs/Int32")] {
         let mut ros = bridge(url).await;
         assert!(ros.client.watching_log(), "{url}");
+        ros.until_log_live(url).await;
 
         let publication = ros
             .client
@@ -374,6 +375,7 @@ async fn a_message_rosbridge_cannot_publish_should_be_refused_with_its_reason() 
     }
     for (url, type_name) in [(ROS2, "std_msgs/msg/String"), (ROS1, "std_msgs/String")] {
         let mut ros = bridge(url).await;
+        ros.until_log_live(url).await;
         let publication = ros
             .client
             .advertise("/fixture/echo_in", type_name)
