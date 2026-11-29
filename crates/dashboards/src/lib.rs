@@ -42,7 +42,8 @@ pub const MOST_DASHBOARDS: usize = 50;
 ///
 /// Every panel is kept alive while its dashboard is shown, in a hidden tab too, so a
 /// Scene or a camera is not started again when its tab comes back; this bounds what that
-/// costs. The fifteen real layouts in `crates/layouts/fixtures/` hold at most 28.
+/// costs. The fifteen real layouts in `crates/layouts/fixtures/` hold at most 22, Tab
+/// panels counted.
 pub const MOST_PANELS: usize = 100;
 /// The longest panel type, in characters. An extension's panels are typed
 /// `<extension>.<panel>`, and both parts may hold spaces.
