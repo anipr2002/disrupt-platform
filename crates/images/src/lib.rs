@@ -35,7 +35,7 @@
 //! | `rgb8`, `rgba8`, `bgr8` and `8UC3`, `bgra8` | As they are. Alpha is kept and scaled premultiplied |
 //! | `mono8` and `8UC1`, `mono16` and `16UC1`, `32FC1` | Through [`Colors`]: a value range, then a gradient or a colour map, as Foxglove's colour mode settings do |
 //! | `uyvy` and `yuv422`, `yuyv` and `yuv422_yuy2`, `nv12` | BT.601 with video range, in OpenCV's integer arithmetic |
-//! | `bayer_rggb8`, `_bggr8`, `_gbrg8`, `_grbg8` and their `12` forms, `rccg12` | Demosaiced bilinearly, as OpenCV does; 12-bit values sit in 16-bit words |
+//! | `bayer_rggb8`, `_bggr8`, `_gbrg8`, `_grbg8` and their `12` forms, `rccg12` | Demosaiced bilinearly, as OpenCV does; shown at half size or less, each 2 × 2 cell binned to one pixel instead. 12-bit values sit in 16-bit words |
 //! | JPEG, PNG, WebP | Recognised by their bytes, whatever `format` says |
 //!
 //! Every row honours `step`; 16-bit and float pictures honour `is_bigendian`; odd widths
@@ -67,7 +67,8 @@
 //! picture can hold averages out instead of flickering as it moves. Conversions that do
 //! not depend on a pixel's neighbours (swapping blue and red, gray to RGB) happen after
 //! scaling, on the few pixels left; the rest happen at full size, so a colour map colours
-//! values and a demosaic sees its true neighbours.
+//! values and a demosaic sees its true neighbours. The one exception is a Bayer picture
+//! shown at half its size or less, whose 2 × 2 cells are averaged into pixels first.
 //!
 //! A 1920 × 1080 picture shown at 640 × 360 takes about 4 ms in `rgb8` and 11 ms as a
 //! JPEG on one core of an M1 Pro (`examples/images_bench.rs`): a camera at 30 Hz leaves
