@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/markers",
+  "encoding": "cdr",
+  "schema_name": "visualization_msgs/msg/MarkerArray",
+  "schema_encoding": "ros2msg"
+}

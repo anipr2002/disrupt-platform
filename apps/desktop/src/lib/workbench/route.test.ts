@@ -33,6 +33,8 @@ describe("parseRoute", () => {
   it("reads one of the app's areas", () => {
     expect(parseRoute("#/agents")).toBe("agents");
     expect(parseRoute("#/recordings")).toBe("recordings");
+    expect(parseRoute("#/floor")).toBe("floor");
+    expect(isMachinePage("floor")).toBe(false);
   });
 
   it("forgives a missing slash or a trailing one", () => {

@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/grid",
+  "encoding": "ros1",
+  "schema_name": "nav_msgs/OccupancyGrid",
+  "schema_encoding": "ros1msg"
+}

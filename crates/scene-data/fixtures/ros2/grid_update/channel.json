@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/grid_update",
+  "encoding": "cdr",
+  "schema_name": "map_msgs/msg/OccupancyGridUpdate",
+  "schema_encoding": "ros2msg"
+}

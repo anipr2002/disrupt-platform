@@ -27,6 +27,7 @@ docker compose -f scripts/ros/compose.yaml down
 | `127.0.0.1:18766` | foxglove_bridge on ROS 1 Noetic (`foxglove.websocket.v1`) |
 | `127.0.0.1:19090` | rosbridge 2.7 on ROS 2 Jazzy, with rosapi, as installed |
 | `127.0.0.1:19091` | rosbridge 0.11 on ROS 1 Noetic, with rosapi, in the `noetic-rosbridge` container |
+| `127.0.0.1:18768` | foxglove_bridge on ROS 2 Jazzy beside `disrupt_robot`, a robot for the 3D panel, in the `jazzy-robot` container |
 
 The ports are bound to loopback only, and chosen so a bridge of your own on 8765 is left
 alone. `cargo test -p disrupt-foxglove-ws --test ros` and `cargo test -p
@@ -48,6 +49,27 @@ It listens on 19091 inside the container as well as outside, because rosbridge o
 one it listens on: forwarded from 19091 to 9090 it answered HTTP 400. The same happens
 through an SSH tunnel to a real robot, unless rosbridge was started with
 `websocket_external_port`.
+
+### A robot for the 3D panel, a container of its own
+
+`jazzy-robot` (`robot.Dockerfile`, `robot-start.sh`, `robot_ros2.py`, `disrupt_robot/`)
+runs `disrupt_robot`, a small robot of our own, under robot_state_publisher, with
+foxglove_bridge on 18768. It is a service of its own on ROS domain 17, discovering only
+inside its container, so the services above and the topics their bridges list are
+unchanged. Start it alone with
+`docker compose -f scripts/ros/compose.yaml up -d --build --no-deps --wait jazzy-robot`.
+
+| Name | What |
+|---|---|
+| `/robot_description` | `disrupt_robot/urdf/disrupt_robot.urdf`, from robot_state_publisher (transient local) |
+| `/tf_static` | `map` → `odom` (identity), and the fixed joints: `base_footprint` → `base_link`, `base_link` → `laser` (turned π about z) |
+| `/tf` | `odom` → `base_footprint` round a circle of 1 m at 0.2 rad/s, at (cos 0.2t, sin 0.2t, 0) with yaw 0.2t + π/2; and robot_state_publisher's moving joints |
+| `/joint_states`, 30 Hz | `left_wheel_joint`, `right_wheel_joint` 2t; `turret_joint` 1.5 sin 0.5t; `arm_joint` 0.5 + 0.8 sin 0.7t; `slider_joint` 0.05 + 0.05 sin 1.1t (m, along an axis written `2 0 0`, which KDL scales to one). `finger_joint` is not sent: robot_state_publisher moves it as `arm_joint`'s mimic, −arm + 0.2 |
+| `package://disrupt_robot/meshes/turret.stl` | The turret's mesh, an ASCII STL of 4,903 bytes, through the bridge's `fetchAsset` (its default `asset_uri_allowlist` allows `package://` STL) |
+
+t is the stamp, in seconds, so every link's place at any time follows from the stamp
+alone. Fetched on 2026-11-29: `fetchAsset` of the turret answered status 0 with the
+file's bytes.
 
 ## What the fixture nodes do
 
