@@ -12,7 +12,7 @@
 //! | Encoding | Schema | Read |
 //! |---|---|---|
 //! | `ros1` | `ros1msg` | Packed, little-endian, strings and sequences after a 32-bit length |
-//! | `cdr` | `ros2msg`, `ros2idl`, `omgidl` | CDR: XCDR1 as every ROS 2 middleware writes it, and XCDR2 with its delimiter and member headers |
+//! | `cdr` | `ros2msg`, `ros2idl`, `omgidl` | CDR: XCDR1 as every ROS 2 middleware writes it, with its parameter lists, and XCDR2 with its delimiter and member headers |
 //! | `protobuf` | `protobuf` | A `FileDescriptorSet`, through `prost-reflect`; times as `{sec, nsec}` |
 //! | `json` | `jsonschema`, or none | As written; strings the schema marks base64 become bytes |
 //! | `flatbuffer` | `flatbuffer` | A `.bfbs` reflection schema, read by a reader of our own, as is every message |
@@ -30,7 +30,7 @@
 //!
 //! | Format | Left out | `null` | A default |
 //! |---|---|---|---|
-//! | CDR from IDL | The missing end of an appendable type; an optional member not there | Never | A member absent from a mutable type: its `@default`, or zero, `false`, `""`, empty, or a struct of these |
+//! | CDR from IDL | The missing end of an appendable type; an optional member not there | Never | A member absent from a mutable type: its `@default` (one value, on a sequence or array too), or zero, `false`, `""`, empty, or a struct of these |
 //! | Protobuf | A member of a `oneof` (proto3's `optional` too) not set | A message field not set | Any other field not set: the field's default, empty if repeated or a map |
 //! | JSON | A key not written | A `null` written | Never |
 //! | FlatBuffers | A string, struct, table, vector or union not written | An optional scalar (`= null`) not written | Any other scalar not written: the schema's default, deprecated fields too |
@@ -102,9 +102,7 @@ pub enum DecodeError {
         len: usize,
     },
     /// The CDR header names a representation this reader does not know.
-    #[error(
-        "CDR representation {0:#04x} cannot be read (parameter lists and delimited types are not ROS 2's)"
-    )]
+    #[error("CDR representation {0:#04x} cannot be read: it is neither XCDR1 nor XCDR2")]
     Representation(u8),
     /// A wide string, which nothing here reads yet.
     #[error("`{0}` is a wide string, which cannot be read yet")]
@@ -277,6 +275,36 @@ mod tests {
         assert_eq!(
             whole(&decoder, &data).to_json(),
             json!({"t": {"sec": -2, "nsec": 300_000_000}})
+        );
+    }
+
+    // `@foxglove/rosmsg2-serialization` (MessageReader.ts) reads ROS 1's `time` in a ROS 2
+    // definition as it reads ROS 2's own: `{sec: reader.int32(), nsec: reader.uint32()}`.
+    #[test]
+    fn decode_should_read_a_ros2_definitions_ros1_time_with_signed_seconds() {
+        let decoder = Decoder::new("cdr", "pkg/Stamp", "ros2msg", b"time t\n").unwrap();
+        let mut data = vec![0x00, 0x01, 0x00, 0x00];
+        data.extend_from_slice(&(-2i32).to_le_bytes());
+        data.extend_from_slice(&300_000_000u32.to_le_bytes());
+
+        assert_eq!(
+            whole(&decoder, &data).to_json(),
+            json!({"t": {"sec": -2, "nsec": 300_000_000}})
+        );
+    }
+
+    // `@foxglove/rosmsg-serialization` (BuiltinDeserialize.ts) reads ROS 1's `time` as two
+    // `getUint32`s.
+    #[test]
+    fn decode_should_read_ros1_time_with_unsigned_seconds() {
+        let decoder = Decoder::new("ros1", "pkg/Stamp", "ros1msg", b"time t\n").unwrap();
+        let mut data = Vec::new();
+        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        data.extend_from_slice(&5u32.to_le_bytes());
+
+        assert_eq!(
+            whole(&decoder, &data).to_json(),
+            json!({"t": {"sec": u64::from(u32::MAX), "nsec": 5}})
         );
     }
 
@@ -474,14 +502,14 @@ mod tests {
     }
 
     #[test]
-    fn new_should_refuse_a_cdr_representation_ros2_does_not_write() {
+    fn decode_should_refuse_a_representation_that_is_neither_xcdr1_nor_xcdr2() {
         let decoder = Decoder::new("cdr", "pkg/N", "ros2msg", b"uint32 a\n").unwrap();
-        // 0x03 is a parameter list, which only mutable types use.
+        // 0x00 to 0x03 are XCDR1, 0x06 to 0x0b and 0x10 to 0x15 XCDR2.
         assert_eq!(
             decoder
-                .decode(&[0x00, 0x03, 0x00, 0x00, 1, 0, 0, 0])
+                .decode(&[0x00, 0x04, 0x00, 0x00, 1, 0, 0, 0])
                 .unwrap_err(),
-            DecodeError::Representation(0x03)
+            DecodeError::Representation(0x04)
         );
     }
 }

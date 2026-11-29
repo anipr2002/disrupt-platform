@@ -42,7 +42,8 @@ pub enum Primitive {
     String,
     /// Wide text, which nothing here reads yet.
     WString,
-    /// ROS 1's `time`: unsigned seconds and nanoseconds.
+    /// ROS 1's `time`: seconds and nanoseconds, the seconds unsigned in ROS 1 and signed
+    /// in a ROS 2 definition, as Foxglove reads each.
     Time,
     /// ROS 1's `duration`: signed seconds and nanoseconds.
     Duration,

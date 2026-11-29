@@ -1273,15 +1273,21 @@ impl<'d> Resolver<'d> {
         })
     }
 
-    /// A member's `@default(…)` or `@default(value=…)`, for a member of one primitive or
-    /// enum, as Foxglove keeps it (`buildFieldDeserInfo` in `@foxglove/omgidl-serialization`
-    /// keeps a `defaultValue` for primitives alone). It is held as the member's own kind of
-    /// value where it fits, as written otherwise. One that cannot be worked out is passed
-    /// over, as every other annotation that does not change the bytes is: `rosidl` writes
-    /// one on every ROS 2 field with a default, and those types are final, so they never
-    /// need it.
+    /// A member's `@default(…)` or `@default(value=…)`, for a member of primitives or enums,
+    /// as Foxglove keeps it: `buildFieldDeserInfo` in `@foxglove/omgidl-serialization`
+    /// 1.2.5 keeps a `defaultValue` for every member that is not a struct or union, and
+    /// `getFieldDefault` gives it as it is, before looking at the member's shape. So a
+    /// sequence or array is given the annotation's one value, not a collection of it. It
+    /// is held as the element's own kind of value where it fits, as written otherwise.
+    /// One that cannot be worked out is passed over, as every other annotation that does
+    /// not change the bytes is: `rosidl` writes one on every ROS 2 field with a default,
+    /// and those types are final, so they never need it.
     fn default_value(&self, annotation: &Annotation, ty: &Ty, scope: &[String]) -> Option<Value> {
-        let primitive = match ty {
+        let mut element = ty;
+        while let Ty::Sequence(inner) | Ty::Array(inner, _) = element {
+            element = inner;
+        }
+        let primitive = match element {
             Ty::Primitive(p) => *p,
             Ty::Named(index)
                 if matches!(
