@@ -1,5 +1,6 @@
 "use client";
 
+import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
 import {
   type ReactNode,
@@ -15,8 +16,10 @@ import {
   type DividerPlace,
   dragDivider,
   dropZone,
+  emptyPageAt,
   evenSizes,
   movePanel as movePanelIn,
+  movePanelToPage,
   type Node,
   neighbour as neighbourOf,
   nodeAt,
@@ -29,18 +32,22 @@ import {
   type Rect,
   type Room,
   setSizes,
+  stackAt,
   type Way,
   type Zone,
   zoneRect,
 } from "@/lib/dashboard/layout";
 import { panelTitle, panelTooltip } from "@/lib/dashboard/panels";
 import {
+  GearSettingIcon,
   MaximizeIcon,
   MinimizeIcon,
+  MoreIcon,
   PencilIcon,
+  PlusIcon,
   XIcon,
 } from "../icons/bulk.generated";
-import { FOCUS, ICON_BUTTON } from "../ui/styles";
+import { FLOATING, FOCUS, ICON_BUTTON } from "../ui/styles";
 
 /** Room each stack's tab bar takes, and each divider. */
 export const ROOM: Room = { tabBar: 32, divider: 1, pageBar: 32 };
@@ -95,6 +102,14 @@ interface Props {
   /** Whether a panel has anything to change. */
   editable: (panel: Panel) => boolean;
   onClose: (id: string) => void;
+  /** Opens the "Add panel" menu to add one beside `panel`, from `anchor`. */
+  onAddBeside?: (panel: Panel, anchor: Element, fromKeys: boolean) => void;
+  /** Opens a panel's settings. */
+  onSettings?: (panel: Panel) => void;
+  /** Whether a panel has settings to open. */
+  hasSettings?: (panel: Panel) => boolean;
+  /** Puts a copy of a panel beside it, as Foxglove's Split right and Split down. */
+  onSplit?: (panel: Panel, zone: "right" | "bottom") => void;
   /** Drawn behind the panels, the full size of the grid, such as the plots' canvas. */
   behind?: ReactNode;
   /** Shown with no panels. */
@@ -133,6 +148,10 @@ export function DashboardGrid({
   onEdit,
   editable,
   onClose,
+  onAddBeside,
+  onSettings,
+  hasSettings,
+  onSplit,
   behind,
   empty,
   mac,
@@ -281,7 +300,7 @@ export function DashboardGrid({
     const element = event.currentTarget;
     const from = { x: event.clientX, y: event.clientY };
     const pointer = event.pointerId;
-    let target: { panel: string; zone: Zone } | null = null;
+    let target: { panel: string; zone: Zone; page?: number } | null = null;
     let moving = false;
     const overlay = overlayRef.current;
     const move = (moved: PointerEvent) => {
@@ -301,13 +320,19 @@ export function DashboardGrid({
         x: moved.clientX - container.left,
         y: moved.clientY - container.top,
       };
-      const stack = placedNow.current.stacks.find(
-        (s) =>
-          at.x >= s.rect.x &&
-          at.x < s.rect.x + s.rect.width &&
-          at.y >= s.rect.y &&
-          at.y < s.rect.y + s.rect.height,
-      );
+      // A Tab panel's empty tab, shown above the stacks under it, takes the panel whole.
+      const page = emptyPageAt(placedNow.current, at);
+      if (page) {
+        if (target?.page === page.page && target.panel === page.tab) return;
+        target = { panel: page.tab, zone: "center", page: page.page };
+        overlay.hidden = false;
+        overlay.dataset.zone = "page";
+        overlay.dataset.target = page.tab;
+        placeElement(overlay, page.rect);
+        return;
+      }
+      // The stack drawn on top: inside a Tab panel, the one in its tab shown.
+      const stack = stackAt(placedNow.current, at);
       const shown = stack?.panels[stack.active];
       if (!stack || !shown) {
         target = null;
@@ -318,7 +343,12 @@ export function DashboardGrid({
       const zone: Zone =
         at.y < stack.body.y ? "center" : dropZone(stack.body, at);
       // Written only when where it would land changes, not at every move.
-      if (target?.panel === shown.id && target.zone === zone && !overlay.hidden)
+      if (
+        target?.panel === shown.id &&
+        target.zone === zone &&
+        target.page === undefined &&
+        !overlay.hidden
+      )
         return;
       target = { panel: shown.id, zone };
       overlay.hidden = false;
@@ -340,7 +370,11 @@ export function DashboardGrid({
         return;
       }
       if (drop && target && tree) {
-        onLayout(movePanelIn(tree, panel.id, target.panel, target.zone));
+        onLayout(
+          target.page === undefined
+            ? movePanelIn(tree, panel.id, target.panel, target.zone)
+            : movePanelToPage(tree, panel.id, target.panel, target.page),
+        );
         onFocus(panel.id);
       }
     };
@@ -453,8 +487,9 @@ export function DashboardGrid({
             }}
             data-testid="dashboard-stack"
             data-focused={isFocused || undefined}
+            data-level={stack.level}
             className="group/stack pointer-events-none absolute"
-            style={position(stack.rect)}
+            style={{ ...position(stack.rect), zIndex: 2 * stack.level + 1 }}
           >
             <div className="pointer-events-auto flex h-8 items-center bg-white pr-1">
               <div
@@ -528,6 +563,24 @@ export function DashboardGrid({
                       : "opacity-0 group-focus-within/stack:opacity-100 group-hover/stack:opacity-100",
                   )}
                 >
+                  {onAddBeside && (
+                    <button
+                      type="button"
+                      data-testid="panel-add-beside"
+                      aria-label={`Add a panel beside ${panelTitle(shown)}`}
+                      title="Add a panel beside it"
+                      onClick={(event) =>
+                        onAddBeside(
+                          shown,
+                          event.currentTarget,
+                          event.detail === 0,
+                        )
+                      }
+                      className={ICON_BUTTON}
+                    >
+                      <PlusIcon className="size-3.5" />
+                    </button>
+                  )}
                   {editable(shown) && (
                     <button
                       type="button"
@@ -538,6 +591,25 @@ export function DashboardGrid({
                     >
                       <PencilIcon className="size-3.5" />
                     </button>
+                  )}
+                  {onSettings && hasSettings?.(shown) && (
+                    <button
+                      type="button"
+                      data-testid="panel-settings-open"
+                      aria-label={`Settings of ${panelTitle(shown)}`}
+                      aria-keyshortcuts=","
+                      title="Settings (,)"
+                      onClick={() => onSettings(shown)}
+                      className={ICON_BUTTON}
+                    >
+                      <GearSettingIcon className="size-3.5" />
+                    </button>
+                  )}
+                  {onSplit && (
+                    <SplitMenu
+                      title={panelTitle(shown)}
+                      onSplit={(zone) => onSplit(shown, zone)}
+                    />
                   )}
                   <button
                     type="button"
@@ -601,7 +673,14 @@ export function DashboardGrid({
               "absolute overflow-hidden outline-none",
               !clear(panel) && "bg-white",
             )}
-            style={rect ? position(rect) : undefined}
+            style={
+              rect
+                ? {
+                    ...position(rect),
+                    zIndex: 2 * (placed.levels.get(panel.id) ?? 0),
+                  }
+                : undefined
+            }
           >
             {renderPanel(panel)}
           </section>
@@ -646,10 +725,13 @@ export function DashboardGrid({
             }}
             onKeyDown={(event) => keyDivider(event, divider)}
             className={clsx(
-              "group/divider absolute z-10 touch-none bg-zinc-100 outline-none hover:bg-zinc-300 focus-visible:bg-indigo-400",
+              "group/divider absolute touch-none bg-zinc-100 outline-none hover:bg-zinc-300 focus-visible:bg-indigo-400",
               across ? "cursor-col-resize" : "cursor-row-resize",
             )}
-            style={position(divider.rect)}
+            style={{
+              ...position(divider.rect),
+              zIndex: 10 + 2 * divider.level,
+            }}
           >
             {/* Takes the pointer a little either side of the hairline. */}
             <span
@@ -668,7 +750,7 @@ export function DashboardGrid({
         data-testid="dashboard-drop"
         hidden
         aria-hidden
-        className="pointer-events-none absolute z-20 bg-indigo-500/10 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.6)] will-change-transform"
+        className="pointer-events-none absolute z-40 bg-indigo-500/10 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.6)] will-change-transform"
       />
     </div>
   );
@@ -687,3 +769,61 @@ const EDGE_OF: Record<Way, Exclude<Zone, "center">> = {
   up: "top",
   down: "bottom",
 };
+
+const MENU_ROW = `flex h-8 w-full items-center rounded-xl px-2.5 text-left text-[13px] text-zinc-900 hover:bg-zinc-50 ${FOCUS}`;
+
+/** Foxglove's Split right and Split down: a copy of the panel, with its settings, beside it. */
+function SplitMenu({
+  title,
+  onSplit,
+}: {
+  title: string;
+  onSplit: (zone: "right" | "bottom") => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const split = (zone: "right" | "bottom") => {
+    setOpen(false);
+    onSplit(zone);
+  };
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        data-testid="panel-more"
+        aria-label={`More for ${title}`}
+        title="Split"
+        className={ICON_BUTTON}
+      >
+        <MoreIcon className="size-3.5" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          className="z-50"
+        >
+          <Popover.Popup
+            className={`w-40 origin-(--transform-origin) rounded-2xl bg-white p-1.5 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none ${FLOATING}`}
+          >
+            <button
+              type="button"
+              data-testid="panel-split-right"
+              onClick={() => split("right")}
+              className={MENU_ROW}
+            >
+              Split right
+            </button>
+            <button
+              type="button"
+              data-testid="panel-split-down"
+              onClick={() => split("bottom")}
+              className={MENU_ROW}
+            >
+              Split down
+            </button>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}

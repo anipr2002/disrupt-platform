@@ -33,7 +33,8 @@ import { BRIDGE_STATE_WORDS, bridgeTitle } from "@/lib/live/recent-bridges";
 import { wantsKey, wantsOf } from "@/lib/live/wants";
 import type { PlotCursor } from "@/lib/scene/moment";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
-import { DashboardGrid } from "../dashboard/grid";
+import { PanelDashboard } from "../dashboard/panel-dashboard";
+import { BRIDGE_PANELS } from "../dashboard/panel-menu";
 import { PlotPanel, Plots, PlotsLayer } from "../dashboard/plots";
 import { DashboardSwitcher } from "../dashboard/switcher";
 import {
@@ -46,7 +47,6 @@ import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import {
-  FOCUS,
   HAIRLINE,
   ICON_BUTTON,
   NUMBER,
@@ -456,7 +456,11 @@ export function LivePage({
               <p className="text-[13px] text-zinc-500">Making a dashboard…</p>
             </div>
           ) : (
-            <DashboardGrid
+            <PanelDashboard
+              dashboardId={shownId}
+              source={{ kind: "bridge", name: url }}
+              link={link}
+              extra={BRIDGE_PANELS}
               layout={layout}
               onLayout={changeLayout}
               focused={focused}
@@ -479,24 +483,6 @@ export function LivePage({
                   idByName={idByName}
                   onError={onError}
                 />
-              }
-              empty={
-                <div className="absolute inset-0 grid place-items-center">
-                  <div className="flex max-w-xs flex-col items-center gap-3 text-center">
-                    <p className="text-[13px] text-pretty text-zinc-500">
-                      Press a topic to read its latest message, or add a plot of
-                      any number in one.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={(event) => openAdd(event.detail === 0)}
-                      className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
-                    >
-                      <PlusIcon className="size-3.5" />
-                      Add panel
-                    </button>
-                  </div>
-                </div>
               }
             />
           )}
