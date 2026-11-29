@@ -65,13 +65,16 @@ impl Encoding {
     }
 
     /// The bytes a picture needs: every row but the last a whole step, the last only as
-    /// long as its pixels.
+    /// long as its pixels. A message may claim more than a 64-bit count holds; that much
+    /// is `u64::MAX`, which no data is as long as.
     fn needs(self, width: u64, height: u64, step: u64) -> u64 {
         let row = self.row_bytes(width);
-        match self {
-            Encoding::Nv12 => step * height + step * (height.div_ceil(2) - 1) + row,
-            _ => step * (height - 1) + row,
-        }
+        let rows = match self {
+            // The luma plane's rows, then the chroma plane's.
+            Encoding::Nv12 => height.saturating_add(height.div_ceil(2)),
+            _ => height,
+        };
+        step.saturating_mul(rows - 1).saturating_add(row)
     }
 }
 

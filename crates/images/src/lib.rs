@@ -51,6 +51,13 @@
 //! - 12-bit Bayer layouts are not written down by Foxglove. Here they are as Video4Linux
 //!   lays out `SRGGB12` and its kin, one value to a 16-bit little-endian word (or big-endian
 //!   where `is_bigendian` says so), and shown by scaling 4095 to 255.
+//! - YUV is BT.601 with video range, as OpenCV and ROS's image viewers show it. Foxglove's
+//!   last open release used RViz's full-range coefficients, which wash a camera's blacks
+//!   out to gray; Foxglove 2.49 says it has since made these colours "more accurate", and
+//!   does not say how.
+//! - Turbo is Google's table of 256 colours, as OpenCV and matplotlib carry it. Foxglove's
+//!   last open release evaluated Google's polynomial fit of it instead, which differs by 7
+//!   levels of 255 on average and by up to 28 at the dark end.
 //! - AVIF and video (`h264`, `h265`, `vp9`, `av1`) are refused with [`ImageError::Unsupported`].
 //!
 //! # Scaling
@@ -200,7 +207,9 @@ pub struct Request {
 }
 
 impl Request {
-    /// Fitted inside `width × height`, with single-channel pictures in gray.
+    /// Fitted inside `width × height`, with single-channel pictures in gray. A side that
+    /// should not limit the picture can be `u32::MAX`: a filmstrip's frames are
+    /// `fit(u32::MAX, strip_height)`.
     pub fn fit(width: u32, height: u32) -> Self {
         Self {
             width,
@@ -426,6 +435,23 @@ mod tests {
         assert!(matches!(
             render(&picture(15), &Request::fit(4, 2)),
             Err(ImageError::TooShort { needed: 16, .. })
+        ));
+    }
+
+    // Both planes of a picture that claims the largest step and height there are would
+    // need more bytes than a 64-bit count holds.
+    #[test]
+    fn render_should_refuse_a_picture_too_large_to_count() {
+        let picture = Picture::Raw(Raw {
+            step: u32::MAX,
+            ..Raw::packed("nv12", 2, u32::MAX, &[0; 64])
+        });
+        assert!(matches!(
+            render(&picture, &Request::fit(2, 2)),
+            Err(ImageError::TooShort {
+                needed: u64::MAX,
+                ..
+            })
         ));
     }
 
