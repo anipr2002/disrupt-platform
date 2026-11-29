@@ -285,35 +285,6 @@ impl Definitions {
         }
         Ok(Definitions { types })
     }
-
-    /// The fewest bytes a message of type `index` can take, before alignment.
-    pub(crate) fn min_size(&self, index: usize) -> usize {
-        self.min_size_depth(index, 0)
-    }
-
-    fn min_size_depth(&self, index: usize, depth: usize) -> usize {
-        // Definitions cannot nest themselves, but a malformed one is not trusted to know.
-        if depth > 64 {
-            return 0;
-        }
-        self.types[index]
-            .fields
-            .iter()
-            .map(|f| match (f.repeat, f.ty) {
-                (Repeat::Sequence, _) => 4,
-                (repeat, ty) => {
-                    let one = match ty {
-                        FieldType::Primitive(p) => p.min_size(),
-                        FieldType::Message(m) => self.min_size_depth(m, depth + 1),
-                    };
-                    match repeat {
-                        Repeat::Fixed(n) => one.saturating_mul(n),
-                        _ => one,
-                    }
-                }
-            })
-            .sum()
-    }
 }
 
 /// `pkg/msg/Type` and `pkg/Type` are the same type.

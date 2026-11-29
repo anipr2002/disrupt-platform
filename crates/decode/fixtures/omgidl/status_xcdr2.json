@@ -1,0 +1,58 @@
+{
+  "code": 404,
+  "message": "not found",
+  "reading": {
+    "stamp": 1,
+    "position": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "name": "",
+    "kind": 1,
+    "samples": [],
+    "tags": [],
+    "inners": [],
+    "pair": [
+      {
+        "label": "",
+        "value": 0
+      },
+      {
+        "label": "e",
+        "value": -1
+      }
+    ],
+    "note": null,
+    "missing": 7,
+    "big": 1,
+    "choice": {
+      "$discriminator": 0,
+      "number": 2.5
+    }
+  },
+  "flags": [
+    true,
+    false,
+    true
+  ],
+  "raw": [
+    1,
+    2,
+    255
+  ],
+  "wide": [
+    1e-09,
+    1000000000.0
+  ],
+  "words": [
+    "w"
+  ],
+  "extra": 0.125,
+  "absent": null,
+  "inner": {
+    "label": "in",
+    "value": 9
+  },
+  "count": -1
+}

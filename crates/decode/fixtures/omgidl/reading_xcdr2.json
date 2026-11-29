@@ -1,0 +1,46 @@
+{
+  "stamp": 12,
+  "position": [
+    1.0,
+    2.0,
+    3.0
+  ],
+  "name": "arm",
+  "kind": 0,
+  "samples": [
+    0.5,
+    -0.5
+  ],
+  "tags": [
+    "a",
+    "bcd",
+    ""
+  ],
+  "inners": [
+    {
+      "label": "x",
+      "value": 1
+    },
+    {
+      "label": "yz",
+      "value": 2
+    }
+  ],
+  "pair": [
+    {
+      "label": "p",
+      "value": 3
+    },
+    {
+      "label": "q",
+      "value": 4
+    }
+  ],
+  "note": "noted",
+  "missing": null,
+  "big": 18446744073709551615,
+  "choice": {
+    "$discriminator": 1,
+    "text": "chosen"
+  }
+}

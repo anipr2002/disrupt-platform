@@ -7,19 +7,40 @@
 //! one field straight from the bytes, without building the message, is for plots and
 //! comes later.
 //!
-//! So far: ROS 1 (`ros1` with `ros1msg`) and ROS 2 (`cdr` with `ros2msg`). ROS 1 is
-//! packed, little-endian, with strings and sequences prefixed by a 32-bit length. CDR, as
-//! every ROS 2 middleware writes it, starts with a 4-byte encapsulation header saying the
-//! byte order and version, then aligns each value to its own size counted from after that
-//! header: up to 8 bytes in XCDR1, which ROS 2 writes, and up to 4 in XCDR2. Padding holds
-//! whatever was in the writer's memory, not zeros (`docs/learnings.md`, 2026-11-28), so it
-//! is skipped and never checked. Strings carry a closing NUL in CDR and none in ROS 1.
+//! What each channel's encoding and schema encoding say, and how it is read:
+//!
+//! | Encoding | Schema | Read |
+//! |---|---|---|
+//! | `ros1` | `ros1msg` | Packed, little-endian, strings and sequences after a 32-bit length |
+//! | `cdr` | `ros2msg`, `ros2idl`, `omgidl` | CDR: XCDR1 as every ROS 2 middleware writes it, and XCDR2 with its delimiter and member headers |
+//! | `protobuf` | `protobuf` | A `FileDescriptorSet`, through `prost-reflect`; times as `{sec, nsec}` |
+//! | `json` | `jsonschema`, or none | As written; strings the schema marks base64 become bytes |
+//! | `flatbuffer` | `flatbuffer` | A `.bfbs` reflection schema, read by a reader of our own, as is every message |
+//!
+//! Every CDR-family schema becomes the same internal types, read by one reader: ROS
+//! message definitions are parsed as [`Definitions`]; ROS 2 IDL and OMG IDL by a parser of
+//! the IDL they use (modules, structs, unions, enums, typedefs, constants, sequences,
+//! arrays, and the annotations that change the bytes). Padding holds whatever was in the
+//! writer's memory, not zeros (`docs/learnings.md`, 2026-11-28), so it is skipped and never
+//! checked. A member a message does not carry (at the end of an appendable type, absent
+//! from a mutable one, or optional and not present) becomes [`Value::Null`], not a default.
+//!
+//! [`Decoder::definitions`] describes every format the same way, as ROS does: the types a
+//! message holds, their fields, and what each field holds.
 //!
 //! The crate does no I/O and runs no async. A message cannot make it allocate more than
 //! its own size suggests: a count is checked against the bytes left before anything is
 //! reserved for it.
 
+mod cdr;
 mod definition;
+mod flatbuffer;
+mod idl;
+mod json;
+mod protobuf;
+mod schema;
+#[cfg(test)]
+mod testing;
 mod value;
 
 pub use definition::{Constant, Definitions, Field, FieldType, MessageType, Primitive, Repeat};
@@ -27,9 +48,7 @@ pub use value::Value;
 
 use std::sync::Arc;
 
-/// A sequence of things that take no bytes (empty ROS 1 messages) may not claim more
-/// than this many, so a corrupt count cannot make the decoder spin.
-const MOST_EMPTY_ELEMENTS: usize = 1 << 20;
+use schema::Schema;
 
 /// Why a schema or a message could not be read.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -73,19 +92,41 @@ pub enum DecodeError {
     /// A wide string, which nothing here reads yet.
     #[error("`{0}` is a wide string, which cannot be read yet")]
     WideString(String),
+    /// The message says something about itself that cannot be right: a header or length
+    /// that runs past the end of what holds it, say.
+    #[error("the message is malformed at byte {at}: {reason}")]
+    Malformed {
+        /// Where reading had got to.
+        at: usize,
+        /// What was wrong.
+        reason: String,
+    },
+    /// The schema and message are valid, but use something this reader does not read yet.
+    #[error("{0} cannot be read yet")]
+    Unreadable(String),
+    /// A binary or JSON schema could not be read, or does not declare the type named.
+    #[error("the schema cannot be read: {0}")]
+    Schema(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Encoding {
-    Ros1,
-    Cdr,
+/// How a channel's messages are read.
+#[derive(Debug)]
+enum Format {
+    /// ROS 1, or CDR.
+    Cdr {
+        schema: Schema,
+        ros1: bool,
+    },
+    Protobuf(protobuf::Protobuf),
+    Json(json::Json),
+    FlatBuffer(flatbuffer::FlatBuffer),
 }
 
 /// Reads the messages of one channel.
 #[derive(Debug, Clone)]
 pub struct Decoder {
     definitions: Arc<Definitions>,
-    encoding: Encoding,
+    format: Arc<Format>,
 }
 
 impl Decoder {
@@ -98,20 +139,45 @@ impl Decoder {
         schema_encoding: &str,
         schema: &[u8],
     ) -> Result<Self, DecodeError> {
-        let (encoding, ros1) = match (encoding, schema_encoding) {
-            ("ros1", "ros1msg") => (Encoding::Ros1, true),
-            ("cdr", "ros2msg") => (Encoding::Cdr, false),
-            _ => {
-                return Err(DecodeError::Unsupported {
-                    encoding: encoding.to_string(),
-                    schema_encoding: schema_encoding.to_string(),
-                });
-            }
+        let unsupported = || DecodeError::Unsupported {
+            encoding: encoding.to_string(),
+            schema_encoding: schema_encoding.to_string(),
         };
-        let text = std::str::from_utf8(schema).map_err(|_| DecodeError::NotText)?;
+        let text = || std::str::from_utf8(schema).map_err(|_| DecodeError::NotText);
+        let (definitions, format) = match (encoding, schema_encoding) {
+            ("ros1", "ros1msg") | ("cdr", "ros2msg") => {
+                let ros1 = encoding == "ros1";
+                let definitions = Definitions::parse(schema_name, text()?, ros1)?;
+                let schema = Schema::from_definitions(&definitions, !ros1);
+                (definitions, Format::Cdr { schema, ros1 })
+            }
+            ("cdr", "ros2idl" | "omgidl") => {
+                let schema = idl::parse(text()?, schema_name, schema_encoding == "ros2idl")?;
+                (
+                    schema.definitions(),
+                    Format::Cdr {
+                        schema,
+                        ros1: false,
+                    },
+                )
+            }
+            ("protobuf", "protobuf") => {
+                let (reader, definitions) = protobuf::Protobuf::new(schema_name, schema)?;
+                (definitions, Format::Protobuf(reader))
+            }
+            ("json", "jsonschema" | "") => {
+                let (reader, definitions) = json::Json::new(schema_name, schema)?;
+                (definitions, Format::Json(reader))
+            }
+            ("flatbuffer", "flatbuffer") => {
+                let (reader, definitions) = flatbuffer::FlatBuffer::new(schema_name, schema)?;
+                (definitions, Format::FlatBuffer(reader))
+            }
+            _ => return Err(unsupported()),
+        };
         Ok(Self {
-            definitions: Arc::new(Definitions::parse(schema_name, text, ros1)?),
-            encoding,
+            definitions: Arc::new(definitions),
+            format: Arc::new(format),
         })
     }
 
@@ -128,293 +194,22 @@ impl Decoder {
     /// Reads one message, and says how many of its bytes the definition accounted for.
     /// What is left over is CDR's padding, or a definition that does not match.
     pub fn decode_counting(&self, data: &[u8]) -> Result<(Value, usize), DecodeError> {
-        let mut cursor = match self.encoding {
-            Encoding::Ros1 => Cursor::ros1(data),
-            Encoding::Cdr => Cursor::cdr(data)?,
-        };
-        let value = Reader {
-            definitions: &self.definitions,
-            cdr: self.encoding == Encoding::Cdr,
+        match &*self.format {
+            Format::Cdr { schema, ros1 } => cdr::decode(schema, *ros1, data),
+            // Read whole or not at all.
+            Format::Protobuf(reader) => reader.decode(data).map(|value| (value, data.len())),
+            Format::Json(reader) => reader.decode(data).map(|value| (value, data.len())),
+            Format::FlatBuffer(reader) => reader.decode(data).map(|value| (value, data.len())),
         }
-        .message(&mut cursor, 0, "message")?;
-        Ok((value, cursor.pos))
-    }
-}
-
-/// Where reading has got to in a message's bytes.
-struct Cursor<'a> {
-    data: &'a [u8],
-    pos: usize,
-    little: bool,
-    /// Where alignment is counted from: after CDR's header.
-    base: usize,
-    /// The largest alignment: 8 in XCDR1, 4 in XCDR2, none in ROS 1.
-    most_align: usize,
-    /// CDR strings carry a closing NUL in their length.
-    nul: bool,
-}
-
-impl<'a> Cursor<'a> {
-    fn ros1(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            pos: 0,
-            little: true,
-            base: 0,
-            most_align: 1,
-            nul: false,
-        }
-    }
-
-    fn cdr(data: &'a [u8]) -> Result<Self, DecodeError> {
-        let header = data.get(..4).ok_or(DecodeError::TooShort {
-            field: "CDR header".into(),
-            needed: 4,
-            at: 0,
-            len: data.len(),
-        })?;
-        let representation = header[1];
-        let most_align = match representation {
-            // CDR_BE, CDR_LE: XCDR1, as ROS 2 writes it.
-            0x00 | 0x01 => 8,
-            // PLAIN_CDR2 in both numberings that exist.
-            0x06 | 0x07 | 0x10 | 0x11 => 4,
-            other => return Err(DecodeError::Representation(other)),
-        };
-        Ok(Self {
-            data,
-            pos: 4,
-            little: representation & 1 == 1,
-            base: 4,
-            most_align,
-            nul: true,
-        })
-    }
-
-    fn remaining(&self) -> usize {
-        self.data.len().saturating_sub(self.pos)
-    }
-
-    fn align(&mut self, size: usize) {
-        let align = size.min(self.most_align);
-        if align > 1 {
-            let offset = (self.pos - self.base) % align;
-            if offset != 0 {
-                self.pos += align - offset;
-            }
-        }
-    }
-
-    fn take(&mut self, n: usize, field: &str) -> Result<&'a [u8], DecodeError> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .filter(|&end| end <= self.data.len());
-        let Some(end) = end else {
-            return Err(DecodeError::TooShort {
-                field: field.to_string(),
-                needed: n,
-                at: self.pos,
-                len: self.data.len(),
-            });
-        };
-        let bytes = &self.data[self.pos..end];
-        self.pos = end;
-        Ok(bytes)
-    }
-
-    fn fixed<const N: usize>(&mut self, field: &str) -> Result<[u8; N], DecodeError> {
-        self.align(N);
-        let mut bytes = [0u8; N];
-        bytes.copy_from_slice(self.take(N, field)?);
-        if !self.little {
-            bytes.reverse();
-        }
-        Ok(bytes)
-    }
-
-    fn u32(&mut self, field: &str) -> Result<u32, DecodeError> {
-        self.fixed::<4>(field).map(u32::from_le_bytes)
-    }
-
-    fn string(&mut self, field: &str) -> Result<String, DecodeError> {
-        let len = self.u32(field)? as usize;
-        let bytes = self.take(len, field)?;
-        // CDR counts the closing NUL; some writers send a length of 0 for "".
-        let text = match (self.nul, bytes.split_last()) {
-            (true, Some((0, text))) => text,
-            _ => bytes,
-        };
-        Ok(String::from_utf8_lossy(text).into_owned())
-    }
-}
-
-struct Reader<'d> {
-    definitions: &'d Definitions,
-    cdr: bool,
-}
-
-impl Reader<'_> {
-    fn message(
-        &self,
-        cursor: &mut Cursor<'_>,
-        index: usize,
-        at: &str,
-    ) -> Result<Value, DecodeError> {
-        let ty = &self.definitions.types[index];
-        // ROS 2 gives an empty message one byte, so that it is something in DDS.
-        if ty.fields.is_empty() && self.cdr {
-            cursor.take(1, at)?;
-        }
-        let mut fields = Vec::with_capacity(ty.fields.len());
-        for field in &ty.fields {
-            let value = self.field(cursor, field)?;
-            fields.push((Arc::clone(&field.name), value));
-        }
-        Ok(Value::Message(fields))
-    }
-
-    fn field(&self, cursor: &mut Cursor<'_>, field: &Field) -> Result<Value, DecodeError> {
-        match field.repeat {
-            Repeat::Once => self.one(cursor, field.ty, &field.name),
-            Repeat::Fixed(n) => self.many(cursor, field.ty, n, &field.name),
-            Repeat::Sequence => {
-                let n = cursor.u32(&field.name)? as usize;
-                self.many(cursor, field.ty, n, &field.name)
-            }
-        }
-    }
-
-    fn many(
-        &self,
-        cursor: &mut Cursor<'_>,
-        ty: FieldType,
-        n: usize,
-        name: &str,
-    ) -> Result<Value, DecodeError> {
-        if ty == FieldType::Primitive(Primitive::UInt8) {
-            return Ok(Value::Bytes(cursor.take(n, name)?.to_vec()));
-        }
-        let each = match ty {
-            FieldType::Primitive(p) => p.min_size(),
-            FieldType::Message(m) => self.definitions.min_size(m) + usize::from(self.cdr),
-        };
-        let too_many = if each == 0 {
-            n > MOST_EMPTY_ELEMENTS
-        } else {
-            n.saturating_mul(each) > cursor.remaining()
-        };
-        if too_many {
-            return Err(DecodeError::TooShort {
-                field: name.to_string(),
-                needed: n.saturating_mul(each.max(1)),
-                at: cursor.pos,
-                len: cursor.data.len(),
-            });
-        }
-        let mut values = Vec::with_capacity(n);
-        for _ in 0..n {
-            values.push(self.one(cursor, ty, name)?);
-        }
-        Ok(Value::Array(values))
-    }
-
-    fn one(
-        &self,
-        cursor: &mut Cursor<'_>,
-        ty: FieldType,
-        name: &str,
-    ) -> Result<Value, DecodeError> {
-        let primitive = match ty {
-            FieldType::Message(index) => return self.message(cursor, index, name),
-            FieldType::Primitive(p) => p,
-        };
-        Ok(match primitive {
-            Primitive::Bool => Value::Bool(cursor.fixed::<1>(name)?[0] != 0),
-            Primitive::Int8 => Value::Int(i64::from(i8::from_le_bytes(cursor.fixed(name)?))),
-            Primitive::UInt8 => Value::UInt(u64::from(cursor.fixed::<1>(name)?[0])),
-            Primitive::Int16 => Value::Int(i64::from(i16::from_le_bytes(cursor.fixed(name)?))),
-            Primitive::UInt16 => Value::UInt(u64::from(u16::from_le_bytes(cursor.fixed(name)?))),
-            Primitive::Int32 => Value::Int(i64::from(i32::from_le_bytes(cursor.fixed(name)?))),
-            Primitive::UInt32 => Value::UInt(u64::from(u32::from_le_bytes(cursor.fixed(name)?))),
-            Primitive::Int64 => Value::Int(i64::from_le_bytes(cursor.fixed(name)?)),
-            Primitive::UInt64 => Value::UInt(u64::from_le_bytes(cursor.fixed(name)?)),
-            Primitive::Float32 => Value::Float(f64::from(f32::from_le_bytes(cursor.fixed(name)?))),
-            Primitive::Float64 => Value::Float(f64::from_le_bytes(cursor.fixed(name)?)),
-            Primitive::String => Value::String(cursor.string(name)?),
-            Primitive::WString => return Err(DecodeError::WideString(name.to_string())),
-            // ROS 1's time and duration, named as Foxglove names them.
-            Primitive::Time => {
-                let sec = u32::from_le_bytes(cursor.fixed(name)?);
-                let nsec = u32::from_le_bytes(cursor.fixed(name)?);
-                Value::time(i64::from(sec), nsec)
-            }
-            Primitive::Duration => {
-                let sec = i32::from_le_bytes(cursor.fixed(name)?);
-                let nsec = u32::from_le_bytes(cursor.fixed(name)?);
-                Value::time(i64::from(sec), nsec)
-            }
-        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use serde_json::json;
 
     use super::*;
-
-    /// A channel captured from a real bridge (`crates/foxglove-ws/examples/capture.rs`):
-    /// its decoder and its messages, as they arrived.
-    fn captured(folder: &str) -> (Decoder, Vec<Vec<u8>>) {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures")
-            .join(folder);
-        let channel: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join("channel.json")).unwrap()).unwrap();
-        let schema = std::fs::read(dir.join("schema")).unwrap();
-        let decoder = Decoder::new(
-            channel["encoding"].as_str().unwrap(),
-            channel["schema_name"].as_str().unwrap(),
-            channel["schema_encoding"].as_str().unwrap(),
-            &schema,
-        )
-        .unwrap();
-        let messages = (0..)
-            .map(|i| dir.join(format!("{i}.bin")))
-            .take_while(|path| path.exists())
-            .map(|path| std::fs::read(path).unwrap())
-            .collect();
-        (decoder, messages)
-    }
-
-    /// Decodes, and checks the definition accounted for the whole message: all of it in
-    /// ROS 1, all but CDR's closing padding in ROS 2.
-    fn whole(decoder: &Decoder, data: &[u8]) -> Value {
-        let (value, read) = decoder.decode_counting(data).unwrap();
-        let left = data.len() - read;
-        match decoder.encoding {
-            Encoding::Ros1 => assert_eq!(left, 0, "{left} bytes left unread"),
-            Encoding::Cdr => assert!(left < 4, "{left} bytes left unread"),
-        }
-        value
-    }
-
-    fn number(value: &Value, path: &[&str]) -> f64 {
-        value
-            .at(path)
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| panic!("{path:?} in {value:?}"))
-    }
-
-    fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
-        match value.at(path) {
-            Some(Value::String(s)) => s,
-            other => panic!("{path:?} is {other:?}"),
-        }
-    }
+    use crate::testing::{captured, number, text, whole};
 
     #[test]
     fn decode_should_read_a_real_ros2_pose_with_its_doubles_aligned() {
@@ -617,12 +412,12 @@ mod tests {
 
     #[test]
     fn new_should_say_which_encodings_it_cannot_read_yet() {
-        let error = Decoder::new("protobuf", "foxglove.Pose", "protobuf", b"").unwrap_err();
+        let error = Decoder::new("cbor", "pkg/T", "ros2msg", b"").unwrap_err();
         assert_eq!(
             error,
             DecodeError::Unsupported {
-                encoding: "protobuf".into(),
-                schema_encoding: "protobuf".into()
+                encoding: "cbor".into(),
+                schema_encoding: "ros2msg".into()
             }
         );
     }

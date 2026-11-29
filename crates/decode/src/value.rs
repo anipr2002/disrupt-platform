@@ -23,6 +23,9 @@ pub enum Value {
     Array(Vec<Value>),
     /// A message: its fields, in order, by name.
     Message(Vec<(Arc<str>, Value)>),
+    /// Nothing: JSON's `null`, a protobuf message field or an IDL member the message did
+    /// not carry. Not a default made up in its place.
+    Null,
 }
 
 impl Value {
@@ -66,6 +69,7 @@ impl Value {
     /// infinities) become their names as text, so that they are seen rather than lost.
     pub fn to_json(&self) -> Json {
         match self {
+            Value::Null => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
             Value::Int(i) => Json::from(*i),
             Value::UInt(u) => Json::from(*u),

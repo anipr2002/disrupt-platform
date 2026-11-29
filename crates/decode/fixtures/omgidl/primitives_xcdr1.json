@@ -1,0 +1,15 @@
+{
+  "flag": true,
+  "small": -5,
+  "octet_value": 200,
+  "short_value": -300,
+  "ushort_value": 60000,
+  "long_value": -70000,
+  "ulong_value": 4000000000,
+  "llong_value": -1099511627776,
+  "ullong_value": 9223372036854775813,
+  "float_value": 1.5,
+  "double_value": -2.25,
+  "text": "héllo",
+  "kind": 2
+}

@@ -1,0 +1,9 @@
+{
+  "timestamp": {"sec": 1700000000, "nsec": 5},
+  "frame_id": "camera",
+  "width": 2,
+  "height": 1,
+  "encoding": "rgb8",
+  "step": 6,
+  "data": [1, 2, 3, 4, 5, 255]
+}

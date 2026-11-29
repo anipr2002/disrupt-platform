@@ -1,0 +1,68 @@
+// What the FlatBuffers reader must cover beyond Foxglove's own schemas.
+namespace test;
+
+enum Colour : ubyte { Red = 0, Green = 1, Blue = 2 }
+
+struct Vec3 {
+  x: float;
+  y: float;
+  z: float;
+}
+
+struct Pose {
+  position: Vec3;
+  flags: [ubyte:3];
+  weights: [short:2];
+  scale: double;
+}
+
+table Circle {
+  radius: double = 1.5;
+}
+
+table Label {
+  text: string;
+}
+
+union Shape { Circle, Label }
+
+table Everything {
+  flag: bool = true;
+  tiny: byte = -2;
+  small: ubyte;
+  short_value: short;
+  ushort_value: ushort;
+  int_value: int;
+  uint_value: uint;
+  long_value: long;
+  ulong_value: ulong;
+  float_value: float;
+  double_value: double = 0.25;
+  name: string;
+  colour: Colour = Green;
+  maybe: int = null;
+  missing: int = null;
+  pose: Pose;
+  poses: [Pose];
+  names: [string];
+  numbers: [int];
+  raw: [ubyte];
+  shape: Shape;
+  shapes: [Shape];
+  child: Everything;
+  old: int (deprecated);
+}
+
+// Ids given out of the order the fields are written.
+table Reordered {
+  second: string (id: 1);
+  first: int (id: 0);
+}
+
+// A tree, which the tests build by hand to point at the same tables over and over.
+table Node {
+  children: [Node];
+}
+
+root_type Everything;
+file_identifier "TEST";

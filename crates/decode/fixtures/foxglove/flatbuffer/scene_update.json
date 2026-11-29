@@ -1,0 +1,22 @@
+{
+  "deletions": [{"timestamp": {"sec": 3, "nsec": 4}, "type": "ALL", "id": ""}],
+  "entities": [
+    {
+      "timestamp": {"sec": 10, "nsec": 20},
+      "frame_id": "map",
+      "id": "robot",
+      "lifetime": {"sec": -1, "nsec": 500000000},
+      "frame_locked": true,
+      "metadata": [{"key": "owner", "value": "bench"}],
+      "cubes": [
+        {
+          "pose": {"position": {"x": 1.0, "y": 2.0, "z": 3.0}, "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}},
+          "size": {"x": 0.1, "y": 0.2, "z": 0.3},
+          "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}
+        }
+      ],
+      "lines": [{"type": "LINE_LOOP", "thickness": 0.01, "points": [{"x": 1.0, "y": 0.5, "z": -1.0}, {"x": 2.0, "y": 0.5, "z": -1.0}], "indices": [0, 1, 0]}],
+      "models": [{"media_type": "model/gltf-binary", "data": [9, 8, 7]}]
+    }
+  ]
+}

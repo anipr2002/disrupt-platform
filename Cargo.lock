@@ -909,6 +909,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cdr"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9617422bf43fde9280707a7e90f8f7494389c182f5c70b0f67592d0f06d41dfa"
+dependencies = [
+ "byteorder",
+ "serde",
+]
+
+[[package]]
 name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1652,6 +1662,14 @@ dependencies = [
 name = "disrupt-decode"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "cdr",
+ "foxglove",
+ "prost 0.14.6",
+ "prost-reflect 0.16.5",
+ "prost-types 0.14.6",
+ "schemars 1.2.3",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -2198,6 +2216,7 @@ dependencies = [
  "parking_lot",
  "prost 0.14.6",
  "prost-types 0.14.6",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "serde_repr",
@@ -4869,6 +4888,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prost-reflect"
+version = "0.16.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01b80ea363c31af2de2b92e3c07ed1156628f7838c4afb4df75ee78a37fedbd1"
+dependencies = [
+ "prost 0.14.6",
+ "prost-types 0.14.6",
+]
+
+[[package]]
 name = "prost-types"
 version = "0.11.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4895,7 +4924,7 @@ dependencies = [
  "bytes",
  "miette",
  "prost 0.11.9",
- "prost-reflect",
+ "prost-reflect 0.11.5",
  "prost-types 0.11.9",
  "protox-parse",
  "thiserror 1.0.69",
