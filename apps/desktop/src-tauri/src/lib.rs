@@ -86,6 +86,9 @@ pub fn run() -> tauri::Result<()> {
         .init();
 
     tauri::Builder::default()
+        // Recordings are chosen with the system's own file dialog; their paths go to the
+        // engine over the data link.
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // Each signal sizes its own history from its rate.
             let engine = Arc::new(Engine::new(1));
