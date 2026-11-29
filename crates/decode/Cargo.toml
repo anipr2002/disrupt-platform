@@ -1,6 +1,6 @@
 [package]
 name = "disrupt-decode"
-description = "Reads robot messages from schemas known only at run time: ROS 1, CDR from ROS 2 definitions, ROS 2 IDL and OMG IDL, protobuf and JSON."
+description = "Reads robot messages from schemas known only at run time: ROS 1, CDR from ROS 2 definitions, ROS 2 IDL and OMG IDL, protobuf, JSON and FlatBuffers."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

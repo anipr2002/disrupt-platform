@@ -1,0 +1,29 @@
+{
+  "flag": false,
+  "tiny": -100,
+  "small": 200,
+  "short_value": -30000,
+  "ushort_value": 60000,
+  "int_value": -2000000000,
+  "uint_value": 4000000000,
+  "long_value": -9000000000000000000,
+  "ulong_value": 18000000000000000000,
+  "float_value": 1.5,
+  "double_value": -2.75,
+  "name": "everything",
+  "colour": "Blue",
+  "maybe": 0,
+  "pose": {"position": {"x": 1.0, "y": 2.0, "z": 3.0}, "flags": [1, 2, 3], "weights": [-1, 1], "scale": 0.5},
+  "poses": [
+    {"position": {"x": 4.0, "y": 5.0, "z": 6.0}, "flags": [4, 5, 6], "weights": [2, 3], "scale": 1.0},
+    {"position": {"x": 7.0, "y": 8.0, "z": 9.0}, "flags": [7, 8, 9], "weights": [4, 5], "scale": 2.0}
+  ],
+  "names": ["a", "", "ccc"],
+  "numbers": [1, -2, 3],
+  "raw": [0, 127, 255],
+  "shape_type": "Label",
+  "shape": {"text": "a label"},
+  "shapes_type": ["Circle", "Label"],
+  "shapes": [{"radius": 2.0}, {"text": "second"}],
+  "child": {"name": "child"}
+}

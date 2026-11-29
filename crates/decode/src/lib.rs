@@ -15,6 +15,7 @@
 //! | `cdr` | `ros2msg`, `ros2idl`, `omgidl` | CDR: XCDR1 as every ROS 2 middleware writes it, and XCDR2 with its delimiter and member headers |
 //! | `protobuf` | `protobuf` | A `FileDescriptorSet`, through `prost-reflect`; times as `{sec, nsec}` |
 //! | `json` | `jsonschema`, or none | As written; strings the schema marks base64 become bytes |
+//! | `flatbuffer` | `flatbuffer` | A `.bfbs` reflection schema, read by a reader of our own, as is every message |
 //!
 //! Every CDR-family schema becomes the same internal types, read by one reader: ROS
 //! message definitions are parsed as [`Definitions`]; ROS 2 IDL and OMG IDL by a parser of
@@ -33,6 +34,7 @@
 
 mod cdr;
 mod definition;
+mod flatbuffer;
 mod idl;
 mod json;
 mod protobuf;
@@ -117,6 +119,7 @@ enum Format {
     },
     Protobuf(protobuf::Protobuf),
     Json(json::Json),
+    FlatBuffer(flatbuffer::FlatBuffer),
 }
 
 /// Reads the messages of one channel.
@@ -166,6 +169,10 @@ impl Decoder {
                 let (reader, definitions) = json::Json::new(schema_name, schema)?;
                 (definitions, Format::Json(reader))
             }
+            ("flatbuffer", "flatbuffer") => {
+                let (reader, definitions) = flatbuffer::FlatBuffer::new(schema_name, schema)?;
+                (definitions, Format::FlatBuffer(reader))
+            }
             _ => return Err(unsupported()),
         };
         Ok(Self {
@@ -192,6 +199,7 @@ impl Decoder {
             // Read whole or not at all.
             Format::Protobuf(reader) => reader.decode(data).map(|value| (value, data.len())),
             Format::Json(reader) => reader.decode(data).map(|value| (value, data.len())),
+            Format::FlatBuffer(reader) => reader.decode(data).map(|value| (value, data.len())),
         }
     }
 }
