@@ -15,6 +15,9 @@
 //!   stack of several panels as a Tab panel. Panels the dashboard does not show that sat
 //!   in such a part are put back beside the panel they were beside, as they were; when
 //!   that panel is gone, they are gathered in a column at the right.
+//! - A Tab panel's tabs are written from the dashboard's: their titles, what each holds
+//!   (each tiling written as the top one is), and the tab shown, with the rest of its
+//!   settings kept. A tab that holds nothing the dashboard shows gets back what it held.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -38,9 +41,18 @@ pub fn save(dashboard: &Dashboard, original: Option<&Layout>) -> Result<Layout, 
     let mut saver = Saver::new(base, &projection);
     saver.settings(&dashboard);
     let top = dashboard.layout.as_ref().map(|node| saver.emit(node));
+    saver.write_tabs();
     let top = saver.keep_groups(top);
-    let top = saver.rewrap(top);
     saver.finish(top)
+}
+
+/// A Tab panel's tabs as the dashboard has them, to write into its settings.
+struct TabWrite {
+    /// Its id in the file.
+    id: String,
+    /// Each tab's title and tiling.
+    pages: Vec<(String, Option<Value>)>,
+    active: usize,
 }
 
 struct Saver<'a> {
@@ -61,6 +73,8 @@ struct Saver<'a> {
     splits: Vec<&'a Made>,
     /// The panels opened from the file, by their dashboard ids.
     shown: HashMap<&'a str, &'a Shown>,
+    /// The Tab panels' tabs to write, once every tiling has been read from the file.
+    tabs: Vec<TabWrite>,
 }
 
 impl<'a> Saver<'a> {
@@ -80,19 +94,25 @@ impl<'a> Saver<'a> {
             index: HashMap::new(),
             splits: Vec::new(),
             shown,
+            tabs: Vec::new(),
         };
-        if let Some(made) = &projection.made {
-            let mut index = HashMap::new();
-            let mut splits = Vec::new();
+        let mut index = HashMap::new();
+        let mut splits = Vec::new();
+        let tops = projection.made.iter();
+        let pages = projection
+            .pages
+            .values()
+            .flat_map(|held| held.pages.iter().filter_map(|(_, made)| made.as_ref()));
+        for made in tops.chain(pages) {
             made.walk(&mut |part| {
                 index.insert(saver.made_key(part), part);
                 if matches!(part, Made::Split { .. }) {
                     splits.push(part);
                 }
             });
-            saver.index = index;
-            saver.splits = splits;
         }
+        saver.index = index;
+        saver.splits = splits;
         saver
     }
 
@@ -145,10 +165,11 @@ impl<'a> Saver<'a> {
     /// Gives each panel of `dashboard` its id in the file, and writes the settings of
     /// those that are new or changed.
     fn settings(&mut self, dashboard: &Dashboard) {
-        let mut panels = Vec::new();
-        if let Some(node) = &dashboard.layout {
-            panels_of(node, &mut panels);
-        }
+        let panels = dashboard
+            .layout
+            .as_ref()
+            .map(disrupt_dashboards::panels)
+            .unwrap_or_default();
         let staying: HashSet<&str> = panels
             .iter()
             .filter_map(|panel| {
@@ -167,12 +188,13 @@ impl<'a> Saver<'a> {
         for panel in panels {
             let id = panel.id().to_owned();
             let opened = self.shown.get(id.as_str()).copied();
+            let tab = matches!(panel, Panel::Tab { .. });
             match opened {
                 Some(shown) if kinds::same_kind(panel_type(&shown.foxglove), panel) => {
-                    if shown.panel != *panel {
+                    // A Tab panel's settings are its tabs, written once they are.
+                    if shown.panel != *panel && !tab {
                         let config = self.configs().and_then(|c| c.get(&shown.foxglove));
-                        let updated =
-                            kinds::update_config(panel_type(&shown.foxglove), config, panel);
+                        let updated = kinds::update_config(config, panel);
                         if let Some(configs) = self.configs_mut() {
                             configs.insert(shown.foxglove.clone(), updated);
                         }
@@ -181,7 +203,7 @@ impl<'a> Saver<'a> {
                 }
                 _ => {
                     let layout_id = self.new_id(kinds::foxglove_type(panel), &id);
-                    if let Some(configs) = self.configs_mut() {
+                    if !tab && let Some(configs) = self.configs_mut() {
                         configs.insert(layout_id.clone(), kinds::new_config(panel));
                     }
                     self.layout_ids.insert(id, layout_id);
@@ -215,6 +237,8 @@ impl<'a> Saver<'a> {
     /// The tiling for `node`: the part of the file it stands for, brought up to date, or
     /// a new one.
     fn emit(&mut self, node: &Node) -> Value {
+        // A part written as the file wrote it may still hold Tab panels whose tabs changed.
+        self.read_tabs(node);
         if let Some(made) = self.index.get(&self.node_key(node)).copied() {
             self.patch(node, made);
             if let Some(part) = at(&self.work, made.origin()) {
@@ -307,41 +331,25 @@ impl<'a> Saver<'a> {
     }
 
     /// Brings the part of the file `made` came from up to date with `node`, which holds
-    /// the same panels the same way: its shares, and the tab shown.
+    /// the same panels the same way: its shares. (A stack opened from a file holds one
+    /// panel, so it has no tab shown to bring up to date.)
     fn patch(&mut self, node: &Node, made: &Made) {
-        match (node, made) {
-            (
-                Node::Split {
-                    sizes, children, ..
-                },
-                Made::Split {
-                    sizes: before,
-                    children: made_children,
-                    levers,
-                    ..
-                },
-            ) => {
-                self.write_shares(sizes, before, levers);
-                for (child, made_child) in children.iter().zip(made_children) {
-                    self.patch(child, made_child);
-                }
+        if let (
+            Node::Split {
+                sizes, children, ..
+            },
+            Made::Split {
+                sizes: before,
+                children: made_children,
+                levers,
+                ..
+            },
+        ) = (node, made)
+        {
+            self.write_shares(sizes, before, levers);
+            for (child, made_child) in children.iter().zip(made_children) {
+                self.patch(child, made_child);
             }
-            (
-                Node::Tabs { active, .. },
-                Made::Stack {
-                    active: before,
-                    tabs: Some(stack),
-                    ..
-                },
-            ) if active != before => {
-                if let Some(tab) = stack.tab_of.get(*active).copied()
-                    && let Some(Value::Object(config)) =
-                        self.configs_mut().and_then(|c| c.get_mut(&stack.tab))
-                {
-                    config.insert("activeTabIdx", kinds::count(tab));
-                }
-            }
-            _ => {}
         }
     }
 
@@ -382,12 +390,7 @@ impl<'a> Saver<'a> {
             .iter()
             .map(|panel| {
                 let layout_id = self.layout_id(panel);
-                let title = self
-                    .projection
-                    .titles
-                    .get(&layout_id)
-                    .cloned()
-                    .unwrap_or_else(|| kinds::panel_name(panel_type(&layout_id)));
+                let title = kinds::panel_name(panel_type(&layout_id));
                 Value::Object(Object::from_iter([
                     ("title".to_owned(), Value::string(title)),
                     ("layout".to_owned(), Value::string(layout_id)),
@@ -422,10 +425,10 @@ impl<'a> Saver<'a> {
             if inside.iter().any(|id| reach.contains(id)) {
                 continue;
             }
-            let placed = group
-                .anchor
-                .as_ref()
-                .is_some_and(|anchor| self.put_beside(&mut top, anchor, &part, &reach));
+            let placed = match &group.anchor {
+                Some(anchor) => self.put_beside(&mut top, anchor, &part, &reach),
+                None => self.refill(&group.at, &part, &reach),
+            };
             if !placed {
                 gathered.push(part);
             }
@@ -441,6 +444,33 @@ impl<'a> Saver<'a> {
             Some(top) => split(top, column, Direction::Row, Some(75.0)),
             None => column,
         })
+    }
+
+    /// Puts `part` back as all a Tab panel's tab holds, when `at` is a whole tab of a Tab
+    /// panel the file still reaches and that tab now holds nothing; whether it did.
+    fn refill(&mut self, at: &Place, part: &Value, reach: &HashSet<String>) -> bool {
+        let Place::InTab { tab, index, path } = at else {
+            return false;
+        };
+        if !path.is_empty() || !reach.contains(tab) {
+            return false;
+        }
+        let Some(Value::Array(items)) = self
+            .configs_mut()
+            .and_then(|configs| configs.get_mut(tab))
+            .and_then(Value::as_object_mut)
+            .and_then(|config| config.get_mut("tabs"))
+        else {
+            return false;
+        };
+        let Some(item) = items.get_mut(*index).and_then(Value::as_object_mut) else {
+            return false;
+        };
+        if item.get("layout").is_some_and(|l| *l != Value::Null) {
+            return false;
+        }
+        item.insert("layout", part.clone());
+        true
     }
 
     /// Puts `part` beside the panel `anchor` names, in `top` or in a tab of a Tab panel it
@@ -479,46 +509,102 @@ impl<'a> Saver<'a> {
         false
     }
 
-    /// `top` with each Tab panel the dashboard showed in its place put back around the
-    /// smallest part holding what is left of what it held, panels not shown included,
-    /// when that part holds nothing else: so its title and its empty tabs survive what it
-    /// held being rearranged or cut down. A Tab panel `top` still reaches is left alone,
-    /// since the part holding it holds its own id, which it did not hold.
-    fn rewrap(&mut self, mut top: Option<Value>) -> Option<Value> {
-        for wrapper in &self.projection.wrappers {
-            let Some(tiling) = top.as_mut() else {
-                break;
-            };
-            let content = Place::InTab {
-                tab: wrapper.tab.clone(),
-                index: wrapper.index,
-                path: Vec::new(),
-            };
-            let mut held = HashSet::new();
-            if let Some(part) = at(self.base.json(), &content) {
-                open::leaves(self.base.json(), part, &mut held);
+    /// Reads the tabs of every Tab panel in `node`'s stacks, as `tab_panel` does.
+    fn read_tabs(&mut self, node: &Node) {
+        match node {
+            Node::Split { children, .. } => {
+                for child in children {
+                    self.read_tabs(child);
+                }
             }
-            let mut reach = HashSet::new();
-            open::leaves(&self.work, tiling, &mut reach);
-            let left: HashSet<&str> = held
-                .iter()
-                .map(String::as_str)
-                .filter(|id| reach.contains(*id))
-                .collect();
-            // With nothing left, the smallest part is a panel that was never held.
-            let Some(part) = smallest_holding(tiling, &left, &self.work) else {
-                continue;
-            };
-            let mut inside = HashSet::new();
-            open::leaves(&self.work, part, &mut inside);
-            if !inside.iter().all(|id| held.contains(id)) {
-                continue;
-            }
-            if let Some(slot) = at_mut(&mut self.work, &content) {
-                *slot = std::mem::replace(part, Value::string(wrapper.tab.clone()));
+            Node::Tabs { panels, .. } => {
+                for panel in panels {
+                    self.tab_panel(panel);
+                }
             }
         }
-        top
+    }
+
+    /// Reads the tabs of `panel`, if it is a Tab panel not read yet, to be written by
+    /// `write_tabs`: each tab's tiling written as the top one is.
+    fn tab_panel(&mut self, panel: &Panel) {
+        let Panel::Tab { tabs, active, .. } = panel else {
+            return;
+        };
+        let id = self.layout_id(panel);
+        if self.tabs.iter().any(|write| write.id == id) {
+            return;
+        }
+        // Claimed before its tabs are read, so a tab that holds it again cannot loop.
+        self.tabs.push(TabWrite {
+            id: id.clone(),
+            pages: Vec::new(),
+            active: *active,
+        });
+        let pages = tabs
+            .iter()
+            .map(|page| {
+                let tiling = page.layout.as_ref().map(|node| self.emit(node));
+                (page.title.clone(), tiling)
+            })
+            .collect();
+        if let Some(write) = self.tabs.iter_mut().find(|write| write.id == id) {
+            write.pages = pages;
+        }
+    }
+
+    /// Writes every Tab panel's tabs into its settings, keeping what else they hold and,
+    /// for each tab, what else its entry holds.
+    fn write_tabs(&mut self) {
+        for write in std::mem::take(&mut self.tabs) {
+            let mut config = self
+                .configs()
+                .and_then(|c| c.get(&write.id))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let before = config
+                .get("tabs")
+                .and_then(Value::as_array)
+                .map(<[Value]>::to_vec)
+                .unwrap_or_default();
+            let items = write
+                .pages
+                .into_iter()
+                .enumerate()
+                .map(|(n, (title, tiling))| {
+                    let mut item = before
+                        .get(n)
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    if item.get("title").and_then(Value::as_str) != Some(title.as_str()) {
+                        item.insert("title", Value::string(title));
+                    }
+                    match tiling {
+                        Some(tiling) => item.insert("layout", tiling),
+                        // A tab written with no tiling at all stays so.
+                        None if item.get("layout").is_none_or(|l| *l == Value::Null) => {}
+                        None => item.insert("layout", Value::Null),
+                    }
+                    Value::Object(item)
+                })
+                .collect();
+            config.insert("tabs", Value::Array(items));
+            // Foxglove shows the first tab of one that names none.
+            let shown = config
+                .get("activeTabIdx")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            #[allow(clippy::cast_precision_loss)]
+            let active = write.active as f64;
+            if shown != active {
+                config.insert("activeTabIdx", kinds::count(write.active));
+            }
+            if let Some(configs) = self.configs_mut() {
+                configs.insert(write.id, Value::Object(config));
+            }
+        }
     }
 
     /// The file with `top` as its tiling, and without the settings of panels it no
@@ -627,35 +713,6 @@ fn chain(direction: Direction, mut parts: Vec<Value>, sizes: &[f64]) -> Value {
     )
 }
 
-/// The smallest part of `tiling` that holds every panel in `panels`, looking into Tab
-/// panels' tabs in the file `root`.
-fn smallest_holding<'v>(
-    tiling: &'v mut Value,
-    panels: &HashSet<&str>,
-    root: &Object,
-) -> Option<&'v mut Value> {
-    let holds = |part: &Value| {
-        let mut found = HashSet::new();
-        open::leaves(root, part, &mut found);
-        panels.iter().all(|panel| found.contains(*panel))
-    };
-    if !holds(tiling) {
-        return None;
-    }
-    let side = match &*tiling {
-        Value::Object(halves) => ["first", "second"]
-            .into_iter()
-            .find(|side| halves.get(side).is_some_and(holds)),
-        _ => None,
-    };
-    match (side, tiling) {
-        (Some(side), Value::Object(halves)) => halves
-            .get_mut(side)
-            .and_then(|half| smallest_holding(half, panels, root)),
-        (_, tiling) => Some(tiling),
-    }
-}
-
 /// Puts `part` beside the panel `anchor` names in `tiling`; whether it was there.
 fn wrap(tiling: &mut Value, anchor: &Anchor, part: &Value) -> bool {
     match tiling {
@@ -761,8 +818,36 @@ mod tests {
         save(dashboard, Some(original)).expect("saved").write()
     }
 
+    fn generic(id: &str, panel_type: &str, config: serde_json::Value) -> Panel {
+        Panel::Generic {
+            id: id.to_owned(),
+            panel_type: panel_type.to_owned(),
+            config,
+        }
+    }
+
     fn scene(id: &str) -> Panel {
-        Panel::Scene { id: id.to_owned() }
+        generic(id, "3D", serde_json::json!({}))
+    }
+
+    fn log(id: &str) -> Panel {
+        generic(id, "RosOut", serde_json::json!({}))
+    }
+
+    /// The Tab panel at the top of `dashboard`, to change.
+    fn top_tab(dashboard: &mut Dashboard) -> &mut Panel {
+        match &mut dashboard.layout {
+            Some(Node::Tabs { panels, .. }) => &mut panels[0],
+            _ => panic!("a stack at the top"),
+        }
+    }
+
+    /// What tab `page` of the Tab panel `panel` holds, to change.
+    fn page_of(panel: &mut Panel, page: usize) -> &mut Node {
+        match panel {
+            Panel::Tab { tabs, .. } => tabs[page].layout.as_mut().expect("a full tab"),
+            _ => panic!("a Tab panel"),
+        }
     }
 
     fn tabs(panels: Vec<Panel>, active: usize) -> Node {
@@ -780,9 +865,9 @@ mod tests {
       ],
       "showLegend": false
     },
-    "Teleop!t": {
-      "topic": "/cmd_vel"
-    }
+    "Teleop!t": [
+      "/cmd_vel"
+    ]
   },
   "layout": {
     "first": "3D!s",
@@ -852,22 +937,17 @@ mod tests {
         if let Some(Node::Split { children, .. }) = &mut dashboard.layout
             && let Some(Node::Tabs { panels, .. }) = children.get_mut(1)
         {
-            panels[0] = Panel::Plot {
-                id: "p".to_owned(),
-                signals: vec!["/b.y".to_owned()],
-            };
+            panels[0] = generic(
+                "p",
+                "Plot",
+                serde_json::json!({"paths": [{"value": "/b.y", "enabled": true}],
+                "showLegend": false}),
+            );
         }
 
         let written = saved(&dashboard, &original);
 
-        assert_eq!(
-            written,
-            SPLIT.replace(
-                "\"value\": \"/a.x\",\n          \"enabled\": true",
-                "\"value\": \"/b.y\",\n          \"enabled\": true,\n          \
-                 \"timestampMethod\": \"receiveTime\""
-            )
-        );
+        assert_eq!(written, SPLIT.replace("/a.x", "/b.y"));
     }
 
     #[test]
@@ -900,10 +980,16 @@ mod tests {
     fn save_should_put_a_panel_not_shown_back_beside_its_neighbour_in_a_new_tab_panel() {
         let original = layout(SPLIT);
         let mut dashboard = dashboard_of(&original);
-        let plot = Panel::Plot {
-            id: "p".to_owned(),
-            signals: vec!["/a.x".to_owned()],
-        };
+        let plot = dashboard
+            .layout
+            .as_ref()
+            .and_then(|l| {
+                disrupt_dashboards::panels(l)
+                    .into_iter()
+                    .find(|p| p.id() == "p")
+            })
+            .cloned()
+            .expect("the plot");
         dashboard.layout = Some(tabs(vec![scene("s"), plot], 0));
 
         let written = save(&dashboard, Some(&original)).expect("saved");
@@ -925,7 +1011,7 @@ mod tests {
         let original = layout(
             r#"{"configById": {"Tab!t": {"tabs": [{"title": "A", "layout": "3D!a"},
             {"title": "B", "layout": {"first": "3D!b", "second": "Teleop!x", "direction":
-            "row", "splitPercentage": 70}}]}}, "layout": "Tab!t"}"#,
+            "row", "splitPercentage": 70}}]}, "Teleop!x": []}, "layout": "Tab!t"}"#,
         );
         let mut dashboard = dashboard_of(&original);
         dashboard.layout = Some(Node::Split {
@@ -939,9 +1025,9 @@ mod tests {
         assert_eq!(
             written,
             layout(
-                r#"{"configById": {}, "layout": {"first": "3D!a", "second": {"first":
-                "3D!b", "second": "Teleop!x", "direction": "row", "splitPercentage": 70},
-                "direction": "column", "splitPercentage": 50}}"#
+                r#"{"configById": {"Teleop!x": []}, "layout": {"first": "3D!a", "second":
+                {"first": "3D!b", "second": "Teleop!x", "direction": "row",
+                "splitPercentage": 70}, "direction": "column", "splitPercentage": 50}}"#
             )
         );
     }
@@ -1016,7 +1102,7 @@ mod tests {
         let dashboard = Dashboard {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
-            layout: Some(tabs(vec![Panel::Log { id: "l".to_owned() }, scene("n")], 0)),
+            layout: Some(tabs(vec![log("l"), scene("n")], 0)),
         };
 
         let written = save(&dashboard, Some(&original)).expect("saved");
@@ -1030,16 +1116,13 @@ mod tests {
     #[test]
     fn save_should_not_give_a_new_panel_what_follows_the_bang_of_another() {
         let original = layout(
-            r#"{"configById": {"Gauge!x-2": {}}, "layout": {"first": "Teleop!x", "second":
-            "RosOut!l", "direction": "row"}}"#,
+            r#"{"configById": {"Gauge!x-2": {}, "Teleop!x": []}, "layout": {"first":
+            "Teleop!x", "second": "RosOut!l", "direction": "row"}}"#,
         );
         let mut dashboard = dashboard_of(&original);
         dashboard.layout = Some(Node::Split {
             direction: Direction::Row,
-            children: vec![
-                tabs(vec![Panel::Log { id: "l".to_owned() }], 0),
-                tabs(vec![scene("x")], 0),
-            ],
+            children: vec![tabs(vec![log("l")], 0), tabs(vec![scene("x")], 0)],
             sizes: vec![0.5, 0.5],
         });
 
@@ -1047,7 +1130,7 @@ mod tests {
 
         assert_eq!(
             written.panel_ids().collect::<Vec<_>>(),
-            ["Gauge!x-2", "3D!x-3"]
+            ["Gauge!x-2", "Teleop!x", "3D!x-3"]
         );
     }
 
@@ -1058,7 +1141,7 @@ mod tests {
             "layout": {"first": "3D!s", "second": "RosOut!l", "direction": "row"}}"#,
         );
         let mut dashboard = dashboard_of(&original);
-        dashboard.layout = Some(tabs(vec![Panel::Log { id: "l".to_owned() }], 0));
+        dashboard.layout = Some(tabs(vec![log("l")], 0));
 
         let written = save(&dashboard, Some(&original)).expect("saved");
 
@@ -1072,7 +1155,7 @@ mod tests {
     fn save_should_treat_a_panel_of_another_kind_under_an_old_id_as_new() {
         let original = layout(r#"{"configById": {"3D!s": {"followTf": "a"}}, "layout": "3D!s"}"#);
         let mut dashboard = dashboard_of(&original);
-        dashboard.layout = Some(tabs(vec![Panel::Log { id: "s".to_owned() }], 0));
+        dashboard.layout = Some(tabs(vec![log("s")], 0));
 
         let written = save(&dashboard, Some(&original)).expect("saved");
 
@@ -1089,13 +1172,18 @@ mod tests {
             "3D!a"}, {"title": "B", "layout": "3D!b"}]}}, "layout": "Tab!t"}"#,
         );
         let mut dashboard = dashboard_of(&original);
-        if let Some(Node::Tabs { active, .. }) = &mut dashboard.layout {
+        if let Panel::Tab { active, .. } = top_tab(&mut dashboard) {
             *active = 1;
         }
 
         let written = save(&dashboard, Some(&original)).expect("saved");
 
-        assert_eq!(written.tab("Tab!t").map(|t| t.active), Ok(1));
+        assert_eq!(
+            written.write(),
+            original
+                .write()
+                .replace("\"activeTabIdx\": 0", "\"activeTabIdx\": 1")
+        );
     }
 
     #[test]
@@ -1108,16 +1196,13 @@ mod tests {
     }
 
     #[test]
-    fn save_should_make_a_stack_of_several_a_tab_panel_titled_as_before() {
+    fn save_should_make_a_stack_of_several_a_new_tab_panel_titled_by_its_panels() {
         let original = layout(
             r#"{"configById": {"Tab!t": {"activeTabIdx": 0, "tabs": [{"title": "Arm",
             "layout": "3D!a"}, {"title": "Base", "layout": "3D!b"}]}}, "layout": "Tab!t"}"#,
         );
         let mut dashboard = dashboard_of(&original);
-        dashboard.layout = Some(tabs(
-            vec![scene("b"), scene("a"), Panel::Log { id: "l".to_owned() }],
-            2,
-        ));
+        dashboard.layout = Some(tabs(vec![scene("b"), scene("a"), log("l")], 2));
 
         let written = save(&dashboard, Some(&original)).expect("saved");
 
@@ -1125,7 +1210,7 @@ mod tests {
             written,
             layout(
                 r#"{"configById": {"RosOut!l": {}, "Tab!b-tabs": {"activeTabIdx": 2, "tabs":
-                [{"title": "Base", "layout": "3D!b"}, {"title": "Arm", "layout": "3D!a"},
+                [{"title": "3D", "layout": "3D!b"}, {"title": "3D", "layout": "3D!a"},
                 {"title": "Log", "layout": "RosOut!l"}]}}, "layout": "Tab!b-tabs"}"#
             )
         );
@@ -1158,11 +1243,12 @@ mod tests {
         "column"}}"#;
 
     #[test]
-    fn save_should_keep_a_tab_panel_shown_in_its_place_around_what_it_held_rearranged() {
+    fn save_should_rewrite_only_the_tab_whose_panels_were_rearranged() {
         let original = layout(IN_PLACE);
         let mut dashboard = dashboard_of(&original);
         if let Some(Node::Split { children, .. }) = &mut dashboard.layout
-            && let Some(Node::Split { children, .. }) = children.get_mut(0)
+            && let Some(Node::Tabs { panels, .. }) = children.get_mut(0)
+            && let Node::Split { children, .. } = page_of(&mut panels[0], 0)
         {
             children.swap(0, 1);
         }
@@ -1189,7 +1275,7 @@ mod tests {
             "layout": "Tab!t"}"#,
         );
         let mut dashboard = dashboard_of(&original);
-        if let Some(Node::Split { children, .. }) = &mut dashboard.layout
+        if let Node::Split { children, .. } = page_of(top_tab(&mut dashboard), 0)
             && let Some(Node::Split { children, .. }) = children.get_mut(1)
             && let Some(Node::Split { children, .. }) = children.get_mut(1)
         {
@@ -1204,17 +1290,17 @@ mod tests {
                 r#"{"configById": {"Tab!t": {"tabs": [{"title": "T", "layout": {"first":
                 "3D!a", "second": {"first": "3D!b", "second": {"first": "3D!d", "second":
                 "3D!c", "direction": "row", "splitPercentage": 50}, "direction": "column"},
-                "direction": "row", "splitPercentage": 50}}]}}, "layout": "Tab!t"}"#
+                "direction": "row"}}]}}, "layout": "Tab!t"}"#
             )
         );
     }
 
     #[test]
-    fn save_should_keep_a_tab_panel_around_the_panels_not_shown_left_in_it() {
+    fn save_should_gather_a_panel_not_shown_from_a_tab_panel_taken_out() {
         let original = layout(
             r#"{"configById": {"Tab!t": {"tabs": [{"title": "T", "layout": {"first": "3D!a",
-            "second": "Teleop!x", "direction": "row"}}]}, "3D!a": {}}, "layout": {"first":
-            "Tab!t", "second": "3D!b", "direction": "column"}}"#,
+            "second": "Teleop!x", "direction": "row"}}]}, "3D!a": {}, "Teleop!x": []},
+            "layout": {"first": "Tab!t", "second": "3D!b", "direction": "column"}}"#,
         );
         let mut dashboard = dashboard_of(&original);
         dashboard.layout = Some(tabs(vec![scene("b")], 0));
@@ -1224,15 +1310,14 @@ mod tests {
         assert_eq!(
             written,
             layout(
-                r#"{"configById": {"Tab!t": {"tabs": [{"title": "T", "layout": "Teleop!x"}]}},
-                "layout": {"first": "3D!b", "second": "Tab!t", "direction": "row",
-                "splitPercentage": 75}}"#
+                r#"{"configById": {"Teleop!x": []}, "layout": {"first": "3D!b", "second":
+                "Teleop!x", "direction": "row", "splitPercentage": 75}}"#
             )
         );
     }
 
     #[test]
-    fn save_should_let_a_tab_panel_go_when_what_it_held_is_mixed_with_other_panels() {
+    fn save_should_take_out_a_tab_panel_taken_out_of_the_dashboard() {
         let original = layout(IN_PLACE);
         let mut dashboard = dashboard_of(&original);
         dashboard.layout = Some(Node::Split {
@@ -1240,7 +1325,7 @@ mod tests {
             children: vec![
                 tabs(vec![scene("a")], 0),
                 tabs(vec![scene("c")], 0),
-                tabs(vec![Panel::Log { id: "b".to_owned() }], 0),
+                tabs(vec![log("b")], 0),
             ],
             sizes: vec![1.0, 1.0, 1.0],
         });
@@ -1249,10 +1334,10 @@ mod tests {
 
         assert_eq!(
             (
-                written.tab("Tab!t").map(|t| t.tabs.len()),
-                written.tiling().map(|t| t.panels().len())
+                written.panel_ids().any(|id| id == "Tab!t"),
+                written.tiling().map(|t| t.panels())
             ),
-            (Ok(0), Some(3))
+            (false, Some(vec!["3D!a", "3D!c", "RosOut!b"]))
         );
     }
 
@@ -1320,14 +1405,14 @@ mod tests {
     }
 
     #[test]
-    fn save_should_put_a_tab_panel_back_around_a_split_it_held_that_was_rewritten() {
+    fn save_should_rewrite_only_the_split_inside_a_tab_whose_children_moved() {
         let original = layout(
             r#"{"configById": {"Tab!t": {"tabs": [{"title": "All", "layout": {"first": "3D!a",
             "second": {"first": "3D!b", "second": "3D!c", "direction": "column"}, "direction":
             "row"}}]}}, "layout": "Tab!t"}"#,
         );
         let mut dashboard = dashboard_of(&original);
-        if let Some(Node::Split { children, .. }) = &mut dashboard.layout
+        if let Node::Split { children, .. } = page_of(top_tab(&mut dashboard), 0)
             && let Some(Node::Split { children, .. }) = children.get_mut(1)
         {
             children.swap(0, 1);
@@ -1340,8 +1425,7 @@ mod tests {
             layout(
                 r#"{"configById": {"Tab!t": {"tabs": [{"title": "All", "layout": {"first":
                 "3D!a", "second": {"first": "3D!c", "second": "3D!b", "direction": "column",
-                "splitPercentage": 50}, "direction": "row", "splitPercentage": 50}}]}},
-                "layout": "Tab!t"}"#
+                "splitPercentage": 50}, "direction": "row"}}]}}, "layout": "Tab!t"}"#
             )
         );
     }
@@ -1405,8 +1489,8 @@ mod tests {
 
     #[test]
     fn save_should_keep_a_layout_of_panels_none_shown_when_the_dashboard_is_empty() {
-        let text = r#"{"configById": {}, "layout": {"first": "Teleop!a", "second": "Gauge!b",
-            "direction": "row", "splitPercentage": 30}}"#;
+        let text = r#"{"configById": {"Teleop!a": [], "Gauge!b": 7}, "layout": {"first":
+            "Teleop!a", "second": "Gauge!b", "direction": "row", "splitPercentage": 30}}"#;
         let original = layout(text);
 
         let written = save(&dashboard_of(&original), Some(&original)).expect("saved");
@@ -1426,6 +1510,113 @@ mod tests {
             save(&dashboard, None),
             Err(LayoutError::Dashboard(_))
         ));
+    }
+
+    #[test]
+    fn save_should_write_a_tabs_new_title_and_a_tab_added_and_keep_the_rest() {
+        let text = r#"{"configById": {"Tab!t": {"activeTabIdx": 0, "tabs": [{"title": "A",
+            "layout": "3D!a", "note": "kept"}], "extra": 1}}, "layout": "Tab!t"}"#;
+        let original = layout(text);
+        let mut dashboard = dashboard_of(&original);
+        if let Panel::Tab { tabs, active, .. } = top_tab(&mut dashboard) {
+            tabs[0].title = "Arm".to_owned();
+            tabs.push(disrupt_dashboards::Page {
+                title: "Wrist".to_owned(),
+                layout: None,
+            });
+            *active = 1;
+        }
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written,
+            layout(
+                r#"{"configById": {"Tab!t": {"activeTabIdx": 1, "tabs": [{"title": "Arm",
+                "layout": "3D!a", "note": "kept"}, {"title": "Wrist"}], "extra": 1}},
+                "layout": "Tab!t"}"#
+            )
+        );
+    }
+
+    #[test]
+    fn save_should_write_a_new_tab_panel_with_what_its_tabs_hold() {
+        let inside = Node::Split {
+            direction: Direction::Row,
+            children: vec![tabs(vec![scene("a")], 0), tabs(vec![log("b")], 0)],
+            sizes: vec![0.25, 0.75],
+        };
+        let dashboard = Dashboard {
+            id: "d".to_owned(),
+            name: "Bench".to_owned(),
+            layout: Some(tabs(
+                vec![Panel::Tab {
+                    id: "t".to_owned(),
+                    tabs: vec![
+                        disrupt_dashboards::Page {
+                            title: "Arm".to_owned(),
+                            layout: Some(inside),
+                        },
+                        disrupt_dashboards::Page {
+                            title: "Empty".to_owned(),
+                            layout: None,
+                        },
+                    ],
+                    active: 0,
+                }],
+                0,
+            )),
+        };
+
+        let written = save(&dashboard, None).expect("saved");
+
+        assert_eq!(
+            written.json().get("configById"),
+            layout(
+                r#"{"configById": {"3D!a": {}, "RosOut!b": {}, "Tab!t": {"tabs": [{"title":
+                "Arm", "layout": {"first": "3D!a", "second": "RosOut!b", "direction": "row",
+                "splitPercentage": 25}}, {"title": "Empty"}]}}}"#
+            )
+            .json()
+            .get("configById")
+        );
+        assert_eq!(dashboard_of(&written).layout, dashboard.layout);
+    }
+
+    #[test]
+    fn save_should_give_a_tab_back_what_it_held_when_none_of_it_is_shown() {
+        let text = r#"{"configById": {"Tab!t": {"tabs": [{"title": "A", "layout": "3D!a"},
+            {"title": "B", "layout": {"first": "Gauge!x", "second": "Gauge!y", "direction":
+            "row"}}]}, "Gauge!x": [], "Gauge!y": []}, "layout": "Tab!t"}"#;
+        let original = layout(text);
+        let mut dashboard = dashboard_of(&original);
+        if let Panel::Tab { tabs, .. } = top_tab(&mut dashboard) {
+            tabs[0].title = "Arm".to_owned();
+        }
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written.json(),
+            layout(&text.replace("\"A\"", "\"Arm\"")).json()
+        );
+    }
+
+    #[test]
+    fn save_should_write_only_the_setting_a_generic_panel_changed() {
+        let text = r#"{"configById": {"Gauge!g": {"path": "/speed.data", "maxValue": 3.0,
+            "colorMode": "colormap"}}, "layout": "Gauge!g"}"#;
+        let original = layout(text);
+        let mut dashboard = dashboard_of(&original);
+        if let Panel::Generic { config, .. } = top_tab(&mut dashboard) {
+            config["path"] = serde_json::json!("/speed.value");
+        }
+
+        // The settings changed are laid out again; the number keeps the file's `3.0`.
+        assert_eq!(
+            saved(&dashboard, &original),
+            r#"{"configById": {"Gauge!g": {"path": "/speed.value", "maxValue": 3.0, "colorMode": "colormap"}}, "layout": "Gauge!g"}"#
+        );
     }
 
     #[test]

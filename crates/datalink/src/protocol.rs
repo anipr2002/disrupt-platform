@@ -256,6 +256,26 @@ pub(crate) enum Request {
         /// Its id.
         dashboard: String,
     },
+    /// A Foxglove layout file's text, kept as a new dashboard (`crate::layouts`).
+    ImportLayout {
+        id: u32,
+        machine: String,
+        /// The new dashboard's id.
+        dashboard: String,
+        /// What it is called, such as the file's name.
+        name: String,
+        text: String,
+        /// Whether it becomes the one shown.
+        #[serde(default)]
+        show: bool,
+    },
+    /// A dashboard as a Foxglove layout file's text.
+    ExportLayout {
+        id: u32,
+        machine: String,
+        /// As the renderer has it now.
+        dashboard: Dashboard,
+    },
     NewMachine {
         id: u32,
         name: String,
@@ -727,6 +747,8 @@ impl Request {
                 | Self::SaveDashboard { .. }
                 | Self::DeleteDashboard { .. }
                 | Self::ShowDashboard { .. }
+                | Self::ImportLayout { .. }
+                | Self::ExportLayout { .. }
                 | Self::ConfigVersions { .. }
                 | Self::ConfigVersion { .. }
                 | Self::NewMachine { .. }
@@ -1768,6 +1790,23 @@ enum TextReply {
         shown: Option<String>,
         /// In the order they were made; null when unchanged since the revision asked.
         dashboards: Option<Vec<Dashboard>>,
+    },
+    /// A layout imported: the source's dashboards as a `dashboards` reply gives them, and
+    /// what of the layout the new one does not show.
+    Imported {
+        id: u32,
+        kept: bool,
+        revision: u64,
+        shown: Option<String>,
+        dashboards: Vec<Dashboard>,
+        /// In words, in the order met in the file.
+        unshown: Vec<String>,
+    },
+    /// A dashboard as a Foxglove layout.
+    Layout {
+        id: u32,
+        /// The layout file's text.
+        text: String,
     },
     /// A component's answer to a `do_command`.
     CommandResult {
@@ -3108,6 +3147,47 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             dashboard,
         } => on_dashboards(id, dashboards, move |kept| kept.show(&machine, &dashboard)).await,
 
+        Request::ImportLayout {
+            id,
+            machine,
+            dashboard,
+            name,
+            text: layout,
+            show,
+        } => {
+            let store = Arc::clone(dashboards);
+            let kept = store.folder().is_some();
+            let revision = store.revision();
+            let work =
+                move || crate::layouts::import(&store, &machine, &dashboard, &name, layout, show);
+            match tokio::task::spawn_blocking(work).await {
+                Ok(Ok(imported)) => text(&TextReply::Imported {
+                    id,
+                    kept,
+                    revision,
+                    shown: imported.kept.shown,
+                    dashboards: imported.kept.dashboards,
+                    unshown: imported.unshown,
+                }),
+                Ok(Err(e)) => error(Some(id), e.to_string()),
+                Err(_) => error(Some(id), "dashboard files task failed"),
+            }
+        }
+
+        Request::ExportLayout {
+            id,
+            machine,
+            dashboard,
+        } => {
+            let store = Arc::clone(dashboards);
+            let work = move || crate::layouts::export(&store, &machine, &dashboard);
+            match tokio::task::spawn_blocking(work).await {
+                Ok(Ok(layout)) => text(&TextReply::Layout { id, text: layout }),
+                Ok(Err(e)) => error(Some(id), e.to_string()),
+                Err(_) => error(Some(id), "dashboard files task failed"),
+            }
+        }
+
         Request::NewMachine { id, name, parts } => {
             on_machines(
                 id,
@@ -3413,6 +3493,57 @@ mod tests {
             reply["dashboards"][0]["layout"]["panels"][0]["kind"],
             "scene"
         );
+    }
+
+    #[tokio::test]
+    async fn import_layout_should_keep_the_layout_as_a_dashboard_and_export_it_back() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let link = link_keeping_dashboards(&engine(), folder.path());
+        let layout =
+            r#"{"configById": {"Markdown!m": {"markdown": "Hi"}}, "layout": "Markdown!m"}"#;
+        let request = serde_json::json!({"type": "import_layout", "id": 4, "machine":
+            "ws://127.0.0.1:8765", "dashboard": "d2", "name": "Bench", "text": layout,
+            "show": true});
+
+        let imported = reply_json(handle(&link, &request.to_string()).await);
+        let export = serde_json::json!({"type": "export_layout", "id": 5, "machine":
+            "ws://127.0.0.1:8765", "dashboard": imported["dashboards"][0]});
+        let exported = reply_json(handle(&link, &export.to_string()).await);
+
+        assert_eq!(
+            (
+                &imported["type"],
+                &imported["shown"],
+                &imported["unshown"],
+                &imported["dashboards"][0]["layout"]["panels"][0]["type"],
+                &exported["type"],
+                &exported["text"]
+            ),
+            (
+                &serde_json::json!("imported"),
+                &serde_json::json!("d2"),
+                &serde_json::json!([]),
+                &serde_json::json!("Markdown"),
+                &serde_json::json!("layout"),
+                &serde_json::json!(layout)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn import_layout_should_say_why_text_is_not_a_layout() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let link = link_keeping_dashboards(&engine(), folder.path());
+
+        let reply = reply_json(
+            handle(
+                &link,
+                r#"{"type":"import_layout","id":6,"machine":"m","dashboard":"d","name":"x","text":"{\"layout\": 7}"}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(reply["type"], "error");
     }
 
     #[tokio::test]

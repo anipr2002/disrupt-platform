@@ -274,7 +274,7 @@ describe("sizes", () => {
 
 describe("place", () => {
   const box: Rect = { x: 0, y: 0, width: 1001, height: 600 };
-  const room = { tabBar: 30, divider: 1 };
+  const room = { tabBar: 30, divider: 1, pageBar: 24 };
 
   it("should give every pixel to a panel or a divider, edges meeting exactly", () => {
     const placed = place(row(tabs("a"), tabs("b"), tabs("c")), box, room);
@@ -319,6 +319,7 @@ describe("place", () => {
         direction: "row",
         rect: { x: 500, y: 0, width: 1, height: 600 },
         span: box,
+        level: 0,
       },
     ]);
   });

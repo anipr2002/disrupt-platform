@@ -4,6 +4,8 @@
  */
 
 import type { PlotCursor } from "@/lib/scene/moment";
+import { PANELS } from "@/panels/list";
+import { titleOf } from "@/panels/registry";
 import { type Node, type Panel, type PanelKind, panelsOf } from "./layout";
 
 /** What each kind of panel is called, in the picker and on a tab with nothing chosen. */
@@ -15,6 +17,8 @@ export const KIND_TITLES: Record<PanelKind, string> = {
   log: "Log",
   readings: "Readings",
   raw_messages: "Raw messages",
+  panel: "Panel",
+  tab: "Tab",
 };
 
 /** What each kind of panel shows, in the picker. */
@@ -26,6 +30,8 @@ export const KIND_WORDS: Record<PanelKind, string> = {
   log: "The machine's log over the stretch of time",
   readings: "Signals as exact numbers, at the dashboard's moment",
   raw_messages: "A topic's latest message, as it arrives",
+  panel: "Any panel Foxglove has, by its type",
+  tab: "Named tabs, each holding panels of its own",
 };
 
 /**
@@ -47,6 +53,8 @@ export function panelTitle(panel: Panel): string {
       return panel.component;
     case "raw_messages":
       return panel.topic;
+    case "panel":
+      return titleOf(PANELS, panel.type);
     default:
       return KIND_TITLES[panel.kind];
   }
@@ -66,6 +74,12 @@ export function panelTooltip(panel: Panel): string {
       return `Control: ${panel.component}`;
     case "raw_messages":
       return `Raw messages: ${panel.topic}`;
+    case "panel":
+      return titleOf(PANELS, panel.type);
+    case "tab":
+      return panel.tabs.length === 1
+        ? "Tab panel of 1 tab"
+        : `Tab panel of ${panel.tabs.length} tabs`;
     default:
       return KIND_TITLES[panel.kind];
   }
@@ -149,19 +163,32 @@ export function canAdd(
         : { ok: false, why: "No signals have been read yet" };
     case "raw_messages":
       return { ok: false, why: "Only a ROS bridge's topics have messages" };
+    case "panel":
+    case "tab":
+      return { ok: true };
   }
 }
 
-/** A fresh id for a panel, unlike any the dashboard holds. */
+/**
+ * A fresh id for a panel, unlike any the dashboard holds: `base` itself, such as its
+ * kind or type, written with only what an id may hold, or that with a few random
+ * letters after it.
+ */
 export function freshPanelId(
-  kind: PanelKind,
+  base: string,
   layout: Node | null,
   random: () => string,
 ): string {
   const taken = new Set(panelsOf(layout).map((p) => p.id));
-  if (!taken.has(kind)) return kind;
+  const plain =
+    base
+      .replace(/[^A-Za-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .toLowerCase()
+      .slice(0, 48) || "panel";
+  if (!taken.has(plain)) return plain;
   for (;;) {
-    const id = `${kind}-${random().slice(0, 8)}`;
+    const id = `${plain}-${random().slice(0, 8)}`;
     if (!taken.has(id)) return id;
   }
 }
