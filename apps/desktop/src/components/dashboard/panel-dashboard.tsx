@@ -26,7 +26,7 @@ import {
 } from "@/lib/dashboard/layout";
 import { freshPanelId, panelTitle } from "@/lib/dashboard/panels";
 import type { DataLink } from "@/lib/datalink/client";
-import { NO_DATA, type Source, STILL, type Topic } from "@/panels/context";
+import type { PanelData, PanelMoment, Source, Topic } from "@/panels/context";
 import { type PanelEnvironment, RegistryPanel } from "@/panels/host";
 import { PANELS } from "@/panels/list";
 import { foxgloveName } from "@/panels/names";
@@ -63,6 +63,10 @@ interface Props
   /** The source the dashboard shows. */
   source: Source;
   link: DataLink;
+  /** Each panel's own data, by its id. */
+  data: (id: string) => PanelData;
+  /** The moment the dashboard shows. */
+  moment: PanelMoment;
   /** The source's own panels for the "Add panel" menu, before the registry's. */
   extra?: readonly MenuItem[];
   /** Shown with no panels, under what the dashboard says itself. */
@@ -86,6 +90,8 @@ export function PanelDashboard({
   dashboardId,
   source,
   link,
+  data,
+  moment,
   extra = [],
   empty,
   layout,
@@ -208,11 +214,11 @@ export function PanelDashboard({
     [layout, editing],
   );
   useEffect(() => {
-    if (!wantsTopics || source.kind !== "bridge") return;
+    if (!wantsTopics) return;
     let current = true;
     const ask = () =>
       link
-        .bridgeTopics()
+        .sourceTopics()
         .then((listed) => {
           if (!current) return;
           const next = listed
@@ -234,16 +240,16 @@ export function PanelDashboard({
       current = false;
       clearInterval(asking);
     };
-  }, [link, source.kind, wantsTopics]);
+  }, [link, wantsTopics]);
   const environment = useMemo<PanelEnvironment>(
     () => ({
       panels: PANELS,
       source,
       topics,
-      moment: STILL,
-      data: () => NO_DATA,
+      moment,
+      data,
     }),
-    [source, topics],
+    [source, topics, moment, data],
   );
 
   // ── Adding panels ───────────────────────────────────────────────────────────────
@@ -373,7 +379,7 @@ export function PanelDashboard({
             config={editingConfig(editing)}
             onChange={(config) => setConfig(editing.id, config)}
             topics={topics}
-            link={source.kind === "bridge" ? link : null}
+            link={source.kind === "machine" ? null : link}
             onClose={() => setSettingsOf(null)}
           />
         </div>

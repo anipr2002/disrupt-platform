@@ -104,14 +104,22 @@
 //! | `{"type":"calibrate","id":72,"board":{…},"width_px":640,"height_px":480,"pictures":[[[u,v]…]…]}` | text: `{"type":"calibration","id":72,"intrinsics","distortion","spread","error_px","pictures","solve_ms"}`, the camera's lens from those corners; see `calibration.rs` |
 //! | `{"type":"place_camera","id":73,"board":{…},"intrinsics":{…},"distortion":{…},"sightings":[…]}` | text: `{"type":"camera_placed","id":73,"camera_in_parent","error_px","pictures","solve_ms"}`, where the camera is from pictures of the board at a known place; see `calibration.rs` |
 //! | `{"type":"camera_lens","id":74,"camera":"cam1"}` | text: `{"type":"camera_lens","id":74,"intrinsics","distortion","distortion_model"}`, what the camera says of its lens |
-//! | `{"type":"bridge_connect","id":94,"url":"ws://localhost:8765"}` | text: a `bridge` reply, at once, with the connection still being made; `ws://` and port 8765 are added when left out. Any other bridge is let go of first |
-//! | `{"type":"bridge_disconnect","id":95}` | text: a `bridge` reply, `idle` |
-//! | `{"type":"bridge","id":96}` | text: `{"type":"bridge","id":96,"state","url","problem","server":{"name","protocol","ros_distro","capabilities"},"since_ns":"…","topics":n,"problems":n,"plots":[{"path","signal","problem"}]}`; see "A ROS bridge" below |
-//! | `{"type":"bridge_topics","id":97}` | text: `{"type":"bridge_topics","id":97,"topics":[{"topic","schema","encoding","schema_encoding","problem","subscribed","rate_hz","messages"}]}`, by name |
-//! | `{"type":"bridge_problems","id":98}` | text: `{"type":"bridge_problems","id":98,"problems":[{"level","kind","topic","message","count","from_ns","until_ns"}]}` |
-//! | `{"type":"bridge_wants","id":99,"topics":["/scan"],"paths":["/odom.pose.pose.position.x"],"all":false}` | text: `{"type":"bridge_wants","id":99,"plots":[{"path","signal","problem"}]}`: everything this connection shows, replacing what it said before |
-//! | `{"type":"bridge_latest","id":100,"topic":"/scan","after":"41","open":[{"path":["ranges"],"count":200}]}` | text: `{"type":"bridge_latest","id":100,"topic","seq":"42","log_time_ns":"…","received_ns":"…","bytes":n,"message":{…},"problem":null}`, the topic's latest message cut down for the screen; `after` and `open` are optional |
-//! | `{"type":"bridge_path","id":101,"text":"/odom.pose.po"}` | text: `{"type":"bridge_path","id":101,"problem":{"message","start","end"},"type_name","replace":[s,e],"suggestions":[{"text","detail"}]}`, the path checked as one to plot, and what can come next |
+//! | `{"type":"source_open","id":94,"kind":"foxglove","url":"ws://localhost:8765"}` | text: a `source` reply, at once, with the connection still being made. `kind` is `foxglove` or `rosbridge` with `url` (`ws://` and port 8765 or 9090 added when left out), or `files` with `"paths":["/data/run.mcap","https://…/run.bag"]`, answered once their indexes are read. Any other source is let go of first; see "The source" below |
+//! | `{"type":"source_close","id":95}` | text: a `source` reply, `idle` |
+//! | `{"type":"source","id":96}` | text: `{"type":"source","id":96,"kind","state","name","url","paths","problem","server":{"name","protocol","ros_distro","ros","capabilities"},"since_ns":"…","topics":n,"problems":n,"epoch":n,"playback":{"start_ns","end_ns","at_ns","playing","speed","looping"}}`; `playback` only for files |
+//! | `{"type":"source_topics","id":97}` | text: `{"type":"source_topics","id":97,"topics":[{"topic","schema","encoding","schema_encoding","problem","subscribed","rate_hz","messages"}]}`, by name |
+//! | `{"type":"source_problems","id":98}` | text: `{"type":"source_problems","id":98,"problems":[{"level","kind","topic","message","count","from_ns","until_ns"}]}` |
+//! | `{"type":"source_want","id":99,"panel":"plot-1","topics":["/odom"]}` | text: `{"type":"source_wanted","id":99}`: the topics that panel needs now, replacing what it said before; none forgets the panel |
+//! | `{"type":"source_ask","id":100,"panel":"raw-1","processor":"raw_messages","body":{"topic":"/scan"}}` | text: `{"type":"source_answer","id":100,"epoch":n,"body":{…}}`, the processor's answer, or binary, laid out as `source.rs` says, for bulk data. Each processor documents its own `body` (`disrupt_live::processor`) |
+//! | `{"type":"playback","id":101,"playing":true,"seek_ns":"…","speed":2,"looping":false}` | text: `{"type":"playback","id":101,"playback":{…},"epoch":n}`; every field optional; files only |
+//! | `{"type":"source_publish","id":102,"topic":"/cmd_vel","schema":"geometry_msgs/msg/Twist","message":{"linear":{"x":0.5}}}` | text: `{"type":"source_published","id":102,"topic","schema","encoding"}` once sent; advertised first if it is not yet. `schema` is optional for a topic offered or advertised already |
+//! | `{"type":"source_advertise","id":103,"topic":"/cmd_vel","schema":"geometry_msgs/msg/Twist"}` | text: a `source_published` reply |
+//! | `{"type":"source_unadvertise","id":104,"topic":"/cmd_vel"}` | text: `{"type":"source_unadvertised","id":104}` |
+//! | `{"type":"source_services","id":105}` | text: `{"type":"source_services","id":105,"services":[{"name","type"}]}` |
+//! | `{"type":"source_call","id":106,"service":"/set_flag","request":{"data":true}}` | text: `{"type":"source_called","id":106,"response":{…}}`, the service's answer as JSON |
+//! | `{"type":"source_parameters","id":107,"names":["/node.speed"]}` | text: `{"type":"source_parameters","id":107,"parameters":[{"name","value"}]}`; no names for every parameter |
+//! | `{"type":"source_set_parameters","id":108,"parameters":[{"name":"/node.speed","value":2.5}]}` | text: a `source_parameters` reply with them as the source then has them |
+//! | `{"type":"source_stop","id":109}` | text: `{"type":"source_stopped","id":109,"zeroed":["/cmd_vel"],"unadvertised":["/cmd_vel"],"failed":[{"topic","why"}],"cannot":"…"}`, at once |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
@@ -410,47 +418,55 @@
 //! back a recording may change them too. All four requests read or write files and are
 //! answered out of order.
 //!
-//! # A ROS bridge
+//! # The source
 //!
-//! The data link has one live source at a time besides the machine connection: a ROS
-//! bridge (foxglove_bridge on ROS 1 or ROS 2) or anything else that serves the Foxglove
-//! WebSocket protocol, reached from here, never from the webview, so the window's
-//! security policy is not involved (see `disrupt_live`). It belongs to the data link and
-//! outlives a renderer. `bridge_connect` replies at once; `state` is `idle`,
-//! `connecting`, `connected` or `reconnecting`, and `problem` says why the last attempt
-//! failed or the connection was lost. A connection that drops is reached for again, from
-//! a quarter of a second to five seconds apart, for as long as the bridge is asked for.
+//! The data link has one source at a time besides the machine connection (see
+//! `disrupt_live`): foxglove_bridge or anything else that serves the Foxglove WebSocket
+//! protocol, rosbridge on ROS 1 or ROS 2, or recordings (MCAP, ROS 1 bags, ROS 2 `.db3`,
+//! PX4 ULog, on this computer or at an `http(s)://` URL, several merged by log time). A
+//! live source is reached from here, never from the webview, so the window's security
+//! policy is not involved. It belongs to the data link and outlives a renderer.
+//! `source_open` for a live source replies at once; `state` is `idle`, `connecting`,
+//! `connected` or `reconnecting`, and `problem` says why the last attempt failed or the
+//! connection was lost. A connection that drops is reached for again, from a quarter of
+//! a second to five seconds apart, for as long as the source is open. Files open paused
+//! at their start.
 //!
-//! What a renderer shows is its own: `bridge_wants` names the topics of its Raw
-//! Messages panels, the message paths it plots, and with `"all":true` that its topic
-//! list is open, which shows every topic's rate and so takes every topic that can be
-//! read. A topic is subscribed to only while some renderer wants it, and a renderer's
-//! wants go when its connection closes. `rate_hz` is null for a topic not subscribed to.
-//! A topic's `problem` says why it cannot be read: no schema, or one that does not parse.
+//! **Panels.** Every panel's Rust side is a processor (`disrupt_live::processor`), named
+//! in `source_ask`. A panel says which topics it needs with `source_want` (a topic is
+//! subscribed to only while some panel wants it, and a renderer's panels' wants go when
+//! its connection closes; `rate_hz` is null for a live topic nothing wants) and asks its
+//! processor with `source_ask`. `epoch` counts every time the processors started over:
+//! a seek, another source opened, a live connection made again. A panel that sees it
+//! change throws away what it drew from before. Raw Messages is `raw_messages`
+//! (`{"topic","after","open"}` → the topic's latest message cut down for the screen),
+//! Plot is `plot` (`{"paths":[…]}` → the engine signal each path's numbers go to, whose
+//! source is the source's `name`, so `catalog`, `frame` and `read` serve it like any
+//! other; `{"check":"…"}` → the path checked and completed as it is typed, offsets in
+//! UTF-16 units as JavaScript counts).
 //!
-//! `bridge_latest` gives the topic's latest message, decoded off the async threads and
-//! cut down so that no picture or cloud is sent whole (rule 1): every field, but arrays,
-//! bytes and text only to their first elements and length, shown further where `open`
-//! names them (at most 1,000 elements each). The tree's form is in
-//! `disrupt_live::summary`. With `after`, the `seq` of the message the renderer has, it
-//! waits up to a second for a newer one, and otherwise replies with `message` null and
-//! `seq` unchanged. A message that does not decode has `problem` and is counted.
+//! **Playback**, for files: `playing`, a `seek_ns` kept within the recording, a `speed`
+//! from 0.01 to 5, and `looping`. A seek starts the processors over and gives each
+//! wanted topic's latest message at or before the new time. `at_ns` is where the clock
+//! was when asked; a renderer runs its own clock from it at `speed` while `playing`.
 //!
-//! A plotted path's numbers go into an engine signal named by the path, whose source is
-//! the bridge's `url`, so `catalog`, `frame` and `read` serve it like any other; `signal`
-//! is its id, or null with `problem` saying why it cannot be plotted. `bridge_path`
-//! checks a path being typed against the bridge's topics, as one to plot: `problem` is
-//! null once it reaches a single number, and its `start` and `end` are where the text is
-//! wrong; `suggestions` complete the topic, then fields and functions, replacing the
-//! text from `replace[0]` to `replace[1]`. Offsets count UTF-16 units, as JavaScript does.
+//! **Acting** on a live source: a message is published as JSON with its type's field
+//! names, encoded as the channel requires (JSON where the server takes it, otherwise
+//! `ros1` or `cdr` from the type's definition); a refusal is an `error` saying why, with
+//! the server's own reason. `source_stop` publishes a zero velocity on every topic this
+//! app advertised as one (`Twist`, `TwistStamped`) and unadvertises everything it
+//! published, saying what it did, what failed, and that it cannot stop anything else.
 //!
 //! A problem's `level` is `info`, `warning` or `error`; its `kind` is `status` (the
-//! bridge's own, gone when it takes it back), `lost` (a stretch without a connection,
-//! `until_ns` null while it lasts), `keeps_one` (a ROS 2 bridge keeping one message per
-//! topic, read from its `get_parameters` service on connecting), `unreadable`,
-//! `duplicate`, `decoding` (with `count`), `late` (messages that came after a later one
-//! and are left out of a plot) or `held_back` (this app stopped reading the bridge from
-//! `from_ns` to `until_ns`, `count` times, and it may have dropped messages then).
+//! server's own, gone when it takes it back; rosbridge's refusals and warnings from its
+//! log), `lost` (a stretch without a connection, `until_ns` null while it lasts),
+//! `keeps_one` (a ROS 2 bridge keeping one message per topic, read from its
+//! `get_parameters` service on connecting), `unreadable`, `duplicate`, `decoding` (with
+//! `count`), `late` (messages that came after a later one and are left out of a plot),
+//! `held_back` (this app stopped reading the server from `from_ns` to `until_ns`,
+//! `count` times, and it may have dropped messages then), `fell_behind` (a panel's
+//! processor could not keep up, so messages were left out of it) or `file` (a file that
+//! had to be read through, or could not be read).
 //!
 //! These requests are answered out of order, like `image`; match replies by `id`.
 //!
@@ -470,7 +486,6 @@
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
-mod bridge;
 mod calibration;
 mod cloud;
 mod drawn;
@@ -481,6 +496,7 @@ mod protocol;
 mod scene;
 mod segments;
 mod shells;
+mod source;
 mod video;
 mod vision;
 
@@ -503,8 +519,8 @@ use protocol::{Reply, View};
 /// Returns only if the listener itself fails. A failure on one connection is logged
 /// and ends that connection alone.
 pub async fn serve(link: Arc<Link>, listener: TcpListener, token: Arc<str>) -> std::io::Result<()> {
-    // The live source, shared by every renderer and kept while serving.
-    let bridges = Arc::new(disrupt_live::Bridges::new(Arc::clone(&link.engine)));
+    // The source, shared by every renderer and kept while serving.
+    let sources = Arc::new(disrupt_live::Sources::new(Arc::clone(&link.engine))?);
     // Ends when serving does.
     let recording = tokio::spawn(video::record_pictures(
         Arc::clone(&link.connector),
@@ -514,10 +530,10 @@ pub async fn serve(link: Arc<Link>, listener: TcpListener, token: Arc<str>) -> s
     loop {
         let (stream, peer) = listener.accept().await?;
         let link = Arc::clone(&link);
-        let bridges = Arc::clone(&bridges);
+        let sources = Arc::clone(&sources);
         let token = Arc::clone(&token);
         tokio::spawn(async move {
-            if let Err(error) = handle_connection(link, bridges, stream, &token).await {
+            if let Err(error) = handle_connection(link, sources, stream, &token).await {
                 tracing::debug!(%peer, %error, "connection ended");
             }
         });
@@ -582,7 +598,7 @@ fn percent_decode(text: &str) -> Option<String> {
 
 async fn handle_connection(
     link: Arc<Link>,
-    bridges: Arc<disrupt_live::Bridges>,
+    sources: Arc<disrupt_live::Sources>,
     stream: TcpStream,
     token: &str,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
@@ -613,8 +629,8 @@ async fn handle_connection(
     // the cameras it has on screen are forgotten.
     let live = protocol::Live::new(&link.connector);
     let _closing = shells::CloseOnDrop(live.shells.clone());
-    // What this renderer shows of the live source, taken back when it goes.
-    let viewer = Arc::new(bridges.viewer());
+    // What this renderer's panels want of the source, taken back when it goes.
+    let viewer = Arc::new(sources.viewer());
     let view = match recording {
         None => View::Live(live),
         Some(file) => {
@@ -655,12 +671,12 @@ async fn handle_connection(
                     // protocol.
                     continue;
                 };
-                if let Some(asked) = bridge::parse(text.as_str()) {
+                if let Some(asked) = source::parse(text.as_str()) {
                     match asked {
                         Err(reply) => reply,
                         Ok(request) => {
-                            let answering = bridge::answer(
-                                Arc::clone(&bridges),
+                            let answering = source::answer(
+                                Arc::clone(&sources),
                                 Arc::clone(&viewer),
                                 request,
                             );

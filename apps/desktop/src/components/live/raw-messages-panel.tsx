@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { DataLink } from "@/lib/datalink/client";
+import { readLatest, type WireLatest } from "@/lib/live/bridge";
+import type { PanelData, PanelRestarts } from "@/lib/live/panel-data";
 import { clockText } from "@/lib/live/topics";
 import { openedFor } from "@/lib/live/tree";
 import { TriangleArrowRight2Icon } from "../icons/bulk.generated";
@@ -27,16 +28,18 @@ function shown(element: HTMLElement): boolean {
  * as a tree that changes as messages arrive. Every field of a message is there; arrays
  * and bytes show their length and open on request, a hundred elements at a time.
  *
- * The panel asks for a newer message than the one it shows, which the engine answers
- * as soon as one arrives (or after a second without), then asks again on the next
- * frame; so it draws no more often than the screen does, and never queues. What it
- * shows is written into the page directly, not through React.
+ * The panel wants its topic and asks Raw Messages' processor (`raw_messages`) for a
+ * newer message than the one it shows, which it answers as soon as one arrives (or
+ * after a second without), then asks again on the next frame; so it draws no more often
+ * than the screen does, and never queues. After a seek or a new source it asks for the
+ * latest message again. What it shows is written into the page directly, not through
+ * React.
  */
 export function RawMessagesPanel({
-  link,
+  data,
   topic,
 }: {
-  link: DataLink;
+  data: PanelData & PanelRestarts;
   topic: string;
 }) {
   const treeRef = useRef<HTMLDivElement>(null);
@@ -68,6 +71,13 @@ export function RawMessagesPanel({
       },
     );
 
+    data.want([topic]);
+    // Started over: the message shown is from before, and the next is asked afresh.
+    const restarted = data.onRestart(() => {
+      after = null;
+      refresh = true;
+    });
+
     const ask = () => {
       if (stopped) return;
       // A panel in a tab not shown asks for nothing until it is shown again.
@@ -77,10 +87,17 @@ export function RawMessagesPanel({
       }
       const since = refresh ? null : after;
       refresh = false;
-      link
-        .bridgeLatest(topic, since, openedFor(renderer.tree))
-        .then((latest) => {
+      const open = openedFor(renderer.tree);
+      data
+        .ask<WireLatest>("raw_messages", {
+          topic,
+          ...(since === null ? {} : { after: since.toString() }),
+          ...(open.length > 0 ? { open } : {}),
+        })
+        .then((answer) => {
           if (stopped) return;
+          if (answer instanceof ArrayBuffer) return;
+          const latest = readLatest(answer);
           if (latest.seq !== null) after = latest.seq;
           if (latest.message) {
             renderer.show(latest.message);
@@ -108,11 +125,12 @@ export function RawMessagesPanel({
     ask();
     return () => {
       stopped = true;
+      restarted();
       if (timer) clearTimeout(timer);
       cancelAnimationFrame(frame);
       renderer.dispose();
     };
-  }, [link, topic]);
+  }, [data, topic]);
 
   return (
     <div data-testid="raw-messages" className="flex size-full flex-col">

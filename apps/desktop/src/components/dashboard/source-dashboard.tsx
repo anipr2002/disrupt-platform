@@ -1,0 +1,492 @@
+"use client";
+
+import { clsx } from "clsx";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { createPortal } from "react-dom";
+import {
+  addPanel,
+  changePanel,
+  findPanel,
+  LONGEST_NAME,
+  type Node,
+  type Panel,
+  type Placed,
+  panelsOf,
+  removePanel,
+} from "@/lib/dashboard/layout";
+import { freshPanelId } from "@/lib/dashboard/panels";
+import { DashboardStore } from "@/lib/dashboard/store";
+import type { DataLink } from "@/lib/datalink/client";
+import type { BridgeTopic, PlotStatus, SourceKind } from "@/lib/live/bridge";
+import {
+  type SourcePanelData,
+  type SourceSession,
+  topicOfPath,
+} from "@/lib/live/panel-data";
+import {
+  problemsByPath,
+  shownTopics,
+  showTopic,
+  signalsByPath,
+} from "@/lib/live/panels";
+import type { PlotCursor } from "@/lib/scene/moment";
+import type { SourceKind as PanelSourceKind } from "@/panels/context";
+import { PlusIcon } from "../icons/bulk.generated";
+import {
+  type LiveChosen,
+  LivePicker,
+  type LivePicking,
+} from "../live/live-picker";
+import { RawMessagesPanel } from "../live/raw-messages-panel";
+import { TimeStrip } from "../scene/time-strip";
+import type { View } from "../trace-panel/view";
+import { HAIRLINE, PILL_BUTTON } from "../ui/styles";
+import { PanelDashboard } from "./panel-dashboard";
+import { BRIDGE_PANELS } from "./panel-menu";
+import { PlotPanel, Plots, PlotsLayer } from "./plots";
+import { DashboardSwitcher } from "./switcher";
+
+/** How often the engine is asked whether a dashboard changed. */
+const ASK_EVERY_MS = 1000;
+/** How often Plot's processor is asked how each path stands, as topics come and go. */
+const PLOTS_EVERY_MS = 1000;
+
+const randomId = () => crypto.randomUUID().replaceAll("-", "");
+
+/** What each kind of source is to the panel registry (`src/panels/context.ts`). */
+const PANEL_SOURCE: Record<SourceKind, PanelSourceKind> = {
+  foxglove: "bridge",
+  rosbridge: "rosbridge",
+  files: "file",
+};
+
+/** What the page can ask of the dashboard. */
+export interface SourceDashboardHandle {
+  /** Shows a topic's latest message in a Raw Messages panel, near the one focused. */
+  showTopic(topic: string): void;
+}
+
+/**
+ * The source's dashboards: any panels tiled over the page (`PanelDashboard`: the
+ * registry's, Plots, Raw Messages, Tab panels, in splits and tab stacks, several named
+ * dashboards kept per source by the engine). Each panel reaches its data only through
+ * its own `PanelData` from `session`, and its topics and moment from the session too.
+ * The dashboard switcher and "Add panel" are drawn into the page's bar, at `controls`.
+ */
+export const SourceDashboard = forwardRef<
+  SourceDashboardHandle,
+  {
+    link: DataLink;
+    session: SourceSession;
+    /** The kind of source; none before one is open. */
+    kind: SourceKind | null;
+    /** What the dashboards are kept under: the source's address or files. */
+    name: string;
+    mac: boolean;
+    /** Where the dashboard's own controls go in the page's bar. */
+    controls: HTMLElement | null;
+    /** Told which topics a panel shows, for the topic list to mark. */
+    onShownTopics: (topics: ReadonlySet<string>) => void;
+    onError: (message: string) => void;
+    viewRef: React.RefObject<View>;
+    pointerRef: React.RefObject<bigint | null>;
+    /** The strip of time along the bottom, for a live source; files have a playback bar. */
+    strip: boolean;
+  }
+>(function SourceDashboard(
+  {
+    link,
+    session,
+    kind,
+    name,
+    mac,
+    controls,
+    onShownTopics,
+    onError,
+    viewRef,
+    pointerRef,
+    strip,
+  },
+  ref,
+) {
+  const store = useMemo(() => new DashboardStore(link, name), [link, name]);
+  const state = useSyncExternalStore(
+    store.subscribe,
+    store.current,
+    store.current,
+  );
+  useEffect(() => {
+    store.start();
+    void store.refresh();
+    const asking = setInterval(() => void store.refresh(), ASK_EVERY_MS);
+    return () => {
+      clearInterval(asking);
+      store.stop();
+    };
+  }, [store]);
+
+  const shown = state.dashboards.find((d) => d.id === state.shown) ?? null;
+  const layout = shown?.layout ?? null;
+  const shownId = shown?.id ?? null;
+
+  // A source opened here for the first time is given an empty dashboard to fill.
+  const offering = useRef(false);
+  useEffect(() => {
+    if (!state.ready || state.dashboards.length > 0 || offering.current) return;
+    offering.current = true;
+    void store.create({
+      id: `d-${randomId().slice(0, 12)}`,
+      name: "Dashboard",
+      layout: null,
+    });
+  }, [state.ready, state.dashboards.length, store]);
+
+  // ── Each panel's data ─────────────────────────────────────────────────────────────
+  const datas = useRef(new Map<string, SourcePanelData>());
+  const dataFor = useCallback(
+    (id: string) => {
+      let data = datas.current.get(id);
+      if (!data) {
+        data = session.panel(id);
+        datas.current.set(id, data);
+      }
+      return data;
+    },
+    [session],
+  );
+  const panels = useMemo(() => panelsOf(layout), [layout]);
+  // A panel that leaves the dashboard wants nothing any more.
+  useEffect(() => {
+    const here = new Set(panels.map((panel) => panel.id));
+    for (const [id, data] of datas.current) {
+      if (!here.has(id)) {
+        data.dispose();
+        datas.current.delete(id);
+      }
+    }
+  }, [panels]);
+  useEffect(() => {
+    const held = datas.current;
+    return () => {
+      for (const data of held.values()) data.dispose();
+      held.clear();
+    };
+  }, []);
+
+  // ── Plots: each panel wants its paths' topics and asks Plot how they stand ──────
+  const plotted = useMemo(
+    () =>
+      panels.flatMap((panel) =>
+        panel.kind === "plot" ? [{ id: panel.id, paths: panel.signals }] : [],
+      ),
+    [panels],
+  );
+  const plottedKey = JSON.stringify(plotted);
+  const [statuses, setStatuses] = useState<PlotStatus[]>([]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when the plots changed
+  useEffect(() => {
+    let current = true;
+    let said = "";
+    const ask = () => {
+      Promise.all(
+        plotted.map(({ id, paths }) => {
+          const data = dataFor(id);
+          data.want(paths.map(topicOfPath));
+          return data
+            .ask<{ plots: PlotStatus[] }>("plot", { paths })
+            .then((answer) =>
+              answer instanceof ArrayBuffer ? [] : answer.plots,
+            );
+        }),
+      )
+        .then((all) => {
+          const next = all.flat();
+          const key = JSON.stringify(next);
+          if (current && key !== said) {
+            said = key;
+            setStatuses(next);
+          }
+        })
+        .catch((error: unknown) =>
+          onError(error instanceof Error ? error.message : String(error)),
+        );
+    };
+    ask();
+    const timer = setInterval(ask, PLOTS_EVERY_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [plottedKey, dataFor, onError]);
+  const idsKey = JSON.stringify(statuses);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when they changed
+  const idByName = useMemo(() => signalsByPath(statuses), [idsKey]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as above
+  const whyByName = useMemo(() => problemsByPath(statuses), [idsKey]);
+
+  // ── Panels ──────────────────────────────────────────────────────────────────────
+  const [focused, setFocused] = useState<string | null>(null);
+  const [maximised, setMaximised] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new dashboard is what resets it
+  useEffect(() => {
+    setMaximised(null);
+    setFocused(null);
+  }, [shownId]);
+  useEffect(() => {
+    if (focused && !findPanel(layout, focused)) setFocused(null);
+    if (maximised && !findPanel(layout, maximised)) setMaximised(null);
+  }, [layout, focused, maximised]);
+
+  const changeLayout = useCallback(
+    (next: Node | null) => {
+      if (!shownId) return;
+      store.change(shownId, (d) =>
+        d.layout === next ? d : { ...d, layout: next },
+      );
+    },
+    [store, shownId],
+  );
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+
+  const placedRef = useRef<Placed | null>(null);
+  const cursorRef = useRef<PlotCursor | null>(null);
+  const momentRef = useRef<HTMLSpanElement>(null);
+  const plots = useMemo(
+    () => new Plots(viewRef, pointerRef),
+    [viewRef, pointerRef],
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      showTopic(topic: string) {
+        const now = layoutRef.current;
+        const near =
+          focusedRef.current && findPanel(now, focusedRef.current)
+            ? focusedRef.current
+            : null;
+        const next = showTopic(now, topic, near, randomId);
+        changeLayout(next.layout);
+        setFocused(next.id);
+      },
+    }),
+    [changeLayout],
+  );
+
+  const marked = useMemo(() => shownTopics(layout), [layout]);
+  useEffect(() => onShownTopics(marked), [marked, onShownTopics]);
+
+  // ── Choosing panels ─────────────────────────────────────────────────────────────
+  const [picking, setPicking] = useState<LivePicking | null>(null);
+  const [anchor, setAnchor] = useState<Element | null>(null);
+  const [instant, setInstant] = useState(false);
+  const [pickerTopics, setPickerTopics] = useState<BridgeTopic[]>([]);
+  const addButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!picking) return;
+    link
+      .sourceTopics()
+      .then(setPickerTopics)
+      .catch(() => {});
+  }, [link, picking]);
+  const openAdd = (fromKeys: boolean) => {
+    setAnchor(addButton.current);
+    setInstant(fromKeys);
+    setPicking({ kind: "add" });
+  };
+  const openEdit = (panel: Panel) => {
+    const tab = document.querySelector(
+      `[role=tab][data-panel-id="${CSS.escape(panel.id)}"]`,
+    );
+    setAnchor(tab ?? addButton.current);
+    setInstant(false);
+    setPicking({ kind: "edit", panel });
+  };
+  const onChosen = (chosen: LiveChosen) => {
+    const now = layoutRef.current;
+    if (picking?.kind === "edit") {
+      const id = picking.panel.id;
+      changeLayout(changePanel(now, id, () => ({ ...chosen, id }) as Panel));
+      return;
+    }
+    const panel = {
+      ...chosen,
+      id: freshPanelId(chosen.kind, now, randomId),
+    } as Panel;
+    const near = focused && findPanel(now, focused) ? focused : null;
+    const rect = near ? placedRef.current?.panels.get(near) : undefined;
+    const zone = rect && rect.height > rect.width ? "bottom" : "right";
+    changeLayout(addPanel(now, panel, near, zone));
+    setFocused(panel.id);
+  };
+
+  const freshName = (base: string) => {
+    const taken = new Set(state.dashboards.map((d) => d.name));
+    if (!taken.has(base)) return base;
+    for (let n = 2; ; n++) {
+      const name = `${base} ${n}`;
+      if (!taken.has(name)) return name;
+    }
+  };
+
+  const plottedIds = useMemo(() => [...idByName.values()], [idByName]);
+  const source = useMemo(
+    () => ({ kind: PANEL_SOURCE[kind ?? "foxglove"], name }),
+    [kind, name],
+  );
+
+  const renderPanel = (panel: Panel) => {
+    switch (panel.kind) {
+      case "raw_messages":
+        return (
+          <RawMessagesPanel data={dataFor(panel.id)} topic={panel.topic} />
+        );
+      case "plot":
+        return (
+          <PlotPanel
+            id={panel.id}
+            signals={panel.signals}
+            plots={plots}
+            known={(name) => idByName.has(name)}
+            why={(name) => whyByName.get(name) ?? null}
+            onChoose={() => openEdit(panel)}
+          />
+        );
+      default:
+        return (
+          <p className="px-3 py-2 text-[13px] text-zinc-500">
+            This source's dashboard shows raw messages and plots.
+          </p>
+        );
+    }
+  };
+
+  const bar = (
+    <>
+      {state.dashboards.length > 0 && (
+        <DashboardSwitcher
+          dashboards={state.dashboards}
+          shown={shown}
+          onShow={(id) => void store.show(id)}
+          onNew={() =>
+            void store.create({
+              id: `d-${randomId().slice(0, 12)}`,
+              name: freshName("Dashboard"),
+              layout: null,
+            })
+          }
+          onRename={(next) => {
+            if (shownId) store.change(shownId, (d) => ({ ...d, name: next }));
+          }}
+          onDuplicate={() => {
+            if (!shown) return;
+            void store.create({
+              ...structuredClone(shown),
+              id: `d-${randomId().slice(0, 12)}`,
+              name: freshName(`${shown.name} copy`.slice(0, LONGEST_NAME)),
+            });
+          }}
+          onDelete={() => {
+            if (shownId) void store.remove(shownId);
+          }}
+        />
+      )}
+      <button
+        ref={addButton}
+        type="button"
+        data-testid="add-panel"
+        disabled={!shown}
+        onClick={(event) => openAdd(event.detail === 0)}
+        className={clsx(
+          PILL_BUTTON,
+          HAIRLINE,
+          "gap-1 pr-3 pl-2 text-zinc-700 hover:bg-zinc-50 disabled:opacity-40",
+        )}
+      >
+        <PlusIcon className="size-3.5" />
+        Add panel
+      </button>
+      {state.problem && (
+        <span className="min-w-0 truncate text-[13px] text-zinc-500">
+          {state.problem}
+        </span>
+      )}
+    </>
+  );
+
+  return (
+    <>
+      {controls && createPortal(bar, controls)}
+      {state.ready && state.dashboards.length === 0 ? (
+        <div className="grid flex-1 place-items-center">
+          <p className="text-[13px] text-zinc-500">Making a dashboard…</p>
+        </div>
+      ) : (
+        <PanelDashboard
+          dashboardId={shownId}
+          source={source}
+          link={link}
+          data={dataFor}
+          moment={session.moment}
+          extra={BRIDGE_PANELS}
+          layout={layout}
+          onLayout={changeLayout}
+          focused={focused}
+          onFocus={setFocused}
+          maximised={maximised}
+          onMaximise={setMaximised}
+          placedRef={placedRef}
+          renderPanel={renderPanel}
+          clear={(panel) => panel.kind === "plot"}
+          onEdit={openEdit}
+          editable={(panel) =>
+            panel.kind === "plot" || panel.kind === "raw_messages"
+          }
+          onClose={(id) => changeLayout(removePanel(layoutRef.current, id))}
+          mac={mac}
+          behind={
+            <PlotsLayer
+              plots={plots}
+              link={link}
+              idByName={idByName}
+              onError={onError}
+            />
+          }
+        />
+      )}
+      {strip && (
+        <div className="border-t border-zinc-100">
+          <TimeStrip
+            link={link}
+            signalIds={plottedIds}
+            viewRef={viewRef}
+            cursorRef={cursorRef}
+            momentRef={momentRef}
+            playback={false}
+          />
+        </div>
+      )}
+      <LivePicker
+        link={link}
+        picking={picking}
+        anchor={anchor}
+        topics={pickerTopics}
+        onClose={() => setPicking(null)}
+        onChosen={onChosen}
+        instant={instant}
+      />
+    </>
+  );
+});

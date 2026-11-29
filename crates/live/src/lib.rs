@@ -1,52 +1,81 @@
-//! A live source: a connection to foxglove_bridge (ROS 1 and ROS 2), to a program built on
-//! the Foxglove SDK, or to anything else that serves the Foxglove WebSocket protocol, and
-//! what the app shows of it.
+//! The source the app shows, whichever kind it is, and the Rust side of every panel that
+//! shows it.
 //!
-//! [`Bridges`] holds the one source the app has at a time. Connecting returns at once; a
-//! task on tokio makes the connection (`disrupt_foxglove_ws`) and keeps it, and reaches
-//! for the server again whenever it is lost, saying so in [`Status`] and in the
-//! problems. While connected it keeps, for every topic the server offers:
+//! [`Sources`] holds one source at a time, of three kinds:
 //!
-//! - its channel and a [`disrupt_decode::Decoder`] made from the channel's schema, or why
-//!   none could be made;
-//! - how often its messages arrive ([`rate`]), while it is subscribed to;
-//! - its latest message, as the bytes that arrived, so a Raw Messages panel can be shown
-//!   it at once. It is decoded only when asked for, on a blocking thread, and cut down to
-//!   what a screen can show ([`summary`]) before it leaves: a 6 MB picture or a
-//!   100,000-point cloud never reaches the UI whole.
+//! - **A Foxglove WebSocket server**: foxglove_bridge on ROS 1 or ROS 2, a program on the
+//!   Foxglove SDK, anything else that speaks the protocol (`disrupt_foxglove_ws`).
+//! - **rosbridge**, on ROS 1 or ROS 2 (`disrupt_rosbridge`), whose channels are described
+//!   as foxglove_bridge's are, so everything past the connection is shared.
+//! - **Recordings**: MCAP files, ROS 1 bags, ROS 2 bags in SQLite and PX4 ULog files, on
+//!   this computer or over HTTP, one or several merged by log time (`disrupt_files`),
+//!   played back at a clock with Foxglove's controls: play, pause, seek, speed from 0.01×
+//!   to 5×, loop ([`Playback`], [`PlaybackChange`]).
 //!
-//! Topics are subscribed to only while something wants them. Each renderer says what it
-//! shows through its own [`Viewer`] ([`Wants`]): the topics of its Raw Messages panels,
-//! the message paths it plots, and whether its topic list is open, which shows every
-//! topic's rate and so takes every readable topic. What no renderer wants any more is
-//! unsubscribed, and a renderer that goes takes its wants with it.
+//! A live source is connected to on a task of its own and reached for again whenever it
+//! is lost, saying so in [`Status`] and in the problems. Recordings are read on threads of
+//! their own, never on an async one.
 //!
-//! A message path to plot ([`path`]) is checked and completed against the topics as it is
-//! typed, then compiled to a reader that takes the number straight from each message's
-//! bytes (ROS 1 and CDR) or from the decoded message (the other encodings). Messages of a
-//! plotted topic go to a thread of their own, which reads them and appends the numbers to
-//! an engine signal named by the path, with the bridge's address as its source; the
-//! plots draw it like any other signal, with min/max per pixel.
+//! # What panels stand on
 //!
-//! What the app knows is wrong is in [`Bridges::problems`] ([`problems`]): the server's
-//! own statuses, channels that cannot be read, messages that would not decode or be read,
-//! the stretches without a connection, the times this app held the server back
-//! (`Event::HeldBack`), and a ROS 2 bridge set to keep one message per topic, read from
-//! its `get_parameters` service on connecting. No count of what the server dropped is
-//! promised (rule 13 of `docs/plan.md`).
+//! Every panel's Rust side is a [`processor::Processor`], registered by name in
+//! [`processor::PROCESSORS`]. It is given every message of the topics panels want, in
+//! log-time order, on a thread of its own; it is told when to start over (a seek, another
+//! source, a connection made again), and after a seek it is given each wanted topic's
+//! latest message before the new time; and it answers its panels through one request,
+//! naming the processor and carrying a JSON body, with JSON or with bytes. The
+//! [`processor`] module is the contract, with an example to follow; Raw Messages
+//! (`raw_messages`) and Plot (`plot`) are built on it.
+//!
+//! Each renderer says what its panels want through its own [`Viewer`]: a panel's topics
+//! ([`Viewer::want`]), replacing what it said before, and its questions
+//! ([`Viewer::ask`]). A live source subscribes to a topic only while some panel wants it
+//! (over Wi-Fi, subscribing to everything would pull every camera), and a renderer that
+//! goes takes its panels' wants with it.
+//!
+//! # Acting on a live source
+//!
+//! [`Sources::advertise`], [`Sources::publish`] (JSON in, encoded as the channel requires:
+//! JSON where the server takes it, otherwise `ros1` or `cdr` from the type's definition),
+//! [`Sources::unadvertise`], [`Sources::call`] for services, [`Sources::parameters`] and
+//! [`Sources::set_parameters`]. Each refusal says why, with the server's reason where it
+//! gives one. [`Sources::stop`] stops everything this app publishes at once: a zero
+//! velocity on each topic it advertised as one, then every topic unadvertised; it says
+//! what it did and what it could not do, and that it cannot stop anything else.
+//!
+//! # Problems
+//!
+//! What the app knows is wrong is in [`Sources::problems`] ([`problems`]): a live
+//! server's own statuses (rosbridge's refusals and warnings read from its log),
+//! channels that cannot be read, messages that would not decode or be read, the
+//! stretches without a connection, the times this app held the server back, a ROS 2
+//! bridge set to keep one message per topic, files that had to be read through, and
+//! panels that fell behind. No count of what a server dropped is promised (rule 13 of
+//! `docs/plan.md`).
 
-mod bridge;
+mod act;
+mod encode;
+mod files;
+mod live;
 pub mod path;
-mod plot;
 pub mod problems;
+pub mod processor;
 mod qos;
 pub mod rate;
+mod source;
+mod sources;
 pub mod summary;
+mod topic;
 
-pub use bridge::{
-    Bridges, DEFAULT_PORT, LATEST_WAIT, Latest, LiveError, PLOT_CAPACITY, PlotStatus,
-    ServerSummary, State, Status, TopicInfo, Viewer, Wants, normalise_url, port_of,
-};
+#[cfg(test)]
+mod testing;
+
+pub use act::{Called, Parameter, Published, Stopped};
+pub use files::{Playback, PlaybackChange, PlayerStats, SPEEDS};
+pub use live::{Protocol, normalise_url, port_of};
 pub use path::{PathCheck, PathProblem, Suggestion};
-pub use problems::{Kind, Level, Problem};
+pub use problems::{Kind as ProblemKind, Level, Problem};
+pub use source::{Recorded, SourceView};
+pub use sources::{Kind, LiveError, ServerSummary, Sources, State, Status, TopicInfo, Viewer};
 pub use summary::Opened;
+pub use topic::{SchemaRef, Topic};

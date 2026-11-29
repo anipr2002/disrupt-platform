@@ -1,0 +1,596 @@
+//! The one source the app has at a time, the renderers looking at it, and the panels'
+//! processors it feeds.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use disrupt_engine::Engine;
+use serde_json::Value as Json;
+
+use crate::act::{Called, Parameter, Published, Stopped};
+use crate::files::{Files, Playback, PlaybackChange, PlayerStats};
+use crate::live::{Live, Protocol};
+use crate::path;
+use crate::problems::Problem;
+use crate::processor::dispatch::Dispatch;
+use crate::processor::{Answer, Asked, Context, Make, PROCESSORS, Panel, Processor};
+use crate::source::{Board, Feed, SourceView};
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn now_ns() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Why something asked of a source could not be done.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LiveError {
+    /// The address is not one this app can reach a source at.
+    #[error("{0}")]
+    Address(String),
+    /// No source is open.
+    #[error("no source is open")]
+    NotConnected,
+    /// The source offers no such topic now.
+    #[error("the source offers no topic `{0}` now")]
+    UnknownTopic(String),
+    /// No processor has that name.
+    #[error("no panel's processor is called `{0}`")]
+    UnknownProcessor(String),
+    /// The processor would not answer, for the reason given.
+    #[error("{0}")]
+    Refused(String),
+    /// The files could not be opened.
+    #[error("{0}")]
+    Files(String),
+    /// This kind of source cannot do that.
+    #[error("{0}")]
+    NotOffered(String),
+    /// The source was asked and said no, or did not answer.
+    #[error("{0}")]
+    Source(String),
+    /// Work meant for a thread of its own could not be given one.
+    #[error("could not start work off the async threads: {0}")]
+    Worker(String),
+}
+
+/// Which kind of source it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// foxglove_bridge, or anything else that serves the Foxglove WebSocket protocol.
+    Foxglove,
+    /// rosbridge, on ROS 1 or ROS 2.
+    Rosbridge,
+    /// Recordings, played back.
+    Files,
+}
+
+impl Kind {
+    /// Its name on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Foxglove => "foxglove",
+            Kind::Rosbridge => "rosbridge",
+            Kind::Files => "files",
+        }
+    }
+
+    /// The kind named so on the wire.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "foxglove" => Some(Kind::Foxglove),
+            "rosbridge" => Some(Kind::Rosbridge),
+            "files" => Some(Kind::Files),
+            _ => None,
+        }
+    }
+}
+
+/// How the source stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum State {
+    /// No source is open or asked for.
+    #[default]
+    Idle,
+    /// Reaching it for the first time, or opening the files.
+    Connecting,
+    /// Connected, or the files open.
+    Connected,
+    /// Lost, and being reached for again.
+    Reconnecting,
+}
+
+impl State {
+    /// The state's name on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Idle => "idle",
+            State::Connecting => "connecting",
+            State::Connected => "connected",
+            State::Reconnecting => "reconnecting",
+        }
+    }
+}
+
+/// What a live source's server said about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerSummary {
+    /// Its name; foxglove_bridge on ROS 2 gives none.
+    pub name: String,
+    /// The version of the protocol it chose.
+    pub protocol: &'static str,
+    /// The ROS distribution, when it says.
+    pub ros_distro: Option<String>,
+    /// Which ROS it runs on, when known: 1 or 2.
+    pub ros: Option<u8>,
+    /// What it can do beyond sending messages.
+    pub capabilities: Vec<String>,
+}
+
+/// How the source stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Status {
+    /// Which kind it is; `None` when idle.
+    pub kind: Option<Kind>,
+    /// Connected, or not.
+    pub state: State,
+    /// Its name, which its engine signals name as their source: a live source's address,
+    /// as reached, or the files' paths; `None` when idle.
+    pub name: Option<String>,
+    /// For a live source, its address, as reached.
+    pub url: Option<String>,
+    /// For files, each file or URL, as opened.
+    pub paths: Vec<String>,
+    /// Why the last attempt failed, or why the connection was lost.
+    pub problem: Option<String>,
+    /// What a live source's server said about itself, once connected.
+    pub server: Option<ServerSummary>,
+    /// Since when it has stood so, in nanoseconds since 1970.
+    pub since_ns: Option<i64>,
+    /// How many topics it offers.
+    pub topics: usize,
+    /// How many problems it has.
+    pub problems: usize,
+    /// Counts every restart of the processors: a seek, another source, a connection
+    /// made again.
+    pub epoch: u64,
+    /// For files, where playback is.
+    pub playback: Option<Playback>,
+}
+
+impl Status {
+    fn idle(epoch: u64) -> Self {
+        Self {
+            kind: None,
+            state: State::Idle,
+            name: None,
+            url: None,
+            paths: Vec::new(),
+            problem: None,
+            server: None,
+            since_ns: None,
+            topics: 0,
+            problems: 0,
+            epoch,
+            playback: None,
+        }
+    }
+}
+
+/// One topic as the topic list shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopicInfo {
+    /// Its name.
+    pub topic: String,
+    /// Its schema's name, empty when the source gave none.
+    pub schema: String,
+    /// How its messages are written.
+    pub encoding: String,
+    /// How its schema is written.
+    pub schema_encoding: String,
+    /// Why it cannot be read, or `None` when it can.
+    pub problem: Option<String>,
+    /// Whether this app is taking its messages now: a live topic some panel shows.
+    pub subscribed: bool,
+    /// Messages a second: a live topic's while subscribed and arriving; a recorded
+    /// topic's over the recording, when the files say how many it holds.
+    pub rate_hz: Option<f64>,
+    /// Messages received on this connection, or held in the files.
+    pub messages: u64,
+}
+
+/// The source open now.
+pub(crate) enum Current {
+    Live(Live),
+    Files(Files),
+}
+
+impl Current {
+    fn wanted_changed(&self) {
+        match self {
+            Current::Live(live) => live.wanted_changed(),
+            Current::Files(files) => files.wanted_changed(),
+        }
+    }
+
+    fn close(self) {
+        match self {
+            Current::Live(live) => live.close(),
+            Current::Files(files) => files.close(),
+        }
+    }
+}
+
+struct Hub {
+    engine: Arc<Engine>,
+    feed: Feed,
+    current: Mutex<Option<Current>>,
+    wants: Mutex<BTreeMap<Panel, BTreeSet<String>>>,
+    next_viewer: AtomicU64,
+}
+
+impl Hub {
+    /// Says what every panel wants, together, to the source.
+    fn wanted_changed(&self) {
+        let wanted: BTreeSet<String> = lock(&self.wants).values().flatten().cloned().collect();
+        if wanted == self.feed.wanted() {
+            return;
+        }
+        self.feed.set_wanted(wanted);
+        if let Some(current) = lock(&self.current).as_ref() {
+            current.wanted_changed();
+        }
+    }
+}
+
+/// The one source the app has at a time, the renderers looking at it, and every panel's
+/// processor (see [`crate::processor`]).
+pub struct Sources {
+    hub: Arc<Hub>,
+}
+
+impl Sources {
+    /// No source yet; plotted numbers go into `engine`. Starts every processor in
+    /// [`PROCESSORS`], each on a thread of its own.
+    pub fn new(engine: Arc<Engine>) -> std::io::Result<Self> {
+        Self::with_processors(engine, &[])
+    }
+
+    /// As [`Sources::new`], with `extra` processors besides those in [`PROCESSORS`].
+    pub fn with_processors(
+        engine: Arc<Engine>,
+        extra: &[(&'static str, Make)],
+    ) -> std::io::Result<Self> {
+        let board = Arc::new(Board::default());
+        let context = Context {
+            engine: Arc::clone(&engine),
+            source: SourceView::new(Arc::clone(&board)),
+        };
+        let processors: Vec<(&'static str, Arc<dyn Processor>)> = PROCESSORS
+            .iter()
+            .chain(extra)
+            .map(|(name, make)| (*name, make(&context)))
+            .collect();
+        let dispatch = Arc::new(Dispatch::start(processors)?);
+        Ok(Self {
+            hub: Arc::new(Hub {
+                engine,
+                feed: Feed { board, dispatch },
+                current: Mutex::new(None),
+                wants: Mutex::new(BTreeMap::new()),
+                next_viewer: AtomicU64::new(1),
+            }),
+        })
+    }
+
+    /// The source as processors see it.
+    pub fn view(&self) -> SourceView {
+        SourceView::new(Arc::clone(&self.hub.feed.board))
+    }
+
+    /// The engine plotted numbers go into.
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.hub.engine
+    }
+
+    /// Connects to the live source at `url` over `protocol`, letting go of any other
+    /// first; returns at once, with the connection still being made. Asking again for
+    /// the source connected now changes nothing. Must be called within a tokio runtime.
+    pub fn connect(&self, protocol: Protocol, url: &str) -> Result<Status, LiveError> {
+        let url = protocol.normalise(url)?;
+        {
+            let mut current = lock(&self.hub.current);
+            let same = matches!(
+                current.as_ref(),
+                Some(Current::Live(live)) if live.protocol() == protocol && live.url() == url
+            );
+            if !same {
+                if let Some(old) = current.take() {
+                    old.close();
+                }
+                self.hub.feed.open(Some(url.clone()), None, Vec::new());
+                *current = Some(Current::Live(Live::start(
+                    protocol,
+                    url,
+                    self.hub.feed.clone(),
+                )));
+            }
+        }
+        Ok(self.status())
+    }
+
+    /// Opens recordings (files on this computer, or MCAP files and bags at `http://` or
+    /// `https://` URLs) as one source, merged by log time, letting go of any other source
+    /// first, and starts at their beginning, paused. Opening reads only each file's
+    /// index where it has one, on a blocking thread.
+    pub async fn open_files(&self, paths: Vec<String>) -> Result<Status, LiveError> {
+        if paths.is_empty() {
+            return Err(LiveError::Files("Choose at least one file to open".into()));
+        }
+        let opening = paths.clone();
+        let recorded = tokio::task::spawn_blocking(move || crate::files::open_recorded(&opening))
+            .await
+            .map_err(|error| LiveError::Worker(error.to_string()))?
+            .map_err(LiveError::Files)?;
+        {
+            let mut current = lock(&self.hub.current);
+            if let Some(old) = current.take() {
+                old.close();
+            }
+            let files = Files::start(paths, recorded, self.hub.feed.clone())
+                .map_err(|error| LiveError::Worker(error.to_string()))?;
+            *current = Some(Current::Files(files));
+        }
+        Ok(self.status())
+    }
+
+    /// Lets go of the source, if one is open.
+    pub fn close(&self) {
+        if let Some(old) = lock(&self.hub.current).take() {
+            old.close();
+            self.hub.feed.open(None, None, Vec::new());
+        }
+    }
+
+    /// How the source stands.
+    pub fn status(&self) -> Status {
+        let epoch = self.hub.feed.epoch();
+        let mut status = match lock(&self.hub.current).as_ref() {
+            Some(Current::Live(live)) => live.status(epoch),
+            Some(Current::Files(files)) => files.status(epoch),
+            None => return Status::idle(epoch),
+        };
+        status.problems = self.problems().len();
+        status
+    }
+
+    /// Every topic the source offers, by name.
+    pub fn topics(&self) -> Vec<TopicInfo> {
+        match lock(&self.hub.current).as_ref() {
+            Some(Current::Live(live)) => live.topics(),
+            Some(Current::Files(files)) => files.topics(),
+            None => Vec::new(),
+        }
+    }
+
+    /// What the app knows is wrong: the source's own problems, then the panels'.
+    pub fn problems(&self) -> Vec<Problem> {
+        let mut out = match lock(&self.hub.current).as_ref() {
+            Some(Current::Live(live)) => live.problems(),
+            Some(Current::Files(files)) => files.problems(),
+            None => return Vec::new(),
+        };
+        out.extend(self.hub.feed.dispatch.problems());
+        out
+    }
+
+    /// Checks `text` as a path to plot against the source's topics.
+    pub fn check(&self, text: &str) -> path::PathCheck {
+        let topics = self.view().topics();
+        let references: Vec<_> = topics.iter().map(|topic| topic.reference()).collect();
+        path::check(text, &references)
+    }
+
+    /// Moves playback of the files open: plays, pauses, seeks, changes speed, loops.
+    pub fn playback(&self, change: PlaybackChange) -> Result<Playback, LiveError> {
+        match lock(&self.hub.current).as_ref() {
+            Some(Current::Files(files)) => Ok(files.change(change)),
+            Some(Current::Live(_)) => Err(LiveError::NotOffered(
+                "A live source cannot be played back".into(),
+            )),
+            None => Err(LiveError::NotConnected),
+        }
+    }
+
+    /// How far playback of the files open has gone and how far behind its clock it
+    /// ran; `None` unless files are open. For measuring.
+    pub fn player_stats(&self) -> Option<PlayerStats> {
+        match lock(&self.hub.current).as_ref() {
+            Some(Current::Files(files)) => Some(files.stats()),
+            _ => None,
+        }
+    }
+
+    fn live(&self) -> Result<Live, LiveError> {
+        match lock(&self.hub.current).as_ref() {
+            Some(Current::Live(live)) => Ok(live.clone()),
+            Some(Current::Files(_)) => Err(LiveError::NotOffered(
+                "Files cannot be published to; connect to a live source".into(),
+            )),
+            None => Err(LiveError::NotConnected),
+        }
+    }
+
+    /// Says this app will publish on `topic`, with messages of the type `schema` names
+    /// (such as `geometry_msgs/msg/Twist`), encoded as the source requires. A topic
+    /// advertised already is advertised once.
+    pub async fn advertise(&self, topic: &str, schema: &str) -> Result<Published, LiveError> {
+        self.live()?.advertise(topic, schema).await
+    }
+
+    /// Publishes one message, written as JSON with the type's field names, on `topic`,
+    /// advertising it first as `schema` if it is not advertised yet.
+    pub async fn publish(
+        &self,
+        topic: &str,
+        schema: Option<&str>,
+        message: &Json,
+    ) -> Result<Published, LiveError> {
+        self.live()?.publish(topic, schema, message).await
+    }
+
+    /// Stops publishing on `topic`.
+    pub async fn unadvertise(&self, topic: &str) -> Result<(), LiveError> {
+        self.live()?.unadvertise(topic).await
+    }
+
+    /// The services the source answers, by name, with their types.
+    pub async fn services(&self) -> Result<Vec<(String, String)>, LiveError> {
+        self.live()?.services().await
+    }
+
+    /// Calls `service` with a request written as JSON with its field names, and gives
+    /// its answer as JSON.
+    pub async fn call(&self, service: &str, request: &Json) -> Result<Called, LiveError> {
+        self.live()?.call(service, request).await
+    }
+
+    /// The parameters named, or every parameter for no names.
+    pub async fn parameters(&self, names: &[String]) -> Result<Vec<Parameter>, LiveError> {
+        self.live()?.parameters(names).await
+    }
+
+    /// Sets parameters, and gives them as the source then has them.
+    pub async fn set_parameters(
+        &self,
+        parameters: &[Parameter],
+    ) -> Result<Vec<Parameter>, LiveError> {
+        self.live()?.set_parameters(parameters).await
+    }
+
+    /// Stops everything this app publishes, at once: publishes a zero message on each
+    /// topic it advertised as a velocity (`Twist`, `TwistStamped`), then unadvertises
+    /// every topic. Says what it did and what it could not do. It cannot stop anything
+    /// another program publishes.
+    pub async fn stop(&self) -> Stopped {
+        match self.live() {
+            Ok(live) => live.stop().await,
+            Err(_) => Stopped::default(),
+        }
+    }
+
+    /// A renderer's own say in what is taken from the source, taken back when dropped.
+    pub fn viewer(&self) -> Viewer {
+        Viewer {
+            id: self.hub.next_viewer.fetch_add(1, Ordering::Relaxed),
+            hub: Arc::clone(&self.hub),
+        }
+    }
+}
+
+impl Drop for Sources {
+    fn drop(&mut self) {
+        if let Some(current) = lock(&self.hub.current).take() {
+            current.close();
+        }
+    }
+}
+
+/// What one renderer's panels want of the source. Dropping it takes all of that back.
+pub struct Viewer {
+    id: u64,
+    hub: Arc<Hub>,
+}
+
+impl Viewer {
+    fn panel(&self, id: &str) -> Panel {
+        Panel {
+            viewer: self.id,
+            id: Arc::from(id),
+        }
+    }
+
+    /// Replaces the topics panel `panel` wants. Wanting none forgets the panel: every
+    /// processor is told it has gone.
+    pub fn want(&self, panel: &str, topics: Vec<String>) {
+        let panel = self.panel(panel);
+        let forget = {
+            let mut wants = lock(&self.hub.wants);
+            if topics.is_empty() {
+                wants.remove(&panel);
+                true
+            } else {
+                wants.insert(panel.clone(), topics.into_iter().collect());
+                false
+            }
+        };
+        if forget {
+            self.hub.feed.dispatch.forget(&panel);
+        }
+        self.hub.wanted_changed();
+    }
+
+    /// Asks `processor` for panel `panel`, on a blocking thread. Gives the source's epoch
+    /// as it was when asked, with the answer.
+    pub async fn ask(
+        &self,
+        panel: &str,
+        processor: &str,
+        body: Json,
+    ) -> Result<(u64, Answer), LiveError> {
+        let panel = self.panel(panel);
+        let wants = lock(&self.hub.wants)
+            .get(&panel)
+            .cloned()
+            .unwrap_or_default();
+        let epoch = self.hub.feed.epoch();
+        let hub = Arc::clone(&self.hub);
+        let name = processor.to_string();
+        let answered = tokio::task::spawn_blocking(move || {
+            hub.feed.dispatch.ask(
+                &name,
+                &Asked {
+                    panel: &panel,
+                    body: &body,
+                    wants: &wants,
+                },
+            )
+        })
+        .await
+        .map_err(|error| LiveError::Worker(error.to_string()))?;
+        match answered {
+            None => Err(LiveError::UnknownProcessor(processor.to_string())),
+            Some(Err(why)) => Err(LiveError::Refused(why)),
+            Some(Ok(answer)) => Ok((epoch, answer)),
+        }
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        let gone: Vec<Panel> = {
+            let mut wants = lock(&self.hub.wants);
+            let gone: Vec<Panel> = wants
+                .keys()
+                .filter(|panel| panel.viewer == self.id)
+                .cloned()
+                .collect();
+            for panel in &gone {
+                wants.remove(panel);
+            }
+            gone
+        };
+        for panel in &gone {
+            self.hub.feed.dispatch.forget(panel);
+        }
+        self.hub.wanted_changed();
+    }
+}
