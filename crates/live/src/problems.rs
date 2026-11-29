@@ -169,6 +169,14 @@ impl Book {
         });
     }
 
+    /// What the server said at error level at or after `at_ns`, oldest first.
+    pub fn errors_since(&self, at_ns: i64) -> impl Iterator<Item = &str> {
+        self.said
+            .iter()
+            .filter(move |said| said.level == Level::Error && said.at_ns >= at_ns)
+            .map(|said| said.message.as_str())
+    }
+
     /// The server took these statuses back.
     pub fn remove_statuses(&mut self, ids: &[String]) {
         self.said

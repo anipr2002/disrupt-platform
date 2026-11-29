@@ -47,6 +47,10 @@ const MOST_WAIT: Duration = Duration::from_secs(5);
 const MOST_AT_ONCE: usize = 512;
 /// How long a service call or a parameter request may take.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
+/// How long a Foxglove WebSocket server is given to refuse a topic this app advertises.
+/// It says nothing when it takes one, and foxglove_bridge on ROS 1 refuses within a
+/// moment on loopback; foxglove_bridge 3 on ROS 2 says nothing either way.
+const REFUSAL_WAIT: Duration = Duration::from_millis(200);
 
 /// Which protocol a live source speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,6 +434,8 @@ struct Publication {
     published: Published,
     /// How JSON becomes the bytes sent, where the source does not take JSON.
     encode: Option<(Arc<Definitions>, Wire)>,
+    /// When it was advertised, in nanoseconds since 1970: a refusal is said after.
+    advertised_ns: i64,
 }
 
 /// One topic as the connection knows it.
@@ -720,6 +726,7 @@ impl Live {
                         encoding: "json".into(),
                     },
                     encode: None,
+                    advertised_ns: now_ns(),
                 })
             }
             Client::Foxglove(client) => {
@@ -766,6 +773,7 @@ impl Live {
                     .as_ref()
                     .map(|definitions| definition_text(definitions, encoding == "ros1"))
                     .unwrap_or_default();
+                let advertised_ns = now_ns();
                 let id = client
                     .advertise(
                         topic,
@@ -778,6 +786,12 @@ impl Live {
                     )
                     .await
                     .map_err(|e| LiveError::Source(e.to_string()))?;
+                // A server that cannot publish the type says so in a status, if at all,
+                // and drops every message after: the refusal is the panel's to show.
+                tokio::time::sleep(REFUSAL_WAIT).await;
+                if let Some(why) = self.refusal(topic, id, advertised_ns) {
+                    return Err(LiveError::Source(why));
+                }
                 Ok(Publication {
                     id,
                     published: Published {
@@ -786,6 +800,7 @@ impl Live {
                         encoding: encoding.to_string(),
                     },
                     encode,
+                    advertised_ns,
                 })
             }
         }
@@ -845,6 +860,11 @@ impl Live {
                 .await
                 .map_err(|e| LiveError::Source(e.to_string()))?,
             Client::Foxglove(client) => {
+                // Refused after the wait: forgotten, so the next message advertises again.
+                if let Some(why) = self.refusal(topic, publication.id, publication.advertised_ns) {
+                    lock(&self.shared.inner).publishing.remove(topic);
+                    return Err(LiveError::Source(why));
+                }
                 let bytes =
                     match &publication.encode {
                         Some((definitions, wire)) => encode::encode(definitions, *wire, message)
@@ -859,6 +879,17 @@ impl Live {
             }
         }
         Ok(publication.published)
+    }
+
+    /// Why the server refused to publish on `topic`, advertised as channel `id` at
+    /// `since_ns`: an error it said since that names the topic or the channel.
+    fn refusal(&self, topic: &str, id: u32, since_ns: i64) -> Option<String> {
+        let inner = lock(&self.shared.inner);
+        inner
+            .book
+            .errors_since(since_ns)
+            .find(|message| names_publication(message, topic, id))
+            .map(|message| format!("The server refused to publish on `{topic}`: {message}"))
     }
 
     pub(crate) async fn unadvertise(&self, topic: &str) -> Result<(), LiveError> {
@@ -1297,8 +1328,30 @@ fn rosapi_value(value: Option<&Json>, ros2: bool) -> String {
     }
 }
 
-/// A definition written back as text with its dependencies, as bridges take it.
-fn definition_text(definitions: &Definitions, ros1: bool) -> String {
+/// Whether a server's `message` is about this app's publication on `topic`, advertised as
+/// channel `id`: it names the topic whole, or the channel (`channel 7`, `id: 7`), as
+/// foxglove_bridge's refusals do.
+fn names_publication(message: &str, topic: &str, id: u32) -> bool {
+    let name_ends = |c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '/');
+    let lower = message.to_ascii_lowercase();
+    occurs_whole(message, topic, name_ends)
+        || [format!("channel {id}"), format!("id: {id}")]
+            .iter()
+            .any(|found| occurs_whole(&lower, found, |c| !c.is_ascii_digit()))
+}
+
+/// Whether `found` occurs in `text` followed by its end or by a character `ends` accepts.
+fn occurs_whole(text: &str, found: &str, ends: impl Fn(char) -> bool) -> bool {
+    text.match_indices(found)
+        .any(|(at, _)| text[at + found.len()..].chars().next().is_none_or(&ends))
+}
+
+/// A definition written back as text with its dependencies, as bridges take it: every
+/// type named `pkg/Type`, as ROS 1 writes it and as rosbag2 and foxglove_bridge write a
+/// ROS 2 definition. foxglove_bridge 3 on ROS 2 refuses `pkg/msg/Type` there ("Missing
+/// ROSType in library") and drops every message after. Both ROS versions are written the
+/// same way.
+fn definition_text(definitions: &Definitions, _ros1: bool) -> String {
     use disrupt_decode::{FieldType, Primitive, Repeat};
     let primitive = |p: Primitive| match p {
         Primitive::Bool => "bool",
@@ -1317,16 +1370,7 @@ fn definition_text(definitions: &Definitions, ros1: bool) -> String {
         Primitive::Time => "time",
         Primitive::Duration => "duration",
     };
-    let full = |name: &str| {
-        if ros1 {
-            name.to_string()
-        } else {
-            match name.split_once('/') {
-                Some((package, ty)) if !ty.contains('/') => format!("{package}/msg/{ty}"),
-                _ => name.to_string(),
-            }
-        }
-    };
+    let full = |name: &str| encode::normalised(name);
     let mut out = String::new();
     for (i, ty) in definitions.types.iter().enumerate() {
         if i > 0 {
