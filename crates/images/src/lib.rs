@@ -527,15 +527,19 @@ mod tests {
         ));
     }
 
-    // As a browser shows them: sixteen bits to eight, gray with alpha to RGBA.
+    // Sixteen bits to eight, rounded, as a browser shows them.
     #[test]
-    fn render_should_bring_png_of_other_kinds_to_eight_bits() {
+    fn render_should_bring_sixteen_bit_png_to_eight_bits() {
         let rgb16: Vec<u8> = [0xffffu16, 0x8080, 0x0101]
             .iter()
             .flat_map(|v| v.to_be_bytes())
             .collect();
         let shown = compressed("png", &png(&rgb16, 1, 1, image::ExtendedColorType::Rgb16));
         assert_eq!(shown.unwrap().pixels, [255, 128, 1, 255]);
+    }
+
+    #[test]
+    fn render_should_keep_the_alpha_of_gray_png() {
         let gray_alpha = png(&[200, 100], 1, 1, image::ExtendedColorType::La8);
         assert_eq!(
             compressed("png", &gray_alpha).unwrap().pixels,
