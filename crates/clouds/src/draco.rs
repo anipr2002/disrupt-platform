@@ -798,3 +798,115 @@ mod tests {
         assert!(cloud.data.is_empty());
     }
 }
+
+/// A robot or a file can send anything: mutations of real payloads must decode or be
+/// refused, never panic, hang or break the cloud's shape.
+#[cfg(test)]
+mod untrusted {
+    use std::time::{Duration, Instant};
+
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+
+    use super::*;
+    use crate::testing::{fixture_names, payload};
+
+    /// A ceiling below the real one, so that a mutation which makes a header claim
+    /// millions of points costs this shared machine tens of megabytes, not hundreds. The
+    /// rule it tests is the same at any ceiling.
+    const CEILING: u64 = 32 << 20;
+
+    #[derive(Debug, Clone)]
+    enum Mutation {
+        Flip(Index, u8),
+        Set(Index, u8),
+        /// Within the first 64 bytes, where the header and the attribute descriptions
+        /// that size everything sit.
+        SetEarly(u8, u8),
+        Truncate(Index),
+        Insert(Index, Vec<u8>),
+        Remove(Index, u8),
+    }
+
+    fn mutation() -> impl Strategy<Value = Mutation> {
+        prop_oneof![
+            (any::<Index>(), 0u8..8).prop_map(|(at, bit)| Mutation::Flip(at, bit)),
+            (any::<Index>(), any::<u8>()).prop_map(|(at, b)| Mutation::Set(at, b)),
+            (0u8..64, any::<u8>()).prop_map(|(at, b)| Mutation::SetEarly(at, b)),
+            any::<Index>().prop_map(Mutation::Truncate),
+            (any::<Index>(), prop::collection::vec(any::<u8>(), 1..16))
+                .prop_map(|(at, bytes)| Mutation::Insert(at, bytes)),
+            (any::<Index>(), 1u8..32).prop_map(|(at, n)| Mutation::Remove(at, n)),
+        ]
+    }
+
+    fn apply(mut data: Vec<u8>, mutation: &Mutation) -> Vec<u8> {
+        if data.is_empty() {
+            return data;
+        }
+        match mutation {
+            Mutation::Flip(at, bit) => {
+                let i = at.index(data.len());
+                data[i] ^= 1 << bit;
+            }
+            Mutation::Set(at, byte) => {
+                let i = at.index(data.len());
+                data[i] = *byte;
+            }
+            Mutation::SetEarly(at, byte) => {
+                let i = usize::from(*at) % data.len();
+                data[i] = *byte;
+            }
+            Mutation::Truncate(at) => data.truncate(at.index(data.len())),
+            Mutation::Insert(at, bytes) => {
+                let i = at.index(data.len());
+                data.splice(i..i, bytes.iter().copied());
+            }
+            Mutation::Remove(at, n) => {
+                let i = at.index(data.len());
+                let end = (i + usize::from(*n)).min(data.len());
+                data.drain(i..end);
+            }
+        }
+        data
+    }
+
+    fn payloads() -> Vec<Vec<u8>> {
+        fixture_names()
+            .iter()
+            .map(|name| payload(name))
+            .filter(|p| !p.is_empty())
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(3000))]
+
+        #[test]
+        fn decode_should_never_panic_on_a_mutated_payload(
+            which in any::<Index>(),
+            mutations in prop::collection::vec(mutation(), 1..6),
+        ) {
+            let originals = payloads();
+            let original = &originals[which.index(originals.len())];
+            let data = mutations.iter().fold(original.clone(), apply);
+
+            let started = Instant::now();
+            let result = decode(&data, CEILING, 1);
+            let took = started.elapsed();
+
+            prop_assert!(took < Duration::from_secs(2), "{took:?} for {mutations:?}");
+            if let Ok(cloud) = result {
+                let stride = cloud.point_stride as usize;
+                prop_assert!(stride > 0 || cloud.data.is_empty());
+                prop_assert!(cloud.data.len() as u64 <= CEILING);
+                if stride > 0 {
+                    prop_assert_eq!(cloud.data.len() % stride, 0);
+                }
+                for field in &cloud.fields {
+                    prop_assert!(field.offset as usize + field.numeric_type.size() <= stride);
+                }
+            }
+        }
+    }
+}
