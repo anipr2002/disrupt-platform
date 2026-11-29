@@ -19,8 +19,14 @@ zune-core = "0.5"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 
 [dev-dependencies]
-# The reference pictures' manifest.
+# The reference pictures' manifest, and Foxglove's messages in JSON.
 serde_json.workspace = true
+serde.workspace = true
+# Foxglove's picture messages, written by the Foxglove SDK's own encoders, as the decode
+# crate's tests use it.
+foxglove = { version = "0.31", default-features = false, features = ["serde", "schemars"] }
+# OMG IDL over CDR, as the Foxglove SDK writes its OMG IDL types.
+cdr = "0.2"
 # Pictures to decode, written in the tests and the benchmark.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # JPEG with 4:2:0 chroma, as ROS's image_transport writes it through OpenCV.

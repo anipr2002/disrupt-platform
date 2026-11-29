@@ -160,6 +160,9 @@ fn whole(message: &Value, field: &'static str) -> Result<u32, ImageError> {
 }
 
 #[cfg(test)]
+mod foxglove;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 

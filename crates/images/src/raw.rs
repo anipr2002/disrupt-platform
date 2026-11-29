@@ -208,7 +208,7 @@ enum Lookup {
     Bytes(Box<[[u8; 3]; 256]>),
     /// Each 16-bit value's palette index, and the palette.
     Words {
-        index: Vec<u8>,
+        index: Box<[u8; 65_536]>,
         palette: Box<[[u8; 3]; 256]>,
         big_endian: bool,
     },
@@ -233,11 +233,17 @@ impl Lookup {
             }
             // A table of every value costs 65,536 placements, a few per cent of a 1080p
             // picture's, and saves a division per pixel.
-            Encoding::Mono16 => Lookup::Words {
-                index: (0..=u16::MAX).map(|v| range.index(f64::from(v))).collect(),
-                palette: colors,
-                big_endian,
-            },
+            Encoding::Mono16 => {
+                let mut index = Box::new([0u8; 65_536]);
+                for (v, i) in index.iter_mut().enumerate() {
+                    *i = range.index(v as f64);
+                }
+                Lookup::Words {
+                    index,
+                    palette: colors,
+                    big_endian,
+                }
+            }
             _ => Lookup::Floats {
                 range: *range,
                 palette: colors,
@@ -261,22 +267,20 @@ impl Lookup {
             let src = &data[y * step..];
             match self {
                 Lookup::Bytes(colors) => {
-                    for (px, &v) in out_row.chunks_exact_mut(n).zip(&src[..width]) {
-                        px.copy_from_slice(&colors[usize::from(v)][..n]);
-                    }
+                    let values = src[..width].iter();
+                    put(n, out_row, values.map(|&v| colors[usize::from(v)]));
                 }
                 Lookup::Words {
                     index,
                     palette,
                     big_endian,
                 } => {
-                    for (px, &word) in out_row.chunks_exact_mut(n).zip(src.as_chunks::<2>().0) {
-                        let v = if *big_endian {
-                            u16::from_be_bytes(word)
-                        } else {
-                            u16::from_le_bytes(word)
-                        };
-                        px.copy_from_slice(&palette[usize::from(index[usize::from(v)])][..n]);
+                    let words = src[..width * 2].as_chunks::<2>().0.iter();
+                    let color = |v: u16| palette[usize::from(index[usize::from(v)])];
+                    if *big_endian {
+                        put(n, out_row, words.map(|&w| color(u16::from_be_bytes(w))));
+                    } else {
+                        put(n, out_row, words.map(|&w| color(u16::from_le_bytes(w))));
                     }
                 }
                 Lookup::Floats {
@@ -284,21 +288,35 @@ impl Lookup {
                     palette,
                     big_endian,
                 } => {
-                    for (px, &bytes) in out_row.chunks_exact_mut(n).zip(src.as_chunks::<4>().0) {
-                        let v = if *big_endian {
-                            f32::from_be_bytes(bytes)
-                        } else {
-                            f32::from_le_bytes(bytes)
-                        };
+                    let floats = src[..width * 4].as_chunks::<4>().0.iter();
+                    let color = |v: f32| {
                         if v.is_finite() {
-                            let i = range.index(f64::from(v));
-                            px.copy_from_slice(&palette[usize::from(i)][..n]);
+                            palette[usize::from(range.index(f64::from(v)))]
                         } else {
-                            px.fill(0);
+                            [0; 3]
                         }
+                    };
+                    if *big_endian {
+                        put(n, out_row, floats.map(|&b| color(f32::from_be_bytes(b))));
+                    } else {
+                        put(n, out_row, floats.map(|&b| color(f32::from_le_bytes(b))));
                     }
                 }
             }
+        }
+    }
+}
+
+/// Colours written as gray (`n` is 1, the palette being all grays) or as RGB.
+#[inline]
+fn put(n: usize, out: &mut [u8], colors: impl Iterator<Item = [u8; 3]>) {
+    if n == 1 {
+        for (px, color) in out.iter_mut().zip(colors) {
+            *px = color[0];
+        }
+    } else {
+        for (px, color) in out.as_chunks_mut::<3>().0.iter_mut().zip(colors) {
+            *px = color;
         }
     }
 }

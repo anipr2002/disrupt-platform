@@ -122,12 +122,14 @@ pub(crate) fn demosaic(
         out.fill(0);
         return;
     }
-    let max = depth.max();
+    let max = u32::from(depth.max());
     // Scaled to bytes by a table, rounded to nearest; ties cannot happen at these depths.
-    let to_byte: Vec<u8> = (0..=u32::from(max))
-        .map(|v| ((v * 255 + u32::from(max) / 2) / u32::from(max)) as u8)
-        .collect();
-    let scale = 255.0 / f32::from(max);
+    // A table of every 12-bit value serves 8-bit mosaics too, and is indexed unchecked.
+    let mut to_byte = [255u8; 4096];
+    for (v, byte) in to_byte.iter_mut().enumerate().take(max as usize + 1) {
+        *byte = ((v as u32 * 255 + max / 2) / max) as u8;
+    }
+    let scale = 255.0 / max as f32;
 
     let mut rows = [vec![0u16; width], vec![0u16; width], vec![0u16; width]];
     depth.read(&data[0..], width, &mut rows[0]);
@@ -136,26 +138,25 @@ pub(crate) fn demosaic(
     for y in 1..height - 1 {
         depth.read(&data[(y + 1) * step..], width, &mut rows[(y + 1) % 3]);
         let (above, here, below) = (&rows[(y - 1) % 3], &rows[y % 3], &rows[(y + 1) % 3]);
-        for x in 1..width - 1 {
-            let c = u32::from(here[x]);
-            let (w, e) = (u32::from(here[x - 1]), u32::from(here[x + 1]));
-            let (n, s) = (u32::from(above[x]), u32::from(below[x]));
-            let cross = || ((n + s + w + e + 2) >> 2) as u16;
-            let diagonal = || {
-                ((u32::from(above[x - 1])
-                    + u32::from(above[x + 1])
-                    + u32::from(below[x - 1])
-                    + u32::from(below[x + 1])
-                    + 2)
-                    >> 2) as u16
-            };
-            let across = ((w + e + 1) >> 1) as u16;
-            let upright = ((n + s + 1) >> 1) as u16;
-            rgb[x] = match pattern.site(y, x) {
-                Site::Red => [c as u16, cross(), diagonal()],
-                Site::Blue => [diagonal(), cross(), c as u16],
-                Site::GreenRedRow => [across, c as u16, upright],
-                Site::GreenBlueRow => [upright, c as u16, across],
+        // The sites alternate along a row, so which comes next is always predicted.
+        let sites = [pattern.site(y, 0), pattern.site(y, 1)];
+        let neighbourhoods = above
+            .array_windows::<3>()
+            .zip(here.array_windows::<3>())
+            .zip(below.array_windows::<3>());
+        for (x, (px, ((a, h), b))) in rgb[1..width - 1].iter_mut().zip(neighbourhoods).enumerate() {
+            let [a, h, b] = [a, h, b].map(|row| row.map(u32::from));
+            let c = h[1] as u16;
+            let cross = || ((a[1] + b[1] + h[0] + h[2] + 2) >> 2) as u16;
+            let diagonal = || ((a[0] + a[2] + b[0] + b[2] + 2) >> 2) as u16;
+            let across = ((h[0] + h[2] + 1) >> 1) as u16;
+            let upright = ((a[1] + b[1] + 1) >> 1) as u16;
+            // `x` counts from the second pixel.
+            *px = match sites[(x + 1) & 1] {
+                Site::Red => [c, cross(), diagonal()],
+                Site::Blue => [diagonal(), cross(), c],
+                Site::GreenRedRow => [across, c, upright],
+                Site::GreenBlueRow => [upright, c, across],
             };
         }
         rgb[0] = rgb[1];
@@ -164,9 +165,7 @@ pub(crate) fn demosaic(
         match finish {
             Finish::Rgb => {
                 for (px, values) in out_row.as_chunks_mut::<3>().0.iter_mut().zip(&rgb) {
-                    for (byte, &v) in px.iter_mut().zip(values) {
-                        *byte = to_byte[usize::from(v)];
-                    }
+                    *px = values.map(|v| to_byte[usize::from(v) & 4095]);
                 }
             }
             Finish::Correct(matrix) => {
@@ -281,7 +280,13 @@ mod tests {
 
     #[test]
     fn demosaic_should_count_twelve_bit_values_above_4095_as_4095() {
-        let words: Vec<u8> = (0..9).flat_map(|_| 0xffffu16.to_le_bytes()).collect();
+        // Just above twelve bits, where dropping the top bits would make them black.
+        let words: Vec<u8> = [4096u16, 5000, 0x1fff, 0xffff]
+            .iter()
+            .cycle()
+            .take(9)
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
         let mut out = vec![0; 27];
         let depth = Depth::Twelve { big_endian: false };
         demosaic(

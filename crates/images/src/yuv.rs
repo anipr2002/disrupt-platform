@@ -34,11 +34,20 @@ impl Chroma {
     }
 
     #[inline]
-    fn rgb(self, y: u8, out: &mut [u8]) {
+    fn rgb(self, y: u8) -> [u8; 3] {
         let y = (i32::from(y) - 16).max(0) * CY;
-        out[0] = clamp((y + self.r) >> SHIFT);
-        out[1] = clamp((y + self.g) >> SHIFT);
-        out[2] = clamp((y + self.b) >> SHIFT);
+        [
+            clamp((y + self.r) >> SHIFT),
+            clamp((y + self.g) >> SHIFT),
+            clamp((y + self.b) >> SHIFT),
+        ]
+    }
+
+    /// Two pixels that share this chroma.
+    #[inline]
+    fn pair(self, y0: u8, y1: u8) -> [u8; 6] {
+        let ([r0, g0, b0], [r1, g1, b1]) = (self.rgb(y0), self.rgb(y1));
+        [r0, g0, b0, r1, g1, b1]
     }
 }
 
@@ -70,14 +79,15 @@ pub(crate) fn from_422(
         Order::Yuyv => (1, 0, 3, 2),
     };
     for (row, out_row) in out.chunks_exact_mut(width * 3).take(height).enumerate() {
-        let src = &data[row * step..];
-        let mut pairs = out_row.chunks_mut(6);
-        for (pair, rgb) in src.as_chunks::<4>().0.iter().zip(&mut pairs) {
-            let chroma = Chroma::new(pair[u], pair[v]);
-            chroma.rgb(pair[y0], &mut rgb[..3]);
-            if rgb.len() == 6 {
-                chroma.rgb(pair[y1], &mut rgb[3..]);
-            }
+        let src = &data[row * step..row * step + width.div_ceil(2) * 4];
+        let pairs = src.as_chunks::<4>().0;
+        let (whole, last) = out_row.as_chunks_mut::<6>();
+        for (rgb, pair) in whole.iter_mut().zip(pairs) {
+            *rgb = Chroma::new(pair[u], pair[v]).pair(pair[y0], pair[y1]);
+        }
+        // An odd width's last pixel, alone in its pair.
+        if let (false, Some(pair)) = (last.is_empty(), pairs.last()) {
+            last.copy_from_slice(&Chroma::new(pair[u], pair[v]).rgb(pair[y0]));
         }
     }
 }
@@ -89,18 +99,18 @@ pub(crate) fn from_nv12(data: &[u8], width: usize, height: usize, step: usize, o
     let chroma_plane = &data[step * height..];
     for (row, out_row) in out.chunks_exact_mut(width * 3).take(height).enumerate() {
         let luma = &data[row * step..row * step + width];
-        let chroma = &chroma_plane[(row / 2) * step..];
-        let mut pairs = out_row.chunks_mut(6);
-        for ((ys, uv), rgb) in luma
-            .chunks(2)
-            .zip(chroma.as_chunks::<2>().0)
-            .zip(&mut pairs)
-        {
-            let c = Chroma::new(uv[0], uv[1]);
-            c.rgb(ys[0], &mut rgb[..3]);
-            if let (Some(&y1), true) = (ys.get(1), rgb.len() == 6) {
-                c.rgb(y1, &mut rgb[3..]);
-            }
+        let start = (row / 2) * step;
+        let chroma = chroma_plane[start..start + width.div_ceil(2) * 2]
+            .as_chunks::<2>()
+            .0;
+        let (whole, last) = out_row.as_chunks_mut::<6>();
+        let (ys, last_y) = luma.as_chunks::<2>();
+        for ((rgb, y), uv) in whole.iter_mut().zip(ys).zip(chroma) {
+            *rgb = Chroma::new(uv[0], uv[1]).pair(y[0], y[1]);
+        }
+        // An odd width's last pixel, alone in its pair.
+        if let (Some(&y), Some(uv)) = (last_y.first(), chroma.last()) {
+            last.copy_from_slice(&Chroma::new(uv[0], uv[1]).rgb(y));
         }
     }
 }
@@ -109,20 +119,15 @@ pub(crate) fn from_nv12(data: &[u8], width: usize, height: usize, step: usize, o
 mod tests {
     use super::*;
 
-    // Values OpenCV 4 gives for single pixels (cv2.cvtColor of a 2 × 2 NV12 picture).
+    // Video range: luma 16 is black and 235 white when there is no chroma.
     #[test]
     fn chroma_should_give_video_range_black_and_white() {
-        let mut rgb = [0; 3];
-        Chroma::new(128, 128).rgb(16, &mut rgb);
-        assert_eq!(rgb, [0, 0, 0]);
-        Chroma::new(128, 128).rgb(235, &mut rgb);
-        assert_eq!(rgb, [255, 255, 255]);
+        assert_eq!(Chroma::new(128, 128).rgb(16), [0, 0, 0]);
+        assert_eq!(Chroma::new(128, 128).rgb(235), [255, 255, 255]);
     }
 
     #[test]
     fn chroma_should_treat_luma_below_video_black_as_black() {
-        let mut rgb = [9; 3];
-        Chroma::new(128, 128).rgb(3, &mut rgb);
-        assert_eq!(rgb, [0, 0, 0]);
+        assert_eq!(Chroma::new(128, 128).rgb(3), [0, 0, 0]);
     }
 }

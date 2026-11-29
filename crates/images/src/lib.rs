@@ -55,10 +55,16 @@
 //!
 //! # Scaling
 //!
-//! Pictures are scaled down with a convolution whose kernel widens with the reduction
-//! (`fast_image_resize`, with NEON and AVX2), so that fine detail averages out instead of
-//! flickering as it moves. Per-pixel conversions that do not depend on their neighbours
-//! (swapping blue and red, gray to RGB) happen after scaling, on the few pixels left.
+//! Pictures are scaled down with a Catmull–Rom convolution whose kernel widens with the
+//! reduction (`fast_image_resize`, with NEON and AVX2), so that detail finer than the shown
+//! picture can hold averages out instead of flickering as it moves. Conversions that do
+//! not depend on a pixel's neighbours (swapping blue and red, gray to RGB) happen after
+//! scaling, on the few pixels left; the rest happen at full size, so a colour map colours
+//! values and a demosaic sees its true neighbours.
+//!
+//! A 1920 × 1080 picture shown at 640 × 360 takes about 4 ms in `rgb8` and 11 ms as a
+//! JPEG on one core of an M1 Pro (`examples/images_bench.rs`): a camera at 30 Hz leaves
+//! the core free two thirds of the time or more.
 //!
 //! The crate does no I/O and runs no async.
 
@@ -288,5 +294,281 @@ impl Full<'_> {
     fn row(&self, y: usize) -> &[u8] {
         let start = y * self.stride;
         &self.data[start..start + self.width as usize * self.channels.bytes()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::ImageEncoder as _;
+
+    use super::*;
+
+    fn raw<'a>(encoding: &'a str, width: u32, height: u32, data: &'a [u8]) -> Picture<'a> {
+        Picture::Raw(Raw::packed(encoding, width, height, data))
+    }
+
+    fn compressed(format: &str, data: &[u8]) -> Result<Rgba, ImageError> {
+        let picture = Picture::Compressed(Compressed {
+            format,
+            data: Cow::Borrowed(data),
+        });
+        render(&picture, &Request::fit(64, 64))
+    }
+
+    /// A JPEG of `width × height` gray pixels.
+    fn jpeg(width: u16, height: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        let pixels = vec![128; usize::from(width) * usize::from(height) * 3];
+        jpeg_encoder::Encoder::new(&mut out, 90)
+            .encode(&pixels, width, height, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        out
+    }
+
+    fn png(pixels: &[u8], width: u32, height: u32, color: image::ExtendedColorType) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(pixels, width, height, color)
+            .unwrap();
+        out
+    }
+
+    /// CRC-32 as PNG checks its chunks with.
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn render_should_refuse_an_encoding_it_does_not_know() {
+        assert_eq!(
+            render(&raw("bayer_rggb16", 2, 2, &[0; 8]), &Request::fit(2, 2)),
+            Err(ImageError::Unsupported("bayer_rggb16".into()))
+        );
+    }
+
+    #[test]
+    fn render_should_refuse_a_picture_with_no_pixels() {
+        assert_eq!(
+            render(&raw("rgb8", 0, 4, &[]), &Request::fit(2, 2)),
+            Err(ImageError::Empty {
+                width: 0,
+                height: 4
+            })
+        );
+    }
+
+    #[test]
+    fn render_should_refuse_a_step_shorter_than_a_row() {
+        let picture = Picture::Raw(Raw {
+            step: 5,
+            ..Raw::packed("rgb8", 2, 1, &[0; 6])
+        });
+        assert_eq!(
+            render(&picture, &Request::fit(2, 1)),
+            Err(ImageError::Step {
+                encoding: "rgb8".into(),
+                width: 2,
+                step: 5,
+                needed: 6
+            })
+        );
+    }
+
+    // An odd width's last pixel in 4:2:2 still needs its whole pair.
+    #[test]
+    fn render_should_refuse_a_yuv_row_without_its_last_pair() {
+        let picture = Picture::Raw(Raw {
+            step: 10,
+            ..Raw::packed("uyvy", 5, 1, &[0; 12])
+        });
+        assert!(matches!(
+            render(&picture, &Request::fit(5, 1)),
+            Err(ImageError::Step { needed: 12, .. })
+        ));
+    }
+
+    #[test]
+    fn render_should_refuse_data_shorter_than_the_picture() {
+        assert_eq!(
+            render(&raw("mono16", 3, 2, &[0; 11]), &Request::fit(3, 2)),
+            Err(ImageError::TooShort {
+                encoding: "mono16".into(),
+                width: 3,
+                height: 2,
+                needed: 12,
+                len: 11
+            })
+        );
+    }
+
+    // Luma 4 × 2, then one row of chroma pairs, each row 6 bytes apart: the last row needs
+    // only its pixels.
+    #[test]
+    fn render_should_count_both_planes_of_nv12() {
+        let picture = |len| {
+            Picture::Raw(Raw {
+                step: 6,
+                ..Raw::packed("nv12", 4, 2, &[128; 18][..len])
+            })
+        };
+        assert!(render(&picture(16), &Request::fit(4, 2)).is_ok());
+        assert!(matches!(
+            render(&picture(15), &Request::fit(4, 2)),
+            Err(ImageError::TooShort { needed: 16, .. })
+        ));
+    }
+
+    #[test]
+    fn render_should_refuse_a_box_with_no_room() {
+        assert_eq!(
+            render(&raw("mono8", 1, 1, &[0]), &Request::fit(0, 10)),
+            Err(ImageError::NoRoom {
+                width: 0,
+                height: 10
+            })
+        );
+    }
+
+    #[test]
+    fn render_should_refuse_avif_and_video() {
+        for format in ["avif", "h264", "h265", "vp9", "av1"] {
+            assert_eq!(
+                compressed(format, &[0; 32]),
+                Err(ImageError::Unsupported(format.into()))
+            );
+        }
+    }
+
+    // Its header says 9000 × 9000; the pixels behind it are one gray block.
+    #[test]
+    fn render_should_refuse_a_jpeg_that_claims_too_many_pixels() {
+        let mut data = jpeg(8, 8);
+        let sof = data.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        data[sof + 5..sof + 9].copy_from_slice(&[0x23, 0x28, 0x23, 0x28]);
+        assert_eq!(
+            compressed("jpeg", &data),
+            Err(ImageError::TooLarge {
+                width: 9000,
+                height: 9000
+            })
+        );
+    }
+
+    #[test]
+    fn render_should_refuse_a_png_that_claims_too_many_pixels() {
+        let mut data = png(&[0; 3], 1, 1, image::ExtendedColorType::Rgb8);
+        // The IHDR chunk: its type at 12, its width and height at 16, its CRC at 29.
+        data[16..24].copy_from_slice(&[0, 0, 0x23, 0x28, 0, 0, 0x23, 0x28]);
+        let crc = crc32(&data[12..29]);
+        data[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(
+            compressed("png", &data),
+            Err(ImageError::TooLarge {
+                width: 9000,
+                height: 9000
+            })
+        );
+    }
+
+    #[test]
+    fn render_should_say_a_jpeg_cannot_be_read() {
+        let mut data = jpeg(16, 16);
+        data.truncate(20);
+        assert!(matches!(
+            compressed("jpeg", &data),
+            Err(ImageError::Corrupt { format: "JPEG", .. })
+        ));
+    }
+
+    #[test]
+    fn render_should_say_a_png_cannot_be_read() {
+        let mut data = png(&[0; 12], 2, 2, image::ExtendedColorType::Rgb8);
+        data.truncate(40);
+        assert!(matches!(
+            compressed("png", &data),
+            Err(ImageError::Corrupt { format: "PNG", .. })
+        ));
+    }
+
+    // As a browser shows them: sixteen bits to eight, gray with alpha to RGBA.
+    #[test]
+    fn render_should_bring_png_of_other_kinds_to_eight_bits() {
+        let rgb16: Vec<u8> = [0xffffu16, 0x8080, 0x0101]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let shown = compressed("png", &png(&rgb16, 1, 1, image::ExtendedColorType::Rgb16));
+        assert_eq!(shown.unwrap().pixels, [255, 128, 1, 255]);
+        let gray_alpha = png(&[200, 100], 1, 1, image::ExtendedColorType::La8);
+        assert_eq!(
+            compressed("png", &gray_alpha).unwrap().pixels,
+            [200, 200, 200, 100]
+        );
+    }
+
+    #[test]
+    fn render_should_colour_mono8_through_a_colour_map() {
+        let request = Request {
+            colors: Colors {
+                mode: ColorMode::Map(ColorMap::Turbo),
+                min: None,
+                max: None,
+            },
+            ..Request::fit(2, 1)
+        };
+        let shown = render(&raw("mono8", 2, 1, &[0, 255]), &request).unwrap();
+        assert_eq!(shown.pixels, [48, 18, 59, 255, 122, 4, 3, 255]);
+    }
+
+    // Red, clear and green all 4095 on a flat scene, with clear sent to blue at half.
+    #[test]
+    fn render_should_show_rccg12_through_the_matrix_it_is_given() {
+        let data: Vec<u8> = (0..9).flat_map(|_| 4095u16.to_le_bytes()).collect();
+        let request = Request {
+            correction: Some([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.5, 0.0]]),
+            ..Request::fit(3, 3)
+        };
+        let shown = render(&raw("rccg12", 3, 3, &data), &request).unwrap();
+        assert_eq!(&shown.pixels[16..20], &[255, 255, 128, 255]);
+    }
+
+    #[test]
+    fn renderer_should_show_a_smaller_picture_after_a_larger_one_as_if_fresh() {
+        let large: Vec<u8> = (0..64 * 48 * 2).map(|i| (i * 7 % 251) as u8).collect();
+        let small: Vec<u8> = (0..10 * 6 * 2).map(|i| (i * 3 % 241) as u8).collect();
+        let request = Request::fit(16, 16);
+        let mut renderer = Renderer::new();
+        renderer
+            .render(&raw("yuyv", 64, 48, &large), &request)
+            .unwrap();
+
+        let again = renderer.render(&raw("yuyv", 10, 6, &small), &request);
+
+        assert_eq!(again, render(&raw("yuyv", 10, 6, &small), &request));
+    }
+
+    #[test]
+    fn render_should_say_how_large_the_picture_itself_is() {
+        let shown = render(&raw("mono8", 40, 20, &[9; 800]), &Request::fit(10, 10)).unwrap();
+        assert_eq!(
+            (
+                shown.width,
+                shown.height,
+                shown.full_width,
+                shown.full_height
+            ),
+            (10, 5, 40, 20)
+        );
     }
 }

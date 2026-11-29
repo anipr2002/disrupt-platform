@@ -1762,10 +1762,13 @@ dependencies = [
 name = "disrupt-images"
 version = "0.1.0"
 dependencies = [
+ "cdr",
  "disrupt-decode",
  "fast_image_resize",
+ "foxglove",
  "image",
  "jpeg-encoder",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "zune-core",
