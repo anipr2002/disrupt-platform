@@ -414,6 +414,13 @@ Things that are true today and will bite if forgotten. Remove an item when it is
   The owner chose on 2026-11-13, and again on 2026-11-17, to leave this until later;
   it is the one part of milestone 1 still open. Everything owed to that pass is
   listed in [linux.md](linux.md).
+- A ROS bridge in the app: one bridge at a time, `ws://` only (no `wss://`); Raw
+  Messages shows the latest message, not the one at the timeline's moment; plots are
+  timed by the bridge's log time, so a robot on simulated time plots near 1970;
+  encodings other than ROS 1 and CDR are plotted by decoding each whole message;
+  nothing from a bridge is recorded yet; while the topic list is open, every topic is
+  subscribed to show its rate, cameras included. Recent bridges are kept in the
+  window's local storage, twelve at most.
 - A plot left to choose its own value range adjusts slowly, so a trace can look
   nearly flat for a while after zooming in.
 - Measuring a stretch scans every sample in it: about 1.6 ms for eight signals over

@@ -299,3 +299,8 @@ playwright install --with-deps webkit`, `viam-server` and `go` on the `PATH`, an
 ports the tests use free: 3100 (or `DISRUPT_E2E_PORT`), 4780 to 4808, 13030 to 13034
 for draw calls, 18080 to 18129 and 18131 (on this computer's network address), and
 8080 upwards for machines made in the tests.
+
+`pnpm --filter @disrupt/desktop test:live` (a ROS bridge in the app) needs 4810 and 3240
+free and the ROS containers up. Raw Messages panels stop asking for messages while
+hidden, found with `checkVisibility()` and a fallback for older WebKit; check that a
+hidden panel stops asking in WebKitGTK.

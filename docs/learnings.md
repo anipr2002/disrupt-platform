@@ -4663,3 +4663,27 @@ at the size it is shown. One core of an M1 Pro, release build, 1920 × 1080 to 6
 - **AVIF can be read with no code we refuse.** `re_rav1d` (Rerun's Rust port of dav1d,
   BSD-2) with `avif-parse` decoded a 1080p AVIF to the same 2,073,600 luma bytes as
   libavif's `avifdec`. `image`'s `avif-native` needs C libdav1d through pkg-config.
+
+## 2026-11-29: a ROS bridge in the app (`crates/live`)
+
+The first slice of live ROS data in the app: connect to foxglove_bridge, every topic with
+its rate, Raw Messages, Plot by message path, Problems. Against foxglove_bridge on ROS 2
+Jazzy in `scripts/ros/`, one Mac.
+
+- **Topics listed 108 ms after connecting** to Jazzy (measured once), and in under a
+  second for ROS 1 (asserted by the tests).
+- **Replayed history inflates rates.** A topic kept for late subscribers (transient
+  local) replays what it kept on subscribing: `/rosout` on Jazzy keeps 1,000, which read
+  as 38,155.7 Hz. Arrivals in the first 300 ms after subscribing are left out of a rate.
+- **Which bridge was reached can be unknowable.** Every foxglove_bridge lists every
+  node's `get_parameters` service, so the app tells the one it reached by its `port`
+  parameter; behind forwarded ports (18765 → 8765 in the containers) nothing matches,
+  and when the bridges differ the `min_qos_depth` warning says it cannot tell which. The
+  ROS 2 bridge sends an empty server name.
+- **A big message stays big only in Rust.** Raw Messages folds arrays to their length
+  and first ten elements (byte arrays to 32 bytes), unfolded a hundred at a time to a
+  thousand, and a reply holds at most 20,000 values: a 6.2 MB picture reached the UI as
+  under 2 KB.
+- **A side panel's inner width is not the end of its slide.** `SidePanel` keeps its
+  content at full width while the outer container animates, so a test waiting on the
+  inner width took its screenshot mid-slide; wait on `[data-panel=…]`.

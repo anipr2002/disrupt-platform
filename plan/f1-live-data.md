@@ -11,7 +11,11 @@ a service and change a parameter, from the same connection Foxglove would use.
    and ROS 2 and by any program on the Foxglove SDK. All three protocol versions.
    *Built:* `crates/foxglove-ws`, tested against the SDK's own server and against real
    foxglove_bridge on ROS 2 Jazzy and ROS 1 Noetic in containers (`scripts/ros/`):
-   messages byte for byte, publishing, services and parameters. Not yet in the app.
+   messages byte for byte, publishing, services and parameters. *In the app*
+   (`crates/live`, 2026-11-29): connecting and reaching for the bridge again, every
+   topic with its schema and rate, Raw Messages, Plot by message path, Problems, and the
+   `min_qos_depth` warning. Still to come: Log, Publish, Service Call, Parameters, Stop,
+   and the timeline's stretches.
 2. **rosbridge** (`ws://host:9090`), ROS 1 and ROS 2. Subscribe with `cbor-raw` so the
    message arrives as its own ROS bytes and takes the same decoders as the bridge; list
    topics and their full definitions with `/rosapi/topics_and_raw_types`, again every

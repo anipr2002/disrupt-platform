@@ -46,6 +46,9 @@ const UI_PORT = Number(process.env.DISRUPT_E2E_PORT ?? 3100);
 
 export default defineConfig({
   testDir: "./e2e",
+  // A ROS bridge's specs need an engine of their own and the ROS containers, which only
+  // `playwright.live.config.ts` (`pnpm test:live`) starts.
+  testIgnore: ["live.spec.ts", "live-*.spec.ts"],
   timeout: 60_000,
   fullyParallel: true,
   reporter: [["list"]],
