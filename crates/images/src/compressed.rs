@@ -137,6 +137,23 @@ mod tests {
     }
 
     #[test]
+    fn too_large_should_let_through_a_picture_of_exactly_the_most_pixels() {
+        assert_eq!(too_large(8192, 8192), Ok(()));
+        assert_eq!(too_large(MAX_PIXELS, 1), Ok(()));
+    }
+
+    #[test]
+    fn too_large_should_refuse_one_pixel_more() {
+        assert_eq!(
+            too_large(MAX_PIXELS + 1, 1),
+            Err(ImageError::TooLarge {
+                width: MAX_PIXELS + 1,
+                height: 1
+            })
+        );
+    }
+
+    #[test]
     fn kind_should_trust_the_bytes_over_the_format() {
         let png = b"\x89PNG\r\n\x1a\nrest";
         assert_eq!(kind(&compressed("jpeg", png)), Ok(Kind::Png));

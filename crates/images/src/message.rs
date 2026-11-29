@@ -430,7 +430,19 @@ string frame_id
         let mut fields = foxglove_raw();
         fields[0].1 = Value::Int(2);
         fields[1].1 = Value::Float(1.0);
-        fields[4].1 = Value::Array(BGR.iter().map(|&b| Value::UInt(u64::from(b))).collect());
+        // Signed and unsigned both, as a JSON reader may give either.
+        fields[4].1 = Value::Array(
+            BGR.iter()
+                .enumerate()
+                .map(|(i, &b)| {
+                    if i % 2 == 0 {
+                        Value::UInt(u64::from(b))
+                    } else {
+                        Value::Int(i64::from(b))
+                    }
+                })
+                .collect(),
+        );
         let value = message(fields);
 
         let picture = Picture::from_message(&value).unwrap();
