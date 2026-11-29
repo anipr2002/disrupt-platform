@@ -337,6 +337,12 @@ impl Plot {
             if fresh {
                 continue;
             }
+            // Read without a break up to now: planned again only because its topic was
+            // offered again under a new channel.
+            let unbroken = state
+                .plots
+                .get(text)
+                .is_some_and(|entry| entry.plotted.is_ok());
             let references: Vec<TopicRef<'_>> = topics.iter().map(|t| t.reference()).collect();
             let entry = path::plan(text, &references).and_then(|plan| {
                 let topic = current(&plan.topic)
@@ -353,8 +359,25 @@ impl Plot {
                     None => PLOT_CAPACITY,
                 };
                 let signal = self.engine.signal(&name, text, "", capacity);
-                // Planned again after a reconnection, it carries on after what it has.
-                let since = self.engine.latest_of(signal);
+                // Planned again, it carries on after what it has.
+                let mut since = self.engine.latest_of(signal);
+                // Plotted again after a stretch when nothing read it (no panel plotted
+                // it, its topic was not offered, the connection was lost), nothing was
+                // read then: a `NaN` says so, as other sources mark a gap, so the plot
+                // leaves a gap there rather than drawing a line across it. Files are read
+                // whole, so they have no such stretch.
+                if recording.is_none()
+                    && !unbroken
+                    && let Some(last) = since
+                {
+                    let at = last.saturating_add(1);
+                    match self.engine.append(signal, &[at], &[f64::NAN]) {
+                        Ok(()) => since = Some(at),
+                        Err(error) => {
+                            tracing::warn!(path = %text, %error, "the engine refused a plotted path's gap");
+                        }
+                    }
+                }
                 let mut plotted =
                     Plotted::new(text.clone(), topic, signal, plan.read, plan.series, since);
                 plotted.whole = recording.is_some();
