@@ -4,8 +4,18 @@
  */
 
 import threeD from "./3d";
+import image from "./image";
 import markdown from "./markdown";
+import plot from "./plot";
+import rawMessages from "./raw-messages";
 import type { AnyPanel } from "./registry";
 import sourceInfo from "./source-info";
 
-export const PANELS: readonly AnyPanel[] = [threeD, markdown, sourceInfo];
+export const PANELS: readonly AnyPanel[] = [
+  plot,
+  image,
+  threeD,
+  rawMessages,
+  markdown,
+  sourceInfo,
+];

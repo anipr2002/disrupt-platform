@@ -79,8 +79,10 @@
 //! ```
 
 pub(crate) mod dispatch;
+mod image;
 mod plot;
 mod raw;
+mod signals;
 mod three_d;
 
 use std::collections::BTreeSet;
@@ -106,6 +108,10 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("raw_messages", raw::make),
     // Plot: message paths read into engine signals, and paths checked as they are typed.
     ("plot", plot::make),
+    // Image: a topic's latest picture, as pixels at the size the panel shows it.
+    ("image", image::make),
+    // Frames and readings of the engine's signals, for panels that plot them.
+    ("signals", signals::make),
     // 3D: transforms, the robot from its URDF, and scans, clouds and markers placed by them.
     ("three_d", three_d::make),
 ];

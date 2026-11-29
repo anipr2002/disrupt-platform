@@ -10,6 +10,8 @@ disrupt-decode = { path = "../decode" }
 disrupt-engine.workspace = true
 disrupt-files = { path = "../files" }
 disrupt-foxglove-ws = { path = "../foxglove-ws" }
+# Image's pictures, decoded and scaled to the size a panel shows them.
+disrupt-images = { path = "../images" }
 disrupt-paths = { path = "../paths" }
 disrupt-rosbridge = { path = "../rosbridge" }
 # The 3D panel: what each message draws, transforms as tf2 keeps them, robots from URDF.
