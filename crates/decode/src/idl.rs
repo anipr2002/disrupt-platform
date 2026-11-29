@@ -18,9 +18,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::DecodeError;
 use crate::definition::{Constant, Primitive, shown_name};
 use crate::schema::{Aggregate, Case, Enum, Extensibility, Member, Schema, Struct, Ty, Union};
+use crate::{DecodeError, Value};
 
 /// Typedefs and constants refer to each other no deeper than this.
 const DEEPEST: usize = 64;
@@ -1256,11 +1256,76 @@ impl<'d> Resolver<'d> {
             a.name == "optional"
                 && !matches!(a.args.first().map(|t| &t.tok), Some(Tok::Ident(v)) if v == "FALSE")
         });
+        let default = member
+            .annotations
+            .iter()
+            .find(|a| a.name == "default")
+            .and_then(|annotation| self.default_value(annotation, &ty, scope));
         Ok(Member {
             name: Arc::from(member.declarator.name.as_str()),
             ty,
             id,
             optional,
+            default,
+        })
+    }
+
+    /// A member's `@default(…)` or `@default(value=…)`, for a member of one primitive or
+    /// enum, as Foxglove keeps it (`buildFieldDeserInfo` in `@foxglove/omgidl-serialization`
+    /// keeps a `defaultValue` for primitives alone). It is held as the member's own kind of
+    /// value where it fits, as written otherwise. One that cannot be worked out is passed
+    /// over, as every other annotation that does not change the bytes is: `rosidl` writes
+    /// one on every ROS 2 field with a default, and those types are final, so they never
+    /// need it.
+    fn default_value(&self, annotation: &Annotation, ty: &Ty, scope: &[String]) -> Option<Value> {
+        let primitive = match ty {
+            Ty::Primitive(p) => *p,
+            Ty::Named(index)
+                if matches!(
+                    self.decls[self.type_decls[*index]].kind,
+                    DeclKind::Enum { .. }
+                ) =>
+            {
+                Primitive::UInt32
+            }
+            _ => return None,
+        };
+        let mut tokens = annotation.args.clone();
+        if let [first, second, ..] = &tokens[..]
+            && first.tok == Tok::Ident("value".into())
+            && second.tok == Tok::Punct("=")
+        {
+            tokens.drain(..2);
+        }
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            scope: Vec::new(),
+            decls: Vec::new(),
+            in_angle: false,
+        };
+        let expr = parser.expr().ok()?;
+        let value = self.eval(&expr, scope, 0, annotation.line).ok()?;
+        let as_written = |value: ConstValue| match value {
+            ConstValue::Int(i) => i64::try_from(i)
+                .map(Value::Int)
+                .or_else(|_| u64::try_from(i).map(Value::UInt))
+                .unwrap_or(Value::Float(i as f64)),
+            ConstValue::Float(x) => Value::Float(x),
+            ConstValue::Str(s) => Value::String(s),
+            ConstValue::Bool(b) => Value::Bool(b),
+        };
+        Some(match (primitive, value) {
+            (Primitive::Float32 | Primitive::Float64, ConstValue::Int(i)) => Value::Float(i as f64),
+            (
+                Primitive::Int8 | Primitive::Int16 | Primitive::Int32 | Primitive::Int64,
+                ConstValue::Int(i),
+            ) => i64::try_from(i).map_or_else(|_| as_written(ConstValue::Int(i)), Value::Int),
+            (
+                Primitive::UInt8 | Primitive::UInt16 | Primitive::UInt32 | Primitive::UInt64,
+                ConstValue::Int(i),
+            ) => u64::try_from(i).map_or_else(|_| as_written(ConstValue::Int(i)), Value::UInt),
+            (_, value) => as_written(value),
         })
     }
 
