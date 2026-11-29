@@ -10,8 +10,9 @@
 //!
 //! CDR is XCDR1, little-endian, as every ROS 2 middleware writes it: a four-byte header,
 //! then each value aligned to its own size, counted from after the header; strings and
-//! sequences after a 32-bit count, a string's counting its closing NUL. ROS 1 is packed,
-//! little-endian, its strings and sequences after a 32-bit count.
+//! sequences after a 32-bit count, a string's counting its closing NUL; a message with no
+//! fields as the one byte ROS 2 gives it. ROS 1 is packed, little-endian, its strings and
+//! sequences after a 32-bit count.
 
 use std::collections::HashMap;
 
@@ -145,6 +146,14 @@ impl Writer<'_> {
                 )));
             }
         };
+        // ROS 2 gives a message with no fields (std_srvs/Trigger's request, std_msgs/Empty)
+        // one of its own, `uint8 structure_needs_at_least_one_member`, which a definition
+        // leaves out but the bytes carry: without it, foxglove_bridge's Fast CDR refuses
+        // the message. ROS 1 writes nothing for one.
+        if ty.fields.is_empty() && self.wire == Wire::Cdr {
+            self.out.push(0);
+            return Ok(());
+        }
         for field in &ty.fields {
             let given = object.and_then(|object| {
                 object.get(&*field.name).or_else(|| match &*field.name {
