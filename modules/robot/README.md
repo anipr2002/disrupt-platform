@@ -1,7 +1,7 @@
 # Disrupt's module for viam-server
 
 Runs beside a stock viam-server, for what its own API and fakes cannot do. It holds
-fifteen models.
+twenty models.
 
 ## `disrupt:sim:encoder`
 
@@ -369,3 +369,47 @@ read-only arms and confirmations can be tried with no robot:
 The kinematics come from Unitree's G1 description (`unitreerobotics/unitree_ros`,
 `g1_29dof_rev_1_0.urdf`, BSD-3-Clause, `simhumanoid/kinematics/NOTICE`), turned into
 Viam's form by `simhumanoid/kinematics/generate.py`; the shapes on the links are our own.
+
+## `disrupt:sim:workbench`, `-world`, `-camera`, `disrupt:sim:lidar`, `disrupt:sim:radar`
+
+A factory workbench where the simulated G1 above sweeps its palms over a slab covered
+with a grid of balls, turning each green as it touches it, so a dashboard has a scene, a
+camera, a lidar, a radar, forces and things falling over to show, with no hardware.
+`scripts/workbench/setup.sh` writes the whole machine; its README says how to run it.
+
+- **`workbench`** (a sensor, `bench`): owns the world (the slab and its 28 × 17 balls, a
+  panel leaning on the back wall, a cart and a pallet in the aisle, a person walking it)
+  and runs the task, fifty times a second. It drives `left-arm` and `right-arm` with
+  `MoveToJointPositions` twenty times a second, through boustrophedon strokes it plans
+  as it starts with its own inverse kinematics, both palms flat on the ball tops, and
+  pauses when anything stops an arm (viam-server's `StopAll`, as Disrupt's Stop sends),
+  when `mode` is at `zero_torque` or `damp`, or when the slab falls; it starts again only
+  on `{"start": true}`. Readings: `covered`, `total`, `covered_pct`, `cycle`, `running`,
+  `force` {`left_n`, `right_n`}, `fell` {`slab`, `panel`, `robot`, `balls`} and `alarm`
+  {`person_in_cell`}. DoCommand: `{"knock": "slab" | "panel" | "ball"}`, `{"reset": true}`,
+  `{"pause": true}`, `{"start": true}`.
+- **`workbench-world`** (a world state store): everything in the cell but the robot, each
+  ball a sphere named `ball-r{row}-c{col}`, coloured in its metadata as viam-server's fake
+  store colours things, and every change streamed: balls turning green and red, things
+  falling, the person ten times a second.
+- **`workbench-camera`**: an overhead camera that draws the cell through a pinhole, from
+  its frame in the configuration and with the intrinsics it reports, at most ten pictures
+  a second; what never moves is drawn once and kept.
+- **`lidar`**: a Livox MID-360 upside down in the G1's head, as on the robot: 32 rings
+  from −7° to 52° of its own frame, every half degree round, cast against the room and
+  everything in it, in millimetres in its frame, ten scans a second. Its pictures are the
+  scan from above.
+- **`radar`**: a safety radar on the bench's front edge looking along its frame's +x into
+  the aisle, 120° wide and 8 m deep: `targets`, `nearest_m`, and four slots `t1` to `t4`
+  (the person, the cart, the pallet, and the panel or a fallen slab), each with `present`,
+  `range_m`, `bearing_deg` (anticlockwise from +x seen from above), `speed_mps` (radial,
+  negative approaching) and `rcs_dbsm`.
+
+The camera, lidar and radar take `"bench": "bench"` and find it in the same process;
+each needs a frame whose parent is the world. The bench takes the robot's place
+(`"robot": {"x", "y", "z", "yaw_deg"}`), which must be the body's frame, and
+`roll_off_chance` (0.003, the chance an edge ball a palm first touches in a pass rolls
+off), `start_paused` and `seed`. The world's dimensions are in `workbench/world.go`.
+
+`simhumanoid.OnArmStop` is how the bench hears of a stop: every humanoid arm's `Stop`
+calls the functions given to it, after doing what it did before.

@@ -292,11 +292,12 @@ func (a *Arm) GoToInputs(ctx context.Context, steps ...[]referenceframe.Input) e
 }
 
 // Stop only lowers the moving flag: the joints go on to their setpoint, as the
-// driver's do.
+// driver's do. Then it tells whatever asked with OnArmStop.
 func (a *Arm) Stop(ctx context.Context, extra map[string]interface{}) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.movingTo = time.Time{}
+	a.mu.Unlock()
+	armStopped()
 	return nil
 }
 

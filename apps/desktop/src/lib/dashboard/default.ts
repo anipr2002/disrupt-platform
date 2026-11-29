@@ -144,7 +144,20 @@ export function cellDashboard(id: string, has: MachineHas): Dashboard | null {
   const indicators = indicatorsOf(has.signals).slice(0, MOST_SIGNALS);
   if (!radar && !lidar && indicators.length === 0) return null;
 
-  const { scene, plot: joints } = offeredPanels(has);
+  const { scene, plot: offeredPlot } = offeredPanels(has);
+  // An arm that moves, not a humanoid's body, which only holds its pose.
+  const mover = moversOf(has.resources).find(
+    (m) => moverKind(m) === "arm" && !m.readOnly,
+  );
+  const moving = mover ? armJoints(has.signals, mover.name) : [];
+  const joints: Panel | null =
+    moving.length > 0
+      ? {
+          kind: "plot",
+          id: "joints",
+          signals: moving.slice(0, MOST_SIGNALS).map((s) => s.name),
+        }
+      : offeredPlot;
   const viewer =
     has.resources.find((r) => isCamera(r) && !clouds.includes(r.name)) ??
     has.resources.find(isCamera);

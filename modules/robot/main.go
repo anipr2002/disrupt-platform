@@ -1,6 +1,6 @@
 // Command disrupt-robot is Disrupt's module for viam-server.
 //
-// It holds fifteen models: disrupt:sim:encoder (see package simencoder), an encoder on a
+// It holds twenty models: disrupt:sim:encoder (see package simencoder), an encoder on a
 // simulated motor, so viam-server's control loops can be run and tuned with no
 // hardware; disrupt:robot:access (see package access), which serves the machine's log
 // and configuration file to Disrupt, as viam-server's own API cannot;
@@ -20,7 +20,11 @@
 // a real arm's driver should and viam-server's own simulated arm does not; and
 // disrupt:sim:humanoid-arm, disrupt:sim:humanoid-body, disrupt:sim:humanoid-mode and
 // disrupt:sim:humanoid (see package simhumanoid), a humanoid that behaves as a Unitree
-// G1 does under its community driver.
+// G1 does under its community driver; and disrupt:sim:workbench,
+// disrupt:sim:workbench-world, disrupt:sim:workbench-camera, disrupt:sim:lidar and
+// disrupt:sim:radar (see package workbench), a factory workbench where that G1 sweeps a
+// slab of balls, with the world it stands in, an overhead camera, a lidar on its head and
+// a safety radar watching the aisle.
 package main
 
 import (
@@ -49,6 +53,7 @@ import (
 	"disrupt/robot/simobstacles"
 	"disrupt/robot/simrover"
 	"disrupt/robot/simsegments"
+	"disrupt/robot/workbench"
 )
 
 func main() {
@@ -68,5 +73,10 @@ func main() {
 		resource.APIModel{API: arm.API, Model: simhumanoid.BodyModel},
 		resource.APIModel{API: toggleswitch.API, Model: simhumanoid.ModeModel},
 		resource.APIModel{API: genericcomponent.API, Model: simhumanoid.GenericModel},
+		resource.APIModel{API: sensor.API, Model: workbench.Model},
+		resource.APIModel{API: worldstatestore.API, Model: workbench.WorldModel},
+		resource.APIModel{API: camera.API, Model: workbench.CameraModel},
+		resource.APIModel{API: camera.API, Model: workbench.LidarModel},
+		resource.APIModel{API: sensor.API, Model: workbench.RadarModel},
 	)
 }

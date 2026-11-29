@@ -75,6 +75,9 @@ export function LidarPanel({
       ctx.clearRect(0, 0, w, h);
       const positions = cloud?.positions ?? new Float32Array();
       const reach = scanReach(positions);
+      // A panel still being laid out has no room yet: draw nothing rather than rings
+      // of a negative size, which the canvas refuses.
+      if (Math.min(w, h) < 40) return;
       const scale = (Math.min(w, h) / 2 - 14) / reach;
       const cx = w / 2;
       const cy = h / 2;
