@@ -192,6 +192,55 @@ the remote-access relay themselves at any price.
   transforms, poses, locations, joint states, odometry, audio, logs, events), each
   published as protobuf, FlatBuffers, JSON Schema, OMG IDL, ROS 1 and ROS 2.
 
+## Compression
+
+Studied 2026-11-29 from foxglove-sdk (`a1f0d77`, which holds the ROS 2 bridge),
+ros-foxglove-bridge (ROS 1), mcap, the docs and the changelog. The app is closed, so
+what it decodes and how was read from its minified bundle and may change with any
+release; that is marked *(bundle)*.
+
+- **Point clouds: Draco, and nothing else.** `foxglove.CompressedPointCloud` is
+  `timestamp`, `frame_id`, `pose`, `data` (one Draco point cloud, its fields inside) and
+  `format`, whose only value is `draco`. The SDK encodes with `draco-core` 2.0, a Draco in
+  pure Rust: `x y z` as one float32 POSITION, every other field a GENERIC attribute named
+  in its metadata (`name`), 12 quantization bits and the kd-tree method by default. kd-tree
+  is one of Draco's two methods, not another format; it reorders points, and `sequential`
+  keeps their order. Quantization is over the largest extent of the whole cloud: at 12
+  bits over 100 m the worst error is 12 mm, at 14 bits 3 mm, at 16 bits 0.8 mm, and one far
+  outlier coarsens every point. Integer fields are kept exactly. *(bundle)* The app
+  decodes with Google's Draco in WASM in a worker, names attributes back (`x y z`, a
+  colour as `red green blue alpha`, others by their metadata name) and draws the result as
+  a `foxglove.PointCloud`. ROS's `point_cloud_transport` (`CompressedPointCloud2`) is not
+  read.
+- **The bridge compresses clouds only for remote access.** foxglove_bridge 3.5 and later
+  (ROS 2) take `point_cloud_compression_*` parameters, but they apply only to its WebRTC
+  path, which also drops fields a viewer does not use (timestamps, ranges, angles; `ring`
+  is kept), narrows float64 to float32, drops points with a NaN, and keeps a queue of two
+  clouds that drops the oldest. On the WebSocket, clouds go as they were published.
+- **Pictures.** `CompressedImage` (`jpeg`, `png`, `webp`, `avif`): *(bundle)* the browser
+  decodes them through `createImageBitmap`. ROS `compressedDepth`: only 16-bit grey PNG,
+  read as millimetres; the app unpacks the PNG itself in a worker, so 32FC1 inverse-depth
+  and `rvl` are not read.
+- **Video.** `CompressedVideo` (`h264`, `h265`, `vp9`, `av1`): one whole frame per
+  message, H.264 and H.265 in Annex B, parameter sets on every keyframe, no B-frames.
+  *(bundle)* WebCodecs `VideoDecoder` in a worker, set for latency; it rewrites each
+  H.264 SPS to say frames are never reordered and refuses a frame whose time is not later
+  than the last. On a seek it looks back 5 s for a keyframe, doubling to 60 s, and decodes
+  from there, so a keyframe interval over 60 s leaves the panel blank. Since 3.6.0, video
+  inside a ROS `CompressedImage` plays too. Remote access re-encodes pictures as one
+  WebRTC video track (H.264 by default, VP8 on macOS) whose bitrate, size and rate the
+  link decides; `compressedDepth` is left out of it.
+- **The link.** The Foxglove WebSocket protocol has no compression. The ROS 2 bridge's
+  `use_compression` is read by nothing; the ROS 1 bridge turns on permessage-deflate with
+  it, off by default, and advises leaving it off. *(bundle)* Over rosbridge, every topic is
+  `cbor-raw`, which is binary framing of the ROS bytes, not compression.
+- **Files.** MCAP from the SDK: zstd chunks of 1 MiB at zstd's default level.
+  `/data/stream` defaults to lz4. Foxglove advises chunks of 4 MB or less, lz4 for bags
+  and not bz2. *(bundle)* The app reads zstd, lz4 and bz2 with Rust compiled to WASM.
+- **Audio and models.** `CompressedAudio` is Opus, AAC-LC or G.726, `RawAudio` PCM or
+  G.711, decoded by WebCodecs or the app's own code. *(bundle)* glTF models, URDF meshes
+  among them, load with Draco (`KHR_draco_mesh_compression`) and meshopt.
+
 ## Where Foxglove is slow
 
 From Foxglove's own documentation and changelog, and from Lichtblick, which shares
