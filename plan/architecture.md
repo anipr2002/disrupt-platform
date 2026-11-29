@@ -74,7 +74,7 @@ Names may change; what each owns should not.
 | `paths` | Message paths (FoxQL): parsing, checking against a schema, evaluation, compiled readers from ROS 1 and CDR bytes, Plot's series functions | F1 (built for ROS 1 and CDR), F4 |
 | `ledger` | Where each topic went quiet against its usual rate (the timeline's gaps), and what is missing where messages carry sequence numbers | F1 (built) |
 | `messages` | The message store: raw messages by topic and time, latest-at queries | F1 |
-| `files` | MCAP, bag, db3 and ULog readers, local or over HTTP, merged into one time-ordered stream | F2 (built: MCAP and ROS 1 bags, local) |
+| `files` | MCAP, bag, db3 and ULog readers, local or over HTTP, merged into one time-ordered stream | F2 (built: MCAP, ROS 1 bags, `.db3` and ULog, local and over HTTP) |
 | `playback` | The clock, speed, loop and seek, preloading series for whole-range panels | F2 |
 | `layouts` | Foxglove's layout format to and from our dashboards | F4 |
 | `server`, `uploader` | The self-hosted platform and the program on each robot that uploads to it | F6 |

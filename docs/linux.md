@@ -280,6 +280,15 @@ Written on macOS against Disrupt's simulated G1; nothing ran on the Orin.
   canvas by its width. Open `/design/timeline` and check the tracks line up with their
   names.
 
+## Recordings (`crates/files`)
+
+- **It builds.** `rusqlite`'s bundled SQLite needs a C compiler; `ureq` builds with rustls
+  and ring.
+- **Its examples' memory figures.** They read peak memory with macOS's
+  `/usr/bin/time -l`; on Linux use `/usr/bin/time -v`.
+- **A test's assumption.** `a_server_that_cannot_be_reached_should_say_so` assumes nothing
+  listens on `127.0.0.1:9`.
+
 ## Camera pictures (`crates/images`)
 
 - **Speed and exact pixels on x86-64.** Measured only on an M1 Pro, where `zune-jpeg`

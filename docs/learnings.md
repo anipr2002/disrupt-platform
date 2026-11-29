@@ -4717,3 +4717,38 @@ back, on 15 real layouts from 12 repositories, four of them Foxglove's own.
   other panel names (`ThreeDee`, `Map`, `Log`), for notebooks. Only the first is read.
 - **Saving in place keeps a diff to what changed.** Each part of the file that holds the
   same panels the same way, splits whose children do included, is written as it was.
+
+## 2026-11-29: recordings across cores, ROS 2 bags, ULog and HTTP (`crates/files`)
+
+Measured on one M1 Pro while other agents built (load average 10 to 17).
+
+- **Decompressing across cores.** Chunks decompressed on rayon's pool within a read-ahead
+  budget read one topic over a 3 GB MCAP in 0.6 s, against 2.3 s on one core. More
+  read-ahead is not faster: 16, 32 and 64 MiB were equal within noise, 4 MiB took three
+  times as long. The process peaks at about twice the budget plus 20 MB. The default is
+  32 MiB.
+- **A read inside a rayon pool must never wait on work queued behind it.** A read takes
+  back any chunk no thread has begun and reads it itself; a test reads from inside a pool
+  of one thread.
+- **Reading ahead gains nothing on plain blocks** (ULog, uncompressed MCAP): there is
+  nothing to decompress, and the cost is per message.
+- **Jazzy's rosbag2 (0.26.11) writes each type's `ros2msg` definition into the `.db3`**
+  (`message_definitions`), so its bags decode with no ROS installed; bags before Iron
+  have none. Its `metadata` table is written twice, at the start (counting nothing) and
+  at the stop, so a killed recording keeps only the first. `rosbag2_py.SequentialReader`
+  returns message-compressed bags still compressed; `SequentialCompressionReader`
+  decompresses.
+- **SQLite reads one end of an index for a lone `min()` or `max()`**, but goes through the
+  whole table for both in one statement. Asking only for the wanted topics leaves other
+  topics' large payloads unread: the IMU over a 1 GB `.db3` of camera and lidar read in
+  4.7 ms.
+- **ULog.** Levels are ASCII digits (`'6'` is info). Padding also sits in the middle of
+  formats (`telemetry_status`). pyulog keeps the last of two formats with one name.
+  Lichtblick merges every instance of a topic onto one topic and counts only the first;
+  here instances after the first are `<format>_<n>`, as pyulog names them.
+- **Over HTTP, one page cache per recording**, shared by every topic, kept a 20 Mbps link
+  full whether one reader or three ran at once, where Lichtblick's reader per topic fell
+  to half speed. Opening took 0.9 s, mostly its first 1 MiB page.
+- **Reading a file through by positioned reads must reuse its buffer** and keep what it
+  already holds: a fresh 1 MiB buffer per step made reading 3 GB through 1 s slower than
+  `BufReader`.

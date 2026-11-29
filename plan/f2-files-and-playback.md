@@ -11,7 +11,7 @@ including data that was published once and latched.
 |---|---|
 | MCAP | The `mcap` crate (already a dependency). Summary and chunk indexes first; only the chunks a view needs are read and decompressed (lz4, zstd). A file with no index is read through once and indexed in memory, and the person is told why it was slower |
 | ROS 1 bag (v2.0) | Our own reader of its index records and chunks (bz2, lz4) |
-| ROS 2 `.db3` | SQLite. It holds no message definitions, so they come from a ROS installation the person points at, or from a matching MCAP or bag; otherwise topics are listed and said to be unreadable, as in Foxglove |
+| ROS 2 `.db3` | SQLite (bundled). Jazzy writes each type's definition into the file, so its bags decode as they are; bags before Iron hold none, so their definitions come from a ROS installation the person points at, or from a matching MCAP or bag (not built yet); otherwise topics are listed and said to be unreadable, as in Foxglove |
 | PX4 ULog | Our own reader; its formats become schemas |
 | Remote MCAP or bag | HTTP range requests, chunk by chunk, with requests merged and run in parallel, and one cache of chunks shared by every topic, so many topics do not thrash one connection (the cause of Lichtblick's slowdown to half speed) |
 
@@ -26,7 +26,17 @@ MCAP with the file in the page cache: open in 1.7 ms, one topic over 10 s in 90 
 latest message on 35 topics in 2.1 ms, peak memory 25 MB. A topic in every chunk costs the
 whole file to read over its whole length (2.2 s on one core), so whole-range plots need
 chunks decompressed in parallel to reach the 25 GB aim below. Cold reads are not measured
-yet (clearing the page cache needs `sudo purge`). `.db3`, ULog and remote files are next.
+yet (clearing the page cache needs `sudo purge`).
+
+Then the same day: chunks decompressed across cores within a read-ahead budget (32 MiB),
+so one topic over the 3 GB file reads in 0.6 s instead of 2.3; ROS 2 `.db3` (a 1 GB file
+opens in 0.2 ms, the IMU over all of it in 4.7 ms, since SQLite is asked only for the
+wanted topics); PX4 ULog (a 1 GB log opens, by reading it through, in 0.4 s); and MCAP,
+bags and ULog over HTTP, which played a recording needing 12.5 Mbps at 1.4× real time on
+a 20 Mbps link, one reader or three at once, where Lichtblick's fell to half speed. Still
+to come: definitions given for pre-Iron `.db3` bags, a folder of `.db3` files as one
+source, a smaller first request when opening over HTTP, reading unindexed files through
+across cores.
 
 ## Playback
 
