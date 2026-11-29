@@ -4359,3 +4359,28 @@ From the Timeline agent's work on `apps/desktop/src/app/design/timeline/` (merge
 - **Design specs need no engine.** The full end-to-end config starts thirty-five servers
   (a heavy Rust build in a fresh checkout); `playwright.design.config.ts` starts only the
   dev server and runs every mock-up's spec in 15 s.
+
+## 2026-11-29: reading recordings by their index (`crates/files`)
+
+From the Files agent's work (merged 2026-11-29). Measured on one M1 Pro, a 3.01 GB MCAP
+(5.8 GB decompressed, 4,401 chunks) with the file in the page cache, median of five runs.
+
+- **An MCAP file opens in two reads**, the 37-byte footer and then the summary. The 3 GB
+  file's summary is 605 kB, and it opened, with every topic, count and the time range, in
+  1.7 ms. Ten seconds of one IMU topic (201 chunks) read in 90 ms, one second of a camera
+  in 8.7 ms, the latest message on all 35 topics in 2.1 ms, with 25 MB of memory at peak.
+- **A topic in every chunk costs the whole file.** An IMU at 400 Hz over the whole length
+  decompressed 5.8 GB in 2.2 s on one core (the `mcap` crate's linear reader: 2.6 s). A
+  topic in few chunks costs only those, since the chunk index lists each chunk's channels.
+  Whole-range plots should decompress chunks in parallel.
+- **The `mcap` crate's `IndexedReader` treats topics that match no channel as no filter**
+  and returns every message. `crates/files` chooses the chunks itself and returns nothing.
+- **ROS's lz4 chunks are standard LZ4 frames**; the `lz4` crate reads them as they are.
+- **`rosbag record` is a script** that starts `/opt/ros/noetic/lib/rosbag/record`; killing
+  the script leaves that recorder running.
+- **A killed bag** has `index_pos` 0 and its last chunk still open (sizes of 0). Stored
+  plain, that chunk's records follow it in the file; compressed, they were lost in memory.
+  `rosbag reindex` drops the plain ones too (38 of 45 in the fixture); `crates/files`
+  keeps them.
+- **Reading a bag through past a damaged index** must stop where the index starts, or the
+  same damage stops it.

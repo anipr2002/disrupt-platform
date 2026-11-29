@@ -242,7 +242,7 @@ these are the pair's ceiling, not ours alone. Nothing was measured against Foxgl
 | Foxglove WebSocket connection | The protocol client, tested against the SDK and a `foxglove.websocket.v1` server; not yet in the app | Live ROS and SDK data |
 | rosbridge, native ROS 1 | None | Live ROS and SDK data |
 | Decoding ROS 1, CDR, protobuf, FlatBuffers, JSON, OMG IDL | None (recordings use JSON) | Live ROS and SDK data |
-| MCAP, bag, db3, ULog, remote files | Our own MCAP recordings play back | Files |
+| MCAP, bag, db3, ULog, remote files | MCAP and ROS 1 bags read by their index (`crates/files`), not yet in the app; our own recordings play back | Files |
 | Plot, State Transitions | Plots of the engine's signals, min/max per pixel; no message paths | Panels |
 | 3D | The Scene: frames, meshes, clouds, obstacles, drawings, measuring; Viam's shapes, not ROS's | Panels |
 | Image, video | Camera pictures on the timeline | Panels |

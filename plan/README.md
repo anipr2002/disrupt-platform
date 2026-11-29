@@ -30,7 +30,7 @@ Each is an outcome someone would notice. The order is the current intent.
 | | Outcome | Detail | State |
 |---|---|---|---|
 | F1 | **Live data.** Connect to foxglove_bridge, a program on the Foxglove SDK, or rosbridge; see every topic with its schema and rate; plot any numeric field, read messages and the log; publish, call services, set parameters | [f1-live-data.md](f1-live-data.md) | In progress: the Foxglove WebSocket client is built and tested against real ROS 1 and ROS 2 bridges (`scripts/ros/`) |
-| F2 | **Files.** Open MCAP, ROS 1 bags, ROS 2 `.db3` and PX4 ULog files, on disk or over HTTP, one or several, and play them back as Foxglove does, with large files as quick as small ones | [f2-files-and-playback.md](f2-files-and-playback.md) | |
+| F2 | **Files.** Open MCAP, ROS 1 bags, ROS 2 `.db3` and PX4 ULog files, on disk or over HTTP, one or several, and play them back as Foxglove does, with large files as quick as small ones | [f2-files-and-playback.md](f2-files-and-playback.md) | In progress: MCAP and ROS 1 bags read by their index (`crates/files`), not yet in the app |
 | F3 | **Every panel** Foxglove has, reading Foxglove's schemas and ROS's | [f3-panels.md](f3-panels.md) | |
 | F4 | **Layouts and logic.** Foxglove's layout files open here; message paths with functions; variables; user scripts; extensions | [f4-layouts-and-logic.md](f4-layouts-and-logic.md) | |
 | F5 | **The timeline.** Tracks of every topic under one playhead; events; comparing recordings; video export; problems and performance | [f5-timeline.md](f5-timeline.md) | |

@@ -18,6 +18,16 @@ including data that was published once and latched.
 Several files open as one source, merged by log time. Comparing recordings, each at its
 own offset, is F5's comparison mode.
 
+**Built** (2026-11-29, `crates/files`): MCAP read by its summary and chunk index, ROS 1
+bags by a reader of our own (plain, bz2, lz4, and bags whose recording was killed), files
+merged by log time, the latest message on each topic at a time, and files with no usable
+index read through once with the reason said. Not yet used by the app. Measured on a 3 GB
+MCAP with the file in the page cache: open in 1.7 ms, one topic over 10 s in 90 ms, the
+latest message on 35 topics in 2.1 ms, peak memory 25 MB. A topic in every chunk costs the
+whole file to read over its whole length (2.2 s on one core), so whole-range plots need
+chunks decompressed in parallel to reach the 25 GB aim below. Cold reads are not measured
+yet (clearing the page cache needs `sudo purge`). `.db3`, ULog and remote files are next.
+
 ## Playback
 
 Behaviour follows Foxglove's, from its documentation:
