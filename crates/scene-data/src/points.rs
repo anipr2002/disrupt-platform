@@ -198,7 +198,11 @@ enum Plan {
 
 /// The colour mode Foxglove's `autoSelectColorSettings` picks for these field names.
 pub(crate) fn auto_colour(names: &[&str], packed: bool, separate: bool) -> ColourBy {
-    if separate && ["red", "green", "blue", "alpha"].iter().all(|n| names.contains(n)) {
+    if separate
+        && ["red", "green", "blue", "alpha"]
+            .iter()
+            .all(|n| names.contains(n))
+    {
         return ColourBy::RgbaFields;
     }
     if packed
@@ -284,12 +288,10 @@ impl Layout<'_> {
                 Some((reader, name)) => Plan::Value(reader, name),
                 None => Plan::Flat,
             },
-            ColourBy::Rgb(name) | ColourBy::Rgba(name) => {
-                match or_x(&name, problems) {
-                    Some((reader, name)) => Plan::Packed(reader, name, alpha),
-                    None => Plan::Flat,
-                }
-            }
+            ColourBy::Rgb(name) | ColourBy::Rgba(name) => match or_x(&name, problems) {
+                Some((reader, name)) => Plan::Packed(reader, name, alpha),
+                None => Plan::Flat,
+            },
             ColourBy::RgbaFields => {
                 let readers = ["red", "green", "blue", "alpha"].map(|n| self.usable(n));
                 for (reader, name) in readers.iter().zip(["red", "green", "blue", "alpha"]) {
@@ -338,7 +340,9 @@ pub(crate) fn read_points(
     }
     let total = rows.saturating_mul(layout.width);
     if total > u32::MAX as usize {
-        return Err(invalid(format!("{total} points are more than can be drawn")));
+        return Err(invalid(format!(
+            "{total} points are more than can be drawn"
+        )));
     }
     let plan = layout.plan(&options.colour, problems);
     let big = layout.big_endian;
@@ -550,7 +554,10 @@ mod tests {
 
         let (points, _) = read(&layout(&data, fields, 16), ColourBy::Rgba("rgba".into()));
 
-        assert_eq!(points.colours, PointColours::Rgba(vec![0x10, 0x20, 0x30, 0x80]));
+        assert_eq!(
+            points.colours,
+            PointColours::Rgba(vec![0x10, 0x20, 0x30, 0x80])
+        );
     }
 
     #[test]
@@ -561,7 +568,10 @@ mod tests {
 
         let (points, _) = read(&layout(&data, fields, 16), ColourBy::Rgb("rgb".into()));
 
-        assert_eq!(points.colours, PointColours::Rgba(vec![0x10, 0x20, 0x30, 255]));
+        assert_eq!(
+            points.colours,
+            PointColours::Rgba(vec![0x10, 0x20, 0x30, 255])
+        );
     }
 
     #[test]
@@ -600,8 +610,10 @@ mod tests {
     fn read_points_should_colour_by_x_when_the_field_is_not_there() {
         let data = point(5.0, 0.0, 0.0, &[]);
 
-        let (points, problems) =
-            read(&layout(&data, xyz(), 12), ColourBy::Value("intensity".into()));
+        let (points, problems) = read(
+            &layout(&data, xyz(), 12),
+            ColourBy::Value("intensity".into()),
+        );
 
         assert_eq!(points.colour_field, "x");
         assert_eq!(
@@ -654,7 +666,10 @@ mod tests {
         let (points, problems) = read(&layout(&data, fields, 13), ColourBy::Auto);
 
         assert_eq!(points.colour_field, "z");
-        assert!(problems.iter().any(|p| p.contains("intensity")), "{problems:?}");
+        assert!(
+            problems.iter().any(|p| p.contains("intensity")),
+            "{problems:?}"
+        );
     }
 
     #[test]
@@ -702,8 +717,7 @@ mod tests {
             colour: ColourBy::Auto,
         };
 
-        let points =
-            read_points(&layout(&data, fields, 16), &options, &mut Vec::new()).unwrap();
+        let points = read_points(&layout(&data, fields, 16), &options, &mut Vec::new()).unwrap();
 
         let PointColours::Values { values, .. } = &points.colours else {
             panic!("{:?}", points.colours);

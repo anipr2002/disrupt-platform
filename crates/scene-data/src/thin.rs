@@ -256,7 +256,10 @@ mod tests {
             .iter()
             .filter(|&&i| (i as usize) < sparse)
             .count();
-        assert!(from_sparse > 900, "{from_sparse} of the sparse cloud's 1,000");
+        assert!(
+            from_sparse > 900,
+            "{from_sparse} of the sparse cloud's 1,000"
+        );
     }
 
     #[test]

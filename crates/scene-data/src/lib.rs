@@ -1,17 +1,21 @@
 //! Turns each message Foxglove's 3D panel draws into compact buffers ready to draw.
 
+mod cloud;
 mod drawing;
 mod geometry;
 mod points;
 mod read;
+#[cfg(test)]
+mod testing;
 mod thin;
 
+pub use cloud::{compressed_point_cloud, foxglove_point_cloud, point_cloud2};
 pub use disrupt_clouds::{Pose, Time};
-pub use points::{ColourBy, MOST_POINTS, PointOptions};
 pub use drawing::{
     Drawing, Grid, GridCells, Group, Instance, LineKind, Lines, Model, PointColours, PointField,
     Points, Rgba, Shape, Text, Triangles, VertexColours,
 };
+pub use points::{ColourBy, MOST_POINTS, PointOptions};
 
 /// Why a message could not be drawn.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

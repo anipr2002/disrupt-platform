@@ -85,10 +85,20 @@ pub(crate) fn from_z(to: [f64; 3]) -> Quat {
 }
 
 /// A quarter turn about y, taking +z to +x: how a cylinder along z is laid along x.
-pub(crate) const Z_TO_X: Quat = [0.0, std::f64::consts::FRAC_1_SQRT_2, 0.0, std::f64::consts::FRAC_1_SQRT_2];
+pub(crate) const Z_TO_X: Quat = [
+    0.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+];
 
 /// A quarter turn about x, taking +z to +y.
-pub(crate) const Z_TO_Y: Quat = [-std::f64::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2];
+pub(crate) const Z_TO_Y: Quat = [
+    -std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+    0.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+];
 
 /// Three numbers as `f32`.
 pub(crate) fn f32x3(v: [f64; 3]) -> [f32; 3] {
@@ -115,7 +125,10 @@ mod tests {
 
     #[test]
     fn rotate_should_turn_x_to_y_by_a_quarter_turn_about_z() {
-        assert!(close(rotate(about_z(90.0), [1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
+        assert!(close(
+            rotate(about_z(90.0), [1.0, 0.0, 0.0]),
+            [0.0, 1.0, 0.0]
+        ));
     }
 
     #[test]

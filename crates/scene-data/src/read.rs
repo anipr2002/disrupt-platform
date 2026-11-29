@@ -127,10 +127,7 @@ pub(crate) fn bytes<'a>(parent: &'a Value, name: &str) -> Result<Cow<'a, [u8]>, 
 
 /// Signed bytes, as `int8[]` holds them: an array of whole numbers from −128 to 127, or
 /// bytes read as two's complement. Each as the byte it is stored as (−1 is 255).
-pub(crate) fn signed_bytes<'a>(
-    parent: &'a Value,
-    name: &str,
-) -> Result<Cow<'a, [u8]>, SceneError> {
+pub(crate) fn signed_bytes<'a>(parent: &'a Value, name: &str) -> Result<Cow<'a, [u8]>, SceneError> {
     match field(parent, name) {
         None => Ok(Cow::Borrowed(&[])),
         Some(Value::Bytes(bytes)) => Ok(Cow::Borrowed(bytes)),
