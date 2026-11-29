@@ -367,6 +367,18 @@ mod tests {
     }
 
     #[test]
+    fn decode_should_place_each_one_byte_value_in_its_point() {
+        let mut draco = cloud_with_position(&[[1.0; 3], [2.0; 3]]);
+        named(&mut draco, generic(DataType::Int8, 1, &[3, 0xfc]), "return");
+
+        let cloud = sequential(draco);
+
+        assert_eq!(cloud.point_stride, 13);
+        assert_eq!((cloud.data[12], cloud.data[25]), (3, 0xfc));
+        assert_eq!(position_values(&cloud), [[1.0; 3], [2.0; 3]]);
+    }
+
+    #[test]
     fn decode_should_name_a_three_component_colour_red_green_blue() {
         let mut draco = cloud_with_position(&[[0.0; 3]]);
         draco.add_attribute(attribute_with(
@@ -770,6 +782,19 @@ mod tests {
                 points: 1
             })
         );
+    }
+
+    // Foxglove's worker gives an attribute of no components one field, and refuses it
+    // only when there are points to give values for.
+    #[test]
+    fn pack_should_give_an_attribute_of_no_components_a_field_when_there_are_no_points() {
+        let mut draco = cloud_with_position(&[]);
+        let id = draco.add_attribute(generic(DataType::Uint8, 0, &[]));
+
+        let cloud = pack(&draco).unwrap();
+
+        assert_eq!(cloud.fields[3].name, format!("attribute_{id}"));
+        assert_eq!(cloud.point_stride, 13);
     }
 
     #[test]

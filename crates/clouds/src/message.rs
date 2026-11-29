@@ -129,6 +129,9 @@ fn text<'a>(value: Option<&'a Value>, field: &'static str) -> Result<&'a str, Cl
     }
 }
 
+/// 2⁶³: whole floats from −2⁶³ up to, not including, this are an `i64` exactly.
+const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
+
 fn time(value: Option<&Value>) -> Result<Time, CloudError> {
     let Some(value) = value else {
         return Ok(Time::default());
@@ -137,7 +140,9 @@ fn time(value: Option<&Value>) -> Result<Time, CloudError> {
         None => Ok(0),
         Some(Value::Int(i)) => Ok(*i),
         Some(Value::UInt(u)) => i64::try_from(*u).map_err(|_| malformed(field, "is too large")),
-        Some(Value::Float(f)) if f.fract() == 0.0 && f.abs() < 9.2e18 => Ok(*f as i64),
+        Some(Value::Float(f)) if f.fract() == 0.0 && (-TWO_TO_63..TWO_TO_63).contains(f) => {
+            Ok(*f as i64)
+        }
         Some(_) => Err(malformed(field, "is not a whole number")),
     };
     Ok(Time {
@@ -235,6 +240,17 @@ mod tests {
                 format: "",
             }
         );
+    }
+
+    // Foxglove's `normalizePose`: a missing pose is at the origin, unturned.
+    #[test]
+    fn from_value_should_put_a_missing_pose_at_the_origin_unturned() {
+        let empty = message(vec![]);
+
+        let cloud = CompressedPointCloud::from_value(&empty).unwrap();
+
+        assert_eq!(cloud.pose.position, [0.0, 0.0, 0.0]);
+        assert_eq!(cloud.pose.orientation, [0.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]
@@ -370,6 +386,31 @@ mod tests {
                 "{result:?}"
             );
         }
+    }
+
+    #[test]
+    fn from_value_should_read_a_whole_float_time_anywhere_an_i64_reaches() {
+        let at = |sec| {
+            message(vec![(
+                "timestamp",
+                time_value(Value::Float(sec), Value::Int(0)),
+            )])
+        };
+
+        let lowest = at(-TWO_TO_63);
+        let past_highest = at(TWO_TO_63);
+
+        assert_eq!(
+            CompressedPointCloud::from_value(&lowest).map(|c| c.timestamp.sec),
+            Ok(i64::MIN)
+        );
+        assert!(matches!(
+            CompressedPointCloud::from_value(&past_highest),
+            Err(CloudError::Message {
+                field: "timestamp.sec",
+                ..
+            })
+        ));
     }
 
     #[test]
