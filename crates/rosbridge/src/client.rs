@@ -97,7 +97,9 @@ pub struct Options {
     /// message too long to send, the line it logs about it is longer still, and sending
     /// that line to a client reading `/rosout` raw fails the same way. Each failure logs a
     /// longer line, until no client reads `/rosout` raw: rosbridge's log grew by 225 MB in
-    /// 4 s that way (`docs/learnings.md`, 2026-11-29).
+    /// 4 s that way. ROS 2 keeps `/rosout` lines for 10 s, so a client that starts reading
+    /// within 10 s of such a message sets it off too, which left the containers' rosbridge
+    /// at a full core and 900 MB (`docs/learnings.md`, 2026-11-29).
     pub watch_log: bool,
     /// The topic to take the robot's time from, when it is published.
     pub clock_topic: Option<String>,

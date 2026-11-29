@@ -637,34 +637,12 @@ async fn ros2_a_client_that_keeps_up_beside_one_held_back_should_be_counted() {
     drop(stuck);
 }
 
-#[tokio::test]
-async fn ros2_a_message_longer_than_rosbridges_limit_should_never_arrive() {
-    if !ros().await {
-        return;
-    }
-    let _node = ROS2_NODE.lock().await;
-    // rosbridge 2.7 cannot split a cbor-raw message longer than its max_message_size (10 MB
-    // as launched): it drops it and logs the message's bytes as text. The log is not watched
-    // here, since a raw subscription to it turns that line into ever longer ones
-    // (docs/learnings.md).
-    let unwatched = Options {
-        watch_log: false,
-        ..Options::default()
-    };
-
-    let run = stress(
-        bridge_with(ROS2, unwatched).await,
-        Ros::Two,
-        &deep(),
-        (2, 11_000_000, 1),
-        Duration::ZERO,
-    )
-    .await;
-
-    run.summary("ROS 2, 2 x 11 MB");
-    assert_eq!(run.received(), 0);
-    assert_accounted(&run);
-}
+// rosbridge 2.7 on ROS 2 drops a cbor-raw message longer than its max_message_size (10 MB
+// as launched) and logs its bytes on /rosout as one line four times as long. ROS 2 keeps
+// that line for 10 s, and a client then reading /rosout raw, as every connection here does
+// by default, makes rosbridge log ever longer lines: the one run of such a test in this
+// suite left the shared rosbridge at a full core and 900 MB. So there is no such test for
+// ROS 2; what was found is in docs/learnings.md (2026-11-29).
 
 #[tokio::test]
 async fn ros1_a_message_longer_than_10_mb_should_arrive_whole() {
