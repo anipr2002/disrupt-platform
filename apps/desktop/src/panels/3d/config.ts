@@ -117,7 +117,7 @@ export const DEFAULT_URDF: LayerConfig = {
 export const DEFAULT_CONFIG: ThreeDConfig = {
   cameraState: DEFAULT_CAMERA,
   followMode: "follow-pose",
-  scene: {},
+  scene: { transforms: { visible: true } },
   transforms: {},
   topics: {},
   layers: {
