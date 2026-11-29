@@ -823,10 +823,17 @@ impl Reader<'_> {
             Primitive::String => Value::String(cursor.string(name)?),
             Primitive::WString => return Err(DecodeError::WideString(name.to_string())),
             // ROS 1's time and duration, named as Foxglove names them.
+            // A ROS 2 definition may use ROS 1's `time` too; Foxglove reads its seconds
+            // signed there, as ROS 2's own time (`@foxglove/rosmsg2-serialization`,
+            // MessageReader.ts: `sec: reader.int32()`).
             Primitive::Time => {
-                let sec = u32::from_le_bytes(cursor.fixed(name)?);
+                let sec = if self.ros1 {
+                    i64::from(u32::from_le_bytes(cursor.fixed(name)?))
+                } else {
+                    i64::from(i32::from_le_bytes(cursor.fixed(name)?))
+                };
                 let nsec = u32::from_le_bytes(cursor.fixed(name)?);
-                Value::time(i64::from(sec), nsec)
+                Value::time(sec, nsec)
             }
             Primitive::Duration => {
                 let sec = i32::from_le_bytes(cursor.fixed(name)?);

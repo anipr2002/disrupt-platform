@@ -280,6 +280,36 @@ mod tests {
         );
     }
 
+    // `@foxglove/rosmsg2-serialization` (MessageReader.ts) reads ROS 1's `time` in a ROS 2
+    // definition as it reads ROS 2's own: `{sec: reader.int32(), nsec: reader.uint32()}`.
+    #[test]
+    fn decode_should_read_a_ros2_definitions_ros1_time_with_signed_seconds() {
+        let decoder = Decoder::new("cdr", "pkg/Stamp", "ros2msg", b"time t\n").unwrap();
+        let mut data = vec![0x00, 0x01, 0x00, 0x00];
+        data.extend_from_slice(&(-2i32).to_le_bytes());
+        data.extend_from_slice(&300_000_000u32.to_le_bytes());
+
+        assert_eq!(
+            whole(&decoder, &data).to_json(),
+            json!({"t": {"sec": -2, "nsec": 300_000_000}})
+        );
+    }
+
+    // `@foxglove/rosmsg-serialization` (BuiltinDeserialize.ts) reads ROS 1's `time` as two
+    // `getUint32`s.
+    #[test]
+    fn decode_should_read_ros1_time_with_unsigned_seconds() {
+        let decoder = Decoder::new("ros1", "pkg/Stamp", "ros1msg", b"time t\n").unwrap();
+        let mut data = Vec::new();
+        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        data.extend_from_slice(&5u32.to_le_bytes());
+
+        assert_eq!(
+            whole(&decoder, &data).to_json(),
+            json!({"t": {"sec": u64::from(u32::MAX), "nsec": 5}})
+        );
+    }
+
     #[test]
     fn decode_should_read_a_real_ros1_pose_packed() {
         let (decoder, messages) = captured("ros1/fixture_pose");
