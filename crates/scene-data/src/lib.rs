@@ -5,6 +5,7 @@ mod drawing;
 mod geometry;
 mod points;
 mod read;
+mod scan;
 #[cfg(test)]
 mod testing;
 mod thin;
@@ -16,6 +17,7 @@ pub use drawing::{
     Points, Rgba, Shape, Text, Triangles, VertexColours,
 };
 pub use points::{ColourBy, MOST_POINTS, PointOptions};
+pub use scan::{foxglove_laser_scan, laser_scan};
 
 /// Why a message could not be drawn.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
