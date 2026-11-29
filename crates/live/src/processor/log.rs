@@ -17,7 +17,8 @@
 //! Given `after`, the `seq` the panel shows, it waits up to [`NEWER_WAIT`] for a newer
 //! row and otherwise answers `{"seq","unchanged":true}`; a panel that changed its filter
 //! or scrolled asks without it. A restart forgets every row. A message that does not
-//! read as a log message is counted in Problems.
+//! read as a log message is counted in Problems. Messages of other types, which other
+//! panels want, are passed over unread.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -92,6 +93,15 @@ pub(crate) fn make(_: &Context) -> Arc<dyn Processor> {
         state: Mutex::new(State::default()),
         arrived: Condvar::new(),
     })
+}
+
+/// Whether messages of `schema` are log messages Log reads: every processor is given
+/// every topic some panel wants, and the rest are not this panel's.
+fn is_log(schema: &str) -> bool {
+    matches!(
+        schema.replace("/msg/", "/").as_str(),
+        "rcl_interfaces/Log" | "rosgraph_msgs/Log" | "foxglove_msgs/Log" | "foxglove.Log"
+    )
 }
 
 /// A whole number from a decoded value.
@@ -249,6 +259,9 @@ impl Processor for Log {
     fn take(&self, messages: &[Message]) {
         let mut state = lock(&self.state);
         for message in messages {
+            if !is_log(&message.topic.schema) {
+                continue;
+            }
             let Ok(decoder) = &message.topic.decoder else {
                 continue;
             };

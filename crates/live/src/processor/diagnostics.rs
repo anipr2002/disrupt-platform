@@ -92,6 +92,10 @@ impl Processor for Diagnostics {
     fn take(&self, messages: &[Message]) {
         let mut state = lock(&self.state);
         for message in messages {
+            // Every topic some panel wants comes here; only diagnostics are read.
+            if !message.topic.schema.ends_with("DiagnosticArray") {
+                continue;
+            }
             let Ok(decoder) = &message.topic.decoder else {
                 continue;
             };

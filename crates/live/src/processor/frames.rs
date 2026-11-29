@@ -107,10 +107,26 @@ struct Question {
     topics: Vec<String>,
 }
 
+/// Whether messages of `schema` carry transforms.
+fn is_transforms(schema: &str) -> bool {
+    matches!(
+        schema.replace("/msg/", "/").as_str(),
+        "tf2_msgs/TFMessage"
+            | "foxglove.FrameTransform"
+            | "foxglove.FrameTransforms"
+            | "foxglove_msgs/FrameTransform"
+            | "foxglove_msgs/FrameTransforms"
+    )
+}
+
 impl Processor for Frames {
     fn take(&self, messages: &[Message]) {
         let mut frames = lock(&self.frames);
         for message in messages {
+            // Every topic some panel wants comes here; only transforms are read.
+            if !is_transforms(&message.topic.schema) {
+                continue;
+            }
             let Ok(decoder) = &message.topic.decoder else {
                 continue;
             };
