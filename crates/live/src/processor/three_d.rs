@@ -1,0 +1,1213 @@
+//! The 3D panel: a transform buffer, a robot from its URDF, and what each drawn topic
+//! holds, answered as one drawing placed in the display frame's fixed frame.
+//!
+//! **Kept from messages.** Transforms from `/tf`, `/tf_static`, `TransformStamped` and
+//! `foxglove.FrameTransform(s)` go into one [`disrupt_transforms::Buffer`], static by
+//! Foxglove's rule of the topic's name. A URDF comes from a topic carrying a
+//! `std_msgs/String` (`/robot_description`, latched), or from a URL or a file as the
+//! panel's settings say. Its fixed joints, and every moving joint at zero until joint
+//! states arrive, are put into the buffer as robot_state_publisher would, and each
+//! `sensor_msgs/JointState` moves its links, but only for links no transform topic
+//! places itself: robot_state_publisher's own transforms win. Each drawn topic is kept
+//! through `disrupt_scene_data`: markers and entities by id, as they arrive; scans and
+//! clouds as the bytes that arrived, the latest one, or every one within the topic's
+//! decay time, and drawn only when asked, thinned to the panel's budget of points and
+//! coloured as its settings say. A restart forgets every message and transform; the
+//! robot is kept across a seek and put back into the buffer at rest.
+//!
+//! **Asked for a drawing** with the panel's settings,
+//!
+//! ```json
+//! {"after":"41","displayFrame":"base_link","followMode":"follow-pose","budget":200000,
+//!  "topics":{"/scan":{"visible":true,"colorMode":"colormap","colorField":"intensity",
+//!  "decayTime":0}},
+//!  "urdf":{"visible":true,"sourceType":"topic","topic":"/robot_description",
+//!  "displayMode":"auto"}}
+//! ```
+//!
+//! it waits up to [`CHANGE_WAIT`] for anything newer than `after`, then answers with
+//! bytes laid out so, little endian, every part starting on a four-byte boundary:
+//!
+//! ```text
+//!      0  4  magic        "D3D1"
+//!      4  4  JSON length  n
+//!      8  n  JSON         UTF-8, zeros to four
+//!         4  frames       m, in the order of the JSON's `frames`
+//!            poses        f32 × 7m: each frame's place in the fixed frame, x y z,
+//!                         qx qy qz qw; x is NaN for a frame with no place
+//!            drawing      the rest: `disrupt_scene_data`'s "DSCN" layout, each group's
+//!                         pose its place in the fixed frame
+//! ```
+//!
+//! The JSON says `seq` (later answers larger), `fixedFrame`, `displayFrame`, `view` (the
+//! follow mode's frame in the fixed frame, `[x,y,z,qx,qy,qz,qw]`, or null when the view
+//! does not move), `frames` (`{name, parent, depth}`, as Foxglove lists them), `groups`
+//! (the topic each group of the drawing came from, the URDF's as `urdf`), `topics` (each
+//! asked for: its kind, messages taken, points drawn of how many, its cloud's fields and
+//! its problems), `missing` (`{topic, frame, why}`: what has no place in the fixed frame),
+//! `robot` (its name, source, links and problem) and `transforms` (problems with them).
+//!
+//! **Asked for a file** a URDF names, `{"asset":"package://robot/meshes/base.stl"}`, it
+//! answers with the file's bytes, fetched as `disrupt_urdf::resolve` says: through the
+//! server's `fetchAsset` when it offers `assets`, from a package under
+//! `ROS_PACKAGE_PATH`, from disk, or over HTTP. The window's security policy lets the UI
+//! reach none of those itself.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use disrupt_decode::Value;
+use disrupt_scene_data::{
+    self as scene, ColourBy, Drawing, Group, Instance, Kind as SceneKind, Model, PointOptions,
+    Pose, Rgba, Time,
+};
+use disrupt_transforms::{
+    Buffer, Follow, Kind as TfKind, Placement, Transform, TransformStamped, carries_transforms,
+    is_static_topic, transforms_from,
+};
+use disrupt_urdf::{Fetch, Geometry, PackageFiles, Robot};
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+
+use crate::problems::{Kind, Level, Problem};
+use crate::source::SourceView;
+use crate::topic::Topic;
+
+use super::{Answer, Asked, Context, Message, Processor, Restart, Why};
+
+/// The longest a request waits for something newer than what the panel shows.
+pub const CHANGE_WAIT: Duration = Duration::from_secs(1);
+/// The points a panel is given when it does not say: about a full-screen view's pixels.
+const DEFAULT_BUDGET: usize = 300_000;
+/// The most scans or clouds of one topic kept for its decay time.
+const MOST_DECAYING: usize = 100;
+/// The longest a file a URDF names is waited for.
+const ASSET_WAIT: Duration = Duration::from_secs(15);
+/// The largest file a URDF may name, as a mesh is fetched whole.
+const MOST_ASSET_BYTES: u64 = 256 << 20;
+/// The most frames whose places an answer carries, Foxglove's limit of transforms.
+const MOST_FRAMES: usize = 10_000;
+/// The first four bytes of an answer.
+const MAGIC: &[u8; 4] = b"D3D1";
+/// A URDF part without a colour of its own: zinc-300, as the Scene draws shapes.
+const UNCOLOURED: Rgba = Rgba([212, 212, 216, 255]);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A frame's name as the buffer keeps it, without the one leading `/` ROS 1 writes.
+fn bare(frame: &str) -> &str {
+    frame.strip_prefix('/').unwrap_or(frame)
+}
+
+fn is_joint_state(schema: &str) -> bool {
+    matches!(
+        schema,
+        "sensor_msgs/JointState" | "sensor_msgs/msg/JointState"
+    )
+}
+
+fn is_string(schema: &str) -> bool {
+    matches!(schema, "std_msgs/String" | "std_msgs/msg/String")
+}
+
+/// A scan or cloud as it arrived, and what it last drew, for the options it was drawn with.
+struct Kept {
+    received_ns: i64,
+    topic: Arc<Topic>,
+    data: Bytes,
+    drawn: Mutex<Option<(PointOptions, Arc<Result<Drawing, String>>)>>,
+}
+
+impl Kept {
+    /// What it draws with `options`, made once for each change of them.
+    fn drawing(&self, options: &PointOptions) -> Arc<Result<Drawing, String>> {
+        let mut drawn = lock(&self.drawn);
+        if let Some((made_with, drawing)) = drawn.as_ref()
+            && made_with == options
+        {
+            return Arc::clone(drawing);
+        }
+        let made = Arc::new(self.draw(options));
+        *drawn = Some((options.clone(), Arc::clone(&made)));
+        made
+    }
+
+    fn draw(&self, options: &PointOptions) -> Result<Drawing, String> {
+        let decoder = self.topic.decoder.as_ref().map_err(Clone::clone)?;
+        let value = decoder.decode(&self.data).map_err(|e| e.to_string())?;
+        let kind = SceneKind::of(&self.topic.schema)
+            .ok_or_else(|| format!("`{}` is not drawn", self.topic.schema))?;
+        let drawn = match kind {
+            SceneKind::LaserScan => scene::laser_scan(&value, options),
+            SceneKind::FoxgloveLaserScan => scene::foxglove_laser_scan(&value, options),
+            SceneKind::PointCloud2 => scene::point_cloud2(&value, options),
+            SceneKind::FoxglovePointCloud => scene::foxglove_point_cloud(&value, options),
+            SceneKind::CompressedPointCloud => scene::compressed_point_cloud(&value, options),
+            _ => return Err("markers are drawn as they arrive".into()),
+        };
+        drawn.map_err(|e| e.to_string())
+    }
+}
+
+/// One topic the panel draws.
+struct Drawn {
+    kind: SceneKind,
+    /// Markers and entities, held by id.
+    held: scene::Topic,
+    /// Scans and clouds, newest last.
+    kept: VecDeque<Arc<Kept>>,
+    messages: u64,
+    /// Messages that would not decode or draw, and the last reason.
+    failures: u64,
+    last_failure: Option<String>,
+}
+
+impl Drawn {
+    fn new(kind: SceneKind) -> Self {
+        Self {
+            kind,
+            held: scene::Topic::new(kind),
+            kept: VecDeque::new(),
+            messages: 0,
+            failures: 0,
+            last_failure: None,
+        }
+    }
+
+    fn holds_markers(&self) -> bool {
+        matches!(
+            self.kind,
+            SceneKind::Marker | SceneKind::MarkerArray | SceneKind::SceneUpdate
+        )
+    }
+
+    fn failed(&mut self, why: String) {
+        self.failures += 1;
+        self.last_failure = Some(why);
+    }
+}
+
+/// The robot drawn, and where it came from.
+struct Active {
+    /// What the settings named: `topic:/robot_description`, `url:…`, `file:…`.
+    key: String,
+    /// The URDF's own URL, for meshes named relative to it.
+    url: Option<String>,
+    robot: Result<Robot, String>,
+}
+
+/// Transforms that were refused, by topic.
+#[derive(Default)]
+struct Refusals {
+    count: u64,
+    last: String,
+}
+
+#[derive(Default)]
+struct State {
+    seq: u64,
+    restarts: u64,
+    buffer: Buffer,
+    /// Frames some transform topic places, which the URDF leaves alone.
+    published: HashSet<String>,
+    /// The latest URDF text each `std_msgs/String` topic carried.
+    descriptions: HashMap<Arc<str>, Arc<str>>,
+    robot: Option<Active>,
+    /// The latest joint positions and their stamp.
+    joints: Option<(Vec<(String, f64)>, i64)>,
+    topics: HashMap<Arc<str>, Drawn>,
+    refused: BTreeMap<String, Refusals>,
+    /// The longest decay any panel asked for, by topic, so enough is kept.
+    decay_ns: HashMap<Arc<str>, i64>,
+    placement: Placement,
+}
+
+impl State {
+    fn changed(&mut self) {
+        self.seq += 1;
+    }
+
+    fn refuse(&mut self, topic: &str, why: String) {
+        let refusals = self.refused.entry(topic.to_string()).or_default();
+        refusals.count += 1;
+        refusals.last = why;
+    }
+
+    /// Puts the URDF's joints into the buffer, for links no transform topic places: fixed
+    /// joints as they are, the others at the latest joint positions or at zero.
+    fn place_robot(&mut self) {
+        let Some(Ok(robot)) = self.robot.as_ref().map(|a| a.robot.as_ref()) else {
+            return;
+        };
+        // Every joint at zero: fixed ones at their origins, the rest until joint states come.
+        let transforms = robot.rest_transforms(0);
+        let moving = match &self.joints {
+            Some((positions, stamp)) => {
+                robot.transforms(positions.iter().map(|(n, p)| (n.as_str(), *p)), *stamp)
+            }
+            None => Vec::new(),
+        };
+        for t in &transforms {
+            if !self.published.contains(&t.child) {
+                let _ = self.buffer.insert(t, TfKind::Static);
+            }
+        }
+        for t in &moving {
+            if !self.published.contains(&t.child) {
+                let _ = self.buffer.insert(t, TfKind::Dynamic);
+            }
+        }
+    }
+
+    /// Moves the robot's links by a joint state.
+    fn move_robot(&mut self, positions: &[(String, f64)], stamp: i64) {
+        let Some(Ok(robot)) = self.robot.as_ref().map(|a| a.robot.as_ref()) else {
+            return;
+        };
+        let moved: Vec<TransformStamped> =
+            robot.transforms(positions.iter().map(|(n, p)| (n.as_str(), *p)), stamp);
+        for t in &moved {
+            if !self.published.contains(&t.child) {
+                let _ = self.buffer.insert(t, TfKind::Dynamic);
+            }
+        }
+    }
+
+    fn take(&mut self, message: &Message) {
+        let topic = &message.topic;
+        let schema = topic.schema.as_str();
+        let name = topic.name.as_ref();
+        let transforms = carries_transforms(schema);
+        let joints = is_joint_state(schema);
+        let description = is_string(schema);
+        let drawn = SceneKind::of(schema);
+        if !transforms && !joints && !description && drawn.is_none() {
+            return;
+        }
+        if let Some(kind) = drawn
+            && !matches!(
+                kind,
+                SceneKind::Marker | SceneKind::MarkerArray | SceneKind::SceneUpdate
+            )
+        {
+            // Scans and clouds are decoded only when drawn.
+            let keep_ns = self.decay_ns.get(name).copied().unwrap_or(0);
+            let entry = self
+                .topics
+                .entry(Arc::clone(&topic.name))
+                .or_insert_with(|| Drawn::new(kind));
+            entry.messages += 1;
+            entry.kept.push_back(Arc::new(Kept {
+                received_ns: message.received_ns,
+                topic: Arc::clone(topic),
+                data: message.data.clone(),
+                drawn: Mutex::new(None),
+            }));
+            while entry.kept.len() > 1
+                && (entry.kept.len() > MOST_DECAYING
+                    || entry.kept.front().is_some_and(|k| {
+                        message.received_ns.saturating_sub(k.received_ns) > keep_ns
+                    }))
+            {
+                entry.kept.pop_front();
+            }
+            self.changed();
+            return;
+        }
+        let value = match topic.decoder.as_ref() {
+            Ok(decoder) => match decoder.decode(&message.data) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.fail(name, drawn, error.to_string());
+                    return;
+                }
+            },
+            Err(why) => {
+                self.fail(name, drawn, why.clone());
+                return;
+            }
+        };
+        if transforms {
+            let kind = if is_static_topic(name) {
+                TfKind::Static
+            } else {
+                TfKind::Dynamic
+            };
+            match transforms_from(schema, &value) {
+                Ok(list) => {
+                    for t in &list {
+                        self.published.insert(bare(&t.child).to_string());
+                        if let Err(refused) = self.buffer.insert(t, kind) {
+                            self.refuse(name, refused.to_string());
+                        }
+                    }
+                }
+                Err(error) => self.refuse(name, error.to_string()),
+            }
+        } else if joints {
+            if let Some((positions, stamp)) = disrupt_urdf::joint_state(&value) {
+                self.move_robot(&positions, stamp);
+                self.joints = Some((positions, stamp));
+            }
+        } else if description {
+            let Some(Value::String(text)) = value.get("data") else {
+                return;
+            };
+            let changed = self
+                .descriptions
+                .get(name)
+                .is_none_or(|was| **was != **text);
+            if changed {
+                self.descriptions
+                    .insert(Arc::clone(&topic.name), Arc::from(text.as_str()));
+                // Read again when next asked for.
+                if self
+                    .robot
+                    .as_ref()
+                    .is_some_and(|a| a.key == format!("topic:{name}"))
+                {
+                    self.robot = None;
+                }
+            }
+        } else if let Some(kind) = drawn {
+            let entry = self
+                .topics
+                .entry(Arc::clone(&topic.name))
+                .or_insert_with(|| Drawn::new(kind));
+            entry.messages += 1;
+            if let Err(error) = entry
+                .held
+                .add(&value, message.received_ns, &PointOptions::default())
+            {
+                entry.failed(error.to_string());
+            }
+        }
+        self.changed();
+    }
+
+    fn fail(&mut self, topic: &str, drawn: Option<SceneKind>, why: String) {
+        match drawn {
+            Some(kind) => self
+                .topics
+                .entry(Arc::from(topic))
+                .or_insert_with(|| Drawn::new(kind))
+                .failed(why),
+            None => self.refuse(topic, why),
+        }
+    }
+}
+
+/// The 3D panel's processor.
+pub(crate) struct ThreeD {
+    source: SourceView,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+pub(crate) fn make(context: &Context) -> Arc<dyn Processor> {
+    Arc::new(ThreeD {
+        source: context.source.clone(),
+        state: Mutex::new(State::default()),
+        changed: Condvar::new(),
+    })
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase", default)]
+struct TopicSettings {
+    visible: Option<bool>,
+    color_mode: Option<String>,
+    color_field: Option<String>,
+    /// Seconds.
+    decay_time: Option<f64>,
+}
+
+impl TopicSettings {
+    fn options(&self, budget: usize) -> PointOptions {
+        let field = self.color_field.clone().filter(|f| !f.is_empty());
+        let colour = match (self.color_mode.as_deref(), field) {
+            (Some("flat"), _) => ColourBy::Flat,
+            (Some("colormap" | "gradient"), Some(field)) => ColourBy::Value(field),
+            (Some("rgb"), Some(field)) => ColourBy::Rgb(field),
+            (Some("rgba"), Some(field)) => ColourBy::Rgba(field),
+            (Some("rgba-fields"), _) => ColourBy::RgbaFields,
+            _ => ColourBy::Auto,
+        };
+        PointOptions {
+            budget,
+            colour,
+        }
+    }
+
+    fn decay_ns(&self) -> i64 {
+        let seconds = self.decay_time.unwrap_or(0.0);
+        if seconds.is_finite() && seconds > 0.0 {
+            (seconds.min(3600.0) * 1e9) as i64
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase", default)]
+struct UrdfSettings {
+    visible: bool,
+    /// `topic`, `url`, `filePath` or `param`, as Foxglove's URDF layer names them.
+    source_type: String,
+    topic: String,
+    url: String,
+    file_path: String,
+    /// `auto`, `visual` or `collision`.
+    display_mode: String,
+}
+
+impl Default for UrdfSettings {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            source_type: "topic".into(),
+            topic: "/robot_description".into(),
+            url: String::new(),
+            file_path: String::new(),
+            display_mode: "auto".into(),
+        }
+    }
+}
+
+impl UrdfSettings {
+    /// What names the robot, as `Active::key`; `None` when nothing does yet.
+    fn key(&self) -> Option<String> {
+        match self.source_type.as_str() {
+            "url" if !self.url.trim().is_empty() => Some(format!("url:{}", self.url.trim())),
+            "filePath" if !self.file_path.trim().is_empty() => {
+                Some(format!("file:{}", self.file_path.trim()))
+            }
+            "param" => None,
+            _ if !self.topic.trim().is_empty() => Some(format!("topic:{}", self.topic.trim())),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Question {
+    after: Option<String>,
+    display_frame: Option<String>,
+    follow_mode: Option<String>,
+    budget: Option<usize>,
+    topics: BTreeMap<String, TopicSettings>,
+    urdf: UrdfSettings,
+    asset: Option<String>,
+}
+
+/// The disk, as `disrupt_urdf::find_package` reads it.
+struct Disk;
+
+impl PackageFiles for Disk {
+    fn subfolders(&mut self, dir: &str) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut folders: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.path().to_str().map(str::to_owned))
+            .collect();
+        folders.sort();
+        folders
+    }
+
+    fn package_xml(&mut self, dir: &str) -> Option<String> {
+        std::fs::read_to_string(std::path::Path::new(dir).join("package.xml")).ok()
+    }
+}
+
+fn read_file(path: &str) -> Result<Vec<u8>, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("{path} cannot be read: {e}"))?
+        .len();
+    if size > MOST_ASSET_BYTES {
+        return Err(format!("{path} is larger than 256 MiB"));
+    }
+    std::fs::read(path).map_err(|e| format!("{path} cannot be read: {e}"))
+}
+
+fn read_http(url: &str) -> Result<Vec<u8>, String> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(ASSET_WAIT))
+        .build()
+        .new_agent();
+    let mut response = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("{url} could not be fetched: {e}"))?;
+    response
+        .body_mut()
+        .with_config()
+        .limit(MOST_ASSET_BYTES)
+        .read_to_vec()
+        .map_err(|e| format!("{url} could not be read: {e}"))
+}
+
+impl ThreeD {
+    /// A file a URDF names, fetched the first way that works.
+    fn fetch(&self, reference: &str, urdf_url: Option<&str>) -> Result<Vec<u8>, String> {
+        let package_path = std::env::var("ROS_PACKAGE_PATH").ok();
+        let sources = disrupt_urdf::Sources {
+            urdf_url,
+            bridge_assets: self.source.offers_assets(),
+            ros_package_path: package_path.as_deref(),
+        };
+        let ways = disrupt_urdf::resolve(reference, &sources).map_err(|e| e.to_string())?;
+        let mut failures = Vec::new();
+        for way in ways {
+            let got = match way {
+                Fetch::Bridge { uri } => self.fetch_from_source(&uri),
+                Fetch::Package {
+                    package,
+                    path,
+                    roots,
+                } => match disrupt_urdf::find_package(&package, &roots, &mut Disk) {
+                    Some(folder) => read_file(&format!("{folder}/{path}")),
+                    None => Err(format!(
+                        "no package `{package}` was found under ROS_PACKAGE_PATH"
+                    )),
+                },
+                Fetch::File { path } => read_file(&path),
+                Fetch::Http { url } => read_http(&url),
+            };
+            match got {
+                Ok(bytes) => return Ok(bytes),
+                Err(why) => failures.push(why),
+            }
+        }
+        Err(failures.join("; "))
+    }
+
+    fn fetch_from_source(&self, uri: &str) -> Result<Vec<u8>, String> {
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| "files are fetched from the source only on the data link".to_string())?;
+        let source = self.source.clone();
+        let uri = uri.to_string();
+        handle
+            .block_on(async move {
+                tokio::time::timeout(ASSET_WAIT, source.fetch_asset(&uri))
+                    .await
+                    .map_err(|_| format!("the source did not give {uri} in time"))?
+            })
+            .map(|bytes| bytes.to_vec())
+    }
+
+    /// Makes the robot the settings name the one drawn, reading it if it changed.
+    fn choose_robot(&self, settings: &UrdfSettings) {
+        let Some(key) = settings.key() else {
+            let mut state = lock(&self.state);
+            if state.robot.take().is_some() {
+                state.changed();
+            }
+            return;
+        };
+        if lock(&self.state)
+            .robot
+            .as_ref()
+            .is_some_and(|active| active.key == key)
+        {
+            return;
+        }
+        let (url, text): (Option<String>, Result<String, String>) =
+            match settings.source_type.as_str() {
+                "url" => {
+                    let url = settings.url.trim().to_string();
+                    let text = self
+                        .fetch(&url, None)
+                        .and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()));
+                    (Some(url), text)
+                }
+                "filePath" => {
+                    let path = settings.file_path.trim().to_string();
+                    let text = read_file(&path)
+                        .and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()));
+                    (Some(format!("file://{path}")), text)
+                }
+                _ => {
+                    let topic = settings.topic.trim();
+                    match lock(&self.state).descriptions.get(topic) {
+                        Some(text) => (None, Ok(text.to_string())),
+                        // Nothing yet: asked again once the topic's message comes.
+                        None => return,
+                    }
+                }
+            };
+        let robot = text.and_then(|text| disrupt_urdf::parse(&text).map_err(|e| e.to_string()));
+        let mut state = lock(&self.state);
+        state.robot = Some(Active { key, url, robot });
+        state.place_robot();
+        state.changed();
+    }
+
+    fn wait_for_change(&self, after: Option<u64>) {
+        let Some(after) = after else { return };
+        let deadline = Instant::now() + CHANGE_WAIT;
+        let mut state = lock(&self.state);
+        let restarts = state.restarts;
+        while state.seq <= after && state.restarts == restarts {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return;
+            };
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    fn drawing(&self, question: &Question) -> Result<Answer, String> {
+        let after = question
+            .after
+            .as_deref()
+            .map(str::parse::<u64>)
+            .transpose()
+            .map_err(|_| "after must be a whole number in a string".to_string())?;
+        self.wait_for_change(after);
+        if question.urdf.visible {
+            self.choose_robot(&question.urdf);
+        }
+        let budget = question.budget.unwrap_or(DEFAULT_BUDGET).max(1);
+        let visible: Vec<(&String, &TopicSettings)> = question
+            .topics
+            .iter()
+            .filter(|(_, s)| s.visible.unwrap_or(true))
+            .collect();
+
+        // Scans and clouds are drawn outside the lock: a million points take milliseconds.
+        let clouds: Vec<(String, Vec<Arc<Kept>>, PointOptions)> = {
+            let mut state = lock(&self.state);
+            for (topic, settings) in &question.topics {
+                let wanted = settings.decay_ns();
+                let decay = state.decay_ns.entry(Arc::from(topic.as_str())).or_default();
+                *decay = wanted;
+            }
+            let now = now_ns();
+            let mut out = Vec::new();
+            for (topic, settings) in &visible {
+                let Some(drawn) = state.topics.get(topic.as_str()) else {
+                    continue;
+                };
+                if drawn.holds_markers() {
+                    continue;
+                }
+                let decay = settings.decay_ns();
+                let kept: Vec<Arc<Kept>> = if decay > 0 {
+                    drawn
+                        .kept
+                        .iter()
+                        .filter(|k| now.saturating_sub(k.received_ns) <= decay)
+                        .cloned()
+                        .collect()
+                } else {
+                    drawn.kept.back().cloned().into_iter().collect()
+                };
+                out.push(((*topic).clone(), kept, (*settings).clone()));
+            }
+            let count: usize = out.iter().map(|(_, kept, _)| kept.len()).sum::<usize>().max(1);
+            out.into_iter()
+                .map(|(topic, kept, settings)| {
+                    let options = settings.options((budget / count).max(1));
+                    (topic, kept, options)
+                })
+                .collect()
+        };
+        let mut cloud_drawings: HashMap<String, Vec<Arc<Result<Drawing, String>>>> =
+            HashMap::new();
+        for (topic, kept, options) in &clouds {
+            let drawings = kept.iter().map(|k| k.drawing(options)).collect();
+            cloud_drawings.insert(topic.clone(), drawings);
+        }
+
+        let mut guard = lock(&self.state);
+        let state = &mut *guard;
+        let now = now_ns();
+
+        // The display frame, as chosen or as Foxglove chooses one, and the root of its tree.
+        let chosen = question
+            .display_frame
+            .as_deref()
+            .map(bare)
+            .filter(|f| !f.is_empty());
+        let display = match chosen {
+            Some(name) => state.buffer.frame(name),
+            None => state.buffer.default_display_frame(),
+        };
+        let fixed = display.and_then(|d| state.buffer.root(d)).or(display);
+        let display_name = display
+            .and_then(|d| state.buffer.name(d).map(|n| n.to_string()))
+            .or_else(|| chosen.map(str::to_owned));
+        let fixed_name = fixed.and_then(|f| state.buffer.name(f).map(|n| n.to_string()));
+        let mut missing: Vec<Json> = Vec::new();
+        if let (Some(name), None) = (chosen, display) {
+            missing.push(json!({
+                "topic": null,
+                "frame": name,
+                "why": format!("no transform has named a frame \"{name}\""),
+            }));
+        }
+
+        // Every frame in the fixed frame, at its newest, held past its ends as Foxglove holds.
+        let mut placement = std::mem::take(&mut state.placement);
+        let tree = state.buffer.frame_tree();
+        let mut frames_json = Vec::with_capacity(tree.len().min(MOST_FRAMES));
+        let mut poses: Vec<f32> = Vec::with_capacity(tree.len().min(MOST_FRAMES) * 7);
+        if let Some(fixed) = fixed {
+            state.buffer.place(fixed, 0, i64::MAX, &mut placement);
+        }
+        for (id, depth) in tree.iter().take(MOST_FRAMES) {
+            let name = state.buffer.name(*id).map(|n| n.to_string()).unwrap_or_default();
+            let parent = state
+                .buffer
+                .parent(*id)
+                .and_then(|p| state.buffer.name(p).map(|n| n.to_string()));
+            frames_json.push(json!({ "name": name, "parent": parent, "depth": depth }));
+            let placed = fixed.and_then(|_| placement.get(*id).ok());
+            match placed {
+                Some(t) => push_pose(&mut poses, &t),
+                None => poses.extend_from_slice(&[f32::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            }
+        }
+        let follow = match question.follow_mode.as_deref() {
+            Some("follow-heading") => Follow::Heading,
+            Some("follow-position") => Follow::Position,
+            Some("follow-none") => Follow::Off,
+            _ => Follow::Pose,
+        };
+        let view = display
+            .and_then(|d| placement.get(d).ok())
+            .and_then(|t| follow.view(&t))
+            .map(|t| {
+                let [x, y, z] = t.translation;
+                let [qx, qy, qz, qw] = t.rotation;
+                json!([x, y, z, qx, qy, qz, qw])
+            });
+
+        // Each topic's groups, placed in the fixed frame at their stamps.
+        let mut drawing = Drawing::default();
+        let mut group_topics: Vec<String> = Vec::new();
+        let mut topics_json = Vec::new();
+        for (topic, settings) in &question.topics {
+            let shown = settings.visible.unwrap_or(true);
+            let offered = self.source.topic(topic);
+            let schema = offered.as_ref().map(|t| t.schema.clone());
+            let kind = schema.as_deref().and_then(SceneKind::of);
+            let mut problems: Vec<String> = Vec::new();
+            let mut fields: Vec<Json> = Vec::new();
+            let (mut points, mut of) = (0usize, 0usize);
+            if let Some(schema) = schema.as_deref()
+                && kind.is_none()
+            {
+                problems.push(format!("`{schema}` is not a message the 3D panel draws"));
+            }
+            if offered.is_none() {
+                problems.push(format!("The source offers no topic `{topic}` now"));
+            }
+            let held = state.topics.get(topic.as_str());
+            if let Some(held) = held
+                && let Some(why) = &held.last_failure
+            {
+                problems.push(format!(
+                    "{} {} could not be drawn: {why}",
+                    held.failures,
+                    if held.failures == 1 {
+                        "message"
+                    } else {
+                        "messages"
+                    }
+                ));
+            }
+            let mut drawings: Vec<Drawing> = Vec::new();
+            if shown && let Some(held) = held {
+                if held.holds_markers() {
+                    drawings.push(held.held.drawing(now, budget));
+                } else if let Some(made) = cloud_drawings.get(topic.as_str()) {
+                    for made in made {
+                        match made.as_ref() {
+                            Ok(d) => drawings.push(d.clone()),
+                            Err(why) => problems.push(why.clone()),
+                        }
+                    }
+                }
+            }
+            for made in drawings {
+                for problem in made.problems {
+                    if !problems.contains(&problem) {
+                        problems.push(problem);
+                    }
+                }
+                for mut group in made.groups {
+                    for p in &group.points {
+                        points += p.len();
+                        of += p.of;
+                        if fields.is_empty() {
+                            fields = p
+                                .fields
+                                .iter()
+                                .map(|f| json!({"name": f.name, "type": f.numeric_type}))
+                                .collect();
+                        }
+                    }
+                    match place_group(&state.buffer, fixed_name.as_deref(), &group) {
+                        Ok(pose) => {
+                            group.pose = pose;
+                            drawing.groups.push(group);
+                            group_topics.push(topic.clone());
+                        }
+                        Err(why) => {
+                            let entry = json!({"topic": topic, "frame": group.frame_id, "why": why});
+                            if !missing.contains(&entry) {
+                                missing.push(entry);
+                            }
+                        }
+                    }
+                }
+            }
+            topics_json.push(json!({
+                "topic": topic,
+                "schema": schema,
+                "kind": kind.map(kind_name),
+                "messages": held.map_or(0, |h| h.messages),
+                "points": points,
+                "of": of,
+                "fields": fields,
+                "problems": problems,
+            }));
+        }
+
+        // The robot, a group for each link, where the buffer places the link now.
+        let mut robot_json = Json::Null;
+        if question.urdf.visible
+            && let Some(active) = state.robot.as_ref()
+        {
+            match &active.robot {
+                Ok(robot) => {
+                    let mut unplaced = Vec::new();
+                    for link in &robot.links {
+                        let Some(mut group) = link_group(robot, link, &question.urdf.display_mode)
+                        else {
+                            continue;
+                        };
+                        let placed = fixed.and(state.buffer.frame(&link.name)).and_then(|id| {
+                            placement.get(id).ok()
+                        });
+                        match placed {
+                            Some(t) => {
+                                group.pose = pose_of(&t);
+                                drawing.groups.push(group);
+                                group_topics.push("urdf".into());
+                            }
+                            None => unplaced.push(link.name.clone()),
+                        }
+                    }
+                    if !unplaced.is_empty() {
+                        missing.push(json!({
+                            "topic": "urdf",
+                            "frame": unplaced.join(", "),
+                            "why": match &fixed_name {
+                                Some(f) => format!("no transform joins these links to \"{f}\""),
+                                None => "there is no display frame yet".to_string(),
+                            },
+                        }));
+                    }
+                    robot_json = json!({
+                        "name": robot.name,
+                        "source": active.key,
+                        "url": active.url,
+                        "links": robot.links.len(),
+                        "joints": robot.joints.len(),
+                        "warnings": robot.warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                        "problem": null,
+                    });
+                }
+                Err(why) => {
+                    robot_json = json!({
+                        "name": null,
+                        "source": active.key,
+                        "url": active.url,
+                        "problem": why,
+                    });
+                }
+            }
+        } else if question.urdf.visible
+            && let Some(key) = question.urdf.key()
+        {
+            robot_json = json!({
+                "name": null,
+                "source": key,
+                "url": null,
+                "problem": if question.urdf.source_type == "topic" || question.urdf.source_type.is_empty() {
+                    format!("Nothing has come on `{}` yet", question.urdf.topic.trim())
+                } else {
+                    "Not read yet".to_string()
+                },
+            });
+        } else if question.urdf.visible && question.urdf.source_type == "param" {
+            robot_json = json!({
+                "name": null,
+                "source": "param",
+                "url": null,
+                "problem": "A URDF from a parameter is not read yet; use its topic, a URL or a file",
+            });
+        }
+        state.placement = placement;
+
+        let transforms_json: Vec<Json> = state
+            .refused
+            .iter()
+            .map(|(topic, r)| json!({"topic": topic, "count": r.count, "last": r.last}))
+            .collect();
+        let head = json!({
+            "seq": state.seq.to_string(),
+            "fixedFrame": fixed_name,
+            "displayFrame": display_name,
+            "view": view,
+            "frames": frames_json,
+            "groups": group_topics,
+            "topics": topics_json,
+            "missing": missing,
+            "robot": robot_json,
+            "transforms": transforms_json,
+        });
+        drop(guard);
+
+        let head = serde_json::to_vec(&head).map_err(|e| e.to_string())?;
+        let body = scene::encode(&drawing);
+        let mut out = Vec::with_capacity(16 + head.len() + poses.len() * 4 + body.len());
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&u32::try_from(head.len()).unwrap_or(u32::MAX).to_le_bytes());
+        out.extend_from_slice(&head);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let frames = u32::try_from(poses.len() / 7).unwrap_or(u32::MAX);
+        out.extend_from_slice(&frames.to_le_bytes());
+        for v in &poses {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&body);
+        Ok(Answer::Binary(out))
+    }
+}
+
+fn now_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+}
+
+fn kind_name(kind: SceneKind) -> &'static str {
+    match kind {
+        SceneKind::LaserScan => "laser_scan",
+        SceneKind::FoxgloveLaserScan => "foxglove_laser_scan",
+        SceneKind::PointCloud2 => "point_cloud2",
+        SceneKind::FoxglovePointCloud => "foxglove_point_cloud",
+        SceneKind::CompressedPointCloud => "compressed_point_cloud",
+        SceneKind::Marker => "marker",
+        SceneKind::MarkerArray => "marker_array",
+        SceneKind::SceneUpdate => "scene_update",
+    }
+}
+
+fn push_pose(out: &mut Vec<f32>, t: &Transform) {
+    out.extend(t.translation.iter().map(|v| *v as f32));
+    out.extend(t.rotation.iter().map(|v| *v as f32));
+}
+
+fn pose_of(t: &Transform) -> Pose {
+    Pose {
+        position: t.translation,
+        orientation: t.rotation,
+    }
+}
+
+/// Where a group's contents sit in the fixed frame: its frame's place at its stamp (the
+/// newest when frame-locked or unstamped), then its own pose.
+fn place_group(buffer: &Buffer, fixed: Option<&str>, group: &Group) -> Result<Pose, String> {
+    let fixed = fixed.ok_or("there is no display frame yet")?;
+    let frame = bare(&group.frame_id);
+    if frame.is_empty() {
+        return Err("the message names no frame".into());
+    }
+    let stamp = group
+        .stamp
+        .sec
+        .saturating_mul(1_000_000_000)
+        .saturating_add(group.stamp.nsec);
+    let time = if group.frame_locked { 0 } else { stamp };
+    let located = buffer
+        .lookup_holding(fixed, frame, time, i64::MAX)
+        .map_err(|e| e.to_string())?;
+    let own = Transform::new(group.pose.position, group.pose.orientation);
+    Ok(pose_of(&located.transform.then(&own)))
+}
+
+/// A link's shapes as a group in its own frame: its visuals, or its collisions as
+/// `mode` says (`auto` takes collisions only for a link with no visuals).
+fn link_group(robot: &Robot, link: &disrupt_urdf::Link, mode: &str) -> Option<Group> {
+    let visuals: Vec<(&Transform, &Geometry, Option<&disrupt_urdf::Material>)> =
+        if mode == "collision" || (mode != "visual" && link.visuals.is_empty()) {
+            link.collisions
+                .iter()
+                .map(|c| (&c.origin, &c.geometry, None))
+                .collect()
+        } else {
+            link.visuals
+                .iter()
+                .map(|v| (&v.origin, &v.geometry, v.material.as_ref()))
+                .collect()
+        };
+    if visuals.is_empty() {
+        return None;
+    }
+    let mut group = Group::new(link.name.clone(), Time { sec: 0, nsec: 0 });
+    group.frame_locked = true;
+    group.owners.push(link.name.clone());
+    for (origin, geometry, material) in visuals {
+        let colour = material.and_then(|m| colour_of(robot, m));
+        let position = origin.translation.map(|v| v as f32);
+        let orientation = origin.rotation.map(|v| v as f32);
+        let instance = |scale: [f64; 3]| Instance {
+            position,
+            orientation,
+            scale: scale.map(|v| v as f32),
+            colour: colour.unwrap_or(UNCOLOURED),
+            owner: 0,
+            bottom: 1.0,
+            top: 1.0,
+        };
+        match geometry {
+            Geometry::Box { size } => group.cubes.push(instance(*size)),
+            Geometry::Sphere { radius } => group.spheres.push(instance([radius * 2.0; 3])),
+            Geometry::Cylinder { radius, length } => {
+                group
+                    .cylinders
+                    .push(instance([radius * 2.0, radius * 2.0, *length]));
+            }
+            Geometry::Mesh { filename, scale } => group.models.push(Model {
+                owner: 0,
+                position,
+                orientation,
+                scale: scale.map(|v| v as f32),
+                colour: colour.unwrap_or(UNCOLOURED),
+                own_colours: colour.is_none(),
+                url: filename.clone(),
+                media_type: String::new(),
+                data: Vec::new(),
+            }),
+        }
+    }
+    Some(group)
+}
+
+/// A material's colour, its own or that of the robot's material of its name.
+fn colour_of(robot: &Robot, material: &disrupt_urdf::Material) -> Option<Rgba> {
+    let colour = material.color.or_else(|| {
+        robot
+            .materials
+            .iter()
+            .find(|m| !material.name.is_empty() && m.name == material.name)
+            .and_then(|m| m.color)
+    })?;
+    let [r, g, b, a] = colour;
+    Some(Rgba::from_unit(r, g, b, a))
+}
+
+impl Processor for ThreeD {
+    fn take(&self, messages: &[Message]) {
+        let mut state = lock(&self.state);
+        for message in messages {
+            state.take(message);
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn restart(&self, restart: &Restart) {
+        let mut state = lock(&self.state);
+        state.buffer.clear();
+        state.published.clear();
+        state.joints = None;
+        state.topics.clear();
+        state.refused.clear();
+        state.placement = Placement::new();
+        if restart.why == Why::Opened {
+            state.descriptions.clear();
+            state.robot = None;
+        } else {
+            state.place_robot();
+        }
+        state.restarts += 1;
+        state.changed();
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn ask(&self, asked: &Asked<'_>) -> Result<Answer, String> {
+        let question: Question = serde_json::from_value(asked.body.clone())
+            .map_err(|error| format!("malformed question: {error}"))?;
+        if let Some(asset) = &question.asset {
+            let url = lock(&self.state)
+                .robot
+                .as_ref()
+                .and_then(|a| a.url.clone());
+            return self.fetch(asset, url.as_deref()).map(Answer::Binary);
+        }
+        self.drawing(&question)
+    }
+
+    fn problems(&self) -> Vec<Problem> {
+        let state = lock(&self.state);
+        let mut out: Vec<Problem> = state
+            .refused
+            .iter()
+            .map(|(topic, r)| Problem {
+                level: Level::Warning,
+                kind: Kind::Decoding,
+                topic: Some(topic.clone()),
+                message: format!(
+                    "{} {} on `{topic}` could not be kept: {}",
+                    r.count,
+                    if r.count == 1 { "transform" } else { "transforms" },
+                    r.last
+                ),
+                count: Some(r.count),
+                from_ns: None,
+                until_ns: None,
+            })
+            .collect();
+        let mut failed: Vec<(&Arc<str>, &Drawn)> = state
+            .topics
+            .iter()
+            .filter(|(_, d)| d.failures > 0)
+            .collect();
+        failed.sort_by(|a, b| a.0.cmp(b.0));
+        out.extend(failed.into_iter().map(|(topic, d)| Problem {
+            level: Level::Error,
+            kind: Kind::Decoding,
+            topic: Some(topic.to_string()),
+            message: format!(
+                "{} {} on `{topic}` could not be drawn in 3D: {}",
+                d.failures,
+                if d.failures == 1 { "message" } else { "messages" },
+                d.last_failure.as_deref().unwrap_or("no reason given")
+            ),
+            count: Some(d.failures),
+            from_ns: None,
+            until_ns: None,
+        }));
+        out
+    }
+}

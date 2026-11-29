@@ -81,6 +81,7 @@
 pub(crate) mod dispatch;
 mod plot;
 mod raw;
+mod three_d;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -105,6 +106,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("raw_messages", raw::make),
     // Plot: message paths read into engine signals, and paths checked as they are typed.
     ("plot", plot::make),
+    // 3D: transforms, the robot from its URDF, and scans, clouds and markers placed by them.
+    ("three_d", three_d::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.

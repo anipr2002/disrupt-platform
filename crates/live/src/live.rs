@@ -1419,6 +1419,12 @@ impl Shared {
         }
         drop(inner);
         self.feed.set_topics(Vec::new());
+        self.feed.set_assets(match client {
+            Client::Foxglove(client) if client.server_info().has(fws::Capability::Assets) => {
+                Some(client.clone())
+            }
+            _ => None,
+        });
         if again {
             self.feed.restart(Why::Reconnected, None);
         }

@@ -14,6 +14,8 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use bytes::Bytes;
+
 use crate::processor::dispatch::Dispatch;
 use crate::processor::{Message, Restart, Why};
 use crate::topic::Topic;
@@ -42,6 +44,9 @@ struct Inner {
     wanted: BTreeSet<String>,
     /// Counts each source opened, so work begun for one is not finished for the next.
     generation: u64,
+    /// The connection to a Foxglove WebSocket server that offers `assets`, for the files
+    /// it holds, such as the meshes a robot's URDF names.
+    assets: Option<disrupt_foxglove_ws::Client>,
 }
 
 /// What every processor sees of the source open now.
@@ -98,6 +103,23 @@ impl SourceView {
     pub fn generation(&self) -> u64 {
         lock(&self.board.inner).generation
     }
+
+    /// Whether the source can give files it holds: a Foxglove WebSocket server offering
+    /// `assets`, as foxglove_bridge does for `package://` meshes.
+    pub fn offers_assets(&self) -> bool {
+        lock(&self.board.inner).assets.is_some()
+    }
+
+    /// Fetches a file the source holds, such as `package://robot/meshes/base.stl`, by the
+    /// server's `fetchAsset`. Awaited within the tokio runtime; a processor answering on
+    /// its blocking thread can wait on it with `Handle::current().block_on`.
+    pub async fn fetch_asset(&self, uri: &str) -> Result<Bytes, String> {
+        let client = lock(&self.board.inner)
+            .assets
+            .clone()
+            .ok_or("The source does not give files (it does not offer `assets`)")?;
+        client.fetch_asset(uri).await.map_err(|e| e.to_string())
+    }
 }
 
 /// How a source reaches the processors.
@@ -125,6 +147,7 @@ impl Feed {
                 .collect();
             inner.recording = recording;
             inner.generation += 1;
+            inner.assets = None;
         }
         self.dispatch.clear_problems();
         self.restart(Why::Opened, None);
@@ -141,6 +164,11 @@ impl Feed {
     /// The topics some panel wants now.
     pub(crate) fn wanted(&self) -> BTreeSet<String> {
         lock(&self.board.inner).wanted.clone()
+    }
+
+    /// The connection files are fetched through from now on, if it offers them.
+    pub(crate) fn set_assets(&self, client: Option<disrupt_foxglove_ws::Client>) {
+        lock(&self.board.inner).assets = client;
     }
 
     pub(crate) fn set_wanted(&self, wanted: BTreeSet<String>) {
