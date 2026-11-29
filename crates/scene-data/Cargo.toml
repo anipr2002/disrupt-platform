@@ -1,0 +1,24 @@
+[package]
+name = "disrupt-scene-data"
+description = "Turns each message Foxglove's 3D panel draws into compact buffers ready to draw: points, instanced shapes, lines, triangles, text, mesh references and grid textures."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+disrupt-decode = { path = "../decode" }
+disrupt-clouds = { path = "../clouds" }
+thiserror.workspace = true
+
+[dev-dependencies]
+# The example's errors.
+anyhow.workspace = true
+# The captured fixtures name their channel in JSON.
+serde_json.workspace = true
+# Foxglove's own messages, written by the SDK's own encoders. Only its messages; no server.
+foxglove = { version = "0.31", default-features = false }
+# Mutated messages, for the property that nothing a robot sends makes it panic or hang.
+proptest = "1.12"
+
+[lints]
+workspace = true

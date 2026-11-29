@@ -1968,6 +1968,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "disrupt-scene-data"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "disrupt-clouds",
+ "disrupt-decode",
+ "foxglove",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "disrupt-transforms"
 version = "0.1.0"
 dependencies = [

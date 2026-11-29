@@ -1,0 +1,6 @@
+{
+  "topic": "/scene_fixture/scan",
+  "encoding": "cdr",
+  "schema_name": "sensor_msgs/msg/LaserScan",
+  "schema_encoding": "ros2msg"
+}
