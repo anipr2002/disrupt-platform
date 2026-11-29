@@ -94,6 +94,7 @@ import { ConfigPanel } from "./config-panel";
 import { ConnectPage } from "./connect-page";
 import { ControlPanel } from "./control-panel";
 import { EpisodeStatus } from "./episode-status";
+import { FactoryFloorPage } from "./factory-floor-page";
 import { LogsPage } from "./logs-page";
 import { MachineMenu } from "./machine-menu";
 import { MachinesPage } from "./machines-page";
@@ -952,6 +953,24 @@ export function Workbench() {
             onNewTaken={() => setNewAsked(false)}
             bridges={bridge}
             onOpenBridge={() => go("live")}
+          />
+        )}
+        {live && route === "floor" && (
+          <FactoryFloorPage
+            status={status}
+            recent={machine.recent}
+            made={made.made?.machines ?? []}
+            onProbe={probe}
+            onOpen={(panel) => {
+              // The machine connected to opens on its pages; another is reached
+              // for on the home screen, as picking its row there does.
+              if (panel.state === "connected" || panel.state === "connecting") {
+                go(dashboards ? "dashboards" : "timeline");
+              } else {
+                setAsked({ to: panel.id });
+                go("machines");
+              }
+            }}
           />
         )}
         {live && route === "agents" && (

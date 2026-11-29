@@ -141,7 +141,7 @@ const entry = (route: Route): SidebarEntry => ({
 
 /**
  * The sidebar: the home screen, the open machine's pages under its name, the open ROS
- * bridge's under its address, then the app's areas. Recordings are listed only where
+ * bridge's under its address, then the app's areas, the factory floor first. Recordings are listed only where
  * the engine keeps them.
  */
 export function sidebarSections({
@@ -170,7 +170,11 @@ export function sidebarSections({
   }
   sections.push({
     title: null,
-    entries: [entry("agents"), ...(recordings ? [entry("recordings")] : [])],
+    entries: [
+      entry("floor"),
+      entry("agents"),
+      ...(recordings ? [entry("recordings")] : []),
+    ],
   });
   return sections;
 }
