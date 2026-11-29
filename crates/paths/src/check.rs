@@ -653,14 +653,33 @@ pub(crate) fn check(path: &Path, definitions: &Definitions) -> Result<Checked, C
             "the topic's definition holds no message type".to_string(),
         );
     }
+    // `Definitions::parse` never makes one, but the fields are public: a type that names a
+    // type the definition does not hold would send a reader past the end of the list.
+    let count = definitions.types.len();
+    if let Some(bad) = definitions.types.iter().find(|t| {
+        t.fields
+            .iter()
+            .any(|f| matches!(f.ty, FieldType::Message(m) if m >= count))
+    }) {
+        return checker.fail(
+            0..path.text.len(),
+            format!("`{}` uses a type its definition does not hold", bad.name),
+        );
+    }
     let mut ty = Ty::Value(FieldType::Message(0), Repeat::Once);
     let mut resolved = Vec::new();
     let mut steps = path.steps.clone();
     for step in &mut steps {
         let before = checker.before(step.span.start);
-        let array = match ty {
-            Ty::Value(elem, repeat @ (Repeat::Fixed(_) | Repeat::Sequence)) => Some((elem, repeat)),
-            _ => None,
+        let array = |verb: &str| match ty {
+            Ty::Value(elem, repeat @ (Repeat::Fixed(_) | Repeat::Sequence)) => Ok((elem, repeat)),
+            _ => Err(CheckError {
+                span: step.span.clone(),
+                message: format!(
+                    "`{before}` ({}) is not an array, so it cannot be {verb}",
+                    type_name(definitions, ty)
+                ),
+            }),
         };
         match &mut step.item {
             Step::Field(name) => {
@@ -673,24 +692,8 @@ pub(crate) fn check(path: &Path, definitions: &Definitions) -> Result<Checked, C
                 resolved.push(step_resolved);
                 ty = next;
             }
-            Step::Index(_) | Step::Slice(..) if array.is_none() => {
-                let verb = if matches!(step.item, Step::Index(_)) {
-                    "indexed"
-                } else {
-                    "sliced"
-                };
-                return checker.fail(
-                    step.span.clone(),
-                    format!(
-                        "`{before}` ({}) is not an array, so it cannot be {verb}",
-                        type_name(definitions, ty)
-                    ),
-                );
-            }
             Step::Index(bound) => {
-                let Some((elem, repeat)) = array else {
-                    continue;
-                };
+                let (elem, repeat) = array("indexed")?;
                 resolved.push(Resolved::Index {
                     bound: bound.clone(),
                     elem,
@@ -699,9 +702,7 @@ pub(crate) fn check(path: &Path, definitions: &Definitions) -> Result<Checked, C
                 ty = Ty::Value(elem, Repeat::Once);
             }
             Step::Slice(start, end) => {
-                let Some((elem, repeat)) = array else {
-                    continue;
-                };
+                let (elem, repeat) = array("sliced")?;
                 resolved.push(Resolved::Slice {
                     start: start.clone(),
                     end: end.clone(),
@@ -1115,6 +1116,140 @@ bool isCurrentlyReading
         assert_eq!(names("/b.quad.@quat_xyzw.@yrp"), ["yaw", "roll", "pitch"]);
         assert!(names("/b.stats.pages").is_empty());
         assert_eq!(checked("/b").fields()[1].type_name, "pkg/Reader[]");
+    }
+
+    #[test]
+    fn definitions_should_give_back_what_was_checked_against() {
+        assert_eq!(checked("/b").definitions(), &definitions());
+    }
+
+    #[test]
+    fn check_should_refuse_a_definition_naming_a_type_it_does_not_hold() {
+        let mut broken = definitions();
+        broken.types[1].fields[0].ty = FieldType::Message(99);
+        let e = Path::parse("/b").unwrap().check(&broken).unwrap_err();
+        assert_eq!(
+            e.message,
+            "`pkg/Stats` uses a type its definition does not hold"
+        );
+    }
+
+    #[test]
+    fn type_name_should_name_every_primitive_as_ros_writes_it() {
+        use Primitive::*;
+        let names: Vec<std::string::String> = [
+            Bool, Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Float32, Float64,
+            String, WString, Time, Duration,
+        ]
+        .into_iter()
+        .map(|p| {
+            type_name(
+                &definitions(),
+                Ty::Value(FieldType::Primitive(p), Repeat::Once),
+            )
+        })
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "bool", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+                "float32", "float64", "string", "wstring", "time", "duration"
+            ]
+        );
+    }
+
+    #[test]
+    fn fields_should_list_sec_and_nsec_of_a_duration() {
+        let names: Vec<String> = checked("/b.took")
+            .fields()
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["sec", "nsec"]);
+    }
+
+    #[test]
+    fn check_should_not_loop_on_a_type_that_contains_itself() {
+        let looped = Definitions::parse("pkg/T", "T again\nuint8 x\n", true).unwrap();
+        let e = Path::parse("/t.nope").unwrap().check(&looped).unwrap_err();
+        assert!(e.message.contains("its fields are `again` and `x`"), "{e}");
+    }
+
+    #[test]
+    fn check_should_name_the_only_field_of_a_message_with_one() {
+        let one = Definitions::parse("pkg/T", "uint8 x\n", true).unwrap();
+        let e = Path::parse("/t.zzzzz").unwrap().check(&one).unwrap_err();
+        assert!(e.message.ends_with("its fields are `x`"), "{e}");
+    }
+
+    #[test]
+    fn list_should_join_names_in_plain_english() {
+        assert_eq!(list(&[]), "");
+        assert_eq!(list(&["a"]), "`a`");
+        assert_eq!(list(&["a", "b", "c"]), "`a`, `b` and `c`");
+    }
+
+    const EMPTY: &str = "Empty nothing\n===\nMSG: pkg/Empty\n";
+
+    #[test]
+    fn check_should_say_when_a_message_has_no_fields() {
+        let defs = Definitions::parse("pkg/T", EMPTY, true).unwrap();
+        let e = Path::parse("/t.nothing.x")
+            .unwrap()
+            .check(&defs)
+            .unwrap_err();
+        assert!(
+            e.message.ends_with("has no field `x`; it has no fields"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_a_filter_on_a_message_with_no_fields() {
+        let defs = Definitions::parse("pkg/T", EMPTY, true).unwrap();
+        let e = Path::parse("/t{nothing==1}")
+            .unwrap()
+            .check(&defs)
+            .unwrap_err();
+        assert_eq!(
+            e.message,
+            "a filter compares one value, and `nothing` (pkg/Empty) is not one"
+        );
+    }
+
+    #[test]
+    fn constant_fits_should_match_each_type_written_to_its_primitive() {
+        use Primitive::*;
+        let pairs = [
+            ("byte", Int8),
+            ("byte", UInt8),
+            ("char", UInt8),
+            ("uint8", UInt8),
+            ("int8", Int8),
+            ("int16", Int16),
+            ("uint16", UInt16),
+            ("int32", Int32),
+            ("uint32", UInt32),
+            ("int64", Int64),
+            ("uint64", UInt64),
+            ("float32", Float32),
+            ("float64", Float64),
+        ];
+        for (written, field) in pairs {
+            assert!(constant_fits(written, field), "{written} {field:?}");
+        }
+        assert!(!constant_fits("int8", UInt8));
+        assert!(!constant_fits("string", String));
+    }
+
+    #[test]
+    fn check_should_resolve_a_float_constant() {
+        let defs = Definitions::parse("pkg/T", "float64 HALF=0.5\nfloat64 v\n", true).unwrap();
+        let path = Path::parse("/t{v==HALF}").unwrap().check(&defs).unwrap();
+        match &path.path().steps[0].item {
+            Step::Filter(filter) => assert_eq!(filter.rhs, Rhs::Literal(Literal::Float(0.5))),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

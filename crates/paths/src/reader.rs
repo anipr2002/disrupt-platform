@@ -20,7 +20,7 @@ use crate::Variables;
 use crate::check::{Checked, Resolved};
 use crate::eval;
 use crate::layout::{
-    Count, DEEPEST, Elem, ElemKind, Layouts, Rules, Skip, pad, primitive_layout, push_skip,
+    Count, DEEPEST, Elem, ElemKind, Layouts, Rules, Skip, Table, pad, primitive_layout, push_skip,
 };
 use crate::syntax::{Bound, Op, Rhs, Spanned, Then};
 
@@ -196,12 +196,9 @@ impl Builder<'_> {
                 }
                 Resolved::TimePart { duration, nsec } => {
                     if *nsec {
-                        let sec = self
-                            .layouts
-                            .field_table(FieldType::Primitive(Primitive::UInt32), Repeat::Once);
-                        if let Some(sec) = sec {
-                            push_skip(&mut skips, Skip::Fixed(sec));
-                        }
+                        // Past `sec`, a 32-bit value.
+                        let sec = Table::value(4.min(self.layouts.rules.cap), 4);
+                        push_skip(&mut skips, Skip::Fixed(sec));
                     }
                     here = Here::Time {
                         duration: *duration,
@@ -1084,6 +1081,30 @@ mod tests {
     }
 
     #[test]
+    fn read_should_refuse_a_whole_message_that_contains_itself_too_deep() {
+        let r = reader("pkg/T[] again\nuint8 b\n", "/t", Encoding::Ros1);
+        let mut data = Vec::new();
+        for _ in 0..100 {
+            data.extend_from_slice(&1u32.to_le_bytes());
+        }
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.resize(data.len() + 101, 0);
+        assert_eq!(r.read(&data, &none()), Err(ReadError::TooDeep));
+    }
+
+    #[test]
+    fn offset_should_be_unknown_for_a_path_with_an_index_or_filter() {
+        assert_eq!(
+            reader("float64[2] v\n", "/t.v[0]", Encoding::Ros1).offset(),
+            None
+        );
+        assert_eq!(
+            reader("uint8 a\nuint8 b\n", "/t{a==1}.b", Encoding::Ros1).offset(),
+            None
+        );
+    }
+
+    #[test]
     fn read_first_should_stop_at_the_first_value() {
         let r = reader("string[] v\n", "/t.v[:]", Encoding::Ros1);
         let mut data = 2u32.to_le_bytes().to_vec();
@@ -1188,6 +1209,14 @@ mod tests {
         data.extend_from_slice(&1.0f64.to_le_bytes());
         data.extend_from_slice(&2.0f64.to_le_bytes());
         assert_eq!(r.read_number(&data, &none()), Ok(Some(2.0)));
+    }
+
+    #[test]
+    fn read_should_drop_a_value_a_function_cannot_take() {
+        let r = reader("float64[] v\n", "/t.v.@quat_xyzw", Encoding::Ros1);
+        let mut data = 1u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&1.0f64.to_le_bytes());
+        assert_eq!(r.read(&data, &none()), Ok(vec![]));
     }
 
     #[test]

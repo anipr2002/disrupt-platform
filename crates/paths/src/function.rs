@@ -949,6 +949,14 @@ mod tests {
     }
 
     #[test]
+    fn describe_should_say_what_every_function_does() {
+        for name in NAMES {
+            assert!(!describe(name).is_empty(), "{name}");
+        }
+        assert_eq!(describe("nope"), "");
+    }
+
+    #[test]
     fn named_should_know_every_name_listed() {
         for name in NAMES {
             assert!(named(name).is_some(), "{name}");

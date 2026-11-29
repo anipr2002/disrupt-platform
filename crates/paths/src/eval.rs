@@ -171,25 +171,18 @@ fn literal(literal: &Literal) -> Comparable<'_> {
     }
 }
 
-fn order(a: Comparable<'_>, b: Comparable<'_>) -> Option<Ordering> {
-    match (a, b) {
+/// How two values compare: `None` if they are unlike kinds, which a filter never matches;
+/// `Some(None)` if they are numbers that do not order (NaN).
+fn order(a: Comparable<'_>, b: Comparable<'_>) -> Option<Option<Ordering>> {
+    Some(match (a, b) {
         (Comparable::Int(a), Comparable::Int(b)) => Some(a.cmp(&b)),
         (Comparable::Int(a), Comparable::Float(b)) => (a as f64).partial_cmp(&b),
         (Comparable::Float(a), Comparable::Int(b)) => a.partial_cmp(&(b as f64)),
         (Comparable::Float(a), Comparable::Float(b)) => a.partial_cmp(&b),
         (Comparable::Text(a), Comparable::Text(b)) => Some(a.cmp(b)),
         (Comparable::Bool(a), Comparable::Bool(b)) => Some(a.cmp(&b)),
-        _ => None,
-    }
-}
-
-fn same_kind(a: Comparable<'_>, b: Comparable<'_>) -> bool {
-    let number = |c| matches!(c, Comparable::Int(_) | Comparable::Float(_));
-    (number(a) && number(b))
-        || matches!(
-            (a, b),
-            (Comparable::Text(_), Comparable::Text(_)) | (Comparable::Bool(_), Comparable::Bool(_))
-        )
+        _ => return None,
+    })
 }
 
 /// Whether `value op rhs` holds. Unordered numbers (NaN) are unequal to everything.
@@ -205,10 +198,9 @@ pub(crate) fn compare(value: &Value, op: Op, rhs: &Rhs, variables: &Variables) -
         },
         Rhs::Enum(_) => return false,
     };
-    if !same_kind(left, right) {
+    let Some(ordering) = order(left, right) else {
         return false;
-    }
-    let ordering = order(left, right);
+    };
     match op {
         Op::Eq => ordering == Some(Ordering::Equal),
         Op::Ne => ordering != Some(Ordering::Equal),
@@ -333,6 +325,16 @@ mod tests {
     fn range_should_take_nothing_when_a_variable_is_not_set() {
         let missing = Bound::Var(Arc::from("missing"));
         assert_eq!(range(Some(&missing), None, 5, &Variables::new()), None);
+    }
+
+    #[test]
+    fn element_should_give_nothing_past_the_end_or_for_what_is_not_an_array() {
+        let mut seen = Vec::new();
+        for value in [ints(&[1]), Value::Bytes(vec![1]), Value::Int(1)] {
+            element(&value, 5, &mut |e| seen.push(e.clone()));
+        }
+        element(&Value::Int(1), 0, &mut |e| seen.push(e.clone()));
+        assert!(seen.is_empty(), "{seen:?}");
     }
 
     #[test]

@@ -520,6 +520,21 @@ mod tests {
     }
 
     #[test]
+    fn layouts_should_take_a_type_the_definition_does_not_hold_as_unknown() {
+        let mut definitions =
+            Definitions::parse("pkg/T", "Inner a\n===\nMSG: pkg/Inner\nuint8 x\n", true).unwrap();
+        definitions.types[0].fields[0].ty = FieldType::Message(9);
+        let l = Layouts::new(&definitions, Rules::ROS1);
+        assert_eq!(l.elem(FieldType::Message(9)).min_size, 0);
+        let mut memo = vec![None; 2];
+        assert_eq!(
+            min_size(&definitions, Rules::ROS1, 9, 0, &mut vec![None; 10]),
+            0
+        );
+        assert_eq!(table(&definitions, Rules::ROS1, 9, 0, &mut memo), None);
+    }
+
+    #[test]
     fn layouts_should_not_loop_on_a_definition_that_contains_itself() {
         let text = "pkg/T[2] again\n";
         let (_, l) = layouts(text, Rules::ROS1);

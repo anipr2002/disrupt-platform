@@ -15,6 +15,7 @@
 
 use crate::Variables;
 use crate::function::{Arith, Function, Scalar, SeriesKind};
+use crate::syntax::Then;
 
 /// A function of one number that follows a series function, its operand already read.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,16 +48,18 @@ impl Series {
         }
     }
 
+    /// A series function followed by what a path has after it. Parsing lets only
+    /// functions of one number follow a series function; anything else is left out.
     pub(crate) fn with_functions<'a>(
         kind: SeriesKind,
-        functions: impl Iterator<Item = &'a Function>,
+        after: impl Iterator<Item = &'a Then>,
         variables: &Variables,
     ) -> Self {
-        let after = functions
-            .filter_map(|function| match function {
-                Function::Scalar(scalar) => Some(After::Scalar(*scalar)),
+        let after = after
+            .filter_map(|then| match then {
+                Then::Call(Function::Scalar(scalar)) => Some(After::Scalar(*scalar)),
                 // An operand that is not set makes every point not a number, so none is drawn.
-                Function::Arith(arith, operand) => Some(After::Arith(
+                Then::Call(Function::Arith(arith, operand)) => Some(After::Arith(
                     *arith,
                     operand.value(variables).unwrap_or(f64::NAN),
                 )),
@@ -264,6 +267,17 @@ mod tests {
         let path = Path::parse("/foo.value.@delta.@mul($k)").unwrap();
         let mut series = path.series(&Variables::new()).unwrap();
         assert!(series.run(&[(0, 4.0), (S, 1.0)]).is_empty());
+    }
+
+    #[test]
+    fn with_functions_should_leave_out_what_is_not_a_function_of_one_number() {
+        let after = [
+            Then::Field(std::sync::Arc::from("x")),
+            Then::Call(Function::Norm),
+            Then::Call(Function::Scalar(Scalar::Negative)),
+        ];
+        let mut series = Series::with_functions(SeriesKind::Delta, after.iter(), &Variables::new());
+        assert_eq!(series.run(&[(0, 1.0), (S, 4.0)]), [(S, -3.0)]);
     }
 
     #[test]

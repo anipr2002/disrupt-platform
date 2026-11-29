@@ -247,19 +247,17 @@ impl Path {
     /// to samples given one at a time; `None` if the path has no series function. A
     /// variable in an operand is read now, so make a new one when variables change.
     pub fn series(&self, variables: &Variables) -> Option<Series> {
-        let at = self
+        let (at, kind) = self
             .then
             .iter()
-            .position(|then| matches!(then.item, Then::Call(Function::Series(_))))?;
-        let kind = self.series_kind()?;
+            .enumerate()
+            .find_map(|(at, then)| match then.item {
+                Then::Call(Function::Series(kind)) => Some((at, kind)),
+                _ => None,
+            })?;
         Some(Series::with_functions(
             kind,
-            self.then[at + 1..]
-                .iter()
-                .filter_map(|then| match &then.item {
-                    Then::Call(function) => Some(function),
-                    Then::Field(_) => None,
-                }),
+            self.then[at + 1..].iter().map(|then| &then.item),
             variables,
         ))
     }
@@ -384,6 +382,29 @@ pub(crate) fn quote_if_needed(name: &str) -> String {
         name.to_string()
     } else {
         format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+/// A number as written: whole, or not.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Number {
+    Int(i128),
+    Float(f64),
+}
+
+impl Number {
+    fn literal(self) -> Literal {
+        match self {
+            Number::Int(i) => Literal::Int(i),
+            Number::Float(f) => Literal::Float(f),
+        }
+    }
+
+    fn value(self) -> f64 {
+        match self {
+            Number::Int(i) => i as f64,
+            Number::Float(f) => f,
+        }
     }
 }
 
@@ -516,14 +537,7 @@ impl Parser<'_> {
                 self.skip_spaces();
                 let operand = match self.peek() {
                     Some(b'$') => Operand::Var(self.variable()?),
-                    Some(b'-' | b'.' | b'0'..=b'9') => {
-                        let at = self.pos;
-                        match self.number()? {
-                            Literal::Int(i) => Operand::Number(i as f64),
-                            Literal::Float(f) => Operand::Number(f),
-                            _ => return self.fail(at, "expected a number"),
-                        }
-                    }
+                    Some(b'-' | b'.' | b'0'..=b'9') => Operand::Number(self.number()?.value()),
                     _ => {
                         return self.fail(
                             self.pos,
@@ -576,7 +590,7 @@ impl Parser<'_> {
         Ok(Arc::from(name))
     }
 
-    fn number(&mut self) -> Result<Literal, ParseError> {
+    fn number(&mut self) -> Result<Number, ParseError> {
         let start = self.pos;
         let bytes = self.text.as_bytes();
         self.eat(b'-');
@@ -604,12 +618,11 @@ impl Parser<'_> {
         }
         let written = &self.text[start..self.pos];
         if !float && let Ok(int) = written.parse::<i128>() {
-            return Ok(Literal::Int(int));
+            return Ok(Number::Int(int));
         }
-        match written.parse::<f64>() {
-            Ok(value) => Ok(Literal::Float(value)),
-            Err(_) => self.fail(start, format!("`{written}` is not a number")),
-        }
+        // What got this far is a sign, digits with perhaps a fraction and perhaps an
+        // exponent: all of which `f64` parses, a whole number too wide for i128 included.
+        Ok(Number::Float(written.parse().unwrap_or(f64::NAN)))
     }
 
     fn bound(&mut self) -> Result<Option<Bound>, ParseError> {
@@ -732,7 +745,7 @@ impl Parser<'_> {
                 Ok(Rhs::Literal(Literal::Text(text)))
             }
             Some(b'$') => Ok(Rhs::Var(self.variable()?)),
-            Some(b'-' | b'.' | b'0'..=b'9') => Ok(Rhs::Literal(self.number()?)),
+            Some(b'-' | b'.' | b'0'..=b'9') => Ok(Rhs::Literal(self.number()?.literal())),
             Some(b) if b.is_ascii_alphabetic() || b == b'_' => {
                 let word = self.run(is_ident_byte);
                 Ok(match word {
@@ -892,6 +905,24 @@ mod tests {
         );
         assert_eq!(rhs("MOVING"), Rhs::Enum(Arc::from("MOVING")));
         assert_eq!(rhs("$my_id"), Rhs::Var(Arc::from("my_id")));
+    }
+
+    #[test]
+    fn parse_should_read_exponents_with_and_without_a_sign() {
+        let rhs = |text: &str| only_filter(&format!("/t{{a=={text}}}")).rhs;
+        assert_eq!(rhs("2e3"), Rhs::Literal(Literal::Float(2000.0)));
+        assert_eq!(rhs("2E+3"), Rhs::Literal(Literal::Float(2000.0)));
+        assert_eq!(
+            rhs("1234567890123456789012345678901234567890"),
+            Rhs::Literal(Literal::Float(1.234_567_890_123_456_8e39))
+        );
+    }
+
+    #[test]
+    fn parse_should_not_take_an_e_without_digits_as_an_exponent() {
+        let e = error("/t{a==1e}");
+        assert_eq!(e.at, 7);
+        assert!(e.message.contains("found `e`"), "{e}");
     }
 
     #[test]
@@ -1144,8 +1175,21 @@ mod tests {
 
     #[test]
     fn variables_should_list_each_name_once_in_order() {
-        let path = Path::parse("/t.a[$s:$e]{id==$id}.b[$s].@mul($k)").unwrap();
+        let path = Path::parse("/t.a[$s:$e]{id==$id}.b[$s].c[1:$e].@abs.@mul($k).@add(1)").unwrap();
         assert_eq!(path.variables(), ["s", "e", "id", "k"]);
+    }
+
+    #[test]
+    fn series_kind_should_be_none_without_a_series_function() {
+        assert_eq!(
+            Path::parse("/t.x.@abs.@mul(2)").unwrap().series_kind(),
+            None
+        );
+    }
+
+    #[test]
+    fn as_str_should_give_the_text_as_written() {
+        assert_eq!(Path::parse(" /t.x ").unwrap().as_str(), " /t.x ");
     }
 
     #[test]
