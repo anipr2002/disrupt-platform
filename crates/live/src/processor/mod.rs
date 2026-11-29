@@ -79,8 +79,10 @@
 //! ```
 
 pub(crate) mod dispatch;
+mod log;
 mod plot;
 mod raw;
+mod values;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -105,6 +107,10 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("raw_messages", raw::make),
     // Plot: message paths read into engine signals, and paths checked as they are typed.
     ("plot", plot::make),
+    // Log: log messages kept as rows, filtered, and only the rows shown sent.
+    ("log", log::make),
+    // Gauge, Indicator and Table: the latest value at a message path.
+    ("values", values::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.
