@@ -23,6 +23,8 @@ base64 = "0.22"
 foxglove = { version = "0.31", default-features = false, features = ["serde", "schemars"] }
 # Types whose JSON schemas the Foxglove SDK makes, as its users' own types get them.
 schemars = "1"
+# CDR as the Foxglove SDK writes and reads its OMG IDL types.
+cdr = "0.2"
 # Descriptors with maps and oneofs, which none of Foxglove's schemas use.
 prost = "0.14"
 prost-types = "0.14"

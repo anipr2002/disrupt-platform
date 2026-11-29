@@ -9,3 +9,6 @@ commit `fe4b7159`, `schemas/`), under its MIT licence (`LICENSE` here).
 - `flatbuffer/`: Foxglove's `.fbs` files for `RawImage` and `SceneUpdate` and what they
   include, compiled to `.bfbs` by flatc, with a message of each that flatc wrote from the
   `.json` beside it (`../flatbuffer/generate.sh`).
+- `omgidl/`: Foxglove's OMG IDL files for `RawImage` and `SceneUpdate` and what they
+  include. The tests put them together as one text, as a channel sends it, and read a
+  `RawImage` the `cdr` crate (which the SDK uses for these types) wrote.

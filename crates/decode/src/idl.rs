@@ -1829,4 +1829,134 @@ mod tests {
         let definitions = schema("struct S { float m[3][4]; };", "S").definitions();
         assert_eq!(definitions.types[0].fields[0].repeat, Repeat::Fixed(12));
     }
+
+    /// Foxglove's own OMG IDL files, put together as a channel sends them: one text with
+    /// everything the type needs (`fixtures/foxglove/omgidl/`).
+    fn foxglove_idl(files: &[&str]) -> String {
+        files
+            .iter()
+            .map(|f| {
+                String::from_utf8(crate::testing::fixture(&format!("foxglove/omgidl/{f}.idl")))
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn decode_should_read_a_raw_image_the_cdr_crate_wrote_with_foxgloves_omgidl() {
+        #[derive(serde::Serialize)]
+        struct Time {
+            sec: u32,
+            nsec: u32,
+        }
+        #[derive(serde::Serialize)]
+        struct RawImage {
+            timestamp: Time,
+            frame_id: String,
+            width: u32,
+            height: u32,
+            encoding: String,
+            step: u32,
+            data: Vec<u8>,
+        }
+        let image = RawImage {
+            timestamp: Time {
+                sec: 1_700_000_000,
+                nsec: 5,
+            },
+            frame_id: "camera".into(),
+            width: 2,
+            height: 1,
+            encoding: "rgb8".into(),
+            step: 6,
+            data: vec![1, 2, 3, 4, 5, 255],
+        };
+        let data = cdr::serialize::<_, _, cdr::CdrLe>(&image, cdr::Infinite).unwrap();
+        let schema = foxglove_idl(&["RawImage", "Time"]);
+        let decoder =
+            Decoder::new("cdr", "foxglove::RawImage", "omgidl", schema.as_bytes()).unwrap();
+
+        let value = whole(&decoder, &data);
+
+        assert_eq!(
+            value.to_json(),
+            serde_json::json!({
+                "timestamp": {"sec": 1_700_000_000, "nsec": 5},
+                "frame_id": "camera", "width": 2, "height": 1, "encoding": "rgb8", "step": 6,
+                "data": [1, 2, 3, 4, 5, 255]
+            })
+        );
+        assert_eq!(
+            value.get("data"),
+            Some(&crate::Value::Bytes(vec![1, 2, 3, 4, 5, 255]))
+        );
+    }
+
+    #[test]
+    fn parse_should_read_foxgloves_own_omgidl_schemas() {
+        let schema = foxglove_idl(&[
+            "SceneUpdate",
+            "SceneEntity",
+            "ArrowPrimitive",
+            "Color",
+            "Pose",
+            "Quaternion",
+            "Vector3",
+            "CubePrimitive",
+            "CylinderPrimitive",
+            "Duration",
+            "KeyValuePair",
+            "LinePrimitive",
+            "LineType",
+            "Point3",
+            "ModelPrimitive",
+            "SpherePrimitive",
+            "TextPrimitive",
+            "Time",
+            "TriangleListPrimitive",
+            "SceneEntityDeletion",
+            "SceneEntityDeletionType",
+        ]);
+
+        let definitions = parse(&schema, "foxglove::SceneUpdate", false)
+            .unwrap()
+            .definitions();
+
+        assert_eq!(definitions.types[0].name, "foxglove::SceneUpdate");
+        let line = definitions
+            .types
+            .iter()
+            .find(|t| t.name == "foxglove::LinePrimitive")
+            .unwrap();
+        let names: Vec<&str> = line.fields.iter().map(|f| &*f.name).collect();
+        assert_eq!(
+            names,
+            [
+                "type",
+                "pose",
+                "thickness",
+                "scale_invariant",
+                "points",
+                "color",
+                "colors",
+                "indices"
+            ]
+        );
+        assert_eq!(line.fields[0].ty, FieldType::Primitive(Primitive::UInt32));
+        let kinds = definitions
+            .types
+            .iter()
+            .find(|t| t.name == "foxglove::LineType")
+            .unwrap();
+        let constants: Vec<(&str, &str)> = kinds
+            .constants
+            .iter()
+            .map(|c| (&*c.name, &*c.value))
+            .collect();
+        assert_eq!(
+            constants,
+            [("LINE_STRIP", "0"), ("LINE_LOOP", "1"), ("LINE_LIST", "2")]
+        );
+    }
 }
