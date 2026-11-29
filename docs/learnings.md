@@ -4813,12 +4813,25 @@ Measured on one M1 Pro while other agents built (load average 10 to 17).
   counted other panels' topics as unreadable logs in Problems, and Log, Diagnostics and
   Transform Tree decoded messages that were not theirs, pictures included. A processor
   must look at the schema first and pass over what is not its own.
-- foxglove_bridge on Jazzy refused the app's JSON advertisement of
-  `geometry_msgs/msg/Twist` ("Missing ROSType in library") and dropped every message
-  after it, while the app reported the publish as sent; `std_msgs/String` went through,
-  and Twist went through rosbridge. Being fixed in `agents/polish`.
+- foxglove_bridge 3.6.3 on ROS 2 refused the app's JSON advertisement of nested types
+  ("Missing ROSType in library") and dropped every message after it. It needs the
+  dependencies in the schema text named `pkg/Type`, in field types and `MSG:` headers
+  alike, not `pkg/msg/Type`; an empty schema makes it look the type up itself. It keeps
+  a working parser per type name for as long as it runs, so the fault looked
+  intermittent: after any good advertisement of a type, that type always worked. A check
+  must use a type no client has advertised since the bridge started.
+- It sends no status when it refuses an advertisement, only a line in its log, so a
+  refusal cannot reach the panel on that bridge; the ROS 1 bridge does send one, naming
+  the topic and op id. The app waits 200 ms after advertising on a Foxglove source and
+  fails the publish with the server's words if a refusal names the topic.
 - `std_srvs/Trigger` called with `{}` raised a Fast CDR exception on the bridge: ROS 2
-  empty messages carry a one-byte placeholder field that a CDR encoder must write. Being
-  fixed in `agents/polish`.
+  CDR writes one placeholder byte for a message with no fields, nested or not.
+- Times are written `{sec, nsec}`, so JSON published with ROS 2's `nanosec` arrives as 0
+  through foxglove_bridge 3. Not fixed.
+- The data link answered each `source_want` on a task of its own, and those run in any
+  order, so want, nothing, want could end with nothing applied: 19 of 20 rounds lost
+  topics on foxglove_bridge. Wants are now applied as each request is read and the
+  combined set is worked out under one lock: 0 of 40. Anything whose order matters
+  must be applied as it is read, not on a spawned task.
 - Topic Graph waits for the connection graph to be exposed by `crates/live`, and
   Variable Slider for global variables.
