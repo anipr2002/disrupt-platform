@@ -51,7 +51,7 @@ pub(crate) fn thin(positions: &[f32], budget: usize) -> Thinned {
 
     let mut low = [f32::INFINITY; 3];
     let mut high = [f32::NEG_INFINITY; 3];
-    for point in positions.chunks_exact(3) {
+    for point in positions.as_chunks::<3>().0 {
         for axis in 0..3 {
             low[axis] = low[axis].min(point[axis]);
             high[axis] = high[axis].max(point[axis]);
@@ -67,7 +67,9 @@ pub(crate) fn thin(positions: &[f32], budget: usize) -> Thinned {
     };
 
     let mut keys: Vec<u64> = positions
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, point)| {
             let cell = |axis: usize| {

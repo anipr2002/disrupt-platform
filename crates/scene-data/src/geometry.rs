@@ -66,6 +66,10 @@ pub(crate) fn apply(pose: &Pose, point: [f64; 3]) -> [f64; 3] {
 }
 
 /// `child`, given in `parent`'s frame, in the frame `parent` is in. Both must be [`unit`].
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for grids and poses, which are not drawn yet")
+)]
 pub(crate) fn compose(parent: &Pose, child: &Pose) -> Pose {
     Pose {
         position: apply(parent, child.position),
@@ -93,6 +97,10 @@ pub(crate) const Z_TO_X: Quat = [
 ];
 
 /// A quarter turn about x, taking +z to +y.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for grids and poses, which are not drawn yet")
+)]
 pub(crate) const Z_TO_Y: Quat = [
     -std::f64::consts::FRAC_1_SQRT_2,
     0.0,

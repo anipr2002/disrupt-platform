@@ -136,7 +136,7 @@ impl Out {
         self.0.extend_from_slice(&c.0);
     }
     fn pad(&mut self) {
-        while self.0.len() % 4 != 0 {
+        while !self.0.len().is_multiple_of(4) {
             self.0.push(0);
         }
     }

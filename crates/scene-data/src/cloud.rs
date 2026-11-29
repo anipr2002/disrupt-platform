@@ -174,7 +174,7 @@ fn cloud_drawing(
     if stride == 0 && !data.is_empty() {
         return Err(SceneError::Invalid("`point_stride` is 0".into()));
     }
-    if stride > 0 && data.len() % stride != 0 {
+    if stride > 0 && !data.len().is_multiple_of(stride) {
         return Err(SceneError::Invalid(format!(
             "the data's {} bytes are not a whole number of {stride}-byte points",
             data.len()
@@ -480,10 +480,17 @@ mod tests {
             let float =
                 |point: &[u8], at: usize| f32::from_le_bytes(point[at..at + 4].try_into().unwrap());
             let positions: Vec<f32> = expected
-                .chunks_exact(18)
+                .as_chunks::<18>()
+                .0
+                .iter()
                 .flat_map(|p| [float(p, 0), float(p, 4), float(p, 8)])
                 .collect();
-            let intensities: Vec<f32> = expected.chunks_exact(18).map(|p| float(p, 12)).collect();
+            let intensities: Vec<f32> = expected
+                .as_chunks::<18>()
+                .0
+                .iter()
+                .map(|p| float(p, 12))
+                .collect();
             assert_eq!(only(&drawing).len(), 256);
             assert_eq!(only(&drawing).positions, positions);
             assert_eq!(only(&drawing).colour_field, "intensity");
