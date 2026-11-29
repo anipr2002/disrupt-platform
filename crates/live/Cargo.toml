@@ -10,6 +10,8 @@ disrupt-decode = { path = "../decode" }
 disrupt-engine.workspace = true
 disrupt-files = { path = "../files" }
 disrupt-foxglove-ws = { path = "../foxglove-ws" }
+# Image's pictures, decoded and scaled to the size a panel shows them.
+disrupt-images = { path = "../images" }
 disrupt-paths = { path = "../paths" }
 disrupt-rosbridge = { path = "../rosbridge" }
 # A message's bytes stay the slice of the frame they arrived in, the latest one too.

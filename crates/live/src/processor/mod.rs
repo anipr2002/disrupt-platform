@@ -79,8 +79,10 @@
 //! ```
 
 pub(crate) mod dispatch;
+mod image;
 mod plot;
 mod raw;
+mod signals;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -105,6 +107,10 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("raw_messages", raw::make),
     // Plot: message paths read into engine signals, and paths checked as they are typed.
     ("plot", plot::make),
+    // Image: a topic's latest picture, as pixels at the size the panel shows it.
+    ("image", image::make),
+    // Frames and readings of the engine's signals, for panels that plot them.
+    ("signals", signals::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.
