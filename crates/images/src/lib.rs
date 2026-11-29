@@ -552,6 +552,22 @@ mod tests {
         );
     }
 
+    // The range mono8 shows as it is, given to a 16-bit picture: its values still clamp.
+    #[test]
+    fn render_should_place_16_bit_values_on_a_range_of_255() {
+        let request = Request {
+            colors: Colors {
+                min: Some(0.0),
+                max: Some(255.0),
+                ..Colors::default()
+            },
+            ..Request::fit(2, 1)
+        };
+        let data: Vec<u8> = [100u16, 300].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let shown = render(&raw("16UC1", 2, 1, &data), &request).unwrap();
+        assert_eq!(shown.pixels, [100, 100, 100, 255, 255, 255, 255, 255]);
+    }
+
     #[test]
     fn render_should_colour_mono8_through_a_colour_map() {
         let request = Request {
