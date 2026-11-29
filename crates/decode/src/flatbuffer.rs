@@ -7,12 +7,15 @@
 //! workspace forbids, so both the schema and the messages are read here, every offset and
 //! length checked against the bytes before it is followed.
 //!
-//! A message is read as Foxglove reads it: fields in the order of their ids, which is the
-//! order the schema declares them unless ids were given; a scalar the message left out has
-//! the schema's default, or is [`Value::Null`] if the schema makes it optional (`= null`);
-//! a string, vector, table or union left out is [`Value::Null`]; a vector of `ubyte` is
-//! [`Value::Bytes`]; an enum is its number; a union is the table it holds, beside the
-//! `_type` field that says which. Deprecated fields are left out.
+//! A message is read as Foxglove reads it, through `flatbuffers_reflection`'s
+//! `Parser.toObjectLambda` with `readDefaults` (parseFlatbufferSchema.ts in Foxglove's
+//! `mcap-support`): fields in the order of their ids, which is the order the schema
+//! declares them unless ids were given, deprecated ones too; a scalar the message left out
+//! has the schema's default, or is [`Value::Null`] if the schema makes it optional
+//! (`= null`); a string, struct, table, vector or union the message left out is left out
+//! of the value; a vector of `ubyte` is [`Value::Bytes`]; an enum is its number; a union
+//! is the table it holds, beside the `_type` field that says which, and a NONE in a vector
+//! of unions is [`Value::Null`].
 //!
 //! A flatbuffer may point several times at the same table, so a small message could ask
 //! for a huge tree. Each table read costs one from a budget as large as the message's
@@ -129,7 +132,6 @@ struct ReflectedField {
     offset: u16,
     default_integer: i64,
     default_real: f64,
-    deprecated: bool,
     optional: bool,
 }
 
@@ -368,7 +370,6 @@ impl FlatBuffer {
                     default_real: buf
                         .schema_scalar::<8>(field, 5)?
                         .map_or(0.0, f64::from_le_bytes),
-                    deprecated: buf.schema_scalar::<1>(field, 6)?.is_some_and(|[b]| b != 0),
                     optional: buf.schema_scalar::<1>(field, 11)?.is_some_and(|[b]| b != 0),
                 });
             }
@@ -488,7 +489,7 @@ impl FlatBuffer {
                 let object = &self.objects[object];
                 let mut constants: Vec<Constant> = Vec::new();
                 let mut fields = Vec::new();
-                for field in object.fields.iter().filter(|f| !f.deprecated) {
+                for field in &object.fields {
                     let (base, repeat) = match field.ty.base {
                         Base::Vector => (field.ty.element, Repeat::Sequence),
                         Base::Array => (field.ty.element, Repeat::Fixed(field.ty.fixed_length)),
@@ -588,38 +589,44 @@ impl Reader<'_, '_> {
         self.budget.set(left - 1);
         let table = self.buf.table(pos)?;
         let mut fields = Vec::with_capacity(object.fields.len());
-        for field in object.fields.iter().filter(|f| !f.deprecated) {
-            let value = self.table_field(object, table, field, depth)?;
-            fields.push((Arc::clone(&field.name), value));
+        for field in &object.fields {
+            if let Some(value) = self.table_field(object, table, field, depth)? {
+                fields.push((Arc::clone(&field.name), value));
+            }
         }
         Ok(Value::Message(fields))
     }
 
+    /// A table's field, or nothing if it is left out, as `flatbuffers_reflection`'s
+    /// `Parser.toObjectLambda` reads it with `readDefaults`, as Foxglove does
+    /// (parseFlatbufferSchema.ts): a scalar that is not there has the schema's default, or
+    /// is `null` if optional; a string, struct, table, vector or union that is not there
+    /// is `undefined`, and left out.
     fn table_field(
         &self,
         object: &Object,
         table: Table,
         field: &ReflectedField,
         depth: usize,
-    ) -> Result<Value, DecodeError> {
+    ) -> Result<Option<Value>, DecodeError> {
         let at = self.buf.field(table, field.offset)?;
         let ty = field.ty;
         if ty.base.scalar_size().is_some() {
             return match at {
-                Some(at) => self.scalar(ty.base, at),
-                None if field.optional => Ok(Value::Null),
-                None => Ok(default(field)),
+                Some(at) => self.scalar(ty.base, at).map(Some),
+                None if field.optional => Ok(Some(Value::Null)),
+                None => Ok(Some(default(field))),
             };
         }
         if ty.base == Base::Union {
             return self.union(object, table, field, at, depth);
         }
         let Some(at) = at else {
-            return Ok(Value::Null);
+            return Ok(None);
         };
         match ty.base {
-            Base::String => Ok(Value::String(self.buf.string(self.buf.follow(at)?)?)),
-            Base::Obj => self.object(ty.index, at, depth),
+            Base::String => Ok(Some(Value::String(self.buf.string(self.buf.follow(at)?)?))),
+            Base::Obj => self.object(ty.index, at, depth).map(Some),
             Base::Vector => self.vector(object, table, field, self.buf.follow(at)?, depth),
             Base::Vector64 => Err(DecodeError::Unreadable(format!(
                 "`{}`, a 64-bit vector,",
@@ -649,7 +656,7 @@ impl Reader<'_, '_> {
         }
         let object = &self.schema.objects[object];
         let mut fields = Vec::with_capacity(object.fields.len());
-        for field in object.fields.iter().filter(|f| !f.deprecated) {
+        for field in &object.fields {
             let place = at + usize::from(field.offset);
             let value = match field.ty.base {
                 Base::Obj => self.structure(field.ty.index.unwrap_or(0), place, depth + 1)?,
@@ -682,6 +689,8 @@ impl Reader<'_, '_> {
             .map(Value::Array)
     }
 
+    /// A vector, or nothing for a vector of unions whose kinds are not there, as
+    /// `readVectorOfUnionsLambda` gives `undefined` then.
     fn vector(
         &self,
         object: &Object,
@@ -689,9 +698,22 @@ impl Reader<'_, '_> {
         field: &ReflectedField,
         at: usize,
         depth: usize,
-    ) -> Result<Value, DecodeError> {
+    ) -> Result<Option<Value>, DecodeError> {
         let ty = field.ty;
-        match ty.element {
+        if ty.element == Base::Union {
+            let (start, len) = self.buf.vector(at, 4)?;
+            let Some(kinds) = self.union_types(object, table, field)? else {
+                return Ok(None);
+            };
+            return (0..len)
+                .map(|i| {
+                    let kind = kinds.get(i).copied().unwrap_or(0);
+                    self.union_member(ty, kind, start + 4 * i, depth)
+                })
+                .collect::<Result<_, _>>()
+                .map(|values| Some(Value::Array(values)));
+        }
+        let value = match ty.element {
             Base::UByte => {
                 let (start, len) = self.buf.vector(at, 1)?;
                 Ok(Value::Bytes(self.buf.bytes(start, len)?.to_vec()))
@@ -725,17 +747,6 @@ impl Reader<'_, '_> {
                         .map(Value::Array)
                 }
             }
-            Base::Union => {
-                let (start, len) = self.buf.vector(at, 4)?;
-                let types = self.union_types(object, table, field)?;
-                (0..len)
-                    .map(|i| {
-                        let kind = types.get(i).copied().unwrap_or(0);
-                        self.union_member(ty, kind, start + 4 * i, depth)
-                    })
-                    .collect::<Result<_, _>>()
-                    .map(Value::Array)
-            }
             base => {
                 let size = base.scalar_size().ok_or_else(|| {
                     self.buf
@@ -747,7 +758,8 @@ impl Reader<'_, '_> {
                     .collect::<Result<_, _>>()
                     .map(Value::Array)
             }
-        }
+        };
+        value.map(Some)
     }
 
     /// The `_type` field beside a union, which says which table it holds.
@@ -760,6 +772,8 @@ impl Reader<'_, '_> {
         object.fields.iter().find(|f| *f.name == *name)
     }
 
+    /// The table a union holds, or nothing if its kind is NONE or its table is not there,
+    /// as `readUnionLambda` gives `undefined` for both.
     fn union(
         &self,
         object: &Object,
@@ -767,7 +781,7 @@ impl Reader<'_, '_> {
         field: &ReflectedField,
         at: Option<usize>,
         depth: usize,
-    ) -> Result<Value, DecodeError> {
+    ) -> Result<Option<Value>, DecodeError> {
         let kind = match self.sidecar(object, field) {
             Some(sidecar) => match self.buf.field(table, sidecar.offset)? {
                 Some(place) => self.buf.u8(place)?,
@@ -776,25 +790,27 @@ impl Reader<'_, '_> {
             None => 0,
         };
         match at {
-            Some(at) if kind != 0 => self.union_member(field.ty, kind, at, depth),
-            _ => Ok(Value::Null),
+            Some(at) if kind != 0 => self.union_member(field.ty, kind, at, depth).map(Some),
+            _ => Ok(None),
         }
     }
 
+    /// The kinds of a vector of unions, from the vector of `_type`s beside it, if that is
+    /// there.
     fn union_types(
         &self,
         object: &Object,
         table: Table,
         field: &ReflectedField,
-    ) -> Result<Vec<u8>, DecodeError> {
+    ) -> Result<Option<Vec<u8>>, DecodeError> {
         let Some(sidecar) = self.sidecar(object, field) else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let Some(place) = self.buf.field(table, sidecar.offset)? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let (start, len) = self.buf.vector(self.buf.follow(place)?, 1)?;
-        Ok(self.buf.bytes(start, len)?.to_vec())
+        Ok(Some(self.buf.bytes(start, len)?.to_vec()))
     }
 
     /// The table (or struct) a union holds, given which kind it is, behind the offset at
@@ -922,14 +938,13 @@ mod tests {
             "names": ["a", "", "ccc"], "numbers": [1, -2, 3], "raw": [0, 127, 255],
             "shape_type": 2, "shape": {"text": "a label"},
             "shapes_type": [1, 2], "shapes": [{"radius": 2.0}, {"text": "second"}],
+            "old": 0,
         });
         let mut child = json!({
             "flag": true, "tiny": -2, "small": 0, "short_value": 0, "ushort_value": 0,
             "int_value": 0, "uint_value": 0, "long_value": 0, "ulong_value": 0,
             "float_value": 0.0, "double_value": 0.25, "name": "child", "colour": 1,
-            "maybe": null, "missing": null, "pose": null, "poses": null, "names": null,
-            "numbers": null, "raw": null, "shape_type": 0, "shape": null, "shapes_type": null,
-            "shapes": null, "child": null
+            "maybe": null, "missing": null, "shape_type": 0, "old": 0
         });
         expected["child"] = child.take();
         assert_eq!(value.to_json(), expected);
@@ -941,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_should_read_fields_in_the_order_of_their_ids_leaving_out_deprecated_ones() {
+    fn decode_should_read_fields_in_the_order_of_their_ids() {
         let everything = whole(
             &test_schema("test.Everything"),
             &fixture("flatbuffer/everything.bin"),
@@ -953,24 +968,111 @@ mod tests {
 
         assert_eq!(keys(&reordered), ["first", "second"]);
         assert_eq!(keys(&everything)[..3], ["flag", "tiny", "small"]);
-        assert!(!keys(&everything).contains(&"old"));
     }
 
+    // `flatbuffers_reflection`'s `Parser.toObjectLambda`, which Foxglove reads with
+    // (parseFlatbufferSchema.ts), reads every field the schema lists, deprecated or not,
+    // so a deprecated scalar shows its default.
     #[test]
-    fn decode_should_give_defaults_and_nulls_for_a_table_left_empty() {
+    fn decode_should_read_a_deprecated_field_as_foxglove_does() {
         let value = whole(
             &test_schema("test.Everything"),
-            &fixture("flatbuffer/empty.bin"),
+            &fixture("flatbuffer/everything.bin"),
         );
+
+        assert_eq!(keys(&value).last(), Some(&"old"));
+        assert_eq!(value.get("old"), Some(&Value::Int(0)));
+    }
+
+    /// `test.Everything` with nothing set, as flatc wrote it.
+    fn empty() -> Value {
+        whole(
+            &test_schema("test.Everything"),
+            &fixture("flatbuffer/empty.bin"),
+        )
+    }
+
+    // Foxglove reads with `readDefaults` (parseFlatbufferSchema.ts), so
+    // `readScalarLambda` gives a scalar that is not there the schema's default.
+    #[test]
+    fn decode_should_give_scalars_a_table_left_out_the_schemas_defaults() {
+        let value = empty();
 
         assert_eq!(value.get("flag"), Some(&Value::Bool(true)));
         assert_eq!(value.get("tiny"), Some(&Value::Int(-2)));
         assert_eq!(value.get("small"), Some(&Value::UInt(0)));
         assert_eq!(value.get("double_value"), Some(&Value::Float(0.25)));
         assert_eq!(value.get("colour"), Some(&Value::UInt(1)));
-        for absent in ["maybe", "name", "pose", "raw", "shape", "shapes", "child"] {
+        assert_eq!(value.get("shape_type"), Some(&Value::UInt(0)));
+    }
+
+    // `readScalarLambda` gives `null` for an optional scalar (`= null`) that is not there,
+    // and `toObjectLambda` keeps it.
+    #[test]
+    fn decode_should_give_null_for_optional_scalars_a_table_left_out() {
+        let value = empty();
+        for absent in ["maybe", "missing"] {
             assert_eq!(value.get(absent), Some(&Value::Null), "{absent}");
         }
+    }
+
+    // The string, table, vector and union readers give `undefined` for a field that is not
+    // there, and `toObjectLambda` sets nothing for it.
+    #[test]
+    fn decode_should_leave_out_strings_structs_tables_vectors_and_unions_a_table_left_out() {
+        let value = empty();
+        for absent in [
+            "name",
+            "pose",
+            "poses",
+            "names",
+            "numbers",
+            "raw",
+            "shape",
+            "shapes_type",
+            "shapes",
+            "child",
+        ] {
+            assert_eq!(value.get(absent), None, "{absent}");
+        }
+    }
+
+    /// Where field `id` of the root table of a message says the field is: its slot in the
+    /// table's vtable.
+    fn vtable_slot(data: &[u8], id: usize) -> usize {
+        let root = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+        let vtable = (root as i64
+            - i64::from(i32::from_le_bytes(data[root..root + 4].try_into().unwrap())))
+            as usize;
+        vtable + 4 + 2 * id
+    }
+
+    // `readUnionLambda` gives `undefined` when the `_type` says a kind but the table is
+    // not there.
+    #[test]
+    fn decode_should_leave_out_a_union_whose_table_is_not_there() {
+        let mut data = fixture("flatbuffer/everything.bin");
+        // `shape` is field 21.
+        let slot = vtable_slot(&data, 21);
+        data[slot..slot + 2].copy_from_slice(&[0, 0]);
+
+        let value = whole(&test_schema("test.Everything"), &data);
+
+        assert_eq!(value.get("shape_type"), Some(&Value::UInt(2)));
+        assert_eq!(value.get("shape"), None);
+    }
+
+    // `readVectorOfUnionsLambda` gives `undefined` when the vector of kinds is not there.
+    #[test]
+    fn decode_should_leave_out_a_vector_of_unions_whose_kinds_are_not_there() {
+        let mut data = fixture("flatbuffer/everything.bin");
+        // `shapes_type` is field 22.
+        let slot = vtable_slot(&data, 22);
+        data[slot..slot + 2].copy_from_slice(&[0, 0]);
+
+        let value = whole(&test_schema("test.Everything"), &data);
+
+        assert_eq!(value.get("shapes"), None);
     }
 
     #[test]
@@ -1017,7 +1119,8 @@ mod tests {
         );
         assert_eq!(entity["lines"][0]["indices"], json!([0, 1, 0]));
         assert_eq!(entity["models"][0]["data"], json!([9, 8, 7]));
-        assert_eq!(entity["arrows"], json!(null));
+        // Not written, so left out.
+        assert!(!entity.as_object().unwrap().contains_key("arrows"));
     }
 
     #[test]
@@ -1054,6 +1157,22 @@ mod tests {
         assert_eq!(
             (data.ty, data.repeat),
             (FieldType::Primitive(Primitive::UInt8), Repeat::Sequence)
+        );
+    }
+
+    // Foxglove's datatypes list every field the schema does (`typeForField` in
+    // parseFlatbufferSchema.ts), as its reader reads them.
+    #[test]
+    fn definitions_should_list_a_deprecated_field_as_foxglove_does() {
+        let decoder = test_schema("test.Everything");
+        let old = decoder.definitions().types[0]
+            .fields
+            .iter()
+            .find(|f| &*f.name == "old")
+            .map(|f| (f.ty, f.repeat));
+        assert_eq!(
+            old,
+            Some((FieldType::Primitive(Primitive::Int32), Repeat::Once))
         );
     }
 
@@ -1167,12 +1286,9 @@ mod tests {
         let decoder = test_schema("test.Everything");
         let mut data = fixture("flatbuffer/everything.bin");
         let root = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
-        let vtable = (root as i64
-            - i64::from(i32::from_le_bytes(data[root..root + 4].try_into().unwrap())))
-            as usize;
-        // `shape_type` is field 20: its vtable slot is 4 + 2 * 20.
-        let offset =
-            u16::from_le_bytes(data[vtable + 44..vtable + 46].try_into().unwrap()) as usize;
+        // `shape_type` is field 20.
+        let slot = vtable_slot(&data, 20);
+        let offset = u16::from_le_bytes(data[slot..slot + 2].try_into().unwrap()) as usize;
         data[root + offset] = 9;
 
         let error = decoder.decode(&data).unwrap_err();
@@ -1214,12 +1330,10 @@ mod tests {
     #[test]
     fn decode_should_read_a_chain_of_tables_built_by_hand() {
         let value = whole(&test_schema("test.Node"), &chain(3, 2));
-        assert_eq!(
-            value.at(&[
-                "children", "1", "children", "0", "children", "1", "children"
-            ]),
-            Some(&Value::Null)
-        );
+        let leaf = value
+            .at(&["children", "1", "children", "0", "children", "1"])
+            .unwrap();
+        assert_eq!(leaf, &Value::Message(vec![]));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use crate::Value;
 use crate::definition::{Constant, Definitions, Field, FieldType, MessageType, Primitive, Repeat};
 
 /// What XCDR2 writes around a structure or union (DDS-XTypes 1.3, 7.4.3.5). XCDR1 and
@@ -37,7 +38,7 @@ pub(crate) enum Ty {
 }
 
 /// One member of a structure, or one case of a union.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Member {
     pub name: Arc<str>,
     pub ty: Ty,
@@ -45,10 +46,13 @@ pub(crate) struct Member {
     pub id: u32,
     /// Written only when present: behind a flag in XCDR2, by its header when mutable.
     pub optional: bool,
+    /// What its `@default` annotation gives it, for a member of one primitive or enum:
+    /// what it is shown as when a mutable type leaves it out.
+    pub default: Option<Value>,
 }
 
 /// A structure.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Struct {
     pub name: String,
     pub extensibility: Extensibility,
@@ -59,7 +63,7 @@ pub(crate) struct Struct {
 }
 
 /// One case of a union: the member it holds and the discriminator values that select it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Case {
     pub labels: Vec<i64>,
     pub default: bool,
@@ -67,7 +71,7 @@ pub(crate) struct Case {
 }
 
 /// A union: a discriminator, then the one member it selects, if any.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Union {
     pub name: String,
     pub extensibility: Extensibility,
@@ -85,7 +89,7 @@ pub(crate) struct Enum {
 }
 
 /// A named type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Aggregate {
     Struct(Struct),
     Union(Union),
@@ -93,7 +97,7 @@ pub(crate) enum Aggregate {
 }
 
 /// A type and everything it uses; the first is the one the messages are.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Schema {
     pub types: Vec<Aggregate>,
     /// ROS described these types (`ros1msg`, `ros2msg`, `ros2idl`), so they are read as
@@ -133,6 +137,7 @@ impl Schema {
                             ty,
                             id,
                             optional: false,
+                            default: None,
                         }
                     })
                     .collect();
@@ -205,6 +210,7 @@ impl Schema {
                         ty: u.discriminator.clone(),
                         id: 0,
                         optional: false,
+                        default: None,
                     };
                     MessageType {
                         name: u.name.clone(),

@@ -17,20 +17,37 @@
 //! | `json` | `jsonschema`, or none | As written; strings the schema marks base64 become bytes |
 //! | `flatbuffer` | `flatbuffer` | A `.bfbs` reflection schema, read by a reader of our own, as is every message |
 //!
+//! Messages look as they do in Foxglove, so that a message path or layout made there finds
+//! the same fields here. ROS 2's `builtin_interfaces/Time` and `Duration` read as
+//! `{sec, nsec}`, as Foxglove reads them, though ROS 2 names the second field `nanosec`;
+//! only the name changes, and a `ros2msg` schema may leave their definitions out, since
+//! Foxglove never needs them.
+//!
+//! A field a message did not carry is shown as Foxglove's reader of that format shows it:
+//! left out of its [`Value::Message`], so that a path to it finds nothing, where Foxglove
+//! gives `undefined`; [`Value::Null`] where Foxglove gives `null`; a default where it gives
+//! one. ROS 1 and ROS 2 messages carry every field.
+//!
+//! | Format | Left out | `null` | A default |
+//! |---|---|---|---|
+//! | CDR from IDL | The missing end of an appendable type; an optional member not there | Never | A member absent from a mutable type: its `@default`, or zero, `false`, `""`, empty, or a struct of these |
+//! | Protobuf | A member of a `oneof` (proto3's `optional` too) not set | A message field not set | Any other field not set: the field's default, empty if repeated or a map |
+//! | JSON | A key not written | A `null` written | Never |
+//! | FlatBuffers | A string, struct, table, vector or union not written | An optional scalar (`= null`) not written | Any other scalar not written: the schema's default, deprecated fields too |
+//!
 //! Every CDR-family schema becomes the same internal types, read by one reader: ROS
 //! message definitions are parsed as [`Definitions`]; ROS 2 IDL and OMG IDL by a parser of
 //! the IDL they use (modules, structs, unions, enums, typedefs, constants, sequences,
 //! arrays, and the annotations that change the bytes). Padding holds whatever was in the
 //! writer's memory, not zeros (`docs/learnings.md`, 2026-11-28), so it is skipped and never
-//! checked. A member a message does not carry (at the end of an appendable type, absent
-//! from a mutable one, or optional and not present) becomes [`Value::Null`], not a default.
+//! checked.
 //!
 //! [`Decoder::definitions`] describes every format the same way, as ROS does: the types a
 //! message holds, their fields, and what each field holds.
 //!
 //! The crate does no I/O and runs no async. A message cannot make it allocate more than
 //! its own size suggests: a count is checked against the bytes left before anything is
-//! reserved for it.
+//! reserved for it, and the defaults shown for what it left out are bounded too.
 
 mod cdr;
 mod definition;
@@ -220,12 +237,46 @@ mod tests {
         assert_eq!(
             pose.to_json(),
             json!({
-                "header": {"stamp": {"sec": 1, "nanosec": 2}, "frame_id": "map"},
+                "header": {"stamp": {"sec": 1, "nsec": 2}, "frame_id": "map"},
                 "pose": {
                     "position": {"x": 1.0, "y": 2.0, "z": 3.0},
                     "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}
                 }
             })
+        );
+    }
+
+    // As `@foxglove/rosmsg2-serialization` (MessageReader.ts) reads a ROS 2 `time`: an
+    // `int32` then a `uint32`, as `{sec, nsec}`.
+    #[test]
+    fn decode_should_read_ros2_times_as_sec_and_nsec_as_foxglove_does() {
+        let (decoder, messages) = captured("ros2/rosout");
+
+        let log = whole(&decoder, &messages[0]);
+
+        let Some(Value::Message(stamp)) = log.get("stamp") else {
+            panic!("no stamp in {log:?}");
+        };
+        let names: Vec<&str> = stamp.iter().map(|(name, _)| &**name).collect();
+        assert_eq!(names, ["sec", "nsec"]);
+    }
+
+    #[test]
+    fn decode_should_read_a_ros2_time_whose_definition_was_left_out() {
+        let decoder = Decoder::new(
+            "cdr",
+            "pkg/Stamp",
+            "ros2msg",
+            b"builtin_interfaces/Time t\n",
+        )
+        .unwrap();
+        let mut data = vec![0x00, 0x01, 0x00, 0x00];
+        data.extend_from_slice(&(-2i32).to_le_bytes());
+        data.extend_from_slice(&300_000_000u32.to_le_bytes());
+
+        assert_eq!(
+            whole(&decoder, &data).to_json(),
+            json!({"t": {"sec": -2, "nsec": 300_000_000}})
         );
     }
 

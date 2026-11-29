@@ -12,9 +12,17 @@
 //! anything but primitives and enums, and a member header (EMHEADER) before each member of
 //! a mutable type, naming it by id and saying its length. A type's own extensibility
 //! decides its headers, except at the top, where the encapsulation header says what the
-//! writer wrote. A member the message does not carry, at the end of an appendable type,
-//! absent from a mutable one or optional and not present, becomes [`Value::Null`].
+//! writer wrote.
+//!
+//! A member the message does not carry is shown as Foxglove's reader
+//! (`@foxglove/omgidl-serialization`, MessageReader.ts) shows it. Members missing from the
+//! end of an appendable type are left out of the value, and so is an optional member that
+//! is not there. A member absent from a mutable type has its `@default`, or its type's
+//! default (zero, `false`, `""`, empty, or a struct of defaults); see
+//! [`Reader::default`]. A default takes no bytes, so how many values the defaults of one
+//! message may hold is bounded by [`MOST_DEFAULTS`] beyond its length.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::definition::Primitive;
@@ -28,6 +36,11 @@ const MOST_EMPTY_ELEMENTS: usize = 1 << 20;
 /// Types nest no deeper than this. A valid schema cannot nest a type in itself without a
 /// sequence between, but a schema is not trusted to be valid.
 const DEEPEST: usize = 100;
+
+/// The defaults shown for members a message left out may hold this many values more than
+/// the message has bytes. A default takes no bytes, so a schema could otherwise make a
+/// small message ask for a huge one (an array of a billion, say, in a mutable struct).
+const MOST_DEFAULTS: usize = 1 << 20;
 
 /// Reads one message, and says how many of its bytes were read.
 pub(crate) fn decode(
@@ -44,6 +57,7 @@ pub(crate) fn decode(
         schema,
         ros1,
         xcdr2: cursor.xcdr2,
+        defaults_left: Cell::new(data.len().saturating_add(MOST_DEFAULTS)),
     };
     let stated = cursor.stated;
     let value = reader.aggregate(&mut cursor, 0, "message", stated, 0)?;
@@ -199,6 +213,8 @@ struct Reader<'s> {
     schema: &'s Schema,
     ros1: bool,
     xcdr2: bool,
+    /// Values left to make for members the message left out.
+    defaults_left: Cell<usize>,
 }
 
 impl Reader<'_> {
@@ -288,23 +304,34 @@ impl Reader<'_> {
         }
         let mut fields = Vec::with_capacity(s.members.len());
         for member in &s.members {
-            let value = match end {
-                // An older writer's message, without the members appended since.
-                Some(end) if cursor.pos >= end => Value::Null,
-                _ if member.optional => self.optional(cursor, member, depth)?,
-                _ => self.ty(cursor, &member.ty, &member.name, depth)?,
+            // An older writer's message, without the members appended since: they are
+            // left out, as Foxglove's `readStructType` leaves them.
+            if let Some(end) = end
+                && cursor.pos >= end
+            {
+                break;
+            }
+            let value = if member.optional {
+                match self.optional(cursor, member, depth)? {
+                    Some(value) => value,
+                    None => continue,
+                }
+            } else {
+                self.ty(cursor, &member.ty, &member.name, depth)?
             };
             fields.push((Arc::clone(&member.name), value));
         }
         Ok(Value::Message(fields))
     }
 
+    /// An optional member behind its presence flag, or nothing if it is not there: Foxglove's
+    /// `readOptionalFinalMember` gives `undefined`, so it is left out.
     fn optional(
         &self,
         cursor: &mut Cursor<'_>,
         member: &Member,
         depth: usize,
-    ) -> Result<Value, DecodeError> {
+    ) -> Result<Option<Value>, DecodeError> {
         if !self.xcdr2 {
             return Err(DecodeError::Unreadable(format!(
                 "`{}`, an optional member in XCDR1,",
@@ -312,9 +339,9 @@ impl Reader<'_> {
             )));
         }
         if cursor.fixed::<1>(&member.name)?[0] == 0 {
-            return Ok(Value::Null);
+            return Ok(None);
         }
-        self.ty(cursor, &member.ty, &member.name, depth)
+        self.ty(cursor, &member.ty, &member.name, depth).map(Some)
     }
 
     fn by_member_header(
@@ -337,13 +364,17 @@ impl Reader<'_> {
             }
             cursor.pos = placed.end;
         }
-        Ok(Value::Message(
-            s.members
-                .iter()
-                .zip(values)
-                .map(|(m, v)| (Arc::clone(&m.name), v.unwrap_or(Value::Null)))
-                .collect(),
-        ))
+        let mut fields = Vec::with_capacity(s.members.len());
+        for (member, value) in s.members.iter().zip(values) {
+            let value = match value {
+                Some(value) => value,
+                // As Foxglove's `readStructType`: `undefined` if optional, else its default.
+                None if member.optional => continue,
+                None => self.member_default(cursor, member, depth)?,
+            };
+            fields.push((Arc::clone(&member.name), value));
+        }
+        Ok(Value::Message(fields))
     }
 
     /// Reads a member header (EMHEADER), and its NEXTINT where there is one. With a length
@@ -447,18 +478,30 @@ impl Reader<'_> {
         if let Some(case) = case {
             let member = &case.member;
             let value = match end {
-                Some(end) if cursor.pos >= end => Value::Null,
+                // As Foxglove's `readUnionType`: `undefined` if optional, else its default.
+                Some(end) if mutable && cursor.pos >= end => {
+                    if member.optional {
+                        None
+                    } else {
+                        Some(self.member_default(cursor, member, depth)?)
+                    }
+                }
+                // Foxglove's reader has no rule here and reads on past the end; this one
+                // leaves the member out, as an appendable struct's missing members are.
+                Some(end) if cursor.pos >= end => None,
                 Some(end) if mutable => {
                     let placed = self.member_header(cursor, end, &u.name)?;
                     cursor.pos = placed.start;
                     let value = self.ty(cursor, &member.ty, &member.name, depth)?;
                     self.close(cursor, placed.end, &member.name)?;
-                    value
+                    Some(value)
                 }
                 _ if member.optional => self.optional(cursor, member, depth)?,
-                _ => self.ty(cursor, &member.ty, &member.name, depth)?,
+                _ => Some(self.ty(cursor, &member.ty, &member.name, depth)?),
             };
-            fields.push((Arc::clone(&member.name), value));
+            if let Some(value) = value {
+                fields.push((Arc::clone(&member.name), value));
+            }
         }
         if let Some(end) = end {
             self.close(cursor, end, &u.name)?;
@@ -629,6 +672,123 @@ impl Reader<'_> {
         }
     }
 
+    /// What a member a mutable type left out is shown as, as Foxglove's `getFieldDefault`
+    /// (`@foxglove/omgidl-serialization`, DeserializationInfoCache.ts) makes it: its
+    /// `@default`, or else its type's default.
+    fn member_default(
+        &self,
+        cursor: &Cursor<'_>,
+        member: &Member,
+        depth: usize,
+    ) -> Result<Value, DecodeError> {
+        match &member.default {
+            Some(value) => {
+                self.spend(cursor, 1)?;
+                Ok(value.clone())
+            }
+            None => self.default(cursor, &member.ty, depth),
+        }
+    }
+
+    /// A type's default, as `getFieldDefault` and `#getComplexDeserInfoDefault` make it:
+    /// zero, `false` or `""`; an enum's zero, whatever its enumerators, since Foxglove
+    /// reads an enum as a `uint32`; a sequence empty; an array full of its element's
+    /// default; a struct of its members' defaults, its optional members left out; a union
+    /// of its `default:` case's member's default and no discriminator, or else of its
+    /// discriminator's zero and the default of the member that zero selects, if any. Each
+    /// is shaped as the same type is when read.
+    fn default(&self, cursor: &Cursor<'_>, ty: &Ty, depth: usize) -> Result<Value, DecodeError> {
+        if depth > DEEPEST {
+            return Err(cursor.malformed(format!("a default nests deeper than {DEEPEST} types")));
+        }
+        Ok(match ty {
+            Ty::Primitive(p) => {
+                self.spend(cursor, 1)?;
+                zero(*p)
+            }
+            Ty::Sequence(inner) => {
+                self.spend(cursor, 1)?;
+                if **inner == Ty::Primitive(Primitive::UInt8) {
+                    Value::Bytes(Vec::new())
+                } else {
+                    Value::Array(Vec::new())
+                }
+            }
+            Ty::Array(inner, dims) => self.default_array(cursor, inner, dims, depth)?,
+            Ty::Named(index) => {
+                self.spend(cursor, 1)?;
+                match self.schema.types.get(*index) {
+                    Some(Aggregate::Enum(_)) => Value::UInt(0),
+                    Some(Aggregate::Struct(s)) => {
+                        let mut fields = Vec::with_capacity(s.members.len());
+                        for member in s.members.iter().filter(|m| !m.optional) {
+                            let value = self.member_default(cursor, member, depth + 1)?;
+                            fields.push((Arc::clone(&member.name), value));
+                        }
+                        Value::Message(fields)
+                    }
+                    Some(Aggregate::Union(u)) => {
+                        let mut fields = Vec::with_capacity(2);
+                        let case = match u.cases.iter().find(|c| c.default) {
+                            // Foxglove sets the discriminator to `undefined`.
+                            Some(case) => Some(case),
+                            None => {
+                                let zero = self.default(cursor, &u.discriminator, depth + 1)?;
+                                fields.push((Arc::from(DISCRIMINATOR), zero));
+                                u.cases.iter().find(|c| c.labels.contains(&0))
+                            }
+                        };
+                        if let Some(case) = case {
+                            let value = self.member_default(cursor, &case.member, depth + 1)?;
+                            fields.push((Arc::clone(&case.member.name), value));
+                        }
+                        Value::Message(fields)
+                    }
+                    None => {
+                        return Err(
+                            cursor.malformed("a default names a type that is not there".into())
+                        );
+                    }
+                }
+            }
+        })
+    }
+
+    /// The default of an array of `dims`, built as [`Reader::array`] reads one.
+    fn default_array(
+        &self,
+        cursor: &Cursor<'_>,
+        element: &Ty,
+        dims: &[usize],
+        depth: usize,
+    ) -> Result<Value, DecodeError> {
+        let [n, rest @ ..] = dims else {
+            return self.default(cursor, element, depth);
+        };
+        // Spent before anything is reserved for them.
+        self.spend(cursor, *n)?;
+        if rest.is_empty() && *element == Ty::Primitive(Primitive::UInt8) {
+            return Ok(Value::Bytes(vec![0; *n]));
+        }
+        let mut values = Vec::with_capacity(*n);
+        for _ in 0..*n {
+            values.push(self.default_array(cursor, element, rest, depth)?);
+        }
+        Ok(Value::Array(values))
+    }
+
+    /// Takes `n` from what the defaults of this message may hold.
+    fn spend(&self, cursor: &Cursor<'_>, n: usize) -> Result<(), DecodeError> {
+        let left = self.defaults_left.get();
+        if n > left {
+            return Err(cursor.malformed(format!(
+                "showing the members it left out would take more than {MOST_DEFAULTS} values beyond its size"
+            )));
+        }
+        self.defaults_left.set(left - n);
+        Ok(())
+    }
+
     fn unsigned(
         &self,
         cursor: &mut Cursor<'_>,
@@ -674,6 +834,20 @@ impl Reader<'_> {
                 Value::time(i64::from(sec), nsec)
             }
         })
+    }
+}
+
+/// A primitive's default, as Foxglove's `PRIMITIVE_DEFAULT_VALUE_GETTERS` give it.
+fn zero(primitive: Primitive) -> Value {
+    match primitive {
+        Primitive::Bool => Value::Bool(false),
+        Primitive::Int8 | Primitive::Int16 | Primitive::Int32 | Primitive::Int64 => Value::Int(0),
+        Primitive::UInt8 | Primitive::UInt16 | Primitive::UInt32 | Primitive::UInt64 => {
+            Value::UInt(0)
+        }
+        Primitive::Float32 | Primitive::Float64 => Value::Float(0.0),
+        Primitive::String | Primitive::WString => Value::String(String::new()),
+        Primitive::Time | Primitive::Duration => Value::time(0, 0),
     }
 }
 
@@ -765,17 +939,33 @@ mod tests {
     #[test]
     fn decode_should_read_what_cyclone_dds_writes_in_xcdr1_and_xcdr2() {
         let schema = fixture("omgidl/schema.idl");
-        for (case, root) in [
-            ("primitives_xcdr1", "fixture::Primitives"),
-            ("primitives_xcdr2", "fixture::Primitives"),
-            ("reading_xcdr2", "fixture::Reading"),
-            ("status_xcdr2", "fixture::Status"),
-            ("default_case_xcdr2", "fixture::Reading"),
+        // pycdr2 shows an optional member that is not there as `None`; Foxglove leaves it
+        // out (`readOptionalFinalMember`, and `readStructType` for a mutable struct).
+        for (case, root, absent) in [
+            ("primitives_xcdr1", "fixture::Primitives", &[][..]),
+            ("primitives_xcdr2", "fixture::Primitives", &[]),
+            ("reading_xcdr2", "fixture::Reading", &[&["missing"][..]]),
+            (
+                "status_xcdr2",
+                "fixture::Status",
+                &[&["reading", "note"], &["absent"]],
+            ),
+            (
+                "default_case_xcdr2",
+                "fixture::Reading",
+                &[&["note"], &["missing"]],
+            ),
         ] {
             let decoder = Decoder::new("cdr", root, "omgidl", &schema).unwrap();
             let data = fixture(&format!("omgidl/{case}.bin"));
-            let expected: serde_json::Value =
+            let mut expected: serde_json::Value =
                 serde_json::from_slice(&fixture(&format!("omgidl/{case}.json"))).unwrap();
+            for path in absent {
+                let (last, parents) = path.split_last().unwrap();
+                let parent = parents.iter().fold(&mut expected, |v, step| &mut v[*step]);
+                let left_out = parent.as_object_mut().unwrap().remove(*last);
+                assert_eq!(left_out, Some(serde_json::Value::Null), "{case} {path:?}");
+            }
 
             assert_eq!(whole(&decoder, &data).to_json(), expected, "{case}");
         }
@@ -812,17 +1002,19 @@ mod tests {
         );
     }
 
+    // Foxglove's `readStructType` (`@foxglove/omgidl-serialization`, MessageReader.ts)
+    // stops at the end its delimiter header gives and sets nothing for the members after.
     #[test]
-    fn decode_should_give_null_for_members_an_older_appendable_writer_left_out() {
+    fn decode_should_leave_out_members_an_older_appendable_writer_left_out() {
         let decoder = omgidl(POINT, "Point");
         let mut w = Writer::new(0x15);
         let at = w.open();
         w.f64(1.5).close(at);
 
-        assert_eq!(
-            whole(&decoder, &w.bytes()).to_json(),
-            json!({"x": 1.5, "y": null})
-        );
+        let point = whole(&decoder, &w.bytes());
+
+        assert_eq!(point.to_json(), json!({"x": 1.5}));
+        assert_eq!(point.get("y"), None);
     }
 
     #[test]
@@ -885,7 +1077,7 @@ mod tests {
 
         assert_eq!(
             whole(&decoder, &w.bytes()).to_json(),
-            json!({"a": null, "b": null, "c": "hi", "d": [1, 2]})
+            json!({"a": 0, "b": 0.0, "c": "hi", "d": [1, 2]})
         );
     }
 
@@ -900,8 +1092,241 @@ mod tests {
 
         assert_eq!(
             whole(&decoder, &w.bytes()).to_json(),
-            json!({"a": 11, "b": null, "c": null, "d": null})
+            json!({"a": 11, "b": 0.0, "c": "", "d": []})
         );
+    }
+
+    // Foxglove's `readStructType` gives a mutable member it did not read the value of
+    // `getFieldDefault` (DeserializationInfoCache.ts): zero, `false` or `""`, an enum's
+    // zero whatever its enumerators, a sequence empty, an array full of defaults.
+    #[test]
+    fn decode_should_give_mutable_members_left_out_their_types_defaults_as_foxglove_does() {
+        let decoder = omgidl(
+            "enum Kind { @value(5) FIVE, SIX };
+             @mutable struct M {
+               boolean flag; long count; unsigned long size; double ratio; string label;
+               Kind kind; sequence<long> numbers; sequence<octet> raw;
+               long pair[2]; octet three[3]; short grid[2][2];
+             };",
+            "M",
+        );
+        let mut w = Writer::new(0x13);
+        let at = w.open();
+        w.close(at);
+
+        let value = whole(&decoder, &w.bytes());
+
+        assert_eq!(
+            value.to_json(),
+            json!({
+                "flag": false, "count": 0, "size": 0, "ratio": 0.0, "label": "", "kind": 0,
+                "numbers": [], "raw": [], "pair": [0, 0], "three": [0, 0, 0],
+                "grid": [[0, 0], [0, 0]]
+            })
+        );
+        // Shaped as the same members are when read.
+        assert_eq!(value.get("raw"), Some(&Value::Bytes(vec![])));
+        assert_eq!(value.get("three"), Some(&Value::Bytes(vec![0, 0, 0])));
+        assert_eq!(value.get("size"), Some(&Value::UInt(0)));
+    }
+
+    // `getFieldDefault` takes a primitive member's `@default` first.
+    #[test]
+    fn decode_should_give_a_mutable_member_left_out_its_own_default_annotation() {
+        let decoder = omgidl(
+            r#"const long SEVEN = 7;
+               @mutable struct M {
+                 @default(SEVEN) long a; @default (value=1.5) double b;
+                 @default("none") string c; @default(TRUE) boolean d;
+               };"#,
+            "M",
+        );
+        let mut w = Writer::new(0x13);
+        let at = w.open();
+        w.close(at);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"a": 7, "b": 1.5, "c": "none", "d": true})
+        );
+    }
+
+    // `#getComplexDeserInfoDefault` (DeserializationInfoCache.ts) gives a struct its
+    // members' defaults, leaving out its optional members.
+    #[test]
+    fn decode_should_give_a_struct_left_out_its_members_defaults_but_not_its_optional_ones() {
+        let decoder = omgidl(
+            "struct Inner { long a; @optional long b; sequence<string> c; };
+             @mutable struct M { long before; Inner inner; };",
+            "M",
+        );
+        let mut w = Writer::new(0x13);
+        let at = w.open();
+        w.member(2, 0).i32(7);
+        w.close(at);
+
+        let value = whole(&decoder, &w.bytes());
+
+        assert_eq!(
+            value.to_json(),
+            json!({"before": 7, "inner": {"a": 0, "c": []}})
+        );
+        assert_eq!(value.at(&["inner", "b"]), None);
+    }
+
+    const UNIONS: &str = "enum Kind { NUMBER, TEXT };
+        union WithDefault switch (long) { case 1: double number; default: string other; };
+        union ByZero switch (Kind) { case NUMBER: double number; case TEXT: string text; };
+        union NoZero switch (octet) { case 1: long one; };
+        @mutable struct M { WithDefault a; ByZero b; NoZero c; };";
+
+    /// An `M` of [`UNIONS`] with every member left out.
+    fn unions_left_out() -> Value {
+        let mut w = Writer::new(0x13);
+        let at = w.open();
+        w.close(at);
+        whole(&omgidl(UNIONS, "M"), &w.bytes())
+    }
+
+    // `#getComplexDeserInfoDefault` sets the discriminator to `undefined` when a union
+    // has a `default:` case, and gives that case's member its default.
+    #[test]
+    fn decode_should_give_a_union_left_out_its_default_cases_default_and_no_discriminator() {
+        assert_eq!(unions_left_out().to_json()["a"], json!({"other": ""}));
+    }
+
+    // Otherwise the discriminator is its type's zero, with the member that zero selects.
+    #[test]
+    fn decode_should_give_a_union_left_out_a_zero_discriminator_and_the_member_it_selects() {
+        assert_eq!(
+            unions_left_out().to_json()["b"],
+            json!({"$discriminator": 0, "number": 0.0})
+        );
+    }
+
+    #[test]
+    fn decode_should_give_a_union_left_out_only_its_zero_when_no_case_takes_zero() {
+        assert_eq!(
+            unions_left_out().to_json()["c"],
+            json!({"$discriminator": 0})
+        );
+    }
+
+    // `readStructType` sets an optional member it did not read to `undefined`.
+    #[test]
+    fn decode_should_leave_out_an_optional_mutable_member_the_message_left_out() {
+        let decoder = omgidl("@mutable struct M { long a; @optional long b; };", "M");
+        let mut w = Writer::new(0x13);
+        let at = w.open();
+        w.member(2, 0).i32(3);
+        w.close(at);
+
+        let value = whole(&decoder, &w.bytes());
+
+        assert_eq!(value.to_json(), json!({"a": 3}));
+        assert_eq!(value.get("b"), None);
+    }
+
+    // `readUnionType`: a mutable union whose member is not there gives it its default.
+    #[test]
+    fn decode_should_give_a_mutable_unions_member_left_out_its_default() {
+        let decoder = omgidl(
+            "@mutable union U switch (long) { case 1: double number; }; struct S { U u; };",
+            "S",
+        );
+        let mut w = Writer::new(0x07);
+        let at = w.open();
+        w.member(2, 0).i32(1);
+        w.close(at);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"u": {"$discriminator": 1, "number": 0.0}})
+        );
+    }
+
+    // `readUnionType` again, for an optional member: `undefined`.
+    #[test]
+    fn decode_should_leave_out_a_mutable_unions_optional_member_left_out() {
+        let decoder = omgidl(
+            "@mutable union U switch (long) { case 1: @optional double number; };
+             struct S { U u; };",
+            "S",
+        );
+        let mut w = Writer::new(0x07);
+        let at = w.open();
+        w.member(2, 0).i32(1);
+        w.close(at);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"u": {"$discriminator": 1}})
+        );
+    }
+
+    // Foxglove's reader reads on past the end here; this one leaves the member out, as an
+    // appendable struct's missing members are.
+    #[test]
+    fn decode_should_leave_out_an_appendable_unions_member_its_writer_left_out() {
+        let decoder = omgidl(
+            "@appendable union U switch (octet) { case 1: long one; }; struct S { U u; long after; };",
+            "S",
+        );
+        let mut w = Writer::new(0x07);
+        let at = w.open();
+        w.u8(1).close(at);
+        w.i32(6);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"u": {"$discriminator": 1}, "after": 6})
+        );
+    }
+
+    // `readOptionalFinalMember` gives `undefined` when the presence flag is clear.
+    #[test]
+    fn decode_should_leave_out_a_unions_optional_member_whose_presence_flag_is_clear() {
+        let decoder = omgidl(
+            "union U switch (long) { case 1: @optional long one; }; struct S { U u; };",
+            "S",
+        );
+        let mut w = Writer::new(0x07);
+        w.i32(1).u8(0);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"u": {"$discriminator": 1}})
+        );
+    }
+
+    #[test]
+    fn decode_should_refuse_defaults_too_large_for_the_message_without_making_them() {
+        // Two million values for an eight-byte message. Were the guard broken this would
+        // take some 80 MB, which this shared machine can spare; a larger array would not
+        // show the guard any better.
+        let decoder = omgidl("@mutable struct M { long big[2000000]; };", "M");
+        let mut w = Writer::new(0x13);
+        let at = w.open();
+        w.close(at);
+
+        let error = decoder.decode(&w.bytes()).unwrap_err();
+
+        assert!(matches!(error, DecodeError::Malformed { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn decode_should_refuse_a_default_for_a_type_nested_in_itself() {
+        let decoder = omgidl(
+            "struct A; struct A { A a; }; @mutable struct M { A a; };",
+            "M",
+        );
+        let mut w = Writer::new(0x13);
+        let at = w.open();
+        w.close(at);
+
+        let error = decoder.decode(&w.bytes()).unwrap_err();
+
+        assert!(matches!(error, DecodeError::Malformed { .. }), "{error:?}");
     }
 
     #[test]
@@ -932,16 +1357,18 @@ mod tests {
         assert!(matches!(error, DecodeError::Unreadable(_)), "{error:?}");
     }
 
+    // `readOptionalFinalMember` (`@foxglove/omgidl-serialization`, MessageReader.ts) reads
+    // a present member and gives `undefined` for an absent one, so it is left out.
     #[test]
     fn decode_should_read_an_optional_member_behind_its_presence_flag_in_xcdr2() {
         let decoder = omgidl("struct S { @optional long a; @optional long b; };", "S");
         let mut w = Writer::new(0x07);
         w.u8(0).u8(1).i32(42);
 
-        assert_eq!(
-            whole(&decoder, &w.bytes()).to_json(),
-            json!({"a": null, "b": 42})
-        );
+        let value = whole(&decoder, &w.bytes());
+
+        assert_eq!(value.to_json(), json!({"b": 42}));
+        assert_eq!(value.get("a"), None);
     }
 
     #[test]

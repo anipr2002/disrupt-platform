@@ -21,10 +21,12 @@ pub enum Value {
     Bytes(Vec<u8>),
     /// Any other array.
     Array(Vec<Value>),
-    /// A message: its fields, in order, by name.
+    /// A message: its fields, in order, by name. A field the message did not carry is
+    /// left out where Foxglove leaves it out, so a message need not have every field its
+    /// type declares.
     Message(Vec<(Arc<str>, Value)>),
-    /// Nothing: JSON's `null`, a protobuf message field or an IDL member the message did
-    /// not carry. Not a default made up in its place.
+    /// Nothing, where Foxglove shows `null`: JSON's `null`, a protobuf message field the
+    /// message did not carry, an optional FlatBuffers scalar it did not carry.
     Null,
 }
 
