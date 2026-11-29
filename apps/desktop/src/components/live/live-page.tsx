@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeStatus } from "@/lib/live/bridge";
+import { canAct } from "@/lib/live/panel-act";
 import { SourceSession } from "@/lib/live/panel-data";
 import {
   BRIDGE_STATE_WORDS,
@@ -22,6 +23,7 @@ import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 import { PlaybackBar } from "./playback-bar";
 import { PROBLEMS_ID, ProblemsPanel } from "./problems-panel";
+import { SourceStop } from "./source-stop";
 import { TOPICS_ID, TopicsPanel } from "./topics-panel";
 
 /** Where the choice to show the topic list is kept between runs. */
@@ -140,7 +142,10 @@ export function LivePage({
           )}
         </p>
         <div ref={setControls} className="flex min-w-0 items-center gap-2" />
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex min-w-0 items-center gap-2">
+          {canAct(status.kind) && status.state !== "idle" && (
+            <SourceStop link={link} mac={mac} />
+          )}
           <button
             type="button"
             data-testid="source-close"

@@ -14,7 +14,6 @@ import {
   ArrowLeft2Icon,
   ArrowRight2Icon,
   ArrowUp2Icon,
-  StopIcon,
 } from "@/components/icons/bulk.generated";
 import { FOCUS, NUMBER, PRESS } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
@@ -46,8 +45,9 @@ const PLACE: Record<Direction, string> = {
 /**
  * Drives a robot: while an arrow key or button is held, a `Twist` made of the held
  * directions is published on the topic at the set rate; releasing stops sending, with
- * one zero `Twist` so the robot does not coast on the last. Stop zeroes every velocity
- * topic this app publishes and lets go of everything it publishes.
+ * one zero `Twist` so the robot does not coast on the last. Every Stop of the source (the
+ * page's Stop button, or Space or Esc here) halts sending at once; the source then
+ * zeroes every velocity topic this app publishes and lets go of everything it publishes.
  */
 export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
   const { config, act, topics } = context;
@@ -55,7 +55,6 @@ export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
   const [held, setHeld] = useState<ReadonlySet<Direction>>(() => new Set());
   const [refusal, setRefusal] = useState<string | null>(null);
   const [stopped, setStopped] = useState<string | null>(null);
-  const [stopping, setStopping] = useState(false);
   const sent = useRef(0);
   const sentCount = useRef<HTMLSpanElement>(null);
 
@@ -86,13 +85,16 @@ export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
   const holding = held.size > 0;
   useEffect(() => {
     if (!holding) return;
-    const send = () => publish(twistOf(latest.current.config, held));
+    const send = () => {
+      if (!halted.current) publish(twistOf(latest.current.config, held));
+    };
     send();
     const timer = setInterval(send, periodMs(config.publishRate));
     return () => clearInterval(timer);
   }, [holding, held, config.publishRate, publish]);
 
   const hold = (direction: Direction) => {
+    halted.current = false;
     setStopped(null);
     setHeld((was) => {
       if (was.has(direction)) return was;
@@ -109,34 +111,31 @@ export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
       const next = new Set(was);
       if (direction) next.delete(direction);
       else next.clear();
-      if (next.size === 0) publish(ZERO);
+      if (next.size === 0 && !halted.current) publish(ZERO);
       return next;
     });
   };
 
-  const stop = async () => {
-    setHeld(new Set());
+  // Every Stop of the source, this panel's or the page's, halts sending at once.
+  const halted = useRef(false);
+  useEffect(() => {
     if (!act) return;
-    setStopping(true);
-    try {
-      const done = await act.stop();
-      const parts: string[] = [];
-      if (done.zeroed.length > 0)
-        parts.push(`Sent a zero Twist on ${done.zeroed.join(", ")}`);
-      if (done.unadvertised.length > 0)
-        parts.push(`stopped publishing on ${done.unadvertised.join(", ")}`);
-      for (const failed of done.failed)
-        parts.push(`could not stop ${failed.topic}: ${failed.why}`);
-      if (parts.length === 0) parts.push("Nothing was being published");
-      setStopped(`${parts.join("; ")}. ${done.cannot}`.trim());
-      setRefusal(null);
-    } catch (error) {
-      setStopped(
-        `Stop did not reach the source: ${error instanceof Error ? error.message : String(error)}`,
+    return act.onStop(() => {
+      halted.current = true;
+      setHeld(new Set());
+      setStopped("Stopped. Hold a direction to drive again.");
+    });
+  }, [act]);
+
+  const stop = () => {
+    if (!act) return;
+    act
+      .stop()
+      .catch((error: unknown) =>
+        setStopped(
+          `Stop did not reach the source: ${error instanceof Error ? error.message : String(error)}`,
+        ),
       );
-    } finally {
-      setStopping(false);
-    }
   };
 
   const twist = twistOf(config, held);
@@ -163,7 +162,7 @@ export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
           if (!event.repeat) hold(direction);
         } else if (event.key === "Escape" || event.key === " ") {
           event.preventDefault();
-          void stop();
+          stop();
         }
       }}
       onKeyUp={(event) => {
@@ -176,7 +175,7 @@ export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
       }}
       className={`flex size-full flex-col items-center gap-3 overflow-auto px-3 py-3 text-[13px] outline-none focus-visible:bg-zinc-50/60`}
     >
-      <div className="flex w-full items-center justify-between gap-2">
+      <div className="flex w-full items-center justify-center gap-2">
         <span className="min-w-0 truncate text-zinc-500">
           {topic ? (
             <>
@@ -187,16 +186,6 @@ export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
             "Choose a topic in settings"
           )}
         </span>
-        <button
-          type="button"
-          data-testid="teleop-stop"
-          onClick={() => void stop()}
-          disabled={stopping}
-          className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-red-600 px-3.5 font-medium text-white hover:bg-red-700 disabled:opacity-60 ${PRESS} ${FOCUS}`}
-        >
-          <StopIcon className="size-4" />
-          Stop
-        </button>
       </div>
       <div className="grid grid-cols-3 grid-rows-3 gap-1.5">
         {(Object.keys(PLACE) as Direction[]).map((direction) => {
@@ -236,7 +225,7 @@ export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
           <span className="text-indigo-700">{twistWords(twist) || "zero"}</span>
         ) : (
           <span className="font-sans tracking-tight">
-            Hold an arrow key or button. Space or Esc stops.
+            Hold an arrow key or button. Space or Esc stops, as Stop above does.
           </span>
         )}
       </p>

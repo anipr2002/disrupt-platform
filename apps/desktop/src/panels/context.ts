@@ -123,6 +123,11 @@ export interface PanelAct {
     failed: { topic: string; why: string }[];
     cannot: string;
   }>;
+  /**
+   * Calls `listener` at once on every Stop of the source, the page's or a panel's,
+   * before the source answers. Gives back how to stop listening.
+   */
+  onStop(listener: () => void): () => void;
 }
 
 /** Everything a panel is given. */
