@@ -37,7 +37,7 @@ import { findDefinition } from "@/panels/registry";
 import { SettingsPanel } from "@/panels/settings/settings-panel";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
 import { FOCUS, PILL_BUTTON } from "../ui/styles";
-import { DashboardGrid, ROOM } from "./grid";
+import { DashboardGrid, type GridHandle, ROOM } from "./grid";
 import {
   type MenuItem,
   menuItems,
@@ -70,7 +70,12 @@ export interface PanelDashboardHandle {
 interface Props
   extends Omit<
     GridProps,
-    "onAddBeside" | "onSettings" | "hasSettings" | "onSplit" | "empty"
+    | "onAddBeside"
+    | "onSettings"
+    | "hasSettings"
+    | "onSplit"
+    | "empty"
+    | "gridHandle"
   > {
   /** The dashboard shown; a new one starts a new history of changes. */
   dashboardId: string | null;
@@ -282,6 +287,7 @@ export function PanelDashboard({
     instant: boolean;
   } | null>(null);
   const emptyButton = useRef<HTMLButtonElement>(null);
+  const gridHandle = useRef<GridHandle>(null);
   useImperativeHandle(
     handle,
     () => ({
@@ -293,10 +299,17 @@ export function PanelDashboard({
     }),
     [change, onFocus],
   );
+  /** `made` with an id the dashboard does not hold yet. */
+  const withId = (made: NewPanel): Panel => {
+    const base = made.kind === "panel" ? made.type : made.kind;
+    return {
+      ...made,
+      id: freshPanelId(base, layoutRef.current, randomId),
+    } as Panel;
+  };
   const add = (made: NewPanel, near: string | null) => {
     const now = layoutRef.current;
-    const base = made.kind === "panel" ? made.type : made.kind;
-    const panel = { ...made, id: freshPanelId(base, now, randomId) } as Panel;
+    const panel = withId(made);
     const at = near && findPanel(now, near) ? near : focusedRef.current;
     const rect = at ? placedRef.current?.panels.get(at) : undefined;
     const zone = rect && rect.height > rect.width ? "bottom" : "right";
@@ -342,6 +355,7 @@ export function PanelDashboard({
     <div className="flex min-h-0 flex-1">
       <DashboardGrid
         {...grid}
+        gridHandle={gridHandle}
         layout={layout}
         onLayout={(next) => change(next)}
         focused={focused}
@@ -373,9 +387,10 @@ export function PanelDashboard({
           <div className="absolute inset-0 grid place-items-center">
             <div className="flex max-w-xs flex-col items-center gap-3 text-center">
               <p className="text-[13px] text-pretty text-zinc-500">
-                Nothing on this dashboard yet. Add a panel, then drag its tab
-                onto another's edge to split the page or onto its middle to
-                stack them.
+                Nothing on this dashboard yet. Add a panel, or drag one from the
+                menu onto the page; then drag a panel by its title onto
+                another's edge to split the page, or onto its middle to stack
+                them.
               </p>
               <button
                 ref={emptyButton}
@@ -419,7 +434,19 @@ export function PanelDashboard({
         anchor={menu?.anchor ?? null}
         items={items}
         instant={menu?.instant ?? false}
-        onChoose={(item) => add(item.make(), menu?.near ?? null)}
+        onChoose={(item, pointer) => {
+          // A click slides the rest aside for it; Enter does not.
+          if (pointer) gridHandle.current?.slideNext();
+          add(item.make(), menu?.near ?? null);
+        }}
+        onDragStart={(event, item) =>
+          gridHandle.current?.dragNew(event, {
+            title: item.title,
+            type: item.title,
+            make: () => withId(item.make()),
+            onStart: () => setMenu(null),
+          })
+        }
         onClose={() => setMenu(null)}
       />
     </div>

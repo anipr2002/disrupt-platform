@@ -680,6 +680,206 @@ export function splitPanel(
     : { layout: made, id: copy.id };
 }
 
+// ── Landing a dragged panel ─────────────────────────────────────────────────────────
+
+/** One of a rect's four edges. */
+export type Edge = Exclude<Zone, "center">;
+
+/** Where a dragged panel lands. */
+export type Landing =
+  /** Beside the stack holding `target`, on one of its edges, or in it as the tab shown. */
+  | { kind: "zone"; target: string; zone: Zone }
+  /** Into the stack holding `target`, as its tab at `index` (0 to its count of tabs). */
+  | { kind: "strip"; target: string; index: number }
+  /** A full-height column or a full-width row along the dashboard's own edge. */
+  | { kind: "edge"; edge: Edge }
+  /** Into tab `page`, which holds nothing yet, of the Tab panel `tab`. */
+  | { kind: "page"; tab: string; page: number }
+  /** The whole of a dashboard with nothing on it. */
+  | { kind: "whole" };
+
+/**
+ * Puts `panel` in a stack of its own along the dashboard's `edge`: a full-height column
+ * for the left and right, a full-width row for the top and bottom. Along a split already
+ * running that way it is one more child, with an equal share taken from the others in
+ * proportion; otherwise the dashboard and the panel share the room in halves. Refused,
+ * giving back the same tree, when that would nest deeper than the engine keeps.
+ */
+export function insertAtEdge(
+  node: Node | null,
+  panel: Panel,
+  edge: Edge,
+): Node | null {
+  const alone: Tabs = { kind: "tabs", panels: [panel], active: 0 };
+  if (!node) return alone;
+  const direction = AXIS[edge];
+  const before = BEFORE[edge];
+  if (node.kind === "split" && node.direction === direction) {
+    const count = node.children.length;
+    const share = 1 / (count + 1);
+    const rest = normalised(node.sizes).map((s) => s * (1 - share));
+    return {
+      ...node,
+      children: before ? [alone, ...node.children] : [...node.children, alone],
+      sizes: before ? [share, ...rest] : [...rest, share],
+    };
+  }
+  const made: Split = {
+    kind: "split",
+    direction,
+    children: before ? [alone, node] : [node, alone],
+    sizes: [0.5, 0.5],
+  };
+  return depthOf(made) > DEEPEST ? node : made;
+}
+
+/** Puts `panel` into the stack holding `target`, as its tab at `index`, shown. */
+export function insertIntoStack(
+  node: Node,
+  panel: Panel,
+  target: string,
+  index: number,
+): Node {
+  const path = stackPath(node, target);
+  if (!path) return node;
+  return (
+    replaceAt(node, path, (stack) => {
+      if (stack.kind !== "tabs") return stack;
+      const at = Math.min(Math.max(Math.round(index), 0), stack.panels.length);
+      const panels = [...stack.panels];
+      panels.splice(at, 0, panel);
+      return { ...stack, panels, active: at };
+    }) ?? node
+  );
+}
+
+/**
+ * Moves the panel `id` into the stack holding `target`, to stand before the tab now at
+ * `index` (its count of tabs for the end), and shows it. Within its own stack it changes
+ * places; dropped where it already stands, nothing changes.
+ */
+export function movePanelIntoStack(
+  node: Node | null,
+  id: string,
+  target: string,
+  index: number,
+): Node | null {
+  if (!node) return node;
+  const panel = findPanel(node, id);
+  const from = stackPath(node, id);
+  const to = stackPath(node, target);
+  if (!panel || !from || !to) return node;
+  if (target !== id && holds(panel, target)) return node;
+  if (pathKey(from) === pathKey(to)) {
+    return (
+      replaceAt(node, from, (stack) => {
+        if (stack.kind !== "tabs") return stack;
+        const at = stack.panels.findIndex((p) => p.id === id);
+        const slot = Math.min(
+          Math.max(Math.round(index), 0),
+          stack.panels.length,
+        );
+        const into = slot > at ? slot - 1 : slot;
+        if (into === at) return stack;
+        const panels = stack.panels.filter((p) => p.id !== id);
+        panels.splice(into, 0, panel);
+        return { ...stack, panels, active: into };
+      }) ?? node
+    );
+  }
+  const without = removePanel(node, id);
+  return without ? insertIntoStack(without, panel, target, index) : node;
+}
+
+/** Moves the panel `id` to the dashboard's `edge`, as `insertAtEdge` puts one. */
+export function movePanelToEdge(
+  node: Node | null,
+  id: string,
+  edge: Edge,
+): Node | null {
+  if (!node) return node;
+  const panel = findPanel(node, id);
+  if (!panel) return node;
+  const without = removePanel(node, id);
+  const made = insertAtEdge(without, panel, edge);
+  return without && made === without ? node : made;
+}
+
+/** Whether two trees are the same arrangement, however they were made. */
+const sameTree = (a: Node | null, b: Node | null) =>
+  a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** `made`, unless it is no change or more than the engine keeps: then `node` itself. */
+function checked(node: Node | null, made: Node | null): Node | null {
+  if (!made || depthOf(made) > DEEPEST || sameTree(node, made)) return node;
+  return made;
+}
+
+/**
+ * The tree with the panel `id`, already on it, moved to `landing`. The same tree, by
+ * identity, when that changes nothing or is refused, so a drag can tell there is
+ * nothing to drop there.
+ */
+export function landMoved(
+  node: Node | null,
+  id: string,
+  landing: Landing,
+): Node | null {
+  if (!node) return node;
+  switch (landing.kind) {
+    case "zone":
+      return checked(node, movePanel(node, id, landing.target, landing.zone));
+    case "strip":
+      return checked(
+        node,
+        movePanelIntoStack(node, id, landing.target, landing.index),
+      );
+    case "edge":
+      return checked(node, movePanelToEdge(node, id, landing.edge));
+    case "page":
+      return checked(
+        node,
+        movePanelToPage(node, id, landing.tab, landing.page),
+      );
+    case "whole":
+      return node;
+  }
+}
+
+/**
+ * The tree with a new `panel` put at `landing`. The same tree, by identity, when it is
+ * refused: the dashboard is full, it would nest too deep, or the place is gone.
+ */
+export function landPanel(
+  node: Node | null,
+  panel: Panel,
+  landing: Landing,
+): Node | null {
+  if (node && panelsOf(node).length + countOf(panel) > MOST_PANELS) return node;
+  switch (landing.kind) {
+    case "whole":
+      return node ? node : { kind: "tabs", panels: [panel], active: 0 };
+    case "zone":
+      return node && stackPath(node, landing.target)
+        ? checked(node, insertPanel(node, panel, landing.target, landing.zone))
+        : node;
+    case "strip":
+      return node
+        ? checked(
+            node,
+            insertIntoStack(node, panel, landing.target, landing.index),
+          )
+        : node;
+    case "edge":
+      return checked(node, insertAtEdge(node, panel, landing.edge));
+    case "page":
+      return checked(
+        node,
+        insertIntoPage(node, panel, landing.tab, landing.page),
+      );
+  }
+}
+
 /** Shows the tab `id` in its stack. */
 export function activate(node: Node | null, id: string): Node | null {
   if (!node) return node;

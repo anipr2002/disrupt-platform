@@ -4,22 +4,26 @@ import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
 import {
   type ReactNode,
+  type Ref,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
+import { type Aim, aimAt, type TabExtent } from "@/lib/dashboard/landing";
 import {
   activate as activateIn,
   type DividerPlace,
   dragDivider,
-  dropZone,
-  emptyPageAt,
   evenSizes,
+  type Landing,
+  landMoved,
+  landPanel,
   movePanel as movePanelIn,
-  movePanelToPage,
   type Node,
   neighbour as neighbourOf,
   nodeAt,
@@ -31,13 +35,12 @@ import {
   place,
   type Rect,
   type Room,
+  type StackPlace,
   setSizes,
-  stackAt,
   type Way,
   type Zone,
-  zoneRect,
 } from "@/lib/dashboard/layout";
-import { panelTitle, panelTooltip } from "@/lib/dashboard/panels";
+import { KIND_TITLES, panelTitle, panelTooltip } from "@/lib/dashboard/panels";
 import {
   GearSettingIcon,
   MaximizeIcon,
@@ -48,6 +51,7 @@ import {
   XIcon,
 } from "../icons/bulk.generated";
 import { FLOATING, FOCUS, ICON_BUTTON } from "../ui/styles";
+import { fadeIn, reducedMotion, slideBar, slideBox } from "./slide";
 
 /** Room each stack's tab bar takes, and each divider. */
 export const ROOM: Room = { tabBar: 32, divider: 1, pageBar: 32 };
@@ -57,6 +61,62 @@ const LEAST_PX = { row: 160, column: 96 };
 
 /** How far the pointer must move before a press on a tab becomes a drag. */
 const DRAG_THRESHOLD = 4;
+
+/**
+ * How soon after a pointer changed the arrangement the new one must arrive to slide to
+ * it; a change from anywhere else later (an agent, an undo) appears at once.
+ */
+const SLIDE_WITHIN_MS = 600;
+
+/** Where the drag preview sits from the pointer, and how near the window's edge it may go. */
+const PREVIEW_OFFSET = { x: 14, y: 18 };
+const PREVIEW_MARGIN = 8;
+
+/**
+ * While a panel is dragged: the grabbing hand wherever the pointer goes, over buttons,
+ * hairlines and canvases alike, and no text selected on the way.
+ */
+const DRAG_STYLE =
+  "html[data-panel-drag],html[data-panel-drag] *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}";
+
+/** A new panel dragged onto the grid from outside it, such as from "Add panel". */
+export interface NewPanelDrag {
+  title: string;
+  /** Its type's name, shown beside the title when the two differ. */
+  type: string;
+  /** Makes the panel, with an id the dashboard does not hold yet. */
+  make: () => Panel;
+  /** Called once the press has become a drag, so the menu it came from can close. */
+  onStart?: () => void;
+}
+
+/** What the dashboard around the grid can ask of it. */
+export interface GridHandle {
+  /**
+   * Follows a press outside the grid, such as on a menu item: once it moves it is a drag
+   * of a new panel onto the grid; let go first, it stays a click.
+   */
+  dragNew(event: PointerEvent, item: NewPanelDrag): void;
+  /** Slides the panels to their places at the next change of the arrangement. */
+  slideNext(): void;
+}
+
+/** What is being dragged: a panel on the dashboard, or a new one. */
+type DragSource =
+  | { kind: "move"; panel: Panel }
+  | { kind: "new"; item: NewPanelDrag };
+
+/** The name of a panel's type, as the drag preview shows it beside its title. */
+const typeTitle = (panel: Panel) =>
+  panel.kind === "panel" ? panelTitle(panel) : KIND_TITLES[panel.kind];
+
+/** What the drop outline says it is, for whoever reads the page. */
+const zoneName = (landing: Landing) =>
+  landing.kind === "zone"
+    ? landing.zone
+    : landing.kind === "edge"
+      ? `edge-${landing.edge}`
+      : landing.kind;
 
 /** How far an arrow key moves a divider, as a share of its split; Shift moves more. */
 const KEY_STEP = 0.02;
@@ -115,19 +175,29 @@ interface Props {
   /** Shown with no panels. */
   empty: ReactNode;
   mac: boolean;
+  /** For the dashboard around it: dragging new panels in, and sliding to a change. */
+  gridHandle?: Ref<GridHandle>;
 }
 
 /**
  * The panels of a dashboard, tiled with no gaps: stacks of tabs with hairlines between
  * them. Drag a hairline to resize the two either side, or double-click it to share
- * their room evenly; drag a tab onto another stack's edge to split there, or onto its
- * middle to stack it as a tab.
+ * their room evenly. Drag a panel by its title bar, as React Mosaic's: a card with its
+ * name follows the pointer while the panel left behind dims, and an outline shows the
+ * area it will take: half of another panel by its edge, the whole of it by its middle
+ * (as a tab), a column or row along the dashboard's own edge, or a place between two
+ * tabs. Escape, or letting go where nothing is outlined, changes nothing. New panels
+ * are dragged in from the "Add panel" menu the same way (`GridHandle.dragNew`).
  *
  * Where everything sits is worked out from the tree (`place`), never measured, and
  * each panel is one element kept for as long as the panel lives, wherever the tree
  * puts it, so a Scene or a camera is never started again by a rearrangement. While a
  * hairline is dragged its new place is written straight into the styles, once a frame,
- * and React hears of it only when it is let go of.
+ * and React hears of it only when it is let go of; a dragged panel's card and outline
+ * are written the same way, and React hears of the drag only at the drop. When a drop,
+ * a click on Close or on a divider changes the arrangement, the panels slide to their
+ * new places by transforms alone (FLIP); never after a key, and never for someone who
+ * asks for less motion.
  *
  * Keys, wherever the keyboard is but in a text field: Alt+arrow goes to the panel that
  * way; Alt+Shift+arrow moves the panel into the stack that way, or out of its own
@@ -155,6 +225,7 @@ export function DashboardGrid({
   behind,
   empty,
   mac,
+  gridHandle,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -162,6 +233,18 @@ export function DashboardGrid({
   const panelEls = useRef(new Map<string, HTMLElement>());
   const dividerEls = useRef(new Map<string, HTMLElement>());
   const overlayRef = useRef<HTMLDivElement>(null);
+  const caretRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const previewTitleRef = useRef<HTMLSpanElement>(null);
+  const previewTypeRef = useRef<HTMLSpanElement>(null);
+  // The preview floats above everything, outside any transformed ancestor.
+  const [portal, setPortal] = useState<HTMLElement | null>(null);
+  useEffect(() => setPortal(document.body), []);
+  /** When a pointer last changed the arrangement, for the change to slide. */
+  const slideAt = useRef(Number.NEGATIVE_INFINITY);
+  const slideNext = useCallback(() => {
+    slideAt.current = performance.now();
+  }, []);
   /** The tree as a hairline being dragged has it, ahead of React. */
   const draggedRef = useRef<Node | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
@@ -199,6 +282,47 @@ export function DashboardGrid({
   layoutRef.current = layout;
   const placedNow = useRef(placed);
   placedNow.current = placed;
+  const boxNow = useRef(box);
+  boxNow.current = box;
+  const maximisedNow = useRef(maximised);
+  maximisedNow.current = maximised;
+
+  // ── Sliding to a new arrangement ────────────────────────────────────────────────
+  /** Where everything was at the last render, for a change to slide from. */
+  const placedBefore = useRef<Placed | null>(null);
+  useLayoutEffect(() => {
+    const before = placedBefore.current;
+    placedBefore.current = placed;
+    if (!before || before === placed) return;
+    if (performance.now() - slideAt.current > SLIDE_WITHIN_MS) return;
+    slideAt.current = Number.NEGATIVE_INFINITY;
+    if (reducedMotion()) return;
+    // Each panel from where it was shown; one that was not shown fades in.
+    for (const [id, rect] of placed.panels) {
+      const element = panelEls.current.get(id);
+      const old = before.panels.get(id);
+      if (!element) continue;
+      if (old) slideBox(element, old, rect);
+      else fadeIn(element);
+    }
+    // A stack's element is kept by its place in the tree, which may now be another
+    // stack's, so each stack slides from the stack before most like it.
+    for (const stack of placed.stacks) {
+      const element = stackEls.current.get(pathKey(stack.path));
+      if (!element) continue;
+      const old = likest(stack, before.stacks);
+      if (old) slideBar(element, old.rect, stack.rect);
+      else fadeIn(element);
+    }
+    // Hairlines that moved come back once the panels have.
+    const lines = new Map(before.dividers.map((d) => [dividerKey(d), d.rect]));
+    for (const divider of placed.dividers) {
+      const key = dividerKey(divider);
+      const old = lines.get(key);
+      const element = dividerEls.current.get(key);
+      if (element && !(old && sameRect(old, divider.rect))) fadeIn(element);
+    }
+  }, [placed]);
 
   /** Puts every stack, panel and hairline where `next` places them, outside React. */
   const writePlaced = useCallback((next: Placed) => {
@@ -294,91 +418,210 @@ export function DashboardGrid({
     );
   };
 
-  // ── Dragging a tab ──────────────────────────────────────────────────────────────
-  const startTab = (event: React.PointerEvent<HTMLElement>, panel: Panel) => {
-    if (event.button !== 0) return;
-    const element = event.currentTarget;
-    const from = { x: event.clientX, y: event.clientY };
-    const pointer = event.pointerId;
-    let target: { panel: string; zone: Zone; page?: number } | null = null;
-    let moving = false;
+  // ── Dragging a panel ────────────────────────────────────────────────────────────
+  /**
+   * Follows a press: once the pointer has moved a few pixels it is a drag of `source`,
+   * shown by a card at the pointer and an outline of where it would land, both written
+   * straight into the page; before that, letting go is a press (`onPress`). Listened
+   * for on the window, so a press on a menu that closes as the drag starts goes on.
+   */
+  const startDrag = (
+    start: PointerEvent,
+    source: DragSource,
+    capture: HTMLElement | null,
+    onPress?: () => void,
+  ) => {
+    const container = containerRef.current;
     const overlay = overlayRef.current;
-    const move = (moved: PointerEvent) => {
+    const caret = caretRef.current;
+    const preview = previewRef.current;
+    if (start.button !== 0 || !container || !overlay || !caret || !preview)
+      return;
+    const pointer = start.pointerId;
+    const from = { x: start.clientX, y: start.clientY };
+    const movingId = source.kind === "move" ? source.panel.id : null;
+    const still = reducedMotion();
+    let moving = false;
+    let bounds = container.getBoundingClientRect();
+    let size = { width: 0, height: 0 };
+    /** A new panel as it would be made now, to ask where it could go. */
+    let fresh: Panel | null = null;
+    let aimKey: string | null = null;
+    let aim: Aim | null = null;
+    const tabs = new Map<string, TabExtent[]>();
+    const dimmed: HTMLElement[] = [];
+
+    /** Where a stack's tabs run, read from the page once a drag. */
+    const tabsOf = (stack: StackPlace): TabExtent[] => {
+      const key = pathKey(stack.path);
+      let found = tabs.get(key);
+      if (!found) {
+        const element = stackEls.current.get(key);
+        found = element
+          ? [...element.querySelectorAll<HTMLElement>('[role="tab"]')].map(
+              (tab) => {
+                const rect = tab.getBoundingClientRect();
+                return {
+                  left: rect.left - bounds.left,
+                  right: rect.right - bounds.left,
+                };
+              },
+            )
+          : [];
+        tabs.set(key, found);
+      }
+      return found;
+    };
+
+    const hideAim = () => {
+      aim = null;
+      overlay.hidden = true;
+      caret.hidden = true;
+    };
+
+    /** Outlines where the panel would land, when it changes; never at every move. */
+    const aimFor = (at: { x: number; y: number }) => {
+      const found = aimAt(placedNow.current, at, boxNow.current, {
+        empty: layoutRef.current === null,
+        edges: maximisedNow.current === null,
+        divider: ROOM.divider,
+        tabBar: ROOM.tabBar,
+        tabs: tabsOf,
+      });
+      const key = found ? JSON.stringify(found.landing) : "";
+      if (key === aimKey) return;
+      aimKey = key;
+      if (!found) return hideAim();
+      const tree = layoutRef.current;
+      const id = movingId ?? fresh?.id;
+      const next = movingId
+        ? landMoved(tree, movingId, found.landing)
+        : fresh
+          ? landPanel(tree, fresh, found.landing)
+          : tree;
+      // Nowhere to go, or no change: nothing is outlined, and letting go does nothing.
+      if (next === tree || !id) return hideAim();
+      const outline =
+        found.outline ??
+        place(next, boxNow.current, ROOM).stacks.find((stack) =>
+          stack.panels.some((panel) => panel.id === id),
+        )?.rect;
+      if (!outline) return hideAim();
+      // From one target to the next the outline glides; shown afresh, it is there at once.
+      overlay.style.transition = overlay.hidden || still ? "none" : "";
+      overlay.hidden = false;
+      overlay.dataset.zone = zoneName(found.landing);
+      overlay.dataset.target =
+        "target" in found.landing ? found.landing.target : "";
+      placeElement(overlay, outline);
+      caret.hidden = !found.caret;
+      if (found.caret) placeElement(caret, found.caret);
+      aim = found;
+    };
+
+    /** Puts the card just off the pointer, on the side with room for it. */
+    const placePreview = (x: number, y: number) => {
+      const left =
+        x + PREVIEW_OFFSET.x + size.width > window.innerWidth - PREVIEW_MARGIN
+          ? x - PREVIEW_OFFSET.x - size.width
+          : x + PREVIEW_OFFSET.x;
+      const top =
+        y + PREVIEW_OFFSET.y + size.height > window.innerHeight - PREVIEW_MARGIN
+          ? y - PREVIEW_OFFSET.x - size.height
+          : y + PREVIEW_OFFSET.y;
+      preview.style.translate = `${Math.round(left)}px ${Math.round(top)}px`;
+    };
+
+    const begin = () => {
+      moving = true;
+      bounds = container.getBoundingClientRect();
+      if (source.kind === "new") {
+        source.item.onStart?.();
+        fresh = source.item.make();
+      }
+      try {
+        (capture ?? container).setPointerCapture(pointer);
+      } catch {
+        // The pointer is already gone; the window still hears it let go.
+      }
+      document.documentElement.dataset.panelDrag = "";
+      container.dataset.dragging = movingId ?? "new";
+      if (movingId) {
+        const section = panelEls.current.get(movingId);
+        if (section) dimmed.push(section);
+        dimmed.push(
+          ...container.querySelectorAll<HTMLElement>(
+            `[role="tab"][data-panel-id="${CSS.escape(movingId)}"]`,
+          ),
+        );
+        for (const element of dimmed) element.dataset.dragSource = "";
+      }
+      const title =
+        source.kind === "move" ? panelTitle(source.panel) : source.item.title;
+      const type =
+        source.kind === "move" ? typeTitle(source.panel) : source.item.type;
+      if (previewTitleRef.current) previewTitleRef.current.textContent = title;
+      if (previewTypeRef.current) {
+        previewTypeRef.current.textContent = type === title ? "" : type;
+        previewTypeRef.current.hidden = type === title;
+      }
+      preview.hidden = false;
+      size = { width: preview.offsetWidth, height: preview.offsetHeight };
+      if (!still)
+        preview.animate(
+          [
+            { opacity: 0, transform: "scale(0.96)" },
+            { opacity: 1, transform: "none" },
+          ],
+          { duration: 120, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
+        );
+    };
+
+    const move = (event: PointerEvent) => {
+      if (event.pointerId !== pointer) return;
       if (!moving) {
         if (
-          Math.hypot(moved.clientX - from.x, moved.clientY - from.y) <
+          Math.hypot(event.clientX - from.x, event.clientY - from.y) <
           DRAG_THRESHOLD
         )
           return;
-        moving = true;
-        element.setPointerCapture(pointer);
-        setDragging(panel.id);
+        begin();
       }
-      const container = containerRef.current?.getBoundingClientRect();
-      if (!container || !overlay) return;
-      const at = {
-        x: moved.clientX - container.left,
-        y: moved.clientY - container.top,
-      };
-      // A Tab panel's empty tab, shown above the stacks under it, takes the panel whole.
-      const page = emptyPageAt(placedNow.current, at);
-      if (page) {
-        if (target?.page === page.page && target.panel === page.tab) return;
-        target = { panel: page.tab, zone: "center", page: page.page };
-        overlay.hidden = false;
-        overlay.dataset.zone = "page";
-        overlay.dataset.target = page.tab;
-        placeElement(overlay, page.rect);
-        return;
-      }
-      // The stack drawn on top: inside a Tab panel, the one in its tab shown.
-      const stack = stackAt(placedNow.current, at);
-      const shown = stack?.panels[stack.active];
-      if (!stack || !shown) {
-        target = null;
-        if (!overlay.hidden) overlay.hidden = true;
-        return;
-      }
-      // Over a tab bar is into the stack; over a body, by where on it.
-      const zone: Zone =
-        at.y < stack.body.y ? "center" : dropZone(stack.body, at);
-      // Written only when where it would land changes, not at every move.
-      if (
-        target?.panel === shown.id &&
-        target.zone === zone &&
-        target.page === undefined &&
-        !overlay.hidden
-      )
-        return;
-      target = { panel: shown.id, zone };
-      overlay.hidden = false;
-      overlay.dataset.zone = zone;
-      overlay.dataset.target = shown.id;
-      placeElement(overlay, zoneRect(stack.rect, zone));
+      placePreview(event.clientX, event.clientY);
+      aimFor({ x: event.clientX - bounds.left, y: event.clientY - bounds.top });
     };
+
     const finish = (drop: boolean) => {
-      element.removeEventListener("pointermove", move);
-      element.removeEventListener("pointerup", up);
-      element.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", cancel, true);
       window.removeEventListener("keydown", onEscape, true);
-      if (overlay) overlay.hidden = true;
-      setDragging(null);
-      const tree = layoutRef.current;
+      window.removeEventListener("blur", cancel);
       if (!moving) {
-        onFocus(panel.id);
-        if (tree) onLayout(activateIn(tree, panel.id));
+        onPress?.();
         return;
       }
-      if (drop && target && tree) {
-        onLayout(
-          target.page === undefined
-            ? movePanelIn(tree, panel.id, target.panel, target.zone)
-            : movePanelToPage(tree, panel.id, target.panel, target.page),
-        );
-        onFocus(panel.id);
-      }
+      const landing = drop ? aim?.landing : undefined;
+      hideAim();
+      preview.hidden = true;
+      delete document.documentElement.dataset.panelDrag;
+      delete container.dataset.dragging;
+      for (const element of dimmed) delete element.dataset.dragSource;
+      if (!landing) return;
+      const tree = layoutRef.current;
+      const panel = source.kind === "move" ? source.panel : source.item.make();
+      const next =
+        source.kind === "move"
+          ? landMoved(tree, panel.id, landing)
+          : landPanel(tree, panel, landing);
+      if (next === tree) return;
+      slideNext();
+      onLayout(next);
+      onFocus(panel.id);
     };
-    const up = () => finish(true);
+    const up = (event: PointerEvent) => {
+      if (event.pointerId === pointer) finish(true);
+    };
     const cancel = () => finish(false);
     const onEscape = (key: KeyboardEvent) => {
       if (key.key !== "Escape" || !moving) return;
@@ -386,11 +629,37 @@ export function DashboardGrid({
       key.stopPropagation();
       finish(false);
     };
-    element.addEventListener("pointermove", move);
-    element.addEventListener("pointerup", up);
-    element.addEventListener("pointercancel", cancel);
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", cancel, true);
     window.addEventListener("keydown", onEscape, true);
+    window.addEventListener("blur", cancel);
   };
+  const startDragNow = useRef(startDrag);
+  startDragNow.current = startDrag;
+
+  useImperativeHandle(
+    gridHandle,
+    () => ({
+      dragNew: (event, item) =>
+        startDragNow.current(event, { kind: "new", item }, null),
+      slideNext,
+    }),
+    [slideNext],
+  );
+
+  /** A press on a panel's tab: shows it, or, once it moves, drags it. */
+  const pressTab = (event: React.PointerEvent<HTMLElement>, panel: Panel) =>
+    startDrag(
+      event.nativeEvent,
+      { kind: "move", panel },
+      event.currentTarget,
+      () => {
+        onFocus(panel.id);
+        const tree = layoutRef.current;
+        if (tree) onLayout(activateIn(tree, panel.id));
+      },
+    );
 
   // ── Keys ────────────────────────────────────────────────────────────────────────
   const focusPanel = useCallback(
@@ -468,9 +737,9 @@ export function DashboardGrid({
       className={clsx(
         "relative min-h-0 flex-1 overflow-hidden bg-white",
         dragging === "divider" && "select-none",
-        dragging && dragging !== "divider" && "cursor-grabbing select-none",
       )}
     >
+      <style>{DRAG_STYLE}</style>
       {behind}
       {layout === null && empty}
 
@@ -495,7 +764,18 @@ export function DashboardGrid({
               <div
                 role="tablist"
                 aria-label="Panels"
-                className="flex h-full min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]"
+                className="flex h-full min-w-0 flex-1 cursor-grab items-center overflow-x-auto [scrollbar-width:none]"
+                // The bar beside the tabs drags the panel shown, as a title bar does.
+                onPointerDown={(event) => {
+                  if (event.target !== event.currentTarget || !shown) return;
+                  event.preventDefault();
+                  startDrag(
+                    event.nativeEvent,
+                    { kind: "move", panel: shown },
+                    event.currentTarget,
+                    () => onFocus(shown.id),
+                  );
+                }}
                 onKeyDown={(event) => {
                   const step =
                     event.key === "ArrowRight"
@@ -534,18 +814,18 @@ export function DashboardGrid({
                       aria-selected={active}
                       tabIndex={active ? 0 : -1}
                       title={`${panelTooltip(panel)}. Drag to move it.`}
-                      onPointerDown={(event) => startTab(event, panel)}
+                      onPointerDown={(event) => pressTab(event, panel)}
                       onDoubleClick={() =>
                         onMaximise(maximised === panel.id ? null : panel.id)
                       }
                       className={clsx(
-                        "relative flex h-full max-w-56 shrink-0 cursor-default touch-none items-center truncate px-3 text-[13px] whitespace-nowrap",
+                        // A grip: the grabbing hand, and a hairline under the title on hover.
+                        "relative flex h-full max-w-56 shrink-0 cursor-grab touch-none items-center truncate px-3 text-[13px] whitespace-nowrap transition-opacity duration-150 ease-out after:pointer-events-none after:absolute after:inset-x-3 after:bottom-1.5 after:h-px after:bg-zinc-300 after:opacity-0 after:transition-opacity after:duration-150 hover:after:opacity-100 active:cursor-grabbing data-drag-source:opacity-40 data-drag-source:after:opacity-0! motion-reduce:transition-none",
                         active
                           ? isFocused
                             ? "text-indigo-600"
                             : "text-zinc-900"
                           : "text-zinc-400 hover:text-zinc-700",
-                        dragging === panel.id && "opacity-40",
                         FOCUS,
                       )}
                     >
@@ -609,7 +889,10 @@ export function DashboardGrid({
                   {onSplit && (
                     <SplitMenu
                       title={panelTitle(shown)}
-                      onSplit={(zone) => onSplit(shown, zone)}
+                      onSplit={(zone, pointer) => {
+                        if (pointer) slideNext();
+                        onSplit(shown, zone);
+                      }}
                     />
                   )}
                   <button
@@ -639,7 +922,11 @@ export function DashboardGrid({
                     type="button"
                     aria-label={`Close ${panelTitle(shown)}`}
                     title="Close"
-                    onClick={() => onClose(shown.id)}
+                    onClick={(event) => {
+                      // A click slides the rest into its room; Enter or Space does not.
+                      if (event.detail > 0) slideNext();
+                      onClose(shown.id);
+                    }}
                     className={ICON_BUTTON}
                   >
                     <XIcon className="size-3.5" />
@@ -671,7 +958,8 @@ export function DashboardGrid({
             onPointerDownCapture={() => onFocus(panel.id)}
             onFocusCapture={() => onFocus(panel.id)}
             className={clsx(
-              "absolute overflow-hidden outline-none",
+              // Dims while it is dragged elsewhere.
+              "absolute overflow-hidden outline-none transition-opacity duration-150 ease-out data-drag-source:opacity-40 motion-reduce:transition-none",
               !clear(panel) && "bg-white",
             )}
             style={
@@ -722,7 +1010,9 @@ export function DashboardGrid({
             onPointerDown={(event) => startDivider(event, divider)}
             onDoubleClick={() => {
               const now = layoutRef.current;
-              if (now) onLayout(evenSizes(now, divider.path));
+              if (!now) return;
+              slideNext();
+              onLayout(evenSizes(now, divider.path));
             }}
             onKeyDown={(event) => keyDivider(event, divider)}
             className={clsx(
@@ -746,15 +1036,73 @@ export function DashboardGrid({
         );
       })}
 
+      {/* Where a dragged panel would land: exactly the area it will take. */}
       <div
         ref={overlayRef}
         data-testid="dashboard-drop"
         hidden
         aria-hidden
-        className="pointer-events-none absolute z-40 bg-indigo-500/10 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.6)] will-change-transform"
+        className="pointer-events-none absolute z-40 bg-indigo-500/10 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.6)] transition-[left,top,width,height] duration-100 ease-out motion-reduce:transition-none"
       />
+      {/* Between two tabs: the line where it will stand. */}
+      <div
+        ref={caretRef}
+        data-testid="dashboard-drop-caret"
+        hidden
+        aria-hidden
+        className="pointer-events-none absolute z-50 rounded-full bg-indigo-500"
+      />
+      {portal &&
+        createPortal(
+          <div
+            ref={previewRef}
+            data-testid="dashboard-drag-preview"
+            hidden
+            aria-hidden
+            className={`pointer-events-none fixed top-0 left-0 z-[100] flex h-8 max-w-72 origin-top-left items-center gap-1.5 rounded-full bg-white px-3 text-[13px] tracking-tight whitespace-nowrap ${FLOATING}`}
+          >
+            <span ref={previewTitleRef} className="truncate text-zinc-900" />
+            <span ref={previewTypeRef} className="shrink-0 text-zinc-400" />
+          </div>,
+          portal,
+        )}
     </div>
   );
+}
+
+const sameRect = (a: Rect, b: Rect) =>
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+/**
+ * Of the stacks before a change, the one `stack` grew from: the one sharing most of its
+ * panels for its size, and of those alike, the nearest. A panel dropped alone in a new
+ * stack takes its bar from where it came; a stack that gained a tab keeps its own.
+ */
+function likest(
+  stack: StackPlace,
+  before: readonly StackPlace[],
+): StackPlace | undefined {
+  const ids = new Set(stack.panels.map((panel) => panel.id));
+  let best: StackPlace | undefined;
+  let bestScore: [number, number] = [0, 0];
+  for (const old of before) {
+    const shared = old.panels.filter((panel) => ids.has(panel.id)).length;
+    if (shared === 0) continue;
+    const alike = shared / (ids.size + old.panels.length - shared);
+    const near = -Math.hypot(
+      old.rect.x - stack.rect.x,
+      old.rect.y - stack.rect.y,
+    );
+    if (
+      !best ||
+      alike > bestScore[0] ||
+      (alike === bestScore[0] && near > bestScore[1])
+    ) {
+      best = old;
+      bestScore = [alike, near];
+    }
+  }
+  return best;
 }
 
 const WAYS: Record<string, Way | undefined> = {
@@ -779,12 +1127,13 @@ function SplitMenu({
   onSplit,
 }: {
   title: string;
-  onSplit: (zone: "right" | "bottom") => void;
+  /** `pointer`: chosen by a click, not a key. */
+  onSplit: (zone: "right" | "bottom", pointer: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const split = (zone: "right" | "bottom") => {
+  const split = (zone: "right" | "bottom", event: React.MouseEvent) => {
     setOpen(false);
-    onSplit(zone);
+    onSplit(zone, event.detail > 0);
   };
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -809,7 +1158,7 @@ function SplitMenu({
             <button
               type="button"
               data-testid="panel-split-right"
-              onClick={() => split("right")}
+              onClick={(event) => split("right", event)}
               className={MENU_ROW}
             >
               Split right
@@ -817,7 +1166,7 @@ function SplitMenu({
             <button
               type="button"
               data-testid="panel-split-down"
-              onClick={() => split("bottom")}
+              onClick={(event) => split("bottom", event)}
               className={MENU_ROW}
             >
               Split down

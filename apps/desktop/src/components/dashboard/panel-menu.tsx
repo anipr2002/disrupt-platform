@@ -139,7 +139,9 @@ const POPUP = `flex max-h-[min(32rem,80vh)] w-80 origin-(--transform-origin) fle
 
 /**
  * The "Add panel" menu: every panel the source can show, found by typing (uFuzzy), the
- * arrows and Enter to choose. Panels the app does not draw yet follow, quieter.
+ * arrows and Enter to choose. Panels the app does not draw yet follow, quieter. A row
+ * clicked adds its panel beside the one selected; dragged out of the menu, it is
+ * dropped onto the dashboard where the person chooses (`onDragStart`).
  */
 export function PanelMenu({
   open,
@@ -147,6 +149,7 @@ export function PanelMenu({
   items,
   instant,
   onChoose,
+  onDragStart,
   onClose,
 }: {
   open: boolean;
@@ -154,7 +157,10 @@ export function PanelMenu({
   items: readonly MenuItem[];
   /** Opened from the keyboard: appears at once. */
   instant: boolean;
-  onChoose: (item: MenuItem) => void;
+  /** `pointer`: chosen by a click rather than Enter. */
+  onChoose: (item: MenuItem, pointer: boolean) => void;
+  /** A row pressed: the dashboard follows the press, and drags it once it moves. */
+  onDragStart?: (event: PointerEvent, item: MenuItem) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -174,9 +180,9 @@ export function PanelMenu({
       ?.scrollIntoView({ block: "nearest" });
   }, [at]);
 
-  const choose = (item: MenuItem | undefined) => {
+  const choose = (item: MenuItem | undefined, pointer: boolean) => {
     if (!item) return;
-    onChoose(item);
+    onChoose(item, pointer);
     onClose();
   };
 
@@ -222,7 +228,7 @@ export function PanelMenu({
                   setAt((now) => Math.max(now - 1, 0));
                 } else if (event.key === "Enter") {
                   event.preventDefault();
-                  choose(found[at]);
+                  choose(found[at], false);
                 }
               }}
               className={`mx-1 mb-1.5 h-8 shrink-0 rounded-lg bg-zinc-100 px-2.5 text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`}
@@ -240,10 +246,15 @@ export function PanelMenu({
                     data-testid="panel-menu-item"
                     data-type={item.key}
                     data-index={index}
+                    title="Click to add it beside the panel selected, or drag it onto the dashboard"
                     onMouseMove={() => setAt(index)}
-                    onClick={() => choose(item)}
+                    onPointerDown={(event) => {
+                      if (event.button === 0)
+                        onDragStart?.(event.nativeEvent, item);
+                    }}
+                    onClick={(event) => choose(item, event.detail > 0)}
                     className={clsx(
-                      "flex w-full flex-col rounded-xl px-2.5 py-1.5 text-left",
+                      "flex w-full cursor-grab flex-col rounded-xl px-2.5 py-1.5 text-left active:cursor-grabbing",
                       index === at && "bg-zinc-50",
                       FOCUS,
                     )}
