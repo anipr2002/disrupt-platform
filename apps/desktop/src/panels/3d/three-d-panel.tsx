@@ -1,0 +1,510 @@
+"use client";
+
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { FOCUS, NUMBER } from "@/components/ui/styles";
+import {
+  applyKey,
+  type Orbit,
+  panned,
+  turned,
+  viewKey,
+  zoomed,
+} from "@/lib/scene/view";
+import type { PanelProps, Topic } from "../context";
+import { decodeAnswer, type ThreeDAnswer } from "./answer";
+import {
+  cameraOf,
+  DEFAULT_CAMERA,
+  DEFAULT_POINT_SIZE,
+  DEFAULT_URDF,
+  hasPoints,
+  isDrawn,
+  kindOf,
+  orbitOf,
+  type ThreeDConfig,
+  topicVisible,
+  urdfLayer,
+} from "./config";
+import { ThreeDRenderer } from "./renderer";
+
+/** Degrees the view turns for each pixel dragged. */
+const TURN_PER_PIXEL = 0.35;
+/** The most points asked for, however large the view: the engine's limit. */
+const MOST_POINTS = 1_000_000;
+/** How long after the camera stops moving it is kept in the settings. */
+const KEEP_CAMERA_MS = 400;
+
+/** What the overlays show; changes only when what is missing or chosen changes. */
+interface Status {
+  displayFrame: string | null;
+  fixedFrame: string | null;
+  frames: string[];
+  problems: string[];
+  waiting: string | null;
+}
+
+/** What the panel asks its processor, from its settings and the source's topics. */
+function question(
+  config: ThreeDConfig,
+  topics: readonly Topic[],
+  after: string | null,
+  budget: number,
+) {
+  const urdf = urdfLayer(config)?.layer ?? DEFAULT_URDF;
+  const asked: Record<string, unknown> = {};
+  for (const topic of topics) {
+    if (!isDrawn(kindOf(topic.schemaName))) continue;
+    const settings = config.topics?.[topic.name];
+    asked[topic.name] = {
+      visible: topicVisible(settings),
+      colorMode: settings?.colorMode ?? null,
+      colorField: settings?.colorField ?? null,
+      decayTime: settings?.decayTime ?? 0,
+    };
+  }
+  return {
+    after,
+    displayFrame: config.followTf || null,
+    followMode: config.followMode ?? "follow-pose",
+    budget,
+    topics: asked,
+    urdf: {
+      visible: urdf.visible !== false,
+      sourceType: urdf.sourceType ?? "topic",
+      topic: urdf.topic || "/robot_description",
+      url: urdf.url ?? "",
+      filePath: urdf.filePath ?? "",
+      displayMode: urdf.displayMode ?? "auto",
+    },
+  };
+}
+
+/** The topics the panel needs: transforms, joint states, its URDF and what it draws. */
+function wantedTopics(
+  config: ThreeDConfig,
+  topics: readonly Topic[],
+): string[] {
+  const urdf = urdfLayer(config)?.layer ?? DEFAULT_URDF;
+  const urdfTopic =
+    urdf.visible !== false && (urdf.sourceType ?? "topic") === "topic"
+      ? urdf.topic || "/robot_description"
+      : null;
+  return topics
+    .filter((topic) => {
+      const kind = kindOf(topic.schemaName);
+      if (kind === "transforms" || kind === "joints") return true;
+      if (kind === "description") return topic.name === urdfTopic;
+      return isDrawn(kind) && topicVisible(config.topics?.[topic.name]);
+    })
+    .map((topic) => topic.name);
+}
+
+function statusOf(
+  answer: ThreeDAnswer,
+  meshFailures: { url: string; why: string }[],
+): Status {
+  const { head } = answer;
+  const problems: string[] = [];
+  if (head.robot?.problem) problems.push(`URDF: ${head.robot.problem}`);
+  for (const missing of head.missing) {
+    problems.push(
+      missing.topic
+        ? `${missing.topic === "urdf" ? "URDF" : missing.topic} in ${missing.frame}: ${missing.why}`
+        : missing.why,
+    );
+  }
+  for (const failure of meshFailures) {
+    problems.push(`Mesh ${failure.url}: ${failure.why}`);
+  }
+  for (const topic of head.topics) {
+    for (const problem of topic.problems)
+      problems.push(`${topic.topic}: ${problem}`);
+  }
+  for (const refused of head.transforms) {
+    problems.push(
+      `${refused.topic}: ${refused.count} ${refused.count === 1 ? "transform" : "transforms"} not kept: ${refused.last}`,
+    );
+  }
+  return {
+    displayFrame: head.displayFrame,
+    fixedFrame: head.fixedFrame,
+    frames: head.frames.map((f) => f.name),
+    problems,
+    waiting:
+      head.frames.length === 0
+        ? "Waiting for transforms"
+        : head.fixedFrame === null
+          ? "No display frame yet"
+          : null,
+  };
+}
+
+/** The 3D panel: the robot, its scans, clouds and markers, placed by its transforms. */
+export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
+  const { config, setConfig, topics, data, source } = context;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<ThreeDRenderer | null>(null);
+  const configRef = useRef(config);
+  configRef.current = config;
+  const topicsRef = useRef(topics);
+  topicsRef.current = topics;
+  const orbitRef = useRef<Orbit>(orbitOf(config.cameraState));
+  const dirtyRef = useRef(true);
+  /** Asks for a drawing at once, for settings just changed; set by the ask loop. */
+  const askNowRef = useRef<() => void>(() => {});
+  const [status, setStatus] = useState<Status | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const statusKeyRef = useRef("");
+
+  const report = useCallback((next: Status) => {
+    const key = JSON.stringify(next);
+    if (key === statusKeyRef.current) return;
+    statusKeyRef.current = key;
+    setStatus(next);
+  }, []);
+
+  // The renderer, made once, drawing only when something changed.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const renderer = new ThreeDRenderer(
+      canvas,
+      async (url) => {
+        const reply = await data.ask("three_d", { asset: url });
+        if (!(reply instanceof ArrayBuffer)) {
+          throw new Error("the processor did not answer with the file");
+        }
+        return reply;
+      },
+      () => {
+        dirtyRef.current = true;
+      },
+    );
+    rendererRef.current = renderer;
+    renderer.setOrbit(orbitRef.current);
+    renderer.set(null, configRef.current);
+    let frame = 0;
+    const draw = () => {
+      if (renderer.resize()) dirtyRef.current = true;
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        renderer.render();
+      }
+      frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(frame);
+      renderer.dispose();
+      rendererRef.current = null;
+    };
+  }, [data]);
+
+  // Asking for drawings: one waiting for a change at a time, and one at once whenever
+  // the settings change. A late answer to an older question is dropped.
+  useEffect(() => {
+    let alive = true;
+    let seq: string | null = null;
+    let asked = 0;
+    let applied = 0;
+    const budget = () =>
+      Math.max(
+        10_000,
+        Math.min(MOST_POINTS, rendererRef.current?.pixels ?? 300_000),
+      );
+    const ask = async (fresh: boolean): Promise<void> => {
+      const number = ++asked;
+      const body = question(
+        configRef.current,
+        topicsRef.current,
+        fresh ? null : seq,
+        budget(),
+      );
+      try {
+        const reply = await data.ask("three_d", body);
+        if (!alive || number < applied) return;
+        if (!(reply instanceof ArrayBuffer)) {
+          throw new Error("the 3D processor did not answer with a drawing");
+        }
+        applied = number;
+        const answer = decodeAnswer(reply);
+        seq = answer.head.seq;
+        const renderer = rendererRef.current;
+        if (!renderer) return;
+        renderer.set(answer, configRef.current);
+        dirtyRef.current = true;
+        report(statusOf(answer, renderer.meshFailures()));
+        setProblem(null);
+      } catch (error) {
+        if (!alive) return;
+        setProblem(error instanceof Error ? error.message : String(error));
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    };
+    askNowRef.current = () => {
+      void ask(true);
+    };
+    (async () => {
+      while (alive) {
+        await ask(false);
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    })();
+    return () => {
+      alive = false;
+      askNowRef.current = () => {};
+    };
+  }, [data, report]);
+
+  // New settings: drawn again from the last answer at once, and asked for afresh.
+  useEffect(() => {
+    rendererRef.current?.set(null, config);
+    dirtyRef.current = true;
+    askNowRef.current();
+  }, [config]);
+
+  // The camera, when the settings move it: a layout opened, an undo.
+  const cameraKey = JSON.stringify(config.cameraState ?? null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the camera's value
+  useEffect(() => {
+    orbitRef.current = orbitOf(configRef.current.cameraState);
+    rendererRef.current?.setOrbit(orbitRef.current);
+    dirtyRef.current = true;
+  }, [cameraKey]);
+
+  // Another source: its meshes may differ under the same names.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: forgets when the source changes
+  useEffect(() => {
+    rendererRef.current?.forgetMeshes();
+  }, [source.name]);
+
+  // What the panel needs from the source.
+  const wanted = useMemo(() => wantedTopics(config, topics), [config, topics]);
+  const wantedKey = wanted.join("\n");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the list's value
+  useEffect(() => {
+    data.want(wanted);
+  }, [data, wantedKey]);
+  useEffect(() => () => data.want([]), [data]);
+
+  // Each drawable topic offered gets its own settings, so the settings list it.
+  useEffect(() => {
+    const kept = config.topics ?? {};
+    const added = topics.filter(
+      (t) => isDrawn(kindOf(t.schemaName)) && !(t.name in kept),
+    );
+    if (added.length === 0) return;
+    setConfig((now) => ({
+      ...now,
+      topics: {
+        ...(now.topics ?? {}),
+        ...Object.fromEntries(
+          added.map((t) => [
+            t.name,
+            hasPoints(kindOf(t.schemaName))
+              ? { visible: true, pointSize: DEFAULT_POINT_SIZE }
+              : { visible: true },
+          ]),
+        ),
+      },
+    }));
+  }, [topics, config.topics, setConfig]);
+
+  // Moving the view.
+  const keepTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const moveView = useCallback(
+    (change: (orbit: Orbit) => Orbit) => {
+      orbitRef.current = change(orbitRef.current);
+      rendererRef.current?.setOrbit(orbitRef.current);
+      dirtyRef.current = true;
+      if (keepTimer.current) clearTimeout(keepTimer.current);
+      keepTimer.current = setTimeout(() => {
+        setConfig((now) => ({
+          ...now,
+          cameraState: cameraOf(orbitRef.current, now.cameraState),
+        }));
+      }, KEEP_CAMERA_MS);
+    },
+    [setConfig],
+  );
+  useEffect(
+    () => () => {
+      if (keepTimer.current) clearTimeout(keepTimer.current);
+    },
+    [],
+  );
+
+  const drag = useRef<{ x: number; y: number; pan: boolean } | null>(null);
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.target !== canvasRef.current) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      x: event.clientX,
+      y: event.clientY,
+      pan: event.button !== 0 || event.shiftKey,
+    };
+    canvasRef.current?.focus();
+  };
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const was = drag.current;
+    if (!was) return;
+    const dx = event.clientX - was.x;
+    const dy = event.clientY - was.y;
+    was.x = event.clientX;
+    was.y = event.clientY;
+    const height = Math.max(1, canvasRef.current?.clientHeight ?? 1);
+    moveView((orbit) =>
+      was.pan
+        ? panned(orbit, -dx / height, dy / height)
+        : turned(orbit, -dx * TURN_PER_PIXEL, dy * TURN_PER_PIXEL),
+    );
+  };
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    drag.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+  // Wheel zoom, not passive, so the page behind does not scroll.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const factor = Math.exp(-event.deltaY * 0.0015);
+      moveView((orbit) => zoomed(orbit, factor));
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [moveView]);
+  const onKeyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
+    const key = viewKey(event);
+    if (!key) return;
+    event.preventDefault();
+    moveView((orbit) => applyKey(orbit, key, orbitOf(DEFAULT_CAMERA)));
+  };
+
+  const chooseFrame = (frame: string | null) => {
+    setChoosing(false);
+    setConfig((now) => {
+      const next = { ...now };
+      if (frame === null) delete next.followTf;
+      else next.followTf = frame;
+      return next;
+    });
+  };
+
+  const shownProblems = status?.problems.slice(0, 4) ?? [];
+  const moreProblems = (status?.problems.length ?? 0) - shownProblems.length;
+
+  return (
+    <div
+      data-testid="three-d-panel"
+      role="application"
+      className="relative size-full overflow-hidden bg-white"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <canvas
+        ref={canvasRef}
+        tabIndex={0}
+        aria-label="3D view: drag to turn, Shift-drag or right-drag to move, scroll to zoom, arrow keys to turn"
+        onKeyDown={onKeyDown}
+        className={`block size-full touch-none outline-none ${FOCUS}`}
+      />
+
+      <div className="pointer-events-none absolute inset-x-2 top-1.5 flex items-start gap-2 text-[12px] tracking-tight">
+        <div className="pointer-events-auto relative">
+          <button
+            type="button"
+            data-testid="three-d-display-frame"
+            onClick={() => setChoosing((open) => !open)}
+            className={`flex h-6 items-center gap-1.5 rounded-full px-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 ${FOCUS}`}
+            title="Display frame: what the view follows"
+          >
+            <span className={`${NUMBER} text-zinc-800`}>
+              {status?.displayFrame ?? "No frame"}
+            </span>
+            {status?.fixedFrame &&
+              status.fixedFrame !== status.displayFrame && (
+                <span className="text-zinc-400">in {status.fixedFrame}</span>
+              )}
+          </button>
+          {choosing && (
+            <div
+              data-testid="three-d-frames"
+              role="menu"
+              className="absolute top-7 left-0 z-10 max-h-64 w-56 overflow-y-auto rounded-xl bg-white p-1 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_8px_24px_-6px_rgba(0,0,0,0.18)]"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setChoosing(false);
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => chooseFrame(null)}
+                className={`flex h-7 w-full items-center rounded-lg px-2 text-left text-zinc-500 hover:bg-zinc-100 ${FOCUS}`}
+              >
+                Choose for me
+              </button>
+              {(status?.frames ?? []).map((frame) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  key={frame}
+                  onClick={() => chooseFrame(frame)}
+                  className={`flex h-7 w-full items-center rounded-lg px-2 text-left hover:bg-zinc-100 ${NUMBER} ${
+                    frame === status?.displayFrame
+                      ? "text-indigo-600"
+                      : "text-zinc-800"
+                  } ${FOCUS}`}
+                >
+                  {frame}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {(status?.waiting || problem) && (
+        <p
+          data-testid="three-d-waiting"
+          className="pointer-events-none absolute inset-0 grid place-items-center px-6 text-center text-[13px] text-pretty text-zinc-500"
+        >
+          {problem ?? status?.waiting}
+        </p>
+      )}
+
+      {shownProblems.length > 0 && (
+        <ul
+          data-testid="three-d-problems"
+          className="pointer-events-none absolute inset-x-2 bottom-1.5 flex flex-col gap-0.5 text-[12px] tracking-tight text-pretty text-zinc-500"
+        >
+          {shownProblems.map((line) => (
+            <li key={line} className="truncate" title={line}>
+              {line}
+            </li>
+          ))}
+          {moreProblems > 0 && (
+            <li className="text-zinc-400">
+              {moreProblems} more {moreProblems === 1 ? "problem" : "problems"}
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
