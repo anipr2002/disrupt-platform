@@ -1,0 +1,540 @@
+"use client";
+
+import { clsx } from "clsx";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  activatePage,
+  addPage,
+  addPanel,
+  type Config,
+  changePanel,
+  findPanel,
+  type Node,
+  type Panel,
+  removePage,
+  removePanel,
+  renamePage,
+  splitPanel,
+  type TabPanel,
+} from "@/lib/dashboard/layout";
+import { freshPanelId, panelTitle } from "@/lib/dashboard/panels";
+import type { DataLink } from "@/lib/datalink/client";
+import type { PanelData, PanelMoment, Source, Topic } from "@/panels/context";
+import { type PanelEnvironment, RegistryPanel } from "@/panels/host";
+import { PANELS } from "@/panels/list";
+import { foxgloveName } from "@/panels/names";
+import { findDefinition } from "@/panels/registry";
+import { SettingsPanel } from "@/panels/settings/settings-panel";
+import { PlusIcon, XIcon } from "../icons/bulk.generated";
+import { FOCUS, PILL_BUTTON } from "../ui/styles";
+import { DashboardGrid, ROOM } from "./grid";
+import {
+  type MenuItem,
+  menuItems,
+  type NewPanel,
+  PanelMenu,
+} from "./panel-menu";
+
+/** The most arrangements kept to undo. */
+const MOST_UNDO = 100;
+/** Changes to one panel's settings this close together are undone as one. */
+const ONE_EDIT_MS = 600;
+/** How often a source's topics are asked for while a panel may want them. */
+const TOPICS_EVERY_MS = 3000;
+
+const randomId = () => crypto.randomUUID().replaceAll("-", "");
+
+type GridProps = Parameters<typeof DashboardGrid>[0];
+
+interface Props
+  extends Omit<
+    GridProps,
+    "onAddBeside" | "onSettings" | "hasSettings" | "onSplit" | "empty"
+  > {
+  /** The dashboard shown; a new one starts a new history of changes. */
+  dashboardId: string | null;
+  /** The source the dashboard shows. */
+  source: Source;
+  link: DataLink;
+  /** Each panel's own data, by its id. */
+  data: (id: string) => PanelData;
+  /** The moment the dashboard shows. */
+  moment: PanelMoment;
+  /** The source's own panels for the "Add panel" menu, before the registry's. */
+  extra?: readonly MenuItem[];
+  /** Shown with no panels, under what the dashboard says itself. */
+  empty?: ReactNode;
+}
+
+/**
+ * A source's dashboard, as Foxglove's: panels of every kind tiled, dragged by their
+ * tabs onto another's edge or middle, resized by the hairlines between them, each with
+ * a toolbar on hover (add a panel beside it, its settings, split it, fill the page,
+ * close it). Panels of the registry (`src/panels/`) are drawn with their context; a
+ * Tab panel's tabs each hold an arrangement; a panel of a type the app does not draw
+ * yet keeps its tile and settings.
+ *
+ * Keys, wherever the keyboard is but in a text field: `,` opens the settings of the
+ * panel the keyboard is in, Esc closes them; Cmd+Z (Ctrl+Z) undoes a change to the
+ * arrangement or a panel's settings and Cmd+Shift+Z (Ctrl+Shift+Z, Ctrl+Y) does it
+ * again.
+ */
+export function PanelDashboard({
+  dashboardId,
+  source,
+  link,
+  data,
+  moment,
+  extra = [],
+  empty,
+  layout,
+  onLayout,
+  focused,
+  onFocus,
+  placedRef,
+  renderPanel,
+  mac,
+  ...grid
+}: Props) {
+  // ── Changes, undone and done again ──────────────────────────────────────────────
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const history = useRef({
+    undo: [] as (Node | null)[],
+    redo: [] as (Node | null)[],
+    lastKey: null as string | null,
+    lastAt: 0,
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new dashboard is what resets it
+  useEffect(() => {
+    history.current = { undo: [], redo: [], lastKey: null, lastAt: 0 };
+  }, [dashboardId]);
+
+  /** Puts `next` in place, to be undone; changes of one `key` close together as one. */
+  const change = useCallback(
+    (next: Node | null, key: string | null = null) => {
+      const now = layoutRef.current;
+      if (next === now) return;
+      const h = history.current;
+      const at = performance.now();
+      const joined =
+        key !== null && key === h.lastKey && at - h.lastAt < ONE_EDIT_MS;
+      if (!joined) {
+        h.undo.push(now);
+        if (h.undo.length > MOST_UNDO) h.undo.shift();
+      }
+      h.redo = [];
+      h.lastKey = key;
+      h.lastAt = at;
+      layoutRef.current = next;
+      onLayout(next);
+    },
+    [onLayout],
+  );
+
+  const step = useCallback(
+    (back: boolean) => {
+      const h = history.current;
+      const from = back ? h.undo : h.redo;
+      const to = back ? h.redo : h.undo;
+      if (from.length === 0) return;
+      const next = from.pop() ?? null;
+      to.push(layoutRef.current);
+      h.lastKey = null;
+      layoutRef.current = next;
+      onLayout(next);
+    },
+    [onLayout],
+  );
+
+  // ── Settings ────────────────────────────────────────────────────────────────────
+  const [settingsOf, setSettingsOf] = useState<string | null>(null);
+  const editing = settingsOf ? findPanel(layout, settingsOf) : undefined;
+  useEffect(() => {
+    if (settingsOf && !findPanel(layout, settingsOf)) setSettingsOf(null);
+  }, [layout, settingsOf]);
+  const hasSettings = useCallback((panel: Panel) => panel.kind === "panel", []);
+  const setConfig = useCallback(
+    (id: string, config: Config) =>
+      change(
+        changePanel(layoutRef.current, id, (panel) =>
+          panel.kind === "panel" ? { ...panel, config } : panel,
+        ),
+        `config:${id}`,
+      ),
+    [change],
+  );
+
+  // ── Keys ────────────────────────────────────────────────────────────────────────
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable=true]"))
+        return;
+      const command = mac ? event.metaKey : event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (command && !event.altKey && (key === "z" || (!mac && key === "y"))) {
+        event.preventDefault();
+        step(key === "z" && !event.shiftKey);
+        return;
+      }
+      if (event.key === "," && !command && !event.altKey) {
+        const id = focusedRef.current;
+        const panel = id ? findPanel(layoutRef.current, id) : undefined;
+        if (!panel || !hasSettings(panel)) return;
+        event.preventDefault();
+        setSettingsOf(panel.id);
+        return;
+      }
+      if (event.key === "Escape" && settingsOf) {
+        event.preventDefault();
+        setSettingsOf(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mac, step, hasSettings, settingsOf]);
+
+  // ── The source, as panels see it ────────────────────────────────────────────────
+  const [topics, setTopics] = useState<readonly Topic[]>([]);
+  const wantsTopics = useMemo(
+    () =>
+      JSON.stringify(layout).includes('"kind":"panel"') ||
+      editing !== undefined,
+    [layout, editing],
+  );
+  useEffect(() => {
+    if (!wantsTopics) return;
+    let current = true;
+    const ask = () =>
+      link
+        .sourceTopics()
+        .then((listed) => {
+          if (!current) return;
+          const next = listed
+            .map((t) => ({
+              name: t.topic,
+              schemaName: t.schema,
+              encoding: t.encoding,
+              schemaEncoding: t.schemaEncoding,
+            }))
+            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+          setTopics((now) =>
+            JSON.stringify(now) === JSON.stringify(next) ? now : next,
+          );
+        })
+        .catch(() => {});
+    void ask();
+    const asking = setInterval(ask, TOPICS_EVERY_MS);
+    return () => {
+      current = false;
+      clearInterval(asking);
+    };
+  }, [link, wantsTopics]);
+  const environment = useMemo<PanelEnvironment>(
+    () => ({
+      panels: PANELS,
+      source,
+      topics,
+      moment,
+      data,
+    }),
+    [source, topics, moment, data],
+  );
+
+  // ── Adding panels ───────────────────────────────────────────────────────────────
+  const items = useMemo(
+    () => menuItems(PANELS, source.kind, extra),
+    [source.kind, extra],
+  );
+  const [menu, setMenu] = useState<{
+    anchor: Element | null;
+    near: string | null;
+    instant: boolean;
+  } | null>(null);
+  const emptyButton = useRef<HTMLButtonElement>(null);
+  const add = (made: NewPanel, near: string | null) => {
+    const now = layoutRef.current;
+    const base = made.kind === "panel" ? made.type : made.kind;
+    const panel = { ...made, id: freshPanelId(base, now, randomId) } as Panel;
+    const at = near && findPanel(now, near) ? near : focusedRef.current;
+    const rect = at ? placedRef.current?.panels.get(at) : undefined;
+    const zone = rect && rect.height > rect.width ? "bottom" : "right";
+    const next = addPanel(
+      now,
+      panel,
+      at && findPanel(now, at) ? at : null,
+      zone,
+    );
+    if (next === now) return;
+    change(next);
+    onFocus(panel.id);
+  };
+
+  // ── Drawing panels ──────────────────────────────────────────────────────────────
+  const draw = (panel: Panel): ReactNode => {
+    if (panel.kind === "panel") {
+      return (
+        <RegistryPanel
+          panel={panel}
+          environment={environment}
+          onConfig={(config) => setConfig(panel.id, config)}
+        />
+      );
+    }
+    if (panel.kind === "tab") {
+      return (
+        <TabPanelBar
+          panel={panel}
+          onLayout={(edit) => change(edit(layoutRef.current))}
+        />
+      );
+    }
+    return renderPanel(panel);
+  };
+
+  const definition =
+    editing?.kind === "panel"
+      ? findDefinition(PANELS, editing.type)
+      : undefined;
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      <DashboardGrid
+        {...grid}
+        layout={layout}
+        onLayout={(next) => change(next)}
+        focused={focused}
+        onFocus={onFocus}
+        placedRef={placedRef}
+        renderPanel={draw}
+        mac={mac}
+        clear={(panel) => panel.kind !== "panel" && grid.clear(panel)}
+        onClose={(id) => change(removePanel(layoutRef.current, id))}
+        onAddBeside={(panel, anchor, fromKeys) =>
+          setMenu({ anchor, near: panel.id, instant: fromKeys })
+        }
+        onSettings={(panel) => setSettingsOf(panel.id)}
+        hasSettings={hasSettings}
+        onSplit={(panel, zone) => {
+          const made = splitPanel(layoutRef.current, panel.id, zone, (p) =>
+            freshPanelId(
+              p.kind === "panel" ? p.type : p.kind,
+              layoutRef.current,
+              randomId,
+            ),
+          );
+          if (made.id) {
+            change(made.layout);
+            onFocus(made.id);
+          }
+        }}
+        empty={
+          <div className="absolute inset-0 grid place-items-center">
+            <div className="flex max-w-xs flex-col items-center gap-3 text-center">
+              <p className="text-[13px] text-pretty text-zinc-500">
+                Nothing on this dashboard yet. Add a panel, then drag its tab
+                onto another's edge to split the page or onto its middle to
+                stack them.
+              </p>
+              <button
+                ref={emptyButton}
+                type="button"
+                data-testid="dashboard-add-first"
+                onClick={(event) =>
+                  setMenu({
+                    anchor: emptyButton.current,
+                    near: null,
+                    instant: event.detail === 0,
+                  })
+                }
+                className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
+              >
+                <PlusIcon className="size-3.5" />
+                Add panel
+              </button>
+              {empty}
+            </div>
+          </div>
+        }
+      />
+      {editing && (
+        <div className="w-80 shrink-0">
+          <SettingsPanel
+            title={panelTitle(editing)}
+            kind={editing.kind === "panel" ? foxgloveName(editing.type) : "Tab"}
+            tree={
+              definition ? definition.settings(editingConfig(editing)) : null
+            }
+            config={editingConfig(editing)}
+            onChange={(config) => setConfig(editing.id, config)}
+            topics={topics}
+            link={source.kind === "machine" ? null : link}
+            onClose={() => setSettingsOf(null)}
+          />
+        </div>
+      )}
+      <PanelMenu
+        open={menu !== null}
+        anchor={menu?.anchor ?? null}
+        items={items}
+        instant={menu?.instant ?? false}
+        onChoose={(item) => add(item.make(), menu?.near ?? null)}
+        onClose={() => setMenu(null)}
+      />
+    </div>
+  );
+}
+
+/** The settings the settings panel edits: the registry's defaults under what is kept. */
+function editingConfig(panel: Panel): Config {
+  if (panel.kind !== "panel") return {};
+  const definition = findDefinition(PANELS, panel.type);
+  return definition
+    ? { ...structuredClone(definition.defaultConfig), ...panel.config }
+    : panel.config;
+}
+
+const PAGE_TAB =
+  "group/page relative flex h-full max-w-48 shrink-0 cursor-default items-center gap-1 truncate pr-1 pl-3 text-[13px] whitespace-nowrap";
+
+/**
+ * Foxglove's Tab panel's own row of tabs, above what its tab shown holds (placed by the
+ * grid under it): press one to show it, double-click to rename it, add one, close one.
+ */
+function TabPanelBar({
+  panel,
+  onLayout,
+}: {
+  panel: TabPanel;
+  onLayout: (edit: (layout: Node | null) => Node | null) => void;
+}) {
+  const [renaming, setRenaming] = useState<number | null>(null);
+  const [title, setTitle] = useState("");
+  const commit = () => {
+    if (renaming !== null) {
+      const page = renaming;
+      onLayout((layout) => renamePage(layout, panel.id, page, title));
+    }
+    setRenaming(null);
+  };
+  return (
+    <div className="flex size-full flex-col">
+      <div
+        role="tablist"
+        aria-label={`Tabs of ${panelTitle(panel)}`}
+        data-testid="tab-panel-bar"
+        className="flex shrink-0 items-center border-b border-zinc-100 bg-zinc-50/60 pr-1 [scrollbar-width:none]"
+        style={{ height: ROOM.pageBar }}
+      >
+        <div className="flex h-full min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]">
+          {panel.tabs.map((page, index) => {
+            const active = index === panel.active;
+            const label = page.title || `Tab ${index + 1}`;
+            return renaming === index ? (
+              <input
+                // biome-ignore lint/suspicious/noArrayIndexKey: a tab is its place in the row
+                key={index}
+                aria-label="Tab title"
+                value={title}
+                // biome-ignore lint/a11y/noAutofocus: opened to rename the tab
+                autoFocus
+                onChange={(event) => setTitle(event.target.value)}
+                onBlur={commit}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") commit();
+                  if (event.key === "Escape") setRenaming(null);
+                }}
+                className={`mx-1 h-6 w-32 rounded-md bg-white px-2 text-[13px] ${FOCUS}`}
+              />
+            ) : (
+              <div
+                // biome-ignore lint/suspicious/noArrayIndexKey: as above
+                key={index}
+                className={clsx(
+                  PAGE_TAB,
+                  active
+                    ? "text-zinc-900"
+                    : "text-zinc-400 hover:text-zinc-700",
+                )}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="tab-panel-page"
+                  aria-selected={active}
+                  title={`${label}. Double-click to rename it.`}
+                  onClick={() =>
+                    onLayout((layout) => activatePage(layout, panel.id, index))
+                  }
+                  onDoubleClick={() => {
+                    setTitle(page.title);
+                    setRenaming(index);
+                  }}
+                  className={`truncate outline-none ${FOCUS}`}
+                >
+                  {label}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Close the tab ${label}`}
+                  title="Close the tab"
+                  onClick={() =>
+                    onLayout((layout) => removePage(layout, panel.id, index))
+                  }
+                  className={clsx(
+                    "grid size-5 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700",
+                    active
+                      ? "opacity-100"
+                      : "opacity-0 group-hover/page:opacity-100",
+                    FOCUS,
+                  )}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          data-testid="tab-panel-add"
+          aria-label="Add a tab"
+          title="Add a tab"
+          onClick={() =>
+            onLayout((layout) =>
+              addPage(layout, panel.id, `Tab ${panel.tabs.length + 1}`),
+            )
+          }
+          className="grid size-6 place-items-center rounded-md text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700"
+        >
+          <PlusIcon className="size-3.5" />
+        </button>
+      </div>
+      {panel.tabs.length === 0 ? (
+        <p className="px-3 py-2 text-[13px] text-zinc-500">
+          No tabs. Add one, then drag panels into it.
+        </p>
+      ) : (
+        !panel.tabs[panel.active]?.layout && (
+          <p
+            data-testid="tab-panel-empty"
+            className="pointer-events-none px-3 py-2 text-[13px] text-zinc-500"
+          >
+            Drag a panel's tab here to put it in this tab.
+          </p>
+        )
+      )}
+    </div>
+  );
+}
