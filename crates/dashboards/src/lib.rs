@@ -122,6 +122,14 @@ pub enum Panel {
         /// Signal names. At most 8.
         signals: Vec<String>,
     },
+    /// The latest message on one topic of a live source, such as a ROS bridge, decoded
+    /// as a tree.
+    RawMessages {
+        /// Unique within the dashboard.
+        id: String,
+        /// The topic, such as `/odom`.
+        topic: String,
+    },
 }
 
 impl Panel {
@@ -133,7 +141,8 @@ impl Panel {
             | Self::Camera { id, .. }
             | Self::Control { id, .. }
             | Self::Log { id }
-            | Self::Readings { id, .. } => id,
+            | Self::Readings { id, .. }
+            | Self::RawMessages { id, .. } => id,
         }
     }
 }
@@ -496,6 +505,7 @@ fn check_panel(panel: &Panel, ids: &mut Vec<String>) -> Result<(), DashboardErro
         }
         Panel::Camera { camera, .. } => named("camera", camera),
         Panel::Control { component, .. } => named("component", component),
+        Panel::RawMessages { topic, .. } => named("topic", topic),
         Panel::Scene { .. } | Panel::Log { .. } => Ok(()),
     }
 }
@@ -925,6 +935,36 @@ mod tests {
         assert_eq!(
             check(dashboard("d", Some(layout))),
             Err(invalid("panel \"c\" needs a camera"))
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_a_raw_messages_panel_with_no_topic() {
+        let layout = tabs(vec![Panel::RawMessages {
+            id: "r".to_owned(),
+            topic: "".to_owned(),
+        }]);
+
+        assert_eq!(
+            check(dashboard("d", Some(layout))),
+            Err(invalid("panel \"r\" needs a topic"))
+        );
+    }
+
+    #[test]
+    fn a_raw_messages_panel_should_read_from_the_json_the_app_writes() {
+        let json = r#"{"id":"d","name":"Bridge","layout":{"kind":"tabs","active":0,
+            "panels":[{"kind":"raw_messages","id":"raw","topic":"/fixture/pose"}]}}"#;
+
+        let read: Result<Dashboard, _> = serde_json::from_str(json);
+
+        let checked = read.map(check);
+        assert!(
+            matches!(&checked, Ok(Ok(d)) if d.layout == Some(tabs(vec![Panel::RawMessages {
+                id: "raw".to_owned(),
+                topic: "/fixture/pose".to_owned(),
+            }]))),
+            "{checked:?}"
         );
     }
 
