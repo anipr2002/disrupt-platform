@@ -632,6 +632,32 @@ mod tests {
         );
     }
 
+    /// A payload of one point whose header claims `points`: refused before anything is
+    /// allocated for them, one way or the other.
+    fn claiming(points: u32) -> Vec<u8> {
+        let mut payload = encode(cloud_with_position(&[[0.0; 3]]), Method::Sequential, 0);
+        // After the eleven bytes of header, with no metadata: the point count.
+        payload[11..15].copy_from_slice(&points.to_le_bytes());
+        payload
+    }
+
+    #[test]
+    fn decode_draco_should_refuse_a_header_claiming_more_than_256_mib_of_positions() {
+        // 22,369,622 points of 12 bytes: 268,435,464 bytes, 8 over the limit.
+        let result = decode_draco(&claiming(22_369_622));
+
+        assert!(matches!(result, Err(CloudError::TooLarge(_))), "{result:?}");
+    }
+
+    #[test]
+    fn decode_draco_should_let_a_header_claim_up_to_256_mib_of_positions() {
+        // 22,369,621 points: 268,435,452 bytes, under the limit, so the payload is refused
+        // only for not holding them.
+        let result = decode_draco(&claiming(22_369_621));
+
+        assert!(matches!(result, Err(CloudError::Draco(_))), "{result:?}");
+    }
+
     #[test]
     fn max_decoded_bytes_should_be_foxgloves_safety_limit() {
         assert_eq!(MAX_DECODED_BYTES, 268_435_456);
