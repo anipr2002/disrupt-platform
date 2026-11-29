@@ -1,0 +1,1074 @@
+//! Recordings played back as the source: MCAP files, ROS 1 bags, ROS 2 bags in SQLite and
+//! PX4 ULog files (`disrupt_files`), on this computer or at an `http://` or `https://`
+//! URL, one or several merged into one by log time.
+//!
+//! Playback follows Foxglove's. A clock runs at a speed from 0.01× to 5× ([`SPEEDS`]),
+//! and a thread of its own hands the processors every message of a wanted topic once
+//! the clock reaches its log time, in log-time order. Pausing stops the clock; a seek
+//! moves it, restarts the processors and gives them each wanted topic's latest message
+//! at or before the new time, so latched data such as `/tf_static` or a map shows at
+//! once; opening does the same at the recording's start. At the end, playback loops to
+//! the start when looping is on, and otherwise pauses there. A topic wanted while paused
+//! or playing is given its latest message at once in the same way.
+//!
+//! Reading blocks, and is done only on the player's thread and on the panels' own; what
+//! is read ahead is bounded by bytes (`disrupt_files::READ_AHEAD`). The topic list gives
+//! each topic's rate over the whole recording, from the counts the files hold, since
+//! nothing has to be subscribed to know it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use disrupt_files::{Channel, Http, Recording, Source, Topics};
+
+use crate::problems::{Kind as ProblemKind, Level, Problem};
+use crate::processor::{Message, Why};
+use crate::source::{Feed, Recorded};
+use crate::sources::{Kind, State, Status, TopicInfo, lock, now_ns};
+use crate::topic::{SchemaRef, Topic};
+
+/// The speeds playback offers, as Foxglove's playback bar does.
+pub const SPEEDS: [f64; 11] = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 0.8, 1.0, 2.0, 3.0, 5.0];
+/// Messages handed to the processors in one go, at most.
+const MOST_AT_ONCE: usize = 4096;
+/// The longest the player sleeps before looking at the clock again while playing.
+const MOST_SLEEP: Duration = Duration::from_millis(50);
+
+/// Where playback of the files stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playback {
+    /// The log time of the recording's first message, in nanoseconds.
+    pub start_ns: u64,
+    /// The log time of its last message.
+    pub end_ns: u64,
+    /// The time the clock shows now: every message logged by then has been handed on.
+    pub at_ns: u64,
+    /// Whether the clock is running.
+    pub playing: bool,
+    /// How fast the clock runs against real time.
+    pub speed: f64,
+    /// Whether playback starts again at the start when it reaches the end.
+    pub looping: bool,
+}
+
+/// A change to playback; what is left out stays as it is. A seek comes first, then the
+/// rest, so `{seek, playing: true}` plays from the time sought.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlaybackChange {
+    /// Runs or stops the clock. Playing at the end starts again from the start.
+    pub playing: Option<bool>,
+    /// Moves the clock to this log time, kept within the recording.
+    pub seek_ns: Option<u64>,
+    /// Runs the clock at this speed, kept within 0.01× and 5×.
+    pub speed: Option<f64>,
+    /// Loops at the end, or not.
+    pub looping: Option<bool>,
+}
+
+/// Opens each of `paths` (a file, a ROS 2 bag's folder, or an `http://`, `https://` or
+/// `file://` URL) as one source. Blocks.
+pub(crate) fn open_recorded(paths: &[String]) -> Result<Recorded, String> {
+    let mut recordings = Vec::new();
+    for path in paths {
+        let path = path.trim();
+        if path.starts_with("http://") || path.starts_with("https://") {
+            recordings
+                .push(Recording::open_url(path, &Http::default()).map_err(|e| e.to_string())?);
+            continue;
+        }
+        let local = PathBuf::from(path.strip_prefix("file://").unwrap_or(path));
+        if local.is_dir() {
+            let inside = bag_folder(&local)?;
+            for file in inside {
+                recordings.push(Recording::open(&file).map_err(|e| e.to_string())?);
+            }
+        } else {
+            recordings.push(Recording::open(&local).map_err(|e| e.to_string())?);
+        }
+    }
+    let files = Source::from(recordings);
+    let summary = files.summary();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for channel in &summary.channels {
+        if let Some(count) = channel.message_count {
+            *counts.entry(channel.channel.topic.clone()).or_default() += count;
+        }
+    }
+    Ok(Recorded {
+        time: summary.time.clone(),
+        counts,
+        files,
+    })
+}
+
+/// The recordings in a ROS 2 bag's folder: its `.db3` and `.mcap` files, by name.
+fn bag_folder(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(folder)
+        .map_err(|error| format!("could not read {}: {error}", folder.display()))?;
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e == "db3" || e == "mcap")
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(format!(
+            "{} holds no .db3 or .mcap file to open",
+            folder.display()
+        ));
+    }
+    Ok(files)
+}
+
+/// How a channel is told apart when its pointer is not the one the summary gave.
+type ChannelKey = (String, String, String, String);
+
+fn key_of(channel: &Channel) -> ChannelKey {
+    let (name, encoding) = channel
+        .schema
+        .as_ref()
+        .map_or((String::new(), String::new()), |schema| {
+            (schema.name.clone(), schema.encoding.clone())
+        });
+    (
+        channel.topic.clone(),
+        channel.message_encoding.clone(),
+        name,
+        encoding,
+    )
+}
+
+/// One topic for each channel of the recordings: the same channel in two files, or a
+/// topic recorded on two channels with the same type, shares one.
+struct Cards {
+    /// Each topic by name: the first channel's, which the topic list shows.
+    topics: BTreeMap<Arc<str>, Arc<Topic>>,
+    /// Each channel's topic, by what tells channels apart.
+    by_key: HashMap<ChannelKey, Arc<Topic>>,
+    /// Each channel's topic, by the channel's address, the quick way.
+    by_pointer: Mutex<HashMap<usize, Arc<Topic>>>,
+    /// Topics recorded on channels of more than one type.
+    mixed: BTreeSet<String>,
+}
+
+impl Cards {
+    fn of(recorded: &Recorded) -> Self {
+        let summary = recorded.files.summary();
+        let mut topics: BTreeMap<Arc<str>, Arc<Topic>> = BTreeMap::new();
+        let mut by_key: HashMap<ChannelKey, Arc<Topic>> = HashMap::new();
+        let mut by_pointer = HashMap::new();
+        let mut mixed = BTreeSet::new();
+        for listed in &summary.channels {
+            let channel = &listed.channel;
+            let key = key_of(channel);
+            let topic = by_key
+                .entry(key)
+                .or_insert_with(|| {
+                    Arc::new(match &listed.unreadable {
+                        Some(why) => Topic::unreadable(&channel.topic, why.to_string()),
+                        None => Topic::new(
+                            &channel.topic,
+                            &channel.message_encoding,
+                            channel.schema.as_ref().map(|schema| SchemaRef {
+                                name: &schema.name,
+                                encoding: &schema.encoding,
+                                data: &schema.data,
+                            }),
+                        ),
+                    })
+                })
+                .clone();
+            by_pointer.insert(Arc::as_ptr(channel) as usize, Arc::clone(&topic));
+            match topics.get(channel.topic.as_str()) {
+                Some(first) if !Arc::ptr_eq(first, &topic) => {
+                    mixed.insert(channel.topic.clone());
+                }
+                Some(_) => {}
+                None => {
+                    topics.insert(Arc::clone(&topic.name), topic);
+                }
+            }
+        }
+        Self {
+            topics,
+            by_key,
+            by_pointer: Mutex::new(by_pointer),
+            mixed,
+        }
+    }
+
+    /// The topic of a message on `channel`.
+    fn topic(&self, channel: &Arc<Channel>) -> Arc<Topic> {
+        let pointer = Arc::as_ptr(channel) as usize;
+        if let Some(topic) = lock(&self.by_pointer).get(&pointer) {
+            return Arc::clone(topic);
+        }
+        let topic = self
+            .by_key
+            .get(&key_of(channel))
+            .cloned()
+            .unwrap_or_else(|| {
+                Arc::new(Topic::new(
+                    &channel.topic,
+                    &channel.message_encoding,
+                    channel.schema.as_ref().map(|schema| SchemaRef {
+                        name: &schema.name,
+                        encoding: &schema.encoding,
+                        data: &schema.data,
+                    }),
+                ))
+            });
+        lock(&self.by_pointer).insert(pointer, Arc::clone(&topic));
+        topic
+    }
+}
+
+/// The topics of the recordings, one per name.
+#[cfg(test)]
+pub(crate) fn topics_of(recorded: &Recorded) -> Vec<Arc<Topic>> {
+    Cards::of(recorded).topics.into_values().collect()
+}
+
+/// The clock and what the player is asked to do.
+#[derive(Debug)]
+struct Clock {
+    playing: bool,
+    speed: f64,
+    looping: bool,
+    /// Where the clock stood when it last started or stopped, or was moved.
+    at_ns: u64,
+    /// When it last started, while it runs.
+    since: Option<Instant>,
+    /// A seek to make, before anything else.
+    seek: Option<u64>,
+    /// The topics panels want changed.
+    wanted_changed: bool,
+    stop: bool,
+    /// Why reading the files last failed.
+    failed: Option<String>,
+}
+
+impl Clock {
+    /// The time the clock shows now, kept within the recording.
+    fn now(&self, end_ns: u64) -> u64 {
+        match self.since {
+            Some(since) if self.playing => {
+                let run = since.elapsed().as_secs_f64() * self.speed * 1e9;
+                // Rounded down, so a message is never handed on before its time.
+                let run = if run.is_finite() && run > 0.0 {
+                    run as u64
+                } else {
+                    0
+                };
+                self.at_ns.saturating_add(run).min(end_ns)
+            }
+            _ => self.at_ns,
+        }
+    }
+
+    /// Stops or starts the clock where it is.
+    fn set_playing(&mut self, playing: bool, end_ns: u64) {
+        self.at_ns = self.now(end_ns);
+        self.playing = playing;
+        self.since = playing.then(Instant::now);
+    }
+}
+
+struct Shared {
+    start_ns: u64,
+    end_ns: u64,
+    clock: Mutex<Clock>,
+    wake: Condvar,
+}
+
+impl Shared {
+    fn playback(&self, clock: &Clock) -> Playback {
+        Playback {
+            start_ns: self.start_ns,
+            end_ns: self.end_ns,
+            at_ns: clock.now(self.end_ns),
+            playing: clock.playing,
+            speed: clock.speed,
+            looping: clock.looping,
+        }
+    }
+}
+
+/// How far the player has gone and how far behind the clock it ran, for measuring.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerStats {
+    /// Messages handed to the processors.
+    pub delivered: u64,
+    /// The furthest a message was handed on after the clock reached it, in nanoseconds
+    /// of the recording's time.
+    pub most_behind_ns: u64,
+}
+
+/// Recordings open as the source, and the thread that plays them back.
+pub(crate) struct Files {
+    paths: Vec<String>,
+    name: String,
+    recorded: Arc<Recorded>,
+    cards: Arc<Cards>,
+    feed: Feed,
+    shared: Arc<Shared>,
+    stats: Arc<Mutex<PlayerStats>>,
+    opened_ns: i64,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Files {
+    /// Takes up `recorded` as the source, paused at its start, with each wanted topic's
+    /// first message handed on, and starts its player.
+    pub(crate) fn start(
+        paths: Vec<String>,
+        recorded: Recorded,
+        feed: Feed,
+    ) -> std::io::Result<Self> {
+        let recorded = Arc::new(recorded);
+        let cards = Arc::new(Cards::of(&recorded));
+        let (start_ns, end_ns) = recorded
+            .time
+            .as_ref()
+            .map_or((0, 0), |time| (*time.start(), *time.end()));
+        let name = paths.join(", ");
+        feed.open(
+            Some(name.clone()),
+            Some(Arc::clone(&recorded)),
+            cards.topics.values().cloned().collect(),
+        );
+        let shared = Arc::new(Shared {
+            start_ns,
+            end_ns,
+            clock: Mutex::new(Clock {
+                playing: false,
+                speed: 1.0,
+                looping: false,
+                at_ns: start_ns,
+                since: None,
+                // Opening shows each wanted topic's first message, as a seek to the start.
+                seek: Some(start_ns),
+                wanted_changed: false,
+                stop: false,
+                failed: None,
+            }),
+            wake: Condvar::new(),
+        });
+        let stats = Arc::new(Mutex::new(PlayerStats::default()));
+        let thread = {
+            let player = Player {
+                recorded: Arc::clone(&recorded),
+                cards: Arc::clone(&cards),
+                feed: feed.clone(),
+                shared: Arc::clone(&shared),
+                stats: Arc::clone(&stats),
+            };
+            std::thread::Builder::new()
+                .name("disrupt-player".into())
+                .spawn(move || player.run())?
+        };
+        Ok(Self {
+            paths,
+            name,
+            recorded,
+            cards,
+            feed,
+            shared,
+            stats,
+            opened_ns: now_ns(),
+            thread: Some(thread),
+        })
+    }
+
+    pub(crate) fn wanted_changed(&self) {
+        lock(&self.shared.clock).wanted_changed = true;
+        self.shared.wake.notify_all();
+    }
+
+    /// Ends the player and waits for it.
+    pub(crate) fn close(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        lock(&self.shared.clock).stop = true;
+        self.shared.wake.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    pub(crate) fn status(&self, epoch: u64) -> Status {
+        let clock = lock(&self.shared.clock);
+        Status {
+            kind: Some(Kind::Files),
+            state: State::Connected,
+            name: Some(self.name.clone()),
+            url: None,
+            paths: self.paths.clone(),
+            problem: clock.failed.clone(),
+            server: None,
+            since_ns: Some(self.opened_ns),
+            topics: self.cards.topics.len(),
+            problems: 0,
+            epoch,
+            playback: Some(self.shared.playback(&clock)),
+        }
+    }
+
+    pub(crate) fn topics(&self) -> Vec<TopicInfo> {
+        let wanted = self.feed.wanted();
+        let seconds = (self.shared.end_ns.saturating_sub(self.shared.start_ns)) as f64 / 1e9;
+        self.cards
+            .topics
+            .values()
+            .map(|topic| {
+                let count = self.recorded.counts.get(&*topic.name).copied();
+                TopicInfo {
+                    topic: topic.name.to_string(),
+                    schema: topic.schema.clone(),
+                    encoding: topic.encoding.clone(),
+                    schema_encoding: topic.schema_encoding.clone(),
+                    problem: topic.decoder.as_ref().err().cloned(),
+                    subscribed: wanted.contains(&*topic.name),
+                    rate_hz: count
+                        .filter(|&count| count > 1 && seconds > 0.0)
+                        .map(|count| (count - 1) as f64 / seconds),
+                    messages: count.unwrap_or(0),
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn problems(&self) -> Vec<Problem> {
+        let mut out = Vec::new();
+        for read in &self.recorded.files.summary().read_through {
+            out.push(Problem {
+                level: Level::Warning,
+                kind: ProblemKind::File,
+                topic: None,
+                message: format!(
+                    "{} had to be read through to open, which took {:.1} s: {}",
+                    read.path.display(),
+                    read.took.as_secs_f64(),
+                    read.why
+                ),
+                count: None,
+                from_ns: None,
+                until_ns: None,
+            });
+        }
+        if let Some(why) = &lock(&self.shared.clock).failed {
+            out.push(Problem {
+                level: Level::Error,
+                kind: ProblemKind::File,
+                topic: None,
+                message: format!("Playback stopped: {why}"),
+                count: None,
+                from_ns: None,
+                until_ns: None,
+            });
+        }
+        for topic in self.cards.topics.values() {
+            if let Err(why) = &topic.decoder {
+                out.push(Problem {
+                    level: Level::Warning,
+                    kind: ProblemKind::Unreadable,
+                    topic: Some(topic.name.to_string()),
+                    message: format!("`{}` cannot be read: {why}", topic.name),
+                    count: None,
+                    from_ns: None,
+                    until_ns: None,
+                });
+            }
+        }
+        for topic in &self.cards.mixed {
+            out.push(Problem {
+                level: Level::Warning,
+                kind: ProblemKind::Duplicate,
+                topic: Some(topic.clone()),
+                message: format!(
+                    "`{topic}` was recorded with more than one type; the topic list shows the first"
+                ),
+                count: None,
+                from_ns: None,
+                until_ns: None,
+            });
+        }
+        out
+    }
+
+    /// Changes playback, and says where it stands then.
+    pub(crate) fn change(&self, change: PlaybackChange) -> Playback {
+        let end = self.shared.end_ns;
+        let mut clock = lock(&self.shared.clock);
+        if let Some(seek) = change.seek_ns {
+            let seek = seek.clamp(self.shared.start_ns, end);
+            clock.at_ns = seek;
+            if clock.playing {
+                clock.since = Some(Instant::now());
+            }
+            clock.seek = Some(seek);
+        }
+        if let Some(speed) = change.speed
+            && speed.is_finite()
+        {
+            // The clock carries on from where it is at the new speed.
+            let playing = clock.playing;
+            clock.set_playing(playing, end);
+            clock.speed = speed.clamp(SPEEDS[0], SPEEDS[SPEEDS.len() - 1]);
+        }
+        if let Some(looping) = change.looping {
+            clock.looping = looping;
+        }
+        if let Some(playing) = change.playing
+            && playing != clock.playing
+        {
+            if playing && clock.now(end) >= end && change.seek_ns.is_none() {
+                // Playing at the end starts again from the start.
+                clock.at_ns = self.shared.start_ns;
+                clock.seek = Some(self.shared.start_ns);
+            }
+            clock.set_playing(playing, end);
+        }
+        let playback = self.shared.playback(&clock);
+        drop(clock);
+        self.shared.wake.notify_all();
+        playback
+    }
+
+    /// How far the player has gone, for measuring.
+    pub(crate) fn stats(&self) -> PlayerStats {
+        *lock(&self.stats)
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The player's thread: reads the wanted topics in log-time order and hands each message
+/// on once the clock reaches it.
+struct Player {
+    recorded: Arc<Recorded>,
+    cards: Arc<Cards>,
+    feed: Feed,
+    shared: Arc<Shared>,
+    stats: Arc<Mutex<PlayerStats>>,
+}
+
+/// What the player is reading now.
+struct Reading {
+    topics: BTreeSet<String>,
+    messages: std::iter::Peekable<disrupt_files::Merged>,
+}
+
+impl Player {
+    fn run(self) {
+        let end = self.shared.end_ns;
+        // Every message logged up to here has been handed on.
+        let mut done_ns = self.shared.start_ns;
+        let mut reading: Option<Reading> = None;
+        loop {
+            let mut clock = lock(&self.shared.clock);
+            if clock.stop {
+                return;
+            }
+            if let Some(at) = clock.seek.take() {
+                clock.wanted_changed = false;
+                drop(clock);
+                self.feed.restart(Why::Seek, Some(at));
+                let wanted = self.feed.wanted();
+                self.backfill(&wanted, at);
+                done_ns = at;
+                reading = self.read_from(wanted, at);
+                continue;
+            }
+            if clock.wanted_changed {
+                clock.wanted_changed = false;
+                drop(clock);
+                let wanted = self.feed.wanted();
+                let before = reading
+                    .as_ref()
+                    .map(|reading| reading.topics.clone())
+                    .unwrap_or_default();
+                let fresh: BTreeSet<String> = wanted.difference(&before).cloned().collect();
+                self.backfill(&fresh, done_ns);
+                reading = self.read_from(wanted, done_ns);
+                continue;
+            }
+            if !clock.playing {
+                drop(
+                    self.shared
+                        .wake
+                        .wait(clock)
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+                continue;
+            }
+            let now = clock.now(end);
+            let speed = clock.speed;
+            drop(clock);
+
+            // Everything logged by the clock's time, in batches.
+            let mut batch = Vec::new();
+            let mut most_behind = 0;
+            let mut next_due: Option<u64> = None;
+            let mut failed = None;
+            if let Some(reading) = reading.as_mut() {
+                while batch.len() < MOST_AT_ONCE {
+                    match reading.messages.peek() {
+                        None => break,
+                        Some(Err(_)) => {
+                            if let Some(Err(error)) = reading.messages.next() {
+                                failed = Some(error.to_string());
+                            }
+                            break;
+                        }
+                        Some(Ok(message)) if message.log_time > now => {
+                            next_due = Some(message.log_time);
+                            break;
+                        }
+                        Some(Ok(_)) => {}
+                    }
+                    if let Some(Ok(message)) = reading.messages.next() {
+                        most_behind = most_behind.max(now - message.log_time);
+                        batch.push(self.message(message));
+                    }
+                }
+            }
+            let full = batch.len() == MOST_AT_ONCE;
+            if !batch.is_empty() {
+                self.feed.deliver(&batch);
+                let mut stats = lock(&self.stats);
+                stats.delivered += batch.len() as u64;
+                stats.most_behind_ns = stats.most_behind_ns.max(most_behind);
+            }
+            done_ns = done_ns.max(now);
+            if let Some(why) = failed {
+                let mut clock = lock(&self.shared.clock);
+                clock.failed = Some(why);
+                clock.set_playing(false, end);
+                continue;
+            }
+            if full {
+                continue;
+            }
+            let mut clock = lock(&self.shared.clock);
+            if clock.seek.is_some() || clock.wanted_changed || clock.stop || !clock.playing {
+                continue;
+            }
+            if next_due.is_none() && clock.now(end) >= end {
+                // The end: loop to the start, or stop there.
+                if clock.looping {
+                    clock.at_ns = self.shared.start_ns;
+                    clock.since = Some(Instant::now());
+                    clock.seek = Some(self.shared.start_ns);
+                } else {
+                    clock.at_ns = end;
+                    clock.playing = false;
+                    clock.since = None;
+                }
+                continue;
+            }
+            // Asleep until the next message is due, or the end; woken by any change.
+            let target = next_due.unwrap_or(end);
+            let wait_ns = (target.saturating_sub(clock.now(end))) as f64 / speed;
+            let wait =
+                Duration::from_secs_f64((wait_ns / 1e9).clamp(0.0, MOST_SLEEP.as_secs_f64()));
+            if !wait.is_zero() {
+                drop(
+                    self.shared
+                        .wake
+                        .wait_timeout(clock, wait)
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+            }
+        }
+    }
+
+    fn message(&self, message: disrupt_files::Message) -> Message {
+        Message {
+            topic: self.cards.topic(&message.channel),
+            log_time: message.log_time,
+            received_ns: now_ns(),
+            data: message.data,
+        }
+    }
+
+    /// Hands on the latest message of each of `topics` logged at or before `at`.
+    fn backfill(&self, topics: &BTreeSet<String>, at: u64) {
+        if topics.is_empty() {
+            return;
+        }
+        match self
+            .recorded
+            .files
+            .latest(&Topics::Only(topics.clone()), at)
+        {
+            Ok(mut latest) => {
+                latest.sort_by_key(|message| message.log_time);
+                let batch: Vec<Message> = latest.into_iter().map(|m| self.message(m)).collect();
+                self.feed.deliver(&batch);
+            }
+            Err(error) => lock(&self.shared.clock).failed = Some(error.to_string()),
+        }
+    }
+
+    /// Reads `topics` from just after `done_ns` to the end.
+    fn read_from(&self, topics: BTreeSet<String>, done_ns: u64) -> Option<Reading> {
+        if topics.is_empty() {
+            return None;
+        }
+        let from = done_ns.saturating_add(1);
+        let messages = self
+            .recorded
+            .files
+            .messages(
+                &Topics::Only(topics.clone()),
+                from..=self.shared.end_ns.max(from),
+            )
+            .peekable();
+        Some(Reading { topics, messages })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::processor::dispatch::Dispatch;
+    use crate::processor::{Answer, Asked, Processor, Restart};
+    use crate::source::Board;
+
+    /// Writes down what it is given.
+    #[derive(Default)]
+    struct Diary(Mutex<Vec<String>>);
+
+    impl Processor for Diary {
+        fn take(&self, messages: &[Message]) {
+            let mut seen = lock(&self.0);
+            for message in messages {
+                seen.push(format!("{}@{}", message.topic.name, message.log_time));
+            }
+        }
+        fn restart(&self, restart: &Restart) {
+            lock(&self.0).push(format!("{} {:?}", restart.why.name(), restart.at_ns));
+        }
+        fn ask(&self, _: &Asked<'_>) -> Result<Answer, String> {
+            Ok(Answer::Json(serde_json::Value::Null))
+        }
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// A recording of `/v` and `/w`, each a message every 10 ms from 1 s for `count`
+    /// messages, `/w` 5 ms after `/v`.
+    fn recording(folder: &Path, count: u64) -> PathBuf {
+        let file = folder.join("two.mcap");
+        crate::testing::write_mcap_topics(
+            &file,
+            &[
+                (
+                    "/v",
+                    (0..count)
+                        .map(|i| (1_000_000_000 + i * 10_000_000, i as f64))
+                        .collect(),
+                ),
+                (
+                    "/w",
+                    (0..count)
+                        .map(|i| (1_005_000_000 + i * 10_000_000, -(i as f64)))
+                        .collect(),
+                ),
+            ],
+        );
+        file
+    }
+
+    fn files(file: &Path, wanted: &[&str]) -> (Files, Arc<Diary>) {
+        let diary = Arc::new(Diary::default());
+        let feed = Feed {
+            board: Arc::new(Board::default()),
+            dispatch: Arc::new(
+                Dispatch::start(vec![("diary", Arc::clone(&diary) as Arc<dyn Processor>)])
+                    .expect("starts"),
+            ),
+        };
+        feed.set_wanted(wanted.iter().map(|t| (*t).to_string()).collect());
+        let path = file.display().to_string();
+        let recorded = open_recorded(std::slice::from_ref(&path)).expect("opens");
+        let files = Files::start(vec![path], recorded, feed).expect("starts");
+        (files, diary)
+    }
+
+    fn seen(diary: &Diary) -> Vec<String> {
+        lock(&diary.0).clone()
+    }
+
+    #[test]
+    fn opening_should_give_each_wanted_topics_first_message_and_stay_paused() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 10), &["/v"]);
+
+        until("the first message", || seen(&diary).len() >= 3);
+        std::thread::sleep(Duration::from_millis(50));
+
+        assert_eq!(
+            seen(&diary),
+            ["opened None", "seek Some(1000000000)", "/v@1000000000"]
+        );
+        let playback = files.status(0).playback.expect("playback");
+        assert_eq!(
+            (
+                playback.start_ns,
+                playback.end_ns,
+                playback.at_ns,
+                playback.playing
+            ),
+            (1_000_000_000, 1_095_000_000, 1_000_000_000, false)
+        );
+    }
+
+    #[test]
+    fn playing_should_hand_on_wanted_messages_in_log_time_order_then_pause_at_the_end() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 10), &["/v", "/w"]);
+        // Only /v has a message at the start.
+        until("opened", || seen(&diary).len() >= 3);
+
+        files.change(PlaybackChange {
+            playing: Some(true),
+            speed: Some(5.0),
+            ..PlaybackChange::default()
+        });
+        until("the end", || {
+            !files.status(0).playback.expect("playback").playing
+        });
+        // Handed on before the end, and taken on the processor's own thread.
+        let count = |seen: &[String]| seen.iter().filter(|s| s.starts_with('/')).count();
+        until("every message", || count(&seen(&diary)) >= 20);
+
+        let seen = seen(&diary);
+        let messages: Vec<&String> = seen.iter().filter(|s| s.starts_with('/')).collect();
+        // The first of /v at the start, then every message after it, in order.
+        assert_eq!(messages.len(), 20, "{seen:?}");
+        assert_eq!(messages[0], "/v@1000000000");
+        assert_eq!(messages[1], "/w@1005000000");
+        assert_eq!(messages[19], "/w@1095000000");
+        let times: Vec<u64> = messages
+            .iter()
+            .map(|s| {
+                s.split('@')
+                    .nth(1)
+                    .expect("a time")
+                    .parse()
+                    .expect("a number")
+            })
+            .collect();
+        assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
+        assert_eq!(
+            files.status(0).playback.expect("playback").at_ns,
+            1_095_000_000
+        );
+        assert_eq!(files.stats().delivered, 19);
+    }
+
+    #[test]
+    fn playing_should_keep_to_the_clock_at_its_speed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        // 0.5 s of recording.
+        let (files, diary) = files(&recording(folder.path(), 50), &["/v"]);
+        until("opened", || seen(&diary).len() >= 3);
+        let started = Instant::now();
+
+        files.change(PlaybackChange {
+            playing: Some(true),
+            speed: Some(2.0),
+            ..PlaybackChange::default()
+        });
+        until("the end", || {
+            !files.status(0).playback.expect("playback").playing
+        });
+
+        // 0.49 s of messages at twice real time.
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(230), "{took:?}");
+        assert!(took < Duration::from_millis(600), "{took:?}");
+    }
+
+    #[test]
+    fn seek_should_restart_the_processors_with_each_wanted_topics_latest_message() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 10), &["/v", "/w"]);
+        // Only /v has a message at the start.
+        until("opened", || seen(&diary).len() >= 3);
+        lock(&diary.0).clear();
+
+        let playback = files.change(PlaybackChange {
+            seek_ns: Some(1_052_000_000),
+            ..PlaybackChange::default()
+        });
+        until("the seek", || seen(&diary).len() >= 3);
+        std::thread::sleep(Duration::from_millis(30));
+
+        assert_eq!(playback.at_ns, 1_052_000_000);
+        assert_eq!(
+            seen(&diary),
+            ["seek Some(1052000000)", "/w@1045000000", "/v@1050000000"]
+        );
+    }
+
+    #[test]
+    fn seek_should_be_kept_within_the_recording() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, _diary) = files(&recording(folder.path(), 10), &[]);
+
+        let early = files.change(PlaybackChange {
+            seek_ns: Some(5),
+            ..PlaybackChange::default()
+        });
+        let late = files.change(PlaybackChange {
+            seek_ns: Some(u64::MAX),
+            ..PlaybackChange::default()
+        });
+
+        assert_eq!((early.at_ns, late.at_ns), (1_000_000_000, 1_095_000_000));
+    }
+
+    #[test]
+    fn topic_wanted_later_should_be_given_its_latest_message_at_once() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 10), &["/v"]);
+        until("opened", || seen(&diary).len() >= 3);
+        files.change(PlaybackChange {
+            seek_ns: Some(1_052_000_000),
+            ..PlaybackChange::default()
+        });
+        until("the seek", || seen(&diary).len() >= 5);
+        lock(&diary.0).clear();
+
+        files
+            .feed
+            .set_wanted(["/v".to_string(), "/w".to_string()].into());
+        files.wanted_changed();
+        until("the new topic", || !seen(&diary).is_empty());
+        std::thread::sleep(Duration::from_millis(30));
+
+        assert_eq!(seen(&diary), ["/w@1045000000"]);
+    }
+
+    #[test]
+    fn looping_should_start_again_at_the_start() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 5), &["/v"]);
+        until("opened", || seen(&diary).len() >= 3);
+
+        files.change(PlaybackChange {
+            playing: Some(true),
+            speed: Some(5.0),
+            looping: Some(true),
+            ..PlaybackChange::default()
+        });
+        until("a second time round", || {
+            seen(&diary)
+                .iter()
+                .filter(|s| s.as_str() == "seek Some(1000000000)")
+                .count()
+                >= 2
+        });
+
+        assert!(files.status(0).playback.expect("playback").playing);
+    }
+
+    #[test]
+    fn playing_at_the_end_should_start_again_from_the_start() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, _diary) = files(&recording(folder.path(), 5), &["/v"]);
+        files.change(PlaybackChange {
+            seek_ns: Some(u64::MAX),
+            ..PlaybackChange::default()
+        });
+
+        let playback = files.change(PlaybackChange {
+            playing: Some(true),
+            ..PlaybackChange::default()
+        });
+
+        assert!(playback.playing);
+        assert!(playback.at_ns < 1_010_000_000, "{playback:?}");
+    }
+
+    #[test]
+    fn speed_should_be_kept_within_foxgloves_range() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, _diary) = files(&recording(folder.path(), 5), &[]);
+
+        let slow = files.change(PlaybackChange {
+            speed: Some(0.0001),
+            ..PlaybackChange::default()
+        });
+        assert_eq!(slow.speed, 0.01);
+        let fast = files.change(PlaybackChange {
+            speed: Some(50.0),
+            ..PlaybackChange::default()
+        });
+        assert_eq!(fast.speed, 5.0);
+    }
+
+    #[test]
+    fn topics_should_give_each_topics_rate_over_the_recording() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, _diary) = files(&recording(folder.path(), 10), &["/v"]);
+
+        let topics = files.topics();
+
+        assert_eq!(topics.len(), 2);
+        assert_eq!(topics[0].topic, "/v");
+        assert_eq!(topics[0].messages, 10);
+        assert!(topics[0].subscribed);
+        assert!(!topics[1].subscribed);
+        // Nine gaps of 10 ms over the 95 ms between the first message and the last.
+        let rate = topics[0].rate_hz.expect("a rate");
+        assert!((rate - 9.0 / 0.095).abs() < 1e-6, "{rate}");
+    }
+
+    #[test]
+    fn opening_a_folder_without_recordings_should_say_so() {
+        let folder = tempfile::tempdir().expect("a folder");
+
+        let refused = open_recorded(&[folder.path().display().to_string()]);
+
+        assert!(
+            matches!(&refused, Err(why) if why.contains("holds no .db3 or .mcap")),
+            "{:?}",
+            refused.err()
+        );
+    }
+
+    #[test]
+    fn opening_what_is_not_a_recording_should_say_so() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("notes.txt");
+        std::fs::write(&file, "hello").expect("written");
+
+        let refused = open_recorded(&[file.display().to_string()]);
+
+        assert!(refused.is_err());
+    }
+}

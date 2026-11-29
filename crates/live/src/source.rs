@@ -1,0 +1,165 @@
+//! The source as processors see it, whichever kind it is, and how a source hands them
+//! its messages.
+//!
+//! [`SourceView`] is what a processor holds: the source's name (what its engine signals
+//! name as their source), its topics, its epoch, the topics panels want, and for files
+//! the recording itself, to read a whole range at once. It always shows the source open
+//! now, so a processor made once serves every source the app opens.
+//!
+//! A source holds a [`Feed`]: it publishes its topics there, hands every message of a
+//! wanted topic to the processors through it, and restarts them through it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::processor::dispatch::Dispatch;
+use crate::processor::{Message, Restart, Why};
+use crate::topic::Topic;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Recordings open as the source: what a processor needs to read a whole range at once,
+/// as Foxglove's Plot does for a file.
+#[derive(Debug)]
+pub struct Recorded {
+    /// The files, merged into one by log time.
+    pub files: disrupt_files::Source,
+    /// The log times of the first and last messages, when there are any.
+    pub time: Option<RangeInclusive<u64>>,
+    /// How many messages each topic holds, when the files say.
+    pub counts: BTreeMap<String, u64>,
+}
+
+#[derive(Default)]
+struct Inner {
+    name: Option<String>,
+    topics: BTreeMap<Arc<str>, Arc<Topic>>,
+    recording: Option<Arc<Recorded>>,
+    wanted: BTreeSet<String>,
+    /// Counts each source opened, so work begun for one is not finished for the next.
+    generation: u64,
+}
+
+/// What every processor sees of the source open now.
+#[derive(Default)]
+pub(crate) struct Board {
+    inner: Mutex<Inner>,
+    epoch: AtomicU64,
+}
+
+/// The source open now, as a processor sees it. Cheap to clone.
+#[derive(Clone, Default)]
+pub struct SourceView {
+    board: Arc<Board>,
+}
+
+impl SourceView {
+    pub(crate) fn new(board: Arc<Board>) -> Self {
+        Self { board }
+    }
+
+    /// The source's name, which its engine signals name as their source: a live
+    /// connection's address, or the paths of the files open. `None` while none is open.
+    pub fn name(&self) -> Option<String> {
+        lock(&self.board.inner).name.clone()
+    }
+
+    /// Every topic it offers, by name.
+    pub fn topics(&self) -> Vec<Arc<Topic>> {
+        lock(&self.board.inner).topics.values().cloned().collect()
+    }
+
+    /// The topic called `name`, if it offers one.
+    pub fn topic(&self, name: &str) -> Option<Arc<Topic>> {
+        lock(&self.board.inner).topics.get(name).cloned()
+    }
+
+    /// The topics some panel wants now.
+    pub fn wanted(&self) -> BTreeSet<String> {
+        lock(&self.board.inner).wanted.clone()
+    }
+
+    /// Counts every restart of the processors: a seek, another source, a connection made
+    /// again.
+    pub fn epoch(&self) -> u64 {
+        self.board.epoch.load(Ordering::Acquire)
+    }
+
+    /// The recordings open, when the source is files.
+    pub fn recording(&self) -> Option<Arc<Recorded>> {
+        lock(&self.board.inner).recording.clone()
+    }
+
+    /// Counts the sources opened; it changes when another is opened or this one closes.
+    pub fn generation(&self) -> u64 {
+        lock(&self.board.inner).generation
+    }
+}
+
+/// How a source reaches the processors.
+#[derive(Clone)]
+pub(crate) struct Feed {
+    pub board: Arc<Board>,
+    pub dispatch: Arc<Dispatch>,
+}
+
+impl Feed {
+    /// Takes up a new source called `name`, with the topics it offers so far, and
+    /// restarts the processors for it.
+    pub(crate) fn open(
+        &self,
+        name: Option<String>,
+        recording: Option<Arc<Recorded>>,
+        topics: Vec<Arc<Topic>>,
+    ) {
+        {
+            let mut inner = lock(&self.board.inner);
+            inner.name = name;
+            inner.topics = topics
+                .into_iter()
+                .map(|topic| (Arc::clone(&topic.name), topic))
+                .collect();
+            inner.recording = recording;
+            inner.generation += 1;
+        }
+        self.dispatch.clear_problems();
+        self.restart(Why::Opened, None);
+    }
+
+    /// The source's topics from now on.
+    pub(crate) fn set_topics(&self, topics: impl IntoIterator<Item = Arc<Topic>>) {
+        lock(&self.board.inner).topics = topics
+            .into_iter()
+            .map(|topic| (Arc::clone(&topic.name), topic))
+            .collect();
+    }
+
+    /// The topics some panel wants now.
+    pub(crate) fn wanted(&self) -> BTreeSet<String> {
+        lock(&self.board.inner).wanted.clone()
+    }
+
+    pub(crate) fn set_wanted(&self, wanted: BTreeSet<String>) {
+        lock(&self.board.inner).wanted = wanted;
+    }
+
+    /// Hands messages, in order, to every processor.
+    pub(crate) fn deliver(&self, messages: &[Message]) {
+        self.dispatch.deliver(messages);
+    }
+
+    /// Restarts every processor, and returns the epoch from now on.
+    pub(crate) fn restart(&self, why: Why, at_ns: Option<u64>) -> u64 {
+        let epoch = self.board.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        self.dispatch.restart(&Restart { why, at_ns, epoch });
+        epoch
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.board.epoch.load(Ordering::Acquire)
+    }
+}
