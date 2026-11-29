@@ -187,8 +187,6 @@ pub(crate) struct Wrapper {
     pub tab: String,
     /// The tab.
     pub index: usize,
-    /// The layout ids of the panels shown from it.
-    pub panels: Vec<String>,
 }
 
 /// A panel the dashboard shows.
@@ -587,11 +585,9 @@ impl<'a> Builder<'a> {
         match held.len() {
             0 => None,
             1 => held.pop().map(|(index, made)| {
-                let panels = made.panels().iter().map(|p| self.layout_id(p)).collect();
                 self.wrappers.push(Wrapper {
                     tab: id.to_owned(),
                     index,
-                    panels,
                 });
                 made.widen(at.clone())
             }),

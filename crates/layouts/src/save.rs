@@ -361,12 +361,13 @@ impl<'a> Saver<'a> {
     /// `before`.
     fn write_shares(&mut self, sizes: &[f64], before: &[f64], levers: &[Lever]) {
         for lever in levers {
-            let now = share(sizes, lever.start, lever.mid, lever.end);
-            let then = share(before, lever.start, lever.mid, lever.end);
-            if (now - then).abs() > 1e-6
+            // Compared as written, so that the noise of floating point is no change.
+            let now = percent(share(sizes, lever.start, lever.mid, lever.end));
+            let then = percent(share(before, lever.start, lever.mid, lever.end));
+            if now != then
                 && let Some(Value::Object(split)) = at_mut(&mut self.work, &lever.at)
             {
-                split.insert("splitPercentage", percent(now));
+                split.insert("splitPercentage", now);
             }
         }
     }
@@ -478,39 +479,34 @@ impl<'a> Saver<'a> {
         false
     }
 
-    /// `top` with each Tab panel the dashboard showed in its place, and no longer reaches,
-    /// put back around the smallest part holding what it held, when that part holds
-    /// nothing else: so its title and its empty tabs are kept when what it held was only
-    /// rearranged.
+    /// `top` with each Tab panel the dashboard showed in its place put back around the
+    /// smallest part holding what is left of what it held, panels not shown included,
+    /// when that part holds nothing else: so its title and its empty tabs survive what it
+    /// held being rearranged or cut down. A Tab panel `top` still reaches is left alone,
+    /// since the part holding it holds its own id, which it did not hold.
     fn rewrap(&mut self, mut top: Option<Value>) -> Option<Value> {
         for wrapper in &self.projection.wrappers {
             let Some(tiling) = top.as_mut() else {
                 break;
             };
-            let mut reach = HashSet::new();
-            open::leaves(&self.work, tiling, &mut reach);
-            if reach.contains(&wrapper.tab) {
-                continue;
-            }
-            let present: HashSet<&str> = wrapper
-                .panels
-                .iter()
-                .map(String::as_str)
-                .filter(|panel| reach.contains(*panel))
-                .collect();
             let content = Place::InTab {
                 tab: wrapper.tab.clone(),
                 index: wrapper.index,
                 path: Vec::new(),
             };
             let mut held = HashSet::new();
-            match at(self.base.json(), &content) {
-                Some(part) if !present.is_empty() && at(&self.work, &content).is_some() => {
-                    open::leaves(self.base.json(), part, &mut held);
-                }
-                _ => continue,
+            if let Some(part) = at(self.base.json(), &content) {
+                open::leaves(self.base.json(), part, &mut held);
             }
-            let Some(part) = smallest_holding(tiling, &present, &self.work) else {
+            let mut reach = HashSet::new();
+            open::leaves(&self.work, tiling, &mut reach);
+            let left: HashSet<&str> = held
+                .iter()
+                .map(String::as_str)
+                .filter(|id| reach.contains(*id))
+                .collect();
+            // With nothing left, the smallest part is a panel that was never held.
+            let Some(part) = smallest_holding(tiling, &left, &self.work) else {
                 continue;
             };
             let mut inside = HashSet::new();
@@ -518,9 +514,8 @@ impl<'a> Saver<'a> {
             if !inside.iter().all(|id| held.contains(id)) {
                 continue;
             }
-            let part = std::mem::replace(part, Value::string(wrapper.tab.clone()));
             if let Some(slot) = at_mut(&mut self.work, &content) {
-                *slot = part;
+                *slot = std::mem::replace(part, Value::string(wrapper.tab.clone()));
             }
         }
         top
@@ -1192,6 +1187,57 @@ mod tests {
     }
 
     #[test]
+    fn save_should_keep_a_split_inside_a_tab_as_written_when_only_a_child_moved() {
+        let original = layout(
+            r#"{"configById": {"Tab!t": {"tabs": [{"title": "T", "layout": {"first": "3D!a",
+            "second": {"first": "3D!b", "second": {"first": "3D!c", "second": "3D!d",
+            "direction": "row"}, "direction": "column"}, "direction": "row"}}]}},
+            "layout": "Tab!t"}"#,
+        );
+        let mut dashboard = dashboard_of(&original);
+        if let Some(Node::Split { children, .. }) = &mut dashboard.layout
+            && let Some(Node::Split { children, .. }) = children.get_mut(1)
+            && let Some(Node::Split { children, .. }) = children.get_mut(1)
+        {
+            children.swap(0, 1);
+        }
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written,
+            layout(
+                r#"{"configById": {"Tab!t": {"tabs": [{"title": "T", "layout": {"first":
+                "3D!a", "second": {"first": "3D!b", "second": {"first": "3D!d", "second":
+                "3D!c", "direction": "row", "splitPercentage": 50}, "direction": "column"},
+                "direction": "row", "splitPercentage": 50}}]}}, "layout": "Tab!t"}"#
+            )
+        );
+    }
+
+    #[test]
+    fn save_should_keep_a_tab_panel_around_the_panels_not_shown_left_in_it() {
+        let original = layout(
+            r#"{"configById": {"Tab!t": {"tabs": [{"title": "T", "layout": {"first": "3D!a",
+            "second": "Teleop!x", "direction": "row"}}]}, "3D!a": {}}, "layout": {"first":
+            "Tab!t", "second": "3D!b", "direction": "column"}}"#,
+        );
+        let mut dashboard = dashboard_of(&original);
+        dashboard.layout = Some(tabs(vec![scene("b")], 0));
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written,
+            layout(
+                r#"{"configById": {"Tab!t": {"tabs": [{"title": "T", "layout": "Teleop!x"}]}},
+                "layout": {"first": "3D!b", "second": "Tab!t", "direction": "row",
+                "splitPercentage": 75}}"#
+            )
+        );
+    }
+
+    #[test]
     fn save_should_let_a_tab_panel_go_when_what_it_held_is_mixed_with_other_panels() {
         let original = layout(IN_PLACE);
         let mut dashboard = dashboard_of(&original);
@@ -1248,6 +1294,34 @@ mod tests {
                 "\"first\": \"3D!c\",\n      \"second\": \"RosOut!b\",\n      \"direction\": \
                  \"column\",\n      \"splitPercentage\": 50"
             )
+        );
+    }
+
+    #[test]
+    fn save_should_write_the_share_of_a_split_whose_children_moved_and_resized() {
+        let original = layout(NESTED);
+        let mut dashboard = dashboard_of(&original);
+        if let Some(Node::Split {
+            children, sizes, ..
+        }) = &mut dashboard.layout
+        {
+            *sizes = vec![0.5, 0.5];
+            if let Some(Node::Split { children, .. }) = children.get_mut(1) {
+                children.swap(0, 1);
+            }
+        }
+
+        let written = saved(&dashboard, &original);
+
+        assert_eq!(
+            layout(&written).json().get("layout"),
+            layout(
+                r#"{"layout": {"direction": "row", "splitPercentage": 50, "first": "3D!a",
+                "second": {"first": "3D!c", "second": "RosOut!b", "direction": "column",
+                "splitPercentage": 50}}}"#
+            )
+            .json()
+            .get("layout")
         );
     }
 
