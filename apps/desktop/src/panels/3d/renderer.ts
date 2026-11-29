@@ -288,7 +288,11 @@ export class ThreeDRenderer {
   }
 
   private placeAxes(answer: ThreeDAnswer | null, config: ThreeDConfig): void {
-    const geometry = this.axes.geometry;
+    // Made anew each time: replacing a geometry's attributes would leave their GPU
+    // buffers behind until the geometry is disposed.
+    this.axes.geometry.dispose();
+    const geometry = new THREE.BufferGeometry();
+    this.axes.geometry = geometry;
     this.axes.visible = axesVisible(config) && answer !== null;
     if (!answer || !this.axes.visible) return;
     const scale = Number(config.scene?.transforms?.axisScale) || 1;
