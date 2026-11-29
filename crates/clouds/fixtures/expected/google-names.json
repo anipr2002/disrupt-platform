@@ -1,0 +1,95 @@
+{
+  "point_stride": 39,
+  "fields": [
+    {
+      "name": "x",
+      "offset": 0,
+      "type": 7
+    },
+    {
+      "name": "y",
+      "offset": 4,
+      "type": 7
+    },
+    {
+      "name": "z",
+      "offset": 8,
+      "type": 7
+    },
+    {
+      "name": "red",
+      "offset": 12,
+      "type": 1
+    },
+    {
+      "name": "green",
+      "offset": 13,
+      "type": 1
+    },
+    {
+      "name": "blue",
+      "offset": 14,
+      "type": 1
+    },
+    {
+      "name": "alpha",
+      "offset": 15,
+      "type": 1
+    },
+    {
+      "name": "intensity",
+      "offset": 16,
+      "type": 3
+    },
+    {
+      "name": "intensity_1",
+      "offset": 18,
+      "type": 3
+    },
+    {
+      "name": "x_1",
+      "offset": 20,
+      "type": 3
+    },
+    {
+      "name": "attribute_7_x",
+      "offset": 22,
+      "type": 7
+    },
+    {
+      "name": "attribute_7_y",
+      "offset": 26,
+      "type": 7
+    },
+    {
+      "name": "attribute_7_z",
+      "offset": 30,
+      "type": 7
+    },
+    {
+      "name": "bins_0",
+      "offset": 34,
+      "type": 1
+    },
+    {
+      "name": "bins_1",
+      "offset": 35,
+      "type": 1
+    },
+    {
+      "name": "bins_2",
+      "offset": 36,
+      "type": 1
+    },
+    {
+      "name": "bins_3",
+      "offset": 37,
+      "type": 1
+    },
+    {
+      "name": "bins_4",
+      "offset": 38,
+      "type": 1
+    }
+  ]
+}
