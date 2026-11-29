@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { Config, GenericPanel } from "@/lib/dashboard/layout";
 import type {
+  PanelAct,
   PanelContext,
   PanelData,
   PanelMoment,
@@ -29,6 +30,8 @@ export interface PanelEnvironment {
   moment: PanelMoment;
   /** The panel `id`'s own data. */
   data: (id: string) => PanelData;
+  /** How panels act on the source; absent where it cannot act. */
+  act?: PanelAct;
 }
 
 /** Each panel's component, fetched the first time a dashboard shows one of its type. */
@@ -88,6 +91,7 @@ export function RegistryPanel({
       topics: environment.topics,
       moment: environment.moment,
       data,
+      act: environment.act,
     }),
     [
       panel.id,
@@ -97,6 +101,7 @@ export function RegistryPanel({
       environment.topics,
       environment.moment,
       data,
+      environment.act,
     ],
   );
 

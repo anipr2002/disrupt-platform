@@ -4806,3 +4806,19 @@ Measured on one M1 Pro while other agents built (load average 10 to 17).
   topic again in quick succession sometimes leaves the topic unsubscribed; React's
   development double mount sends exactly that. The panels no longer send the empty want
   on unmount, but the race in the source remains.
+
+## 2026-11-29: Foxglove's remaining panels, and acting through foxglove_bridge
+
+- Every processor is handed every topic any panel wants. The first Log processor
+  counted other panels' topics as unreadable logs in Problems, and Log, Diagnostics and
+  Transform Tree decoded messages that were not theirs, pictures included. A processor
+  must look at the schema first and pass over what is not its own.
+- foxglove_bridge on Jazzy refused the app's JSON advertisement of
+  `geometry_msgs/msg/Twist` ("Missing ROSType in library") and dropped every message
+  after it, while the app reported the publish as sent; `std_msgs/String` went through,
+  and Twist went through rosbridge. Being fixed in `agents/polish`.
+- `std_srvs/Trigger` called with `{}` raised a Fast CDR exception on the bridge: ROS 2
+  empty messages carry a one-byte placeholder field that a CDR encoder must write. Being
+  fixed in `agents/polish`.
+- Topic Graph waits for the connection graph to be exposed by `crates/live`, and
+  Variable Slider for global variables.
