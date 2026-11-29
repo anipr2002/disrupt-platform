@@ -1,30 +1,35 @@
-//! Which Foxglove panels this app shows, as which of its own, and how their settings
+//! Which Foxglove panels this app opens as which of its own, and how their settings
 //! carry across in both directions.
 //!
-//! | Foxglove type | Shown here as | What it takes from the settings |
-//! |---|---|---|
-//! | `3D`, `3D Panel` (before 2022) | Scene | nothing yet |
-//! | `Plot` | Plot | the paths of its series that are not hidden, at most 8, as signals |
-//! | `Image`, `ImageViewPanel` (before 2023) | Camera | the image topic, as the camera |
-//! | `RosOut` (the Log panel) | Log | nothing yet |
-//! | `RawMessages` | Raw Messages | `topicPath`, when it names a whole topic; a field or a filter of one is not shown yet |
-//! | `disrupt.Control` | Control | `component` |
-//! | `disrupt.Readings` | Readings | `signals` |
-//! | `Tab` | tab stacks, or what its one tab holds | see `open` |
-//! | anything else | not shown, kept | |
+//! | Foxglove type | Opened here as |
+//! |---|---|
+//! | `disrupt.Control` | Control, of its `component` |
+//! | `disrupt.Readings` | Readings, of its `signals` (at most 8) |
+//! | `Tab` | a Tab panel, its tabs holding what they hold (see `open`) |
+//! | anything else | a generic panel of that type, with its settings whole |
 //!
-//! `disrupt.Control` and `disrupt.Readings` are this app's own: a dashboard's controls
-//! and readings have no Foxglove panel, so a dashboard saved as a Foxglove layout keeps
-//! them under these types, which Foxglove shows as panels it does not know and keeps.
+//! So every panel of a layout keeps its tile and its settings, whether or not the app
+//! draws its type yet: which types it draws is the UI's registry's to say, not this
+//! crate's. A generic panel's settings are written back with only what changed rewritten
+//! ([`crate::convert::merged`]).
+//!
+//! The dashboard's own kinds, which no layout opens as, are written the other way only:
+//! a Scene as `3D`, a plot as `Plot` of its signals' paths, a camera as `Image` of its
+//! camera, the log as `RosOut`, Raw Messages as `RawMessages` of its topic.
+//!
+//! `disrupt.Control` and `disrupt.Readings` are this app's own: a machine dashboard's
+//! controls and readings have no Foxglove panel, so a dashboard saved as a Foxglove layout
+//! keeps them under these types, which Foxglove shows as panels it does not know and
+//! keeps.
 
-use disrupt_dashboards::{MOST_SIGNALS, Panel};
+use disrupt_dashboards::{LARGEST_CONFIG, LONGEST_TYPE, MOST_SIGNALS, Panel};
 
+use crate::convert;
 use crate::json::{Number, Object, Value};
 
-const SCENE: &[&str] = &["3D", "3D Panel"];
+const SCENE: &str = "3D";
 const PLOT: &str = "Plot";
 const IMAGE: &str = "Image";
-const LEGACY_IMAGE: &str = "ImageViewPanel";
 const LOG: &str = "RosOut";
 const RAW_MESSAGES: &str = "RawMessages";
 const CONTROL: &str = "disrupt.Control";
@@ -40,16 +45,13 @@ pub(crate) enum Read {
         panel: Panel,
         /// Settings it does not use.
         unused: Vec<String>,
-        /// Series of a plot, or signals of readings, it does not show.
-        hidden: Vec<String>,
+        /// Signals of readings past the most it shows.
         past_limit: Vec<String>,
     },
-    /// Of a kind shown here, but with nothing to show.
+    /// Of one of this app's own kinds, but with nothing to show.
     Empty { missing: &'static str },
-    /// Of a kind shown here, but set to show something this app cannot show yet.
-    Unsupported { reason: &'static str },
-    /// Of no kind shown here.
-    NoKind,
+    /// Not something a dashboard can hold, such as settings that are not an object.
+    Broken { reason: String },
 }
 
 /// The name Foxglove shows for panels of `panel_type`.
@@ -87,56 +89,12 @@ pub fn panel_name(panel_type: &str) -> String {
     name.to_owned()
 }
 
-/// What this app makes of a panel of `panel_type` with these settings.
+/// What this app makes of a panel of `panel_type` with these settings. Not for `Tab`,
+/// which `open` reads itself.
 pub(crate) fn read(panel_type: &str, config: Option<&Value>) -> Read {
     let none = Object::new();
     let settings = config.and_then(Value::as_object).unwrap_or(&none);
-    let plain = |panel: Panel| Read::Shown {
-        panel,
-        unused: unused(settings, &[]),
-        hidden: Vec::new(),
-        past_limit: Vec::new(),
-    };
     match panel_type {
-        t if SCENE.contains(&t) => plain(Panel::Scene { id: String::new() }),
-        LOG => plain(Panel::Log { id: String::new() }),
-        RAW_MESSAGES => match text(settings.get("topicPath")) {
-            None => Read::Empty { missing: "topic" },
-            Some(path) => match whole_topic(path) {
-                Some(topic) => Read::Shown {
-                    panel: Panel::RawMessages {
-                        id: String::new(),
-                        topic: topic.to_owned(),
-                    },
-                    unused: unused(settings, &["topicPath"]),
-                    hidden: Vec::new(),
-                    past_limit: Vec::new(),
-                },
-                None => Read::Unsupported {
-                    reason: "it shows part of a message, a field or a filter of one, and Raw \
-                             Messages here shows whole messages only",
-                },
-            },
-        },
-        PLOT => plot(settings),
-        IMAGE => {
-            let mode = settings.get("imageMode").and_then(Value::as_object);
-            let topic = mode.and_then(|m| m.get("imageTopic"));
-            camera(topic, || {
-                let mut names = unused(settings, &["imageMode"]);
-                if let Some(mode) = mode {
-                    names.extend(
-                        unused(mode, &["imageTopic"])
-                            .into_iter()
-                            .map(|name| format!("imageMode.{name}")),
-                    );
-                }
-                names
-            })
-        }
-        LEGACY_IMAGE => camera(settings.get("cameraTopic"), || {
-            unused(settings, &["cameraTopic"])
-        }),
         CONTROL => match text(settings.get("component")) {
             Some(component) => Read::Shown {
                 panel: Panel::Control {
@@ -144,7 +102,6 @@ pub(crate) fn read(panel_type: &str, config: Option<&Value>) -> Read {
                     component: component.to_owned(),
                 },
                 unused: unused(settings, &["component"]),
-                hidden: Vec::new(),
                 past_limit: Vec::new(),
             },
             None => Read::Empty {
@@ -172,28 +129,54 @@ pub(crate) fn read(panel_type: &str, config: Option<&Value>) -> Read {
                     signals,
                 },
                 unused: unused(settings, &["signals"]),
-                hidden: Vec::new(),
                 past_limit,
             }
         }
-        _ => Read::NoKind,
+        _ => generic(panel_type, config),
+    }
+}
+
+/// Any other panel: generic, with its settings whole, unless a dashboard cannot hold it.
+fn generic(panel_type: &str, config: Option<&Value>) -> Read {
+    let broken = |reason: String| Read::Broken { reason };
+    if panel_type.trim().is_empty() {
+        return broken("its id names no type".to_owned());
+    }
+    if panel_type.chars().count() > LONGEST_TYPE {
+        return broken(format!(
+            "its type is longer than the {LONGEST_TYPE} characters a dashboard keeps"
+        ));
+    }
+    if panel_type.chars().any(char::is_control) {
+        return broken("its type holds a control character".to_owned());
+    }
+    let config = match config {
+        None | Some(Value::Null) => serde_json::Value::Object(serde_json::Map::new()),
+        Some(value @ Value::Object(_)) => convert::to_serde(value),
+        Some(_) => return broken("its settings are not a JSON object".to_owned()),
+    };
+    let size = serde_json::to_string(&config).map_or(usize::MAX, |text| text.len());
+    if size > LARGEST_CONFIG {
+        return broken(format!(
+            "its settings take {} KiB, more than the {} KiB a dashboard keeps for a panel",
+            size.div_ceil(1024),
+            LARGEST_CONFIG / 1024
+        ));
+    }
+    Read::Shown {
+        panel: Panel::Generic {
+            id: String::new(),
+            panel_type: panel_type.to_owned(),
+            config,
+        },
+        unused: Vec::new(),
+        past_limit: Vec::new(),
     }
 }
 
 /// The characters that end a topic in a message path, unless it is quoted: a field, an
 /// index or a slice, a filter.
 const PATH_SYNTAX: [char; 3] = ['.', '[', '{'];
-
-/// The topic `path` names, when it names a whole message rather than part of one.
-/// FoxQL quotes a topic whose name holds the characters of a path.
-fn whole_topic(path: &str) -> Option<&str> {
-    match path.strip_prefix('"') {
-        Some(quoted) => quoted
-            .strip_suffix('"')
-            .filter(|topic| !topic.is_empty() && !topic.contains(['"', '\\'])),
-        None => (!path.contains(PATH_SYNTAX) && !path.contains('"')).then_some(path),
-    }
-}
 
 /// `topic` as FoxQL writes it, quoted when its name holds the characters of a path.
 fn topic_path(topic: &str) -> String {
@@ -220,103 +203,6 @@ fn unused(settings: &Object, used: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn camera(topic: Option<&Value>, unused: impl FnOnce() -> Vec<String>) -> Read {
-    match text(topic) {
-        Some(topic) => Read::Shown {
-            panel: Panel::Camera {
-                id: String::new(),
-                camera: topic.to_owned(),
-            },
-            unused: unused(),
-            hidden: Vec::new(),
-            past_limit: Vec::new(),
-        },
-        None => Read::Empty {
-            missing: "image topic",
-        },
-    }
-}
-
-/// How a plot's series are shown here.
-#[derive(Debug, Default, PartialEq)]
-struct Series {
-    /// The paths drawn, in order.
-    signals: Vec<String>,
-    /// Which entries of `paths` those are.
-    drawn: Vec<usize>,
-    /// Paths of series Foxglove hides.
-    hidden: Vec<String>,
-    /// Paths past the most a plot draws here.
-    past_limit: Vec<String>,
-}
-
-/// The path of a series, and whether Foxglove draws it.
-fn series_path(series: &Value) -> Option<(&str, bool)> {
-    match series {
-        Value::String(path) => Some((path, true)),
-        Value::Object(series) => {
-            let path = series.get("value").and_then(Value::as_str)?;
-            let enabled = series.get("enabled").and_then(Value::as_bool) != Some(false);
-            Some((path, enabled))
-        }
-        _ => None,
-    }
-}
-
-fn series_of(settings: &Object) -> Series {
-    let mut series = Series::default();
-    let paths = settings.get("paths").and_then(Value::as_array);
-    for (n, entry) in paths.unwrap_or_default().iter().enumerate() {
-        // A series with no path draws nothing in Foxglove either.
-        let Some((path, enabled)) = series_path(entry).filter(|(p, _)| !p.trim().is_empty()) else {
-            continue;
-        };
-        if !enabled {
-            series.hidden.push(path.to_owned());
-        } else if series.signals.len() < MOST_SIGNALS {
-            series.signals.push(path.to_owned());
-            series.drawn.push(n);
-        } else {
-            series.past_limit.push(path.to_owned());
-        }
-    }
-    series
-}
-
-fn plot(settings: &Object) -> Read {
-    let series = series_of(settings);
-    let mut names = unused(settings, &["paths"]);
-    let paths = settings
-        .get("paths")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
-    for n in &series.drawn {
-        let Some(entry) = paths.get(*n).and_then(Value::as_object) else {
-            continue;
-        };
-        for (key, value) in entry.iter() {
-            // `id` names the series; it is not a setting. Plots here are against the time
-            // a sample arrives, which is Foxglove's `receiveTime`.
-            let quiet = matches!(key, "value" | "enabled" | "id")
-                || value.is_blank()
-                || (key == "timestampMethod" && value.as_str() == Some("receiveTime"));
-            let name = format!("paths[].{key}");
-            if !quiet && !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
-    Read::Shown {
-        panel: Panel::Plot {
-            id: String::new(),
-            signals: series.signals,
-        },
-        unused: names,
-        hidden: series.hidden,
-        past_limit: series.past_limit,
-    }
-}
-
 /// `panel` with the id `id`.
 pub(crate) fn with_id(panel: Panel, id: String) -> Panel {
     match panel {
@@ -341,7 +227,7 @@ pub(crate) fn with_id(panel: Panel, id: String) -> Panel {
 /// The type a new panel showing what `panel` shows gets in Foxglove.
 pub(crate) fn foxglove_type(panel: &Panel) -> &str {
     match panel {
-        Panel::Scene { .. } => SCENE[0],
+        Panel::Scene { .. } => SCENE,
         Panel::Plot { .. } => PLOT,
         Panel::Camera { .. } => IMAGE,
         Panel::Log { .. } => LOG,
@@ -353,26 +239,28 @@ pub(crate) fn foxglove_type(panel: &Panel) -> &str {
     }
 }
 
-/// Whether a Foxglove panel of `panel_type` shows what `panel` shows, so that its settings
-/// can be changed to `panel`'s.
+/// Whether a Foxglove panel of `panel_type` is what `panel` was opened from, so that its
+/// settings can be changed to `panel`'s. The dashboard's own kinds that no layout opens
+/// as are never: a layout's `Plot` opens as a generic Plot, so a dashboard's own plot is
+/// a new panel of the layout.
 pub(crate) fn same_kind(panel_type: &str, panel: &Panel) -> bool {
     match panel {
-        Panel::Scene { .. } => SCENE.contains(&panel_type),
-        Panel::Plot { .. } => panel_type == PLOT,
-        Panel::Camera { .. } => panel_type == IMAGE || panel_type == LEGACY_IMAGE,
-        Panel::Log { .. } => panel_type == LOG,
         Panel::Control { .. } => panel_type == CONTROL,
         Panel::Readings { .. } => panel_type == READINGS,
-        Panel::RawMessages { .. } => panel_type == RAW_MESSAGES,
         Panel::Generic { panel_type: t, .. } => panel_type == t,
         Panel::Tab { .. } => panel_type == TAB,
+        Panel::Scene { .. }
+        | Panel::Plot { .. }
+        | Panel::Camera { .. }
+        | Panel::Log { .. }
+        | Panel::RawMessages { .. } => false,
     }
 }
 
 /// The settings of a new Foxglove panel showing what `panel` shows. Foxglove fills in
-/// the rest with its defaults.
+/// the rest with its defaults. A Tab panel's are written by `save`, from its tabs.
 pub(crate) fn new_config(panel: &Panel) -> Value {
-    update_config(foxglove_type(panel), None, panel)
+    update_config(None, panel)
 }
 
 fn new_series(path: &str) -> Value {
@@ -383,70 +271,34 @@ fn new_series(path: &str) -> Value {
     ]))
 }
 
-/// `config`, the settings of a Foxglove panel of `panel_type`, changed to show what
-/// `panel` shows; everything else in them kept where it was.
-pub(crate) fn update_config(panel_type: &str, config: Option<&Value>, panel: &Panel) -> Value {
+/// `config`, the settings of the Foxglove panel `panel` was opened from, changed to
+/// show what `panel` shows; everything else in them kept where it was.
+pub(crate) fn update_config(config: Option<&Value>, panel: &Panel) -> Value {
+    if let Panel::Generic { config: new, .. } = panel {
+        return convert::merged(new, config);
+    }
     let mut settings = config
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
     match panel {
-        Panel::Scene { .. } | Panel::Log { .. } | Panel::Tab { .. } => {}
-        Panel::Generic { config: new, .. } => {
-            return crate::convert::merged(new, config);
-        }
+        Panel::Scene { .. } | Panel::Log { .. } | Panel::Tab { .. } | Panel::Generic { .. } => {}
         Panel::Plot { signals, .. } => {
-            let old = settings
-                .get("paths")
-                .and_then(Value::as_array)
-                .map(<[Value]>::to_vec)
-                .unwrap_or_default();
-            let drawn = series_of(&settings).drawn;
-            let mut free: Vec<usize> = drawn.clone();
-            let mut paths: Vec<Value> = signals
-                .iter()
-                .map(|signal| {
-                    // A series still drawn keeps its colour, label and the rest.
-                    let same = free.iter().position(|n| {
-                        old.get(*n).and_then(series_path).map(|(p, _)| p) == Some(signal)
-                    });
-                    match same {
-                        Some(at) => old[free.remove(at)].clone(),
-                        None => new_series(signal),
-                    }
-                })
-                .collect();
-            // Series this app never drew are kept, after the ones it draws.
-            paths.extend(
-                old.iter()
-                    .enumerate()
-                    .filter(|(n, _)| !drawn.contains(n))
-                    .map(|(_, series)| series.clone()),
-            );
+            let paths = signals.iter().map(|signal| new_series(signal)).collect();
             settings.insert("paths", Value::Array(paths));
         }
-        Panel::Camera { camera, .. } if panel_type == LEGACY_IMAGE => {
-            settings.insert("cameraTopic", Value::string(camera));
-        }
-        Panel::Camera { camera, .. } => match settings.get_mut("imageMode") {
-            Some(Value::Object(mode)) => mode.insert("imageTopic", Value::string(camera)),
-            _ => settings.insert(
-                "imageMode",
-                Value::Object(Object::from_iter([(
-                    "imageTopic".to_owned(),
-                    Value::string(camera),
-                )])),
-            ),
-        },
+        Panel::Camera { camera, .. } => settings.insert(
+            "imageMode",
+            Value::Object(Object::from_iter([(
+                "imageTopic".to_owned(),
+                Value::string(camera),
+            )])),
+        ),
         Panel::Control { component, .. } => {
             settings.insert("component", Value::string(component));
         }
         Panel::RawMessages { topic, .. } => {
-            // A path that already names this topic is kept as written, quoted or not.
-            let same = text(settings.get("topicPath")).and_then(whole_topic) == Some(topic);
-            if !same {
-                settings.insert("topicPath", Value::string(topic_path(topic)));
-            }
+            settings.insert("topicPath", Value::string(topic_path(topic)));
         }
         Panel::Readings { signals, .. } => {
             let kept = match read(READINGS, Some(&Value::Object(settings.clone()))) {
@@ -482,148 +334,112 @@ mod tests {
         Read::Shown {
             panel,
             unused: strings(unused),
-            hidden: Vec::new(),
             past_limit: Vec::new(),
         }
     }
 
-    #[test]
-    fn read_should_show_a_3d_panel_as_the_scene_with_its_settings_unused() {
-        let config = json(r#"{"followTf": "base", "layers": {}, "scene": {"x": 1}}"#);
-
-        assert_eq!(
-            read("3D", Some(&config)),
-            shown(Panel::Scene { id: String::new() }, &["followTf", "scene"])
-        );
+    fn generic(panel_type: &str, config: serde_json::Value) -> Panel {
+        Panel::Generic {
+            id: String::new(),
+            panel_type: panel_type.to_owned(),
+            config,
+        }
     }
 
     #[test]
-    fn read_should_show_the_legacy_3d_panel_as_the_scene() {
-        assert_eq!(
-            read("3D Panel", None),
-            shown(Panel::Scene { id: String::new() }, &[])
+    fn read_should_open_every_foxglove_panel_as_its_type_with_its_settings_whole() {
+        let plot = json(
+            r##"{"paths": [{"value": "/a.x", "enabled": false, "color": "#fff"}],
+            "showLegend": true, "xAxisVal": "timestamp"}"##,
         );
-    }
-
-    #[test]
-    fn read_should_show_the_log_panel_as_the_log() {
-        let config = json(r#"{"searchTerms": [], "minLogLevel": 2}"#);
+        let image = json(r#"{"imageMode": {"imageTopic": "/cam", "calibrationTopic": "/info"}}"#);
 
         assert_eq!(
-            read("RosOut", Some(&config)),
-            shown(Panel::Log { id: String::new() }, &["minLogLevel"])
-        );
-    }
-
-    #[test]
-    fn read_should_draw_a_plots_series_that_foxglove_draws() {
-        let config = json(
-            r#"{"paths": [{"value": "/a.x", "enabled": true, "timestampMethod": "receiveTime",
-            "id": "u1"}, {"value": "/b.y", "enabled": false}, {"value": "", "enabled": true},
-            "/c.z"], "showLegend": true}"#,
-        );
-
-        assert_eq!(
-            read("Plot", Some(&config)),
-            Read::Shown {
-                panel: Panel::Plot {
-                    id: String::new(),
-                    signals: strings(&["/a.x", "/c.z"])
-                },
-                unused: strings(&["showLegend"]),
-                hidden: strings(&["/b.y"]),
-                past_limit: Vec::new(),
-            }
-        );
-    }
-
-    #[test]
-    fn read_should_name_the_settings_of_drawn_series_that_are_not_used() {
-        let config = json(
-            r##"{"paths": [{"value": "/a.x", "color": "#fff", "timestampMethod": "headerStamp"},
-            {"value": "/b.y", "color": "#000", "label": ""}]}"##,
-        );
-
-        let Read::Shown { unused, .. } = read("Plot", Some(&config)) else {
-            panic!("shown");
-        };
-        assert_eq!(
-            unused,
-            strings(&["paths[].color", "paths[].timestampMethod"])
-        );
-    }
-
-    #[test]
-    fn read_should_leave_out_series_past_what_a_plot_draws() {
-        let paths: Vec<String> = (0..=MOST_SIGNALS)
-            .map(|n| format!(r#"{{"value": "/s.v{n}"}}"#))
-            .collect();
-        let config = json(&format!(r#"{{"paths": [{}]}}"#, paths.join(",")));
-
-        let Read::Shown {
-            panel: Panel::Plot { signals, .. },
-            past_limit,
-            ..
-        } = read("Plot", Some(&config))
-        else {
-            panic!("a plot");
-        };
-        assert_eq!(
-            (signals.len(), past_limit),
-            (MOST_SIGNALS, strings(&["/s.v8"]))
-        );
-    }
-
-    #[test]
-    fn read_should_show_an_image_panel_as_its_topics_camera() {
-        let config = json(
-            r#"{"imageMode": {"imageTopic": "/cam/image", "calibrationTopic": "/cam/info"},
-            "cameraState": {"distance": 1}}"#,
-        );
-
-        assert_eq!(
-            read("Image", Some(&config)),
-            shown(
-                Panel::Camera {
-                    id: String::new(),
-                    camera: "/cam/image".to_owned()
-                },
-                &["cameraState", "imageMode.calibrationTopic"]
-            )
-        );
-    }
-
-    #[test]
-    fn read_should_show_the_legacy_image_panel_as_its_topics_camera() {
-        let config = json(r#"{"cameraTopic": "/cam", "zoom": 1}"#);
-
-        assert_eq!(
-            read("ImageViewPanel", Some(&config)),
-            shown(
-                Panel::Camera {
-                    id: String::new(),
-                    camera: "/cam".to_owned()
-                },
-                &["zoom"]
-            )
-        );
-    }
-
-    #[test]
-    fn read_should_say_an_image_panel_with_no_topic_is_empty() {
-        let blank = json(r#"{"imageMode": {"imageTopic": " "}}"#);
-
-        assert_eq!(
-            [read("Image", Some(&blank)), read("ImageViewPanel", None)],
             [
-                Read::Empty {
-                    missing: "image topic"
-                },
-                Read::Empty {
-                    missing: "image topic"
-                }
+                read("Plot", Some(&plot)),
+                read("Image", Some(&image)),
+                read("3D", None),
+                read("Teleop", Some(&json(r#"{"topic": "/cmd_vel"}"#))),
+            ],
+            [
+                shown(
+                    generic(
+                        "Plot",
+                        serde_json::json!({"paths": [{"value": "/a.x", "enabled": false,
+                        "color": "#fff"}], "showLegend": true, "xAxisVal": "timestamp"})
+                    ),
+                    &[]
+                ),
+                shown(
+                    generic(
+                        "Image",
+                        serde_json::json!({"imageMode": {"imageTopic": "/cam",
+                        "calibrationTopic": "/info"}})
+                    ),
+                    &[]
+                ),
+                shown(generic("3D", serde_json::json!({})), &[]),
+                shown(
+                    generic("Teleop", serde_json::json!({"topic": "/cmd_vel"})),
+                    &[]
+                ),
             ]
         );
+    }
+
+    #[test]
+    fn read_should_open_an_extensions_panel_as_its_type() {
+        assert_eq!(
+            read("virtual-joystick.Virtual Joystick", None),
+            shown(
+                generic("virtual-joystick.Virtual Joystick", serde_json::json!({})),
+                &[]
+            )
+        );
+    }
+
+    #[test]
+    fn read_should_open_a_raw_messages_panel_of_part_of_a_message_too() {
+        let config = json(r#"{"topicPath": "/send_errors.channels[:]{type==\"a\"}"}"#);
+
+        assert_eq!(
+            read("RawMessages", Some(&config)),
+            shown(
+                generic(
+                    "RawMessages",
+                    serde_json::json!({"topicPath": "/send_errors.channels[:]{type==\"a\"}"})
+                ),
+                &[]
+            )
+        );
+    }
+
+    #[test]
+    fn read_should_refuse_a_panel_a_dashboard_cannot_hold() {
+        let big = json(&format!(
+            r#"{{"markdown": "{}"}}"#,
+            "x".repeat(LARGEST_CONFIG)
+        ));
+        let cases = [
+            read("Plot", Some(&json("[1, 2]"))),
+            read("", None),
+            read(&"T".repeat(LONGEST_TYPE + 1), None),
+            read("Gauge\u{7}", None),
+            read("Markdown", Some(&big)),
+        ];
+
+        let reasons: Vec<String> = cases
+            .into_iter()
+            .map(|case| match case {
+                Read::Broken { reason } => reason,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(reasons[0].contains("not a JSON object"), "{reasons:?}");
+        assert!(reasons[1].contains("no type"), "{reasons:?}");
+        assert!(reasons[2].contains("longer"), "{reasons:?}");
+        assert!(reasons[3].contains("control"), "{reasons:?}");
+        assert!(reasons[4].contains("KiB"), "{reasons:?}");
     }
 
     #[test]
@@ -671,18 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn read_should_know_no_kind_for_other_panels() {
-        assert_eq!(
-            [
-                read("Teleop", None),
-                read("Joystick Panel.Joystick", None),
-                read("Tab", None)
-            ],
-            [Read::NoKind, Read::NoKind, Read::NoKind]
-        );
-    }
-
-    #[test]
     fn panel_name_should_give_foxgloves_names() {
         assert_eq!(
             [
@@ -704,68 +508,37 @@ mod tests {
     }
 
     #[test]
-    fn update_config_should_keep_drawn_series_and_add_new_ones_before_those_never_drawn() {
-        let config = json(
-            r##"{"paths": [{"value": "/hidden", "enabled": false}, {"value": "/a.x", "color":
-            "#fff"}, {"value": "/b.y"}], "showLegend": false}"##,
+    fn update_config_should_rewrite_only_what_changed_in_a_generic_panels_settings() {
+        let before = json(r#"{"maxValue": 1.0, "path": "/a"}"#);
+        let panel = generic(
+            "Gauge",
+            serde_json::json!({"maxValue": 1, "path": "/b", "minValue": -1}),
         );
-        let panel = Panel::Plot {
-            id: "p".to_owned(),
-            signals: strings(&["/b.y", "/new"]),
-        };
 
-        let updated = update_config("Plot", Some(&config), &panel);
+        let written = crate::json::write(&update_config(Some(&before), &panel));
 
         assert_eq!(
-            updated,
-            json(
-                r#"{"paths": [{"value": "/b.y"}, {"value": "/new", "enabled": true,
-                "timestampMethod": "receiveTime"}, {"value": "/hidden", "enabled": false}],
-                "showLegend": false}"#
-            )
-        );
-    }
-
-    #[test]
-    fn update_config_should_set_the_topic_where_each_image_panel_keeps_it() {
-        let image = json(r#"{"imageMode": {"calibrationTopic": "/i", "imageTopic": "/old"}}"#);
-        let legacy = json(r#"{"cameraTopic": "/old", "zoom": 2}"#);
-        let panel = Panel::Camera {
-            id: "c".to_owned(),
-            camera: "/new".to_owned(),
-        };
-
-        assert_eq!(
-            [
-                update_config("Image", Some(&image), &panel),
-                update_config("ImageViewPanel", Some(&legacy), &panel),
-                update_config("Image", Some(&json(r#"{"imageMode": 1}"#)), &panel),
-            ],
-            [
-                json(r#"{"imageMode": {"calibrationTopic": "/i", "imageTopic": "/new"}}"#),
-                json(r#"{"cameraTopic": "/new", "zoom": 2}"#),
-                json(r#"{"imageMode": {"imageTopic": "/new"}}"#),
-            ]
+            written.split_whitespace().collect::<String>(),
+            r#"{"maxValue":1.0,"path":"/b","minValue":-1}"#
         );
     }
 
     #[test]
     fn update_config_should_set_a_controls_component_and_keep_readings_past_the_limit() {
-        let signals: Vec<String> = (0..=MOST_SIGNALS).map(|n| format!("\"s{n}\"")).collect();
-        let readings = json(&format!(r#"{{"signals": [{}]}}"#, signals.join(",")));
+        let control = json(r#"{"component": "arm", "extra": 1}"#);
+        let readings =
+            json(r#"{"signals": ["a", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"]}"#);
 
         assert_eq!(
             [
                 update_config(
-                    "disrupt.Control",
-                    None,
+                    Some(&control),
                     &Panel::Control {
                         id: "k".to_owned(),
                         component: "base".to_owned()
                     }
                 ),
                 update_config(
-                    "disrupt.Readings",
                     Some(&readings),
                     &Panel::Readings {
                         id: "r".to_owned(),
@@ -774,7 +547,7 @@ mod tests {
                 ),
             ],
             [
-                json(r#"{"component": "base"}"#),
+                json(r#"{"component": "base", "extra": 1}"#),
                 json(r#"{"signals": ["x", "s8"]}"#)
             ]
         );
@@ -787,6 +560,10 @@ mod tests {
             Panel::Plot {
                 id: "p".to_owned(),
                 signals: strings(&["/a"]),
+            },
+            Panel::Camera {
+                id: "c".to_owned(),
+                camera: "/cam".to_owned(),
             },
             Panel::Log { id: "l".to_owned() },
         ];
@@ -804,24 +581,40 @@ mod tests {
                         r#"{"paths": [{"value": "/a", "enabled": true, "timestampMethod": "receiveTime"}]}"#
                     )
                 ),
+                ("Image", json(r#"{"imageMode": {"imageTopic": "/cam"}}"#)),
                 ("RosOut", json("{}")),
             ]
         );
     }
 
     #[test]
-    fn same_kind_should_hold_only_for_types_that_show_the_same() {
+    fn new_config_should_quote_a_raw_messages_topic_only_when_its_name_needs_it() {
+        let configs = ["/gps/fix", "/aos aos.timing.Report", "/a.b"].map(|topic| {
+            new_config(&Panel::RawMessages {
+                id: String::new(),
+                topic: topic.to_owned(),
+            })
+        });
+
+        assert_eq!(
+            configs,
+            [
+                json(r#"{"topicPath": "/gps/fix"}"#),
+                json(r#"{"topicPath": "\"/aos aos.timing.Report\""}"#),
+                json(r#"{"topicPath": "\"/a.b\""}"#),
+            ]
+        );
+    }
+
+    #[test]
+    fn same_kind_should_hold_only_for_what_a_layout_opens_as() {
         let types = [
             "3D",
-            "3D Panel",
             "Plot",
-            "Image",
-            "ImageViewPanel",
-            "RosOut",
             "disrupt.Control",
             "disrupt.Readings",
-            "RawMessages",
-            "Teleop",
+            "Gauge",
+            "Tab",
         ];
         let panels = [
             Panel::Scene { id: "s".to_owned() },
@@ -829,11 +622,6 @@ mod tests {
                 id: "p".to_owned(),
                 signals: Vec::new(),
             },
-            Panel::Camera {
-                id: "c".to_owned(),
-                camera: "/c".to_owned(),
-            },
-            Panel::Log { id: "l".to_owned() },
             Panel::Control {
                 id: "k".to_owned(),
                 component: "arm".to_owned(),
@@ -842,9 +630,11 @@ mod tests {
                 id: "r".to_owned(),
                 signals: Vec::new(),
             },
-            Panel::RawMessages {
-                id: "m".to_owned(),
-                topic: "/t".to_owned(),
+            generic("Gauge", serde_json::json!({})),
+            Panel::Tab {
+                id: "t".to_owned(),
+                tabs: Vec::new(),
+                active: 0,
             },
         ];
 
@@ -861,13 +651,12 @@ mod tests {
         assert_eq!(
             matching,
             [
-                vec!["3D", "3D Panel"],
-                vec!["Plot"],
-                vec!["Image", "ImageViewPanel"],
-                vec!["RosOut"],
+                vec![],
+                vec![],
                 vec!["disrupt.Control"],
                 vec!["disrupt.Readings"],
-                vec!["RawMessages"],
+                vec!["Gauge"],
+                vec!["Tab"],
             ]
         );
     }
@@ -897,102 +686,18 @@ mod tests {
                 id: String::new(),
                 topic: "/t".to_owned(),
             },
+            generic("Gauge", serde_json::json!({})),
+            Panel::Tab {
+                id: String::new(),
+                tabs: Vec::new(),
+                active: 0,
+            },
         ];
 
         let ids: Vec<String> = panels
             .into_iter()
             .map(|p| with_id(p, "x".to_owned()).id().to_owned())
             .collect();
-        assert_eq!(ids, ["x"; 7]);
-    }
-
-    fn raw_messages(topic: &str) -> Panel {
-        Panel::RawMessages {
-            id: String::new(),
-            topic: topic.to_owned(),
-        }
-    }
-
-    #[test]
-    fn read_should_show_a_raw_messages_panel_of_a_whole_topic() {
-        let config = json(
-            r#"{"topicPath": "/gps/fix", "diffTopicPath": "", "diffEnabled": false,
-                "expansion": {"fix": "e"}}"#,
-        );
-
-        assert_eq!(
-            read("RawMessages", Some(&config)),
-            shown(raw_messages("/gps/fix"), &["diffEnabled", "expansion"])
-        );
-    }
-
-    #[test]
-    fn read_should_take_a_quoted_topic_of_a_raw_messages_panel_without_its_quotes() {
-        let config = json(r#"{"topicPath": "\"/aos aos.timing.Report\""}"#);
-
-        assert_eq!(
-            read("RawMessages", Some(&config)),
-            shown(raw_messages("/aos aos.timing.Report"), &[])
-        );
-    }
-
-    #[test]
-    fn read_should_not_show_a_raw_messages_panel_of_part_of_a_message() {
-        let paths = [
-            r#"{"topicPath": "/hcm/dsd_current_action.data"}"#,
-            r#"{"topicPath": "/send_errors.channels[:]{type==\"a\"}"}"#,
-            r#"{"topicPath": "/joy[0]"}"#,
-            r#"{"topicPath": "\"/a\".\"b\""}"#,
-            r#"{"topicPath": "\"/aos aos.timing.Report\"{name==\"aos_send\"}"}"#,
-        ];
-
-        for path in paths {
-            assert!(
-                matches!(
-                    read("RawMessages", Some(&json(path))),
-                    Read::Unsupported { .. }
-                ),
-                "{path}"
-            );
-        }
-    }
-
-    #[test]
-    fn read_should_say_a_raw_messages_panel_with_no_topic_has_none() {
-        assert_eq!(
-            read("RawMessages", Some(&json(r#"{"topicPath": ""}"#))),
-            Read::Empty { missing: "topic" }
-        );
-    }
-
-    #[test]
-    fn new_config_should_quote_a_raw_messages_topic_only_when_its_name_needs_it() {
-        let configs = ["/gps/fix", "/aos aos.timing.Report", "/a.b"]
-            .map(|topic| new_config(&raw_messages(topic)));
-
-        assert_eq!(
-            configs,
-            [
-                json(r#"{"topicPath": "/gps/fix"}"#),
-                json(r#"{"topicPath": "\"/aos aos.timing.Report\""}"#),
-                json(r#"{"topicPath": "\"/a.b\""}"#),
-            ]
-        );
-    }
-
-    #[test]
-    fn update_config_should_keep_a_raw_messages_path_that_names_the_same_topic() {
-        let quoted = json(r#"{"topicPath": "\"/x\"", "diffEnabled": true}"#);
-
-        assert_eq!(
-            [
-                update_config("RawMessages", Some(&quoted), &raw_messages("/x")),
-                update_config("RawMessages", Some(&quoted), &raw_messages("/y")),
-            ],
-            [
-                json(r#"{"topicPath": "\"/x\"", "diffEnabled": true}"#),
-                json(r#"{"topicPath": "/y", "diffEnabled": true}"#),
-            ]
-        );
+        assert_eq!(ids, ["x"; 9]);
     }
 }
