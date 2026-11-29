@@ -4450,3 +4450,32 @@ compiled to a reader that goes from ROS 1 or CDR bytes to the value without deco
   against the earlier decoder, read none. Foxglove's ROS 2 reader (`rosmsg2-serialization`
   2.0.3) reads none for `ros2msg` and `ros2idl`, so ROS-described types now read none and
   OMG IDL types keep them. ROS 2 middleware writes XCDR1, so no real message changes.
+
+## 2026-11-29: what Foxglove shows for a field a message did not carry
+
+From the Decode parity agents' work (merged 2026-11-29), read from Foxglove's own code.
+
+- **Foxglove's open-source app is gone from GitHub.** `foxglove/studio` keeps only a
+  README and its tags are deleted. Its last `mcap-support`, which v1.87 shipped, survives
+  in Lichtblick's history at `62735a1c16`.
+- **Per format.** IDL (`@foxglove/omgidl-serialization` 1.2.5): an absent mutable member
+  takes its type's default (`getFieldDefault`) unless `@optional`, which is left out, as
+  is the missing tail of an appendable struct. Protobuf (protobufjs 7.2.4, `toObject` with
+  `{defaults: true}`): scalars take their default or `[default]`, an enum its first
+  value, an absent message is `null`, lists `[]` and maps `{}`, and an unset `oneof` member
+  (a proto3 `optional` too) is left out. JSON: nothing is added. FlatBuffers
+  (`flatbuffers_reflection` 1.3.0): scalars take the schema's default, an absent optional
+  scalar is `null`, strings, structs, tables and vectors are left out, and deprecated
+  fields are kept.
+- **ROS 2 times.** `@foxglove/rosmsg`'s `normalizeType` turns `builtin_interfaces/Time`
+  and `Duration` into `{sec, nsec}`, and `@foxglove/ros2idl-parser` renames `nanosec` to
+  `nsec`. `rosmsg2-serialization` switched its default to `nanosec` in 3.0.0, so reading as
+  Foxglove does now takes `timeType: "sec,nsec"`.
+- **A default takes no bytes**, so a schema can make a tiny message ask for a huge default.
+  Defaults are bounded at 2^20 values beyond the message's length.
+- **A break-on-purpose script that restores files with `git checkout` wipes uncommitted
+  tests.** Commit tests before breaking the code they cover.
+- **Two agents on one checkout.** A delegated agent reported as failed on an API rate
+  limit went on working; the one started to resume it found the checkout changing under
+  it and stopped without editing anything. Before resuming a task, check whether its
+  process still runs.

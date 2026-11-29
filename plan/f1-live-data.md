@@ -36,6 +36,12 @@ Every encoding Foxglove reads, from a schema known only at run time:
 | `flatbuffer` | `flatbuffer` | Our own reader of the `.bfbs` reflection schema and the message, since Google's crate needs `unsafe`. *Built* |
 | `json` | `jsonschema` or none | `serde_json`, through a visitor of our own that keeps keys in order; base64 strings become bytes where the schema says so. *Built* |
 
+Messages look as they do in Foxglove (`decisions.md`, 2026-11-29): ROS 2 times as
+`{sec, nsec}`, and fields a message did not carry as Foxglove's reader of each format shows
+them. Not read yet, though Foxglove reads them: XCDR1's optional members and mutable
+structs (parameter lists). A ROS 2 `.msg` that uses ROS 1's `time` keyword reads its
+seconds unsigned, where Foxglove reads them signed.
+
 Foxglove's 48 well-known schemas and the ROS messages panels draw (`sensor_msgs`,
 `geometry_msgs`, `nav_msgs`, `visualization_msgs`, `tf2_msgs`, `diagnostic_msgs`,
 `rcl_interfaces`, `rosgraph_msgs`) are recognised by name in any encoding.
