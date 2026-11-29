@@ -118,11 +118,7 @@ pub fn foxglove_grid(message: &Value, colour_field: &str) -> Result<Drawing, Sce
     let row_stride = count(message, "row_stride")? as usize;
     let cell_stride = count(message, "cell_stride")? as usize;
     let data = bytes(message, "data")?;
-    let rows = if row_stride == 0 {
-        0
-    } else {
-        (data.len() / row_stride) as u64
-    };
+    let rows = data.len().checked_div(row_stride).unwrap_or(0) as u64;
     let (width, height) = check_size(columns, rows)?;
     let fields: Vec<(String, u64, u64)> = items(message, "fields")?
         .iter()

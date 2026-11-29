@@ -114,17 +114,20 @@ fn is_string(schema: &str) -> bool {
     matches!(schema, "std_msgs/String" | "std_msgs/msg/String")
 }
 
+/// What a scan or cloud draws, or why it cannot be drawn.
+type Made = Arc<Result<Drawing, String>>;
+
 /// A scan or cloud as it arrived, and what it last drew, for the options it was drawn with.
 struct Kept {
     received_ns: i64,
     topic: Arc<Topic>,
     data: Bytes,
-    drawn: Mutex<Option<(PointOptions, Arc<Result<Drawing, String>>)>>,
+    drawn: Mutex<Option<(PointOptions, Made)>>,
 }
 
 impl Kept {
     /// What it draws with `options`, made once for each change of them.
-    fn drawing(&self, options: &PointOptions) -> Arc<Result<Drawing, String>> {
+    fn drawing(&self, options: &PointOptions) -> Made {
         let mut drawn = lock(&self.drawn);
         if let Some((made_with, drawing)) = drawn.as_ref()
             && made_with == options
@@ -733,7 +736,7 @@ impl ThreeD {
                 })
                 .collect()
         };
-        let mut cloud_drawings: HashMap<String, Vec<Arc<Result<Drawing, String>>>> = HashMap::new();
+        let mut cloud_drawings: HashMap<String, Vec<Made>> = HashMap::new();
         for (topic, kept, options) in &clouds {
             let drawings = kept.iter().map(|k| k.drawing(options)).collect();
             cloud_drawings.insert(topic.clone(), drawings);
