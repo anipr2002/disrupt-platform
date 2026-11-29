@@ -4384,3 +4384,36 @@ From the Files agent's work (merged 2026-11-29). Measured on one M1 Pro, a 3.01 
   keeps them.
 - **Reading a bag through past a damaged index** must stop where the index starts, or the
   same damage stops it.
+
+## 2026-11-29: decoding every encoding Foxglove reads
+
+From the Formats agent's work (merged 2026-11-29). `crates/decode` reads protobuf
+(`prost-reflect`), JSON with JSON Schema, ROS 2 IDL and OMG IDL over CDR, and FlatBuffers
+with a reader of our own, each tested against messages its own library wrote.
+
+- **ROS 2's own `.idl` files** from Jazzy read every captured ROS 2 message to the same
+  tree as its `.msg` definition does.
+- **A rule of DDS-XTypes:** from length codes 5 to 7, a mutable member's NEXTINT is the
+  member's own first four bytes (a length or a DHEADER), so a member header sometimes
+  includes the length and sometimes does not. Cyclone and Foxglove agree on this.
+- **Cyclone and Foxglove disagree** on a sequence of enums in XCDR2: Cyclone writes a
+  DHEADER before it, Foxglove reads none. We follow Foxglove.
+- **Nested appendable types carry their own header** whatever the top-level encapsulation
+  says. Foxglove reads XCDR2 headers only when the top level is delimited or a parameter
+  list; DDS writers put them on nested appendable types regardless, so we follow each
+  type's own extensibility.
+- **FlatBuffers can blow up.** Its offsets only point forward, so there are no cycles,
+  but many offsets can point at one table: 900 bytes can ask for 2^40 tables. Reading is
+  budgeted by the message's length.
+- **A guard against blowing up must not be tested by blowing up.** When the table budget
+  was removed on purpose to check its test failed, the old test expanded 2^40 tables and
+  macOS killed it, after taking much of this shared Mac's memory with four agents at
+  work. The test now uses a blowup of 8,191 tables, harmless if the guard is broken.
+- **serde_json orders object keys** alphabetically or as written, depending on features
+  unified across the workspace, so the JSON decoder uses a visitor of its own and no test
+  relies on a map's order.
+- **Whole-message decoding**, measured while other agents were building (so wide
+  ranges): a pose in 0.42 to 0.52 µs in CDR, 1.2 to 1.4 µs in JSON, 1.5 to 3.1 µs in
+  protobuf (prost-reflect builds its own message first, then we convert it); a 640×480
+  RGB picture in 19 to 36 µs in CDR, 47 to 56 µs in protobuf, 570 to 670 µs in JSON's
+  base64. Every format copies a picture's pixels into the value at least once.

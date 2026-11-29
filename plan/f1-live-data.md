@@ -30,11 +30,11 @@ Every encoding Foxglove reads, from a schema known only at run time:
 | Encoding | Schema | How |
 |---|---|---|
 | `ros1` | `ros1msg` | Our own reader: little-endian, packed, length-prefixed strings and arrays. *Built* (`crates/decode`) |
-| `cdr` | `ros2msg`, `ros2idl` | Our own reader: XCDR1 as all ROS 2 middleware write it, and XCDR2 with its headers. *Built for `ros2msg`*; `ros2idl` to come |
-| `cdr` | `omgidl` | Our own IDL parser and the same CDR reader, with `@appendable` and `@mutable` |
-| `protobuf` | `protobuf` | `prost-reflect` over the `FileDescriptorSet` |
-| `flatbuffer` | `flatbuffer` | Our own reader of the `.bfbs` reflection schema; Google's crate needs `unsafe` |
-| `json` | `jsonschema` or none | `serde_json` |
+| `cdr` | `ros2msg`, `ros2idl` | Our own reader: XCDR1 as all ROS 2 middleware write it, and XCDR2 with its headers. *Built* (`crates/decode`) |
+| `cdr` | `omgidl` | Our own IDL parser and the same CDR reader, with `@appendable`, `@mutable`, optionals and unions. *Built* |
+| `protobuf` | `protobuf` | `prost-reflect` over the `FileDescriptorSet`. *Built* |
+| `flatbuffer` | `flatbuffer` | Our own reader of the `.bfbs` reflection schema and the message, since Google's crate needs `unsafe`. *Built* |
+| `json` | `jsonschema` or none | `serde_json`, through a visitor of our own that keeps keys in order; base64 strings become bytes where the schema says so. *Built* |
 
 Foxglove's 48 well-known schemas and the ROS messages panels draw (`sensor_msgs`,
 `geometry_msgs`, `nav_msgs`, `visualization_msgs`, `tf2_msgs`, `diagnostic_msgs`,
