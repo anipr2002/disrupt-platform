@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { useState } from "react";
 import type { SourceKind } from "@/lib/live/bridge";
+import { chooseRecordings, inDesktop } from "@/lib/live/open-files";
 import {
   BRIDGE_STATE_WORDS,
   type BridgeRow,
@@ -169,6 +170,30 @@ export function BridgeForm({
             spellCheck={false}
             className={FIELD}
           />
+        )}
+        {kind === "files" && inDesktop() && (
+          <button
+            type="button"
+            data-testid="choose-files"
+            onClick={() => {
+              chooseRecordings()
+                .then((chosen) => {
+                  if (chosen.length === 0) return;
+                  setPaths(chosen.join("\n"));
+                  setOpening(true);
+                  return onConnect({ kind: "files", paths: chosen });
+                })
+                .catch((error: unknown) =>
+                  setProblem(
+                    error instanceof Error ? error.message : String(error),
+                  ),
+                )
+                .finally(() => setOpening(false));
+            }}
+            className={SECONDARY}
+          >
+            Choose files…
+          </button>
         )}
         <button
           type="submit"
