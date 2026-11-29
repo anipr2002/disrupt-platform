@@ -2,7 +2,7 @@
 //! bytes, with the channel and schema to decode them by. Decoding is `disrupt-decode`'s
 //! job; nothing here looks inside a message.
 //!
-//! Three formats so far:
+//! Four formats:
 //!
 //! - **MCAP**, read by its index. [`Recording::open`] reads only the summary at the end
 //!   of the file (topics, schemas, time range, and message counts from its Statistics
@@ -18,6 +18,11 @@
 //!   index on time, as `cdr` with `ros2msg` or `ros2idl` schemas, decompressed when
 //!   rosbag2 compressed each message. A topic with no definition is listed and said to
 //!   be unreadable ([`ChannelSummary::unreadable`]), and its messages come back as bytes.
+//! - **PX4 ULog**, by a reader of our own, read through once when opened, since it has no
+//!   index. Each format becomes a `ros1msg` definition, since a sample is laid out as
+//!   ROS 1 writes fixed-size fields, and samples come back in the `ros1` encoding; text
+//!   is rewritten as ROS strings. Strings logged come back on `Log` as
+//!   `rosgraph_msgs/Log`.
 //!
 //! A file with no usable index, such as one whose writing was cut off, is read through
 //! once when it is opened and indexed in memory. Its summary says so, why, and what it
@@ -52,9 +57,9 @@
 //! file divided by the cores; what it holds ahead is bounded by bytes ([`Messages`],
 //! [`READ_AHEAD`]).
 //!
-//! PX4 ULog files are to come. [`Format`] is where formats are told apart, and each is one
-//! more way of finding a file's blocks of messages (MCAP's chunks, a bag's chunks, spans
-//! of a ROS 2 bag's time) and the messages in a block; reading ranges, finding the latest
+//! [`Format`] is where formats are told apart, and each is one more way of finding a
+//! file's blocks of messages (MCAP's chunks, a bag's chunks, spans of a ROS 2 bag's time,
+//! runs of a ULog file) and the messages in a block; reading ranges, finding the latest
 //! messages and merging files are shared by every format.
 
 mod bag;
@@ -66,6 +71,7 @@ mod mcap;
 mod read;
 mod recording;
 mod source;
+mod ulog;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
@@ -89,6 +95,8 @@ pub enum Format {
     Bag,
     /// A ROS 2 bag in rosbag2's SQLite storage (`.db3`).
     Db3,
+    /// A PX4 ULog file (`.ulg`).
+    Ulog,
 }
 
 /// How the messages of a channel are laid out: what a decoder needs besides the bytes.
@@ -154,6 +162,10 @@ pub enum Unreadable {
     /// find; converting such a bag to MCAP on a computer with its types installed adds
     /// them.
     NoDefinition,
+    /// The format the file gives the channel cannot be made a definition to decode it
+    /// by, or its messages cannot be placed in time: a ULog format that names one never
+    /// given, holds itself, or does not start with its time.
+    Format(String),
 }
 
 impl std::fmt::Display for Unreadable {
@@ -163,6 +175,7 @@ impl std::fmt::Display for Unreadable {
                 f,
                 "the recording holds no definition of its message type, so its messages cannot be decoded"
             ),
+            Self::Format(what) => write!(f, "its format cannot be read: {what}"),
         }
     }
 }
@@ -277,7 +290,7 @@ pub enum FileError {
     },
     /// The file is not in a format read here.
     #[error(
-        "{} is not an MCAP file, a ROS 1 bag of version 2.0 or a ROS 2 bag in SQLite",
+        "{} is not an MCAP file, a ROS 1 bag of version 2.0, a ROS 2 bag in SQLite or a ULog file",
         path.display()
     )]
     Unrecognised {
@@ -292,6 +305,14 @@ pub enum FileError {
         /// Where in the file.
         offset: u64,
         /// What is wrong there.
+        what: String,
+    },
+    /// The file asks for something this reader does not know.
+    #[error("{} uses {what}, which cannot be read", path.display())]
+    Unsupported {
+        /// The file.
+        path: PathBuf,
+        /// What it uses.
         what: String,
     },
     /// SQLite could not read a ROS 2 bag.

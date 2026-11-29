@@ -14,7 +14,7 @@ use bytes::Bytes;
 use crate::compression::{Undone, decompress};
 use crate::disk::Disk;
 use crate::index::{Block, Index, Key, Stored};
-use crate::{FileError, Format, Message, Topics, bag, db3, mcap};
+use crate::{FileError, Format, Message, Topics, bag, db3, mcap, ulog};
 
 /// A message as a format finds it in a block, before its channel is looked up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,10 +36,31 @@ pub(crate) struct Damage {
 #[derive(Debug)]
 pub(crate) struct Reader {
     pub(crate) disk: Disk,
-    pub(crate) format: Format,
+    pub(crate) kind: Kind,
     pub(crate) index: Index,
-    /// The database a ROS 2 bag's messages are read through; `None` for other files.
-    pub(crate) database: Option<db3::Database>,
+}
+
+/// What kind of file is read, with what reading it needs beyond its index.
+#[derive(Debug)]
+pub(crate) enum Kind {
+    Mcap,
+    Bag,
+    /// A ROS 2 bag, read through its database.
+    Db3(db3::Database),
+    /// A ULog file, its samples read by their subscriptions' layouts.
+    Ulog(ulog::Layouts),
+}
+
+impl Reader {
+    /// What kind of file it is.
+    pub(crate) fn format(&self) -> Format {
+        match self.kind {
+            Kind::Mcap => Format::Mcap,
+            Kind::Bag => Format::Bag,
+            Kind::Db3(_) => Format::Db3,
+            Kind::Ulog(_) => Format::Ulog,
+        }
+    }
 }
 
 /// What a file's compressed chunk at `offset` failed with, as an error.
@@ -78,10 +99,10 @@ impl Reader {
                     .map_err(|e| undone(&self.disk, block.order, e))
             }
             Stored::BagChunk { pos } => bag::load_chunk(&self.disk, *pos),
-            Stored::Rows { from, to, .. } => match &self.database {
-                Some(database) => db3::load(database, &self.disk, *from, *to, keys),
+            Stored::Rows { from, to, .. } => match &self.kind {
+                Kind::Db3(database) => db3::load(database, &self.disk, *from, *to, keys),
                 // Only a ROS 2 bag's index has rows, and its reader has its database.
-                None => Err(self
+                _ => Err(self
                     .disk
                     .damaged(block.order, "rows of a database in a file that is not one")),
             },
@@ -95,10 +116,11 @@ impl Reader {
         plain: &Bytes,
         each: impl FnMut(Raw),
     ) -> Result<(), FileError> {
-        match self.format {
-            Format::Mcap => mcap::walk(plain, each),
-            Format::Bag => bag::walk(plain, each),
-            Format::Db3 => db3::walk(plain, each),
+        match &self.kind {
+            Kind::Mcap => mcap::walk(plain, each),
+            Kind::Bag => bag::walk(plain, each),
+            Kind::Db3(_) => db3::walk(plain, each),
+            Kind::Ulog(layouts) => ulog::walk(layouts, plain, each),
         }
         .map_err(|damage| {
             self.disk.damaged(
@@ -145,7 +167,7 @@ impl Reader {
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
-        if let Some(database) = &self.database {
+        if let Kind::Db3(database) = &self.kind {
             return self.latest_in(database, &wanted, at);
         }
         let keys: BTreeSet<Key> = wanted.keys().copied().collect();

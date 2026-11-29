@@ -1,6 +1,6 @@
 [package]
 name = "disrupt-files"
-description = "Reads recordings (MCAP, ROS 1 bags, ROS 2 bags in SQLite) by their index and hands back their messages as bytes, with the channel and schema to decode them by."
+description = "Reads recordings (MCAP, ROS 1 bags, ROS 2 bags in SQLite, PX4 ULog) by their index and hands back their messages as bytes, with the channel and schema to decode them by."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

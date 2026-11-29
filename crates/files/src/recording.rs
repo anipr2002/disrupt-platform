@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use crate::disk::Disk;
 use crate::index::Index;
-use crate::read::Reader;
-use crate::{FileError, Format, Message, Messages, Summary, Topics, bag, db3, mcap};
+use crate::read::{Kind, Reader};
+use crate::{FileError, Format, Message, Messages, Summary, Topics, bag, db3, mcap, ulog};
 
 /// What opening a file finds: its index, for reading, and its summary, for showing.
 #[derive(Debug)]
@@ -31,25 +31,27 @@ impl Recording {
     ///
     /// Reads only its index (an MCAP file's summary; a bag's header, connections and
     /// chunk information; a ROS 2 bag's tables of topics and definitions, and the first
-    /// and last of its messages by time) when it has one that can be used. Otherwise it
-    /// reads the whole file through and indexes it in memory, and
-    /// [`Summary::read_through`] says so, why, and what it cost. Blocks.
+    /// and last of its messages by time) when it has one that can be used. Otherwise,
+    /// and always for a ULog file, which has none, it reads the whole file through and
+    /// indexes it in memory, and [`Summary::read_through`] says so, why, and what it
+    /// cost. Blocks.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, FileError> {
         let disk = Disk::open(path.as_ref())?;
-        let longest = [mcap::MAGIC, bag::MAGIC, db3::MAGIC]
+        let longest = [mcap::MAGIC, bag::MAGIC, db3::MAGIC, ulog::MAGIC]
             .map(<[u8]>::len)
             .into_iter()
             .max();
         let start = disk.read(0, disk.len().min(longest.unwrap_or(0) as u64))?;
-        let mut database = None;
-        let (format, opened) = if start.starts_with(mcap::MAGIC) {
-            (Format::Mcap, mcap::open(&disk)?)
+        let (kind, opened) = if start.starts_with(mcap::MAGIC) {
+            (Kind::Mcap, mcap::open(&disk)?)
         } else if start.starts_with(bag::MAGIC) {
-            (Format::Bag, bag::open(&disk)?)
+            (Kind::Bag, bag::open(&disk)?)
         } else if start.starts_with(db3::MAGIC) {
-            let (opened, opened_database) = db3::open(&disk)?;
-            database = Some(opened_database);
-            (Format::Db3, opened)
+            let (opened, database) = db3::open(&disk)?;
+            (Kind::Db3(database), opened)
+        } else if start.starts_with(ulog::MAGIC) {
+            let (opened, layouts) = ulog::open(&disk)?;
+            (Kind::Ulog(layouts), opened)
         } else {
             return Err(FileError::Unrecognised {
                 path: path.as_ref().to_owned(),
@@ -58,9 +60,8 @@ impl Recording {
         Ok(Self {
             reader: Arc::new(Reader {
                 disk,
-                format,
+                kind,
                 index: opened.index,
-                database,
             }),
             summary: opened.summary,
         })
@@ -73,7 +74,7 @@ impl Recording {
 
     /// What kind of file it is.
     pub fn format(&self) -> Format {
-        self.reader.format
+        self.reader.format()
     }
 
     /// What it holds, as its index says, or as reading it through found.
