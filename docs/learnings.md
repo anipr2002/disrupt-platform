@@ -4417,3 +4417,36 @@ with a reader of our own, each tested against messages its own library wrote.
   protobuf (prost-reflect builds its own message first, then we convert it); a 640×480
   RGB picture in 19 to 36 µs in CDR, 47 to 56 µs in protobuf, 570 to 670 µs in JSON's
   base64. Every format copies a picture's pixels into the value at least once.
+
+## 2026-11-29: message paths compiled to readers
+
+From the Paths agent's work on `crates/paths` (merged 2026-11-29): Foxglove's message
+paths (FoxQL) parsed, checked against a definition, evaluated on a decoded message, or
+compiled to a reader that goes from ROS 1 or CDR bytes to the value without decoding.
+
+- **Reading one field compiled is 23 times faster than decoding.**
+  `/pose.pose.position.x` from a ROS 2 PoseStamped: 17 ns read straight to a number,
+  28 ns as a value, 395 ns to decode the whole message and look it up (M1 Pro, release,
+  median of seven runs over 500,000 messages, other agents at work). ROS 1: 17 ns
+  against 392.
+- **Almost no real path sits at a fixed offset.** Every stamped message starts with
+  `header.frame_id`, a string, so the reader must walk past it; only headerless types
+  (Twist, Vector3) fold to one load: 10.5 ns, against 1.3 ns for a bare load.
+- **Where the first version's 54 ns went:** `%` by an alignment known only at run time
+  (alignments are powers of two, so padding is a mask), a `dyn` sink, applying an empty
+  list of functions, recursion through the plan, and building a value the plot only turns
+  into a float.
+- **Foxglove's documentation contradicts itself.** `/my_books{stats.pages==100}.author`
+  cannot give the answer shown, since `author` is inside `stats`. Its `@rpy` is now
+  intrinsic X, Y, Z, unlike ROS's usual roll, pitch and yaw, which is `@ypr`; layouts saved
+  by older Foxglove may expect the other. Slices count both ends: `[1:2]` is two elements.
+- **Mutation testing finds what coverage does not.** `cargo mutants` changed every
+  operator, comparison and return in the crate (889 mutants) and found 32 no test caught,
+  24 of them real gaps, including nesting depth counted from different places in
+  decoding, skipping and sizing. Line coverage had been 98%.
+- **Two agents' readers disagreed, and a test of one against the other found it.** The
+  Formats agent made the decoder read a delimiter header before a sequence of strings or
+  messages in XCDR2 for every type, as DDS-XTypes says; the Paths agent's readers, built
+  against the earlier decoder, read none. Foxglove's ROS 2 reader (`rosmsg2-serialization`
+  2.0.3) reads none for `ros2msg` and `ros2idl`, so ROS-described types now read none and
+  OMG IDL types keep them. ROS 2 middleware writes XCDR1, so no real message changes.

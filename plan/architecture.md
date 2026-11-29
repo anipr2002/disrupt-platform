@@ -70,7 +70,8 @@ Names may change; what each owns should not.
 | `foxglove-ws` | The Foxglove WebSocket protocol, client side | F1 (built) |
 | `rosbridge` | rosbridge v2: `cbor-raw` subscriptions, `rosapi` for topics and definitions, services, publishing | F1 |
 | `ros1` | Native ROS 1: the master's XML-RPC and TCPROS | F1, last |
-| `decode` | Schema parsers and decoders for every encoding, message paths (FoxQL) compiled to readers | F1 (built: every encoding into a value tree; message paths in progress) |
+| `decode` | Schema parsers and decoders for every encoding | F1 (built: every encoding into a value tree) |
+| `paths` | Message paths (FoxQL): parsing, checking against a schema, evaluation, compiled readers from ROS 1 and CDR bytes, Plot's series functions | F1 (built for ROS 1 and CDR), F4 |
 | `ledger` | Where each topic went quiet against its usual rate (the timeline's gaps), and what is missing where messages carry sequence numbers | F1 (built) |
 | `messages` | The message store: raw messages by topic and time, latest-at queries | F1 |
 | `files` | MCAP, bag, db3 and ULog readers, local or over HTTP, merged into one time-ordered stream | F2 (built: MCAP and ROS 1 bags, local) |

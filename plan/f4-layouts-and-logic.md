@@ -22,7 +22,7 @@ over arrays, filters with comparison operators, strings, enums and variables, an
 of functions (`@abs` and the rest, `@add(n)`, `@norm`, `@rpy`, `@quat`, and for plots
 `@delta`, `@derivative`, `@integral`, `@timedelta`).
 
-One parser and evaluator, in Rust, in `decode`. A path is compiled against the schema
+One parser and evaluator, in Rust, in `crates/paths` (built for ROS 1 and CDR, 2026-11-29; compiled readers for protobuf, JSON and FlatBuffers to come). A path is compiled against the schema
 once and then reads bytes straight to values (`architecture.md`). The UI checks what a
 person types by asking Rust, so autocompletion of fields comes from the real schema.
 

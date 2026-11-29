@@ -248,7 +248,7 @@ these are the pair's ceiling, not ours alone. Nothing was measured against Foxgl
 | Image, video | Camera pictures on the timeline | Panels |
 | Log, Raw Messages, Table, Gauge, Indicator, Diagnostics, Map, Teleop, Publish, Service Call, Parameters, Topic Graph, Audio, Markdown | Log page and teleop for Viam only | Panels |
 | Layouts, tabs, splits | Dashboards: splits and tab stacks per machine | Layouts |
-| FoxQL, variables, user scripts, extensions, data loaders | None | Layouts and extensions |
+| FoxQL, variables, user scripts, extensions, data loaders | Message paths parsed, checked, evaluated and compiled (`crates/paths`), not yet in the app | Layouts and extensions |
 | Events, comparison, video export | Episodes marked over a recording | Timeline |
 | Agent sidebar, MCP server | The local MCP tool server and agent desk | Done for Viam; extend to topics |
 | Data platform, Foxlet, edge sites, API, webhooks, SSO, audit logs | None | The self-hosted platform |
