@@ -453,6 +453,10 @@ export function DashboardsPage({
             onError={onError}
           />
         );
+      case "raw_messages":
+        return quiet(
+          "A machine has no topics; a ROS bridge's dashboard shows them.",
+        );
     }
   };
 

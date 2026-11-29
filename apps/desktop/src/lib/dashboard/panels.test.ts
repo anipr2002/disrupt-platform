@@ -40,6 +40,13 @@ describe("panelTitle", () => {
       "rover",
     );
   });
+
+  it("should name raw messages by their topic", () => {
+    const raw = { kind: "raw_messages" as const, id: "r", topic: "/odom" };
+
+    expect(panelTitle(raw)).toBe("/odom");
+    expect(panelTooltip(raw)).toBe("Raw messages: /odom");
+  });
 });
 
 describe("the dashboard's moment", () => {
@@ -110,6 +117,13 @@ describe("canAdd", () => {
     expect(canAdd("control", bare, null)).toMatchObject({ ok: false });
     expect(canAdd("log", bare, null)).toMatchObject({ ok: false });
     expect(canAdd("plot", bare, null)).toMatchObject({ ok: false });
+  });
+
+  it("should offer raw messages only to a ROS bridge, never a machine", () => {
+    expect(canAdd("raw_messages", offer, null)).toEqual({
+      ok: false,
+      why: "Only a ROS bridge's topics have messages",
+    });
   });
 
   it("should refuse a Scene past the most a dashboard draws", () => {

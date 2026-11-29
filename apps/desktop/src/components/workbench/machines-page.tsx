@@ -13,6 +13,8 @@ import type {
   MachineParts,
   MachineStatus,
 } from "@/lib/datalink/client";
+import { bridgeRows } from "@/lib/live/recent-bridges";
+import type { BridgeControls } from "@/lib/live/use-bridge";
 import {
   DEMO_ID,
   type MachineRow,
@@ -29,6 +31,7 @@ import {
 } from "@/lib/workbench/recent-machines";
 import type { MadeMachinesControls } from "@/lib/workbench/use-made-machines";
 import { KeyIcon, PlusIcon, TrashIcon, XIcon } from "../icons/bulk.generated";
+import { BridgeForm, BridgeRows } from "../live/bridge-home";
 import { FOCUS, PILL_BUTTON, PRESS } from "../ui/styles";
 import {
   AddressForm,
@@ -73,6 +76,10 @@ interface Props {
   onNewTaken: () => void;
   /** For putting the keyboard in the address field from elsewhere. */
   ref?: Ref<{ focusAddress: () => void }>;
+  /** The ROS bridge connected, and those connected to before. */
+  bridges: BridgeControls;
+  /** Shows the page of the ROS bridge connected or being reached. */
+  onOpenBridge: () => void;
 }
 
 /**
@@ -99,6 +106,8 @@ export function MachinesPage({
   newAsked,
   onNewTaken,
   ref,
+  bridges,
+  onOpenBridge,
 }: Props) {
   const [address, setAddress] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -108,6 +117,8 @@ export function MachinesPage({
   const keyField = useRef<HTMLInputElement>(null);
   // Making a machine shows its form in place of the address field.
   const [adding, setAdding] = useState(false);
+  // So does connecting to a ROS bridge.
+  const [bridging, setBridging] = useState(false);
   // The row of a machine this app made that is being deleted, asking to be sure.
   const [deleting, setDeleting] = useState<string | null>(null);
 
@@ -229,6 +240,9 @@ export function MachinesPage({
     await reach(machine.config);
   };
 
+  const setProblemFrom = (error: unknown) =>
+    setProblem(error instanceof Error ? error.message : String(error));
+
   const deleteMachine = async (row: MachineRow) => {
     try {
       await made.remove(row.title);
@@ -242,27 +256,53 @@ export function MachinesPage({
     }
   };
 
+  const connectBridge = async (url: string) => {
+    await bridges.connect(url);
+    setBridging(false);
+    onOpenBridge();
+  };
+
   return (
     <Page
       title="Machines"
       description="A viam-server on your computer or network, or a config file for Disrupt to run. Code pasted from the Viam app brings its key too."
       action={
-        canMake &&
-        !adding && (
-          <button
-            type="button"
-            onClick={() => setAdding(true)}
-            className={`${PILL_BUTTON} gap-1.5 bg-zinc-100 pr-3 pl-2.5 text-zinc-700 hover:bg-zinc-200`}
-          >
-            <PlusIcon className="size-3.5 text-zinc-500" />
-            New machine
-          </button>
+        !adding &&
+        !bridging && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="connect-bridge"
+              onClick={() => setBridging(true)}
+              className={`${PILL_BUTTON} bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200`}
+            >
+              Connect to a ROS bridge
+            </button>
+            {canMake && (
+              <button
+                type="button"
+                onClick={() => setAdding(true)}
+                className={`${PILL_BUTTON} gap-1.5 bg-zinc-100 pr-3 pl-2.5 text-zinc-700 hover:bg-zinc-200`}
+              >
+                <PlusIcon className="size-3.5 text-zinc-500" />
+                New machine
+              </button>
+            )}
+          </div>
         )
       }
     >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys only move focus between controls inside, each reachable by Tab */}
       <div data-connect-view onKeyDown={moveThroughRecent}>
-        {adding ? (
+        {bridging ? (
+          <BridgeForm
+            onConnect={connectBridge}
+            onCancel={() => {
+              setBridging(false);
+              requestAnimationFrame(() => field.current?.focus());
+            }}
+          />
+        ) : adding ? (
           <NewMachineForm
             suggested={nextMachineName(madeMachines.map((m) => m.name))}
             onMake={makeMachine}
@@ -341,6 +381,14 @@ export function MachinesPage({
             </Row>
           ))}
         </ul>
+        <BridgeRows
+          rows={bridgeRows(bridges.recent, bridges.status, now)}
+          onOpen={(row) => {
+            if (row.state !== null) onOpenBridge();
+            else void connectBridge(row.url).catch(setProblemFrom);
+          }}
+          onForget={bridges.forget}
+        />
       </div>
     </Page>
   );

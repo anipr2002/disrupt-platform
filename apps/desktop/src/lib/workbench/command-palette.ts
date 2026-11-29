@@ -87,6 +87,7 @@ const PLACE_KEYWORDS: Record<Route, string> = {
   connect: "address api key code sdk python go typescript",
   agents: "agent access rules allow ask refuse mcp",
   recordings: "record replay playback keep mcap",
+  live: "ros bridge topics raw messages plot foxglove problems",
 };
 
 export interface PaletteItem {
