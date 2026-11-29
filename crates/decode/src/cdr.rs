@@ -14,6 +14,15 @@
 //! decides its headers, except at the top, where the encapsulation header says what the
 //! writer wrote.
 //!
+//! XCDR1 writes a mutable type as a parameter list (PL_CDR, DDS-XTypes 1.3, 7.4.1.2): each
+//! member behind a parameter header, a 16-bit id and a 16-bit length, or `PID_EXTENDED`
+//! then a 32-bit id and length; in any order; ended by a sentinel. An optional member of
+//! any other type sits behind such a header too, and a length of 0 means it is not there.
+//! Alignment inside a member is counted from its first byte, and goes on being counted
+//! from there after it, until the next header: Fast DDS's serializer (Fast-CDR 2.3,
+//! `Cdr.cpp`, "Don't POP(origin)") writes it so, and Foxglove's reader (`@foxglove/cdr`,
+//! `CdrReader.memberHeaderV1`) reads it so.
+//!
 //! A member the message does not carry is shown as Foxglove's reader
 //! (`@foxglove/omgidl-serialization`, MessageReader.ts) shows it. Members missing from the
 //! end of an appendable type are left out of the value, and so is an optional member that
@@ -26,7 +35,9 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::definition::Primitive;
-use crate::schema::{Aggregate, DISCRIMINATOR, Extensibility, Member, Schema, Struct, Ty, Union};
+use crate::schema::{
+    Aggregate, Case, DISCRIMINATOR, Extensibility, Member, Schema, Struct, Ty, Union,
+};
 use crate::{DecodeError, Value};
 
 /// A sequence of things that take no bytes (empty ROS 1 messages) may not claim more
@@ -41,6 +52,12 @@ const DEEPEST: usize = 100;
 /// the message has bytes. A default takes no bytes, so a schema could otherwise make a
 /// small message ask for a huge one (an array of a billion, say, in a mutable struct).
 const MOST_DEFAULTS: usize = 1 << 20;
+
+/// The parameter id that says a 32-bit id and length follow (DDS-XTypes 1.3, 7.4.1.2.1).
+const PID_EXTENDED: u16 = 0x3f01;
+
+/// The parameter id that ends a parameter list. Ids above it are reserved.
+const PID_SENTINEL: u16 = 0x3f02;
 
 /// Reads one message, and says how many of its bytes were read.
 pub(crate) fn decode(
@@ -69,14 +86,15 @@ struct Cursor<'a> {
     data: &'a [u8],
     pos: usize,
     little: bool,
-    /// Where alignment is counted from: after CDR's header.
+    /// Where alignment is counted from: after CDR's header, or from the start of the last
+    /// member an XCDR1 parameter header placed.
     base: usize,
     /// The largest alignment: 8 in XCDR1, 4 in XCDR2, none in ROS 1.
     most_align: usize,
     /// CDR strings carry a closing NUL in their length.
     nul: bool,
     xcdr2: bool,
-    /// The top type's extensibility, as the encapsulation header states it (XCDR2 only).
+    /// The top type's extensibility, as the encapsulation header states it (CDR only).
     stated: Option<Extensibility>,
 }
 
@@ -103,9 +121,10 @@ impl<'a> Cursor<'a> {
         })?;
         let representation = header[1];
         // Two numberings of XCDR2 exist: the RTPS one (0x06 to 0x0b) and DDS-XTypes' own
-        // (0x10 to 0x15). Both are in use.
+        // (0x10 to 0x15). Both are in use. XCDR1 writes final and appendable types alike.
         let (xcdr2, stated) = match representation {
-            0x00 | 0x01 => (false, None),
+            0x00 | 0x01 => (false, Some(Extensibility::Final)),
+            0x02 | 0x03 => (false, Some(Extensibility::Mutable)),
             0x06 | 0x07 | 0x10 | 0x11 => (true, Some(Extensibility::Final)),
             0x08 | 0x09 | 0x14 | 0x15 => (true, Some(Extensibility::Appendable)),
             0x0a | 0x0b | 0x12 | 0x13 => (true, Some(Extensibility::Mutable)),
@@ -202,7 +221,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// A member as its member header places it.
+/// A member as its member header or parameter header places it.
 struct Placed {
     id: u32,
     start: usize,
@@ -240,16 +259,14 @@ impl Reader<'_> {
         }
     }
 
+    /// A type's extensibility as the writer wrote it: what the encapsulation header states
+    /// for the top type, its own declaration for every other.
     fn extensibility(
         &self,
         declared: Extensibility,
         stated: Option<Extensibility>,
     ) -> Extensibility {
-        if self.xcdr2 {
-            stated.unwrap_or(declared)
-        } else {
-            declared
-        }
+        stated.unwrap_or(declared)
     }
 
     fn structure(
@@ -260,10 +277,7 @@ impl Reader<'_> {
         depth: usize,
     ) -> Result<Value, DecodeError> {
         match self.extensibility(s.extensibility, stated) {
-            Extensibility::Mutable if !self.xcdr2 => Err(DecodeError::Unreadable(format!(
-                "`{}`, a mutable type in XCDR1 (a parameter list),",
-                s.name
-            ))),
+            Extensibility::Mutable if !self.xcdr2 => self.by_parameter(cursor, s, depth),
             Extensibility::Mutable => {
                 let end = cursor.dheader(&s.name)?;
                 self.by_member_header(cursor, s, end, depth)
@@ -285,7 +299,7 @@ impl Reader<'_> {
     fn close(&self, cursor: &mut Cursor<'_>, end: usize, name: &str) -> Result<(), DecodeError> {
         if cursor.pos > end {
             return Err(cursor.malformed(format!(
-                "`{name}` ran past the end its delimiter header gave, byte {end}"
+                "`{name}` ran past the end its header gave, byte {end}"
             )));
         }
         cursor.pos = end;
@@ -324,8 +338,10 @@ impl Reader<'_> {
         Ok(Value::Message(fields))
     }
 
-    /// An optional member behind its presence flag, or nothing if it is not there: Foxglove's
-    /// `readOptionalFinalMember` gives `undefined`, so it is left out.
+    /// An optional member, or nothing if it is not there: Foxglove's
+    /// `readOptionalFinalMember` gives `undefined`, so it is left out. XCDR2 writes a
+    /// presence flag before it; XCDR1 a parameter header, whose length is 0 when it is not
+    /// there. Foxglove takes a sentinel in its place as a length of 0 too.
     fn optional(
         &self,
         cursor: &mut Cursor<'_>,
@@ -333,15 +349,50 @@ impl Reader<'_> {
         depth: usize,
     ) -> Result<Option<Value>, DecodeError> {
         if !self.xcdr2 {
-            return Err(DecodeError::Unreadable(format!(
-                "`{}`, an optional member in XCDR1,",
-                member.name
-            )));
+            let Some(placed) = self.parameter_header(cursor, &member.name)? else {
+                return Ok(None);
+            };
+            if placed.start == placed.end {
+                return Ok(None);
+            }
+            return self.placed(cursor, member, &placed, depth).map(Some);
         }
         if cursor.fixed::<1>(&member.name)?[0] == 0 {
             return Ok(None);
         }
         self.ty(cursor, &member.ty, &member.name, depth).map(Some)
+    }
+
+    /// Reads a member where its header placed it, checks it ended within what the header
+    /// gave, and moves past what it did not read.
+    fn placed(
+        &self,
+        cursor: &mut Cursor<'_>,
+        member: &Member,
+        placed: &Placed,
+        depth: usize,
+    ) -> Result<Value, DecodeError> {
+        cursor.pos = placed.start;
+        let value = self.ty(cursor, &member.ty, &member.name, depth)?;
+        self.close(cursor, placed.end, &member.name)?;
+        Ok(value)
+    }
+
+    /// Reads a member of a mutable type into its place in `values`, by its id. A member
+    /// this schema does not know is skipped, as XTypes asks and Foxglove does.
+    fn by_id(
+        &self,
+        cursor: &mut Cursor<'_>,
+        s: &Struct,
+        placed: &Placed,
+        values: &mut [Option<Value>],
+        depth: usize,
+    ) -> Result<(), DecodeError> {
+        if let Some(index) = s.members.iter().position(|m| m.id == placed.id) {
+            values[index] = Some(self.placed(cursor, &s.members[index], placed, depth)?);
+        }
+        cursor.pos = placed.end;
+        Ok(())
     }
 
     fn by_member_header(
@@ -354,16 +405,35 @@ impl Reader<'_> {
         let mut values: Vec<Option<Value>> = vec![None; s.members.len()];
         while cursor.pos < end {
             let placed = self.member_header(cursor, end, &s.name)?;
-            // A member this schema does not know is skipped, as XTypes asks.
-            if let Some(index) = s.members.iter().position(|m| m.id == placed.id) {
-                let member = &s.members[index];
-                cursor.pos = placed.start;
-                let value = self.ty(cursor, &member.ty, &member.name, depth)?;
-                self.close(cursor, placed.end, &member.name)?;
-                values[index] = Some(value);
-            }
-            cursor.pos = placed.end;
+            self.by_id(cursor, s, &placed, &mut values, depth)?;
         }
+        self.with_defaults(cursor, s, values, depth)
+    }
+
+    /// A mutable type in XCDR1: its members behind parameter headers, in any order, until
+    /// the sentinel, as Foxglove's `readStructType` reads it with `memberHeaderV1`.
+    fn by_parameter(
+        &self,
+        cursor: &mut Cursor<'_>,
+        s: &Struct,
+        depth: usize,
+    ) -> Result<Value, DecodeError> {
+        let mut values: Vec<Option<Value>> = vec![None; s.members.len()];
+        while let Some(placed) = self.parameter_header(cursor, &s.name)? {
+            self.by_id(cursor, s, &placed, &mut values, depth)?;
+        }
+        self.with_defaults(cursor, s, values, depth)
+    }
+
+    /// A mutable type's members in its own order, those the message left out shown as
+    /// Foxglove shows them.
+    fn with_defaults(
+        &self,
+        cursor: &Cursor<'_>,
+        s: &Struct,
+        values: Vec<Option<Value>>,
+        depth: usize,
+    ) -> Result<Value, DecodeError> {
         let mut fields = Vec::with_capacity(s.members.len());
         for (member, value) in s.members.iter().zip(values) {
             let value = match value {
@@ -426,6 +496,55 @@ impl Reader<'_> {
         })
     }
 
+    /// Reads an XCDR1 parameter header, or `None` for the sentinel that ends a parameter
+    /// list, as Foxglove's `CdrReader.memberHeaderV1` reads it: aligned to four; a 16-bit
+    /// id whose top two bits are flags, and a 16-bit length; or `PID_EXTENDED`, its length,
+    /// and a 32-bit id and length. The must-understand flag is not acted on, as Foxglove
+    /// does not; a reserved id or the vendor-specific flag is refused, as Foxglove refuses
+    /// them. Alignment is counted from the member's first byte from here on.
+    fn parameter_header(
+        &self,
+        cursor: &mut Cursor<'_>,
+        name: &str,
+    ) -> Result<Option<Placed>, DecodeError> {
+        cursor.align(4);
+        let pid = u16::from_le_bytes(cursor.fixed(name)?);
+        let short_id = pid & 0x3fff;
+        if short_id == PID_SENTINEL {
+            cursor.fixed::<2>(name)?;
+            return Ok(None);
+        }
+        if pid & 0x8000 != 0 || short_id > PID_SENTINEL {
+            return Err(DecodeError::Unreadable(format!(
+                "a parameter of `{name}` with the reserved or vendor-specific id {pid:#06x}"
+            )));
+        }
+        let (id, len) = if short_id == PID_EXTENDED {
+            // Its own length, always 8: the id and the length that follow.
+            cursor.fixed::<2>(name)?;
+            let id = cursor.u32(name)?;
+            (id, cursor.u32(name)? as usize)
+        } else {
+            let len = u16::from_le_bytes(cursor.fixed(name)?);
+            (u32::from(short_id), usize::from(len))
+        };
+        let start = cursor.pos;
+        let end = start
+            .checked_add(len)
+            .filter(|&end| end <= cursor.data.len())
+            .ok_or_else(|| cursor.short(name, len))?;
+        cursor.base = start;
+        Ok(Some(Placed { id, start, end }))
+    }
+
+    /// Skips the rest of an XCDR1 parameter list, to just past its sentinel.
+    fn skip_parameters(&self, cursor: &mut Cursor<'_>, name: &str) -> Result<(), DecodeError> {
+        while let Some(placed) = self.parameter_header(cursor, name)? {
+            cursor.pos = placed.end;
+        }
+        Ok(())
+    }
+
     fn union(
         &self,
         cursor: &mut Cursor<'_>,
@@ -434,16 +553,10 @@ impl Reader<'_> {
         depth: usize,
     ) -> Result<Value, DecodeError> {
         let extensibility = self.extensibility(u.extensibility, stated);
-        let mutable = match extensibility {
-            Extensibility::Mutable if !self.xcdr2 => {
-                return Err(DecodeError::Unreadable(format!(
-                    "`{}`, a mutable union in XCDR1,",
-                    u.name
-                )));
-            }
-            Extensibility::Mutable => true,
-            _ => false,
-        };
+        let mutable = extensibility == Extensibility::Mutable;
+        if mutable && !self.xcdr2 {
+            return self.union_by_parameter(cursor, u, depth);
+        }
         let end = match extensibility {
             Extensibility::Final => None,
             _ if !self.xcdr2 => None,
@@ -458,43 +571,20 @@ impl Reader<'_> {
         } else {
             self.ty(cursor, &u.discriminator, DISCRIMINATOR, depth)?
         };
-        let label = match discriminator {
-            Value::Bool(b) => i64::from(b),
-            Value::Int(i) => i,
-            Value::UInt(u) => i64::try_from(u).unwrap_or(i64::MAX),
-            _ => {
-                return Err(DecodeError::Unreadable(format!(
-                    "`{}`'s discriminator, which is not a number,",
-                    u.name
-                )));
-            }
-        };
+        let case = self.selected(u, &discriminator)?;
         let mut fields = vec![(Arc::from(DISCRIMINATOR), discriminator)];
-        let case = u
-            .cases
-            .iter()
-            .find(|c| c.labels.contains(&label))
-            .or_else(|| u.cases.iter().find(|c| c.default));
         if let Some(case) = case {
             let member = &case.member;
             let value = match end {
-                // As Foxglove's `readUnionType`: `undefined` if optional, else its default.
                 Some(end) if mutable && cursor.pos >= end => {
-                    if member.optional {
-                        None
-                    } else {
-                        Some(self.member_default(cursor, member, depth)?)
-                    }
+                    self.left_out_of_union(cursor, member, depth)?
                 }
                 // Foxglove's reader has no rule here and reads on past the end; this one
                 // leaves the member out, as an appendable struct's missing members are.
                 Some(end) if cursor.pos >= end => None,
                 Some(end) if mutable => {
                     let placed = self.member_header(cursor, end, &u.name)?;
-                    cursor.pos = placed.start;
-                    let value = self.ty(cursor, &member.ty, &member.name, depth)?;
-                    self.close(cursor, placed.end, &member.name)?;
-                    Some(value)
+                    Some(self.placed(cursor, member, &placed, depth)?)
                 }
                 _ if member.optional => self.optional(cursor, member, depth)?,
                 _ => Some(self.ty(cursor, &member.ty, &member.name, depth)?),
@@ -507,6 +597,82 @@ impl Reader<'_> {
             self.close(cursor, end, &u.name)?;
         }
         Ok(Value::Message(fields))
+    }
+
+    /// A mutable union in XCDR1, as Foxglove's `readUnionType` reads one: the
+    /// discriminator behind a parameter header, the member it selects behind the next,
+    /// then the sentinel. Parameters after that member, or all of them when no case is
+    /// selected, are skipped. Member ids are not looked at, as Foxglove does not look at
+    /// them.
+    fn union_by_parameter(
+        &self,
+        cursor: &mut Cursor<'_>,
+        u: &Union,
+        depth: usize,
+    ) -> Result<Value, DecodeError> {
+        let Some(placed) = self.parameter_header(cursor, &u.name)? else {
+            return Err(cursor.malformed(format!("`{}` ends before its discriminator", u.name)));
+        };
+        cursor.pos = placed.start;
+        let discriminator = self.ty(cursor, &u.discriminator, DISCRIMINATOR, depth)?;
+        self.close(cursor, placed.end, DISCRIMINATOR)?;
+        let case = self.selected(u, &discriminator)?;
+        let mut fields = vec![(Arc::from(DISCRIMINATOR), discriminator)];
+        if let Some(case) = case {
+            let member = &case.member;
+            let value = match self.parameter_header(cursor, &u.name)? {
+                Some(placed) => {
+                    let value = self.placed(cursor, member, &placed, depth)?;
+                    self.skip_parameters(cursor, &u.name)?;
+                    Some(value)
+                }
+                None => self.left_out_of_union(cursor, member, depth)?,
+            };
+            if let Some(value) = value {
+                fields.push((Arc::clone(&member.name), value));
+            }
+        } else {
+            self.skip_parameters(cursor, &u.name)?;
+        }
+        Ok(Value::Message(fields))
+    }
+
+    /// The case a union's discriminator selects: the one that names its value, or else
+    /// the `default:` case, if there is one.
+    fn selected<'u>(
+        &self,
+        u: &'u Union,
+        discriminator: &Value,
+    ) -> Result<Option<&'u Case>, DecodeError> {
+        let label = match *discriminator {
+            Value::Bool(b) => i64::from(b),
+            Value::Int(i) => i,
+            Value::UInt(u) => i64::try_from(u).unwrap_or(i64::MAX),
+            _ => {
+                return Err(DecodeError::Unreadable(format!(
+                    "`{}`'s discriminator, which is not a number,",
+                    u.name
+                )));
+            }
+        };
+        Ok(u.cases
+            .iter()
+            .find(|c| c.labels.contains(&label))
+            .or_else(|| u.cases.iter().find(|c| c.default)))
+    }
+
+    /// The member of a mutable union that its writer left out, as Foxglove's
+    /// `readUnionType` shows it: `undefined` if optional, so left out, else its default.
+    fn left_out_of_union(
+        &self,
+        cursor: &Cursor<'_>,
+        member: &Member,
+        depth: usize,
+    ) -> Result<Option<Value>, DecodeError> {
+        if member.optional {
+            return Ok(None);
+        }
+        self.member_default(cursor, member, depth).map(Some)
     }
 
     fn ty(
@@ -643,14 +809,20 @@ impl Reader<'_> {
                     }
                 }
                 Some(Aggregate::Union(u)) => {
-                    if self.xcdr2 && u.extensibility != Extensibility::Final {
+                    // A delimiter header in XCDR2; a parameter list's sentinel in XCDR1.
+                    if u.extensibility == Extensibility::Mutable
+                        || (self.xcdr2 && u.extensibility != Extensibility::Final)
+                    {
                         4
                     } else {
                         self.min_size(&u.discriminator, depth + 1)
                     }
                 }
                 Some(Aggregate::Struct(s)) => {
-                    if self.xcdr2 && s.extensibility != Extensibility::Final {
+                    // A mutable struct may leave out every member, in XCDR1 too.
+                    if s.extensibility == Extensibility::Mutable
+                        || (self.xcdr2 && s.extensibility != Extensibility::Final)
+                    {
                         return 4;
                     }
                     if s.members.is_empty() && s.one_byte_if_empty && !self.ros1 {
@@ -874,6 +1046,9 @@ mod tests {
     struct Writer {
         data: Vec<u8>,
         most_align: usize,
+        /// Where alignment is counted from: after the encapsulation header, or from the
+        /// start of the last member a parameter header placed, as Fast-CDR counts it.
+        origin: usize,
     }
 
     impl Writer {
@@ -882,12 +1057,13 @@ mod tests {
             Self {
                 data: vec![0x00, representation, 0x00, 0x00],
                 most_align: if xcdr2 { 4 } else { 8 },
+                origin: 4,
             }
         }
 
         fn align(&mut self, size: usize) -> &mut Self {
             let align = size.min(self.most_align);
-            while !(self.data.len() - 4).is_multiple_of(align) {
+            while !(self.data.len() - self.origin).is_multiple_of(align) {
                 self.data.push(0xee);
             }
             self
@@ -896,6 +1072,38 @@ mod tests {
         fn u8(&mut self, v: u8) -> &mut Self {
             self.data.push(v);
             self
+        }
+
+        fn u16(&mut self, v: u16) -> &mut Self {
+            self.align(2);
+            self.data.extend_from_slice(&v.to_le_bytes());
+            self
+        }
+
+        /// An XCDR1 parameter header for member `id`, whose length `end_parameter` fills
+        /// in; alignment is counted from after it.
+        fn parameter(&mut self, id: u16) -> usize {
+            self.align(4).u16(id).u16(0);
+            self.origin = self.data.len();
+            self.data.len()
+        }
+
+        fn end_parameter(&mut self, at: usize) -> &mut Self {
+            let len = u16::try_from(self.data.len() - at).unwrap();
+            self.data[at - 2..at].copy_from_slice(&len.to_le_bytes());
+            self
+        }
+
+        /// A parameter header with this id and length, and nothing after it.
+        fn bare_parameter(&mut self, id: u16, len: u16) -> &mut Self {
+            self.align(4).u16(id).u16(len);
+            self.origin = self.data.len();
+            self
+        }
+
+        /// The sentinel that ends a parameter list.
+        fn sentinel(&mut self) -> &mut Self {
+            self.align(4).u16(0x3f02).u16(0)
         }
 
         fn u32(&mut self, v: u32) -> &mut Self {
@@ -1399,13 +1607,387 @@ mod tests {
         assert!(matches!(error, DecodeError::Malformed { .. }), "{error:?}");
     }
 
+    // Foxglove's `readStructType` reads a mutable struct only where the encapsulation
+    // header says the message uses member headers (`CdrReader.usesMemberHeader`): plain
+    // CDR at the top is read in order, whatever the type declares.
     #[test]
-    fn decode_should_refuse_a_mutable_type_in_xcdr1() {
+    fn decode_should_read_a_mutable_top_type_in_order_when_the_encapsulation_says_plain_cdr() {
         let decoder = omgidl(MUTABLE, "M");
-        let error = decoder
-            .decode(&Writer::new(0x01).i32(1).bytes())
-            .unwrap_err();
+        let mut w = Writer::new(0x01);
+        w.i32(1).f64(2.5).string("x").u32(1).i32(4);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"a": 1, "b": 2.5, "c": "x", "d": [4]})
+        );
+    }
+
+    /// A decoder for a type of `fixtures/omgidl/xcdr1.idl`, which `fastcdr.cpp` writes with
+    /// Fast-CDR, Fast DDS's serializer.
+    fn fast_dds(root: &str) -> Decoder {
+        Decoder::new("cdr", root, "omgidl", &fixture("omgidl/xcdr1.idl")).unwrap()
+    }
+
+    // Foxglove's `readOptionalFinalMember` reads an XCDR1 optional member behind a parameter
+    // header (`CdrReader.memberHeaderV1`) and gives `undefined` for a length of 0. Fast-CDR
+    // writes `present` behind a short header, `absent` as a header of length 0 and `far`
+    // (`@id(20000)`) behind `PID_EXTENDED`, and counts alignment from the first byte of
+    // each, so `after_present` and `pair.value` sit four bytes later than they would were it
+    // counted from the message's start.
+    #[test]
+    fn decode_should_read_optional_members_as_fast_dds_writes_them_in_xcdr1() {
+        let value = whole(
+            &fast_dds("xcdr1::Optionals"),
+            &fixture("omgidl/optionals_xcdr1.bin"),
+        );
+
+        assert_eq!(
+            value.to_json(),
+            json!({
+                "present": 7, "after_present": 1.5, "after_absent": -2.0,
+                "pair": {"tag": 9, "value": 0.25}, "numbers": [1, -2, 3], "far": 6.5,
+                "tail": 42
+            })
+        );
+        assert_eq!(value.get("absent"), None);
+    }
+
+    // Foxglove's `readStructType` reads an XCDR1 mutable struct by `memberHeaderV1` until
+    // the sentinel. Fast-CDR writes the members in its own type's order, `inner`, `big` and
+    // `inners` behind `PID_EXTENDED`, `gain` marked must-understand (read like any other, as
+    // Foxglove reads it), a member `extra` the reader does not know (skipped), and no `note`
+    // (optional, so left out). `missing` and `level`, which the writer's type lacks, are
+    // given `getFieldDefault`'s zero and `@default`. Written in both byte orders.
+    #[test]
+    fn decode_should_read_a_mutable_struct_as_the_parameter_list_fast_dds_writes() {
+        let decoder = fast_dds("xcdr1::Settings");
+        for case in ["settings_xcdr1", "settings_xcdr1_be"] {
+            let value = whole(&decoder, &fixture(&format!("omgidl/{case}.bin")));
+
+            assert_eq!(
+                value.to_json(),
+                json!({
+                    "gain": 0.5, "name": "arm", "pair": {"tag": 1, "value": 2.5},
+                    "pairs": [{"tag": 2, "value": -1.0}, {"tag": 3, "value": 0.125}],
+                    "kind": 2, "limit": 100, "missing": 0, "level": 3,
+                    "big": u64::MAX, "inner": {"count": 4, "x": -0.25},
+                    "inners": [{"count": 5, "x": 1.0}, {"count": -6, "x": 2.0}]
+                }),
+                "{case}"
+            );
+            assert_eq!(value.get("note"), None, "{case}");
+        }
+    }
+
+    // Fast-CDR writes a mutable type as a parameter list wherever it sits, as DDS-XTypes
+    // says, though the encapsulation header (plain CDR here) speaks for the top type alone.
+    // Foxglove takes that header for every type inside and would read `inner` in order;
+    // this reader follows the writer, as it does for XCDR2's headers. `after` is aligned
+    // from the first byte of the last parameter, `inner.x`, as Fast-CDR writes it and
+    // Foxglove counts. `unknown` selects a case the reader's union lacks: the member the
+    // writer wrote for it is skipped, as `readUnionType` skips to the sentinel.
+    #[test]
+    fn decode_should_read_mutable_types_in_a_final_struct_as_fast_dds_writes_them() {
+        let value = whole(
+            &fast_dds("xcdr1::Holder"),
+            &fixture("omgidl/holder_xcdr1.bin"),
+        );
+
+        assert_eq!(
+            value.to_json(),
+            json!({
+                "inner": {"count": 2, "x": 1.5}, "after": -3.25,
+                "choice": {"$discriminator": 1, "number": 6.5},
+                "unknown": {"$discriminator": 9}, "last": 171
+            })
+        );
+    }
+
+    const OPTIONAL: &str = "struct S { @optional long a; octet after; };";
+
+    // `readOptionalFinalMember` in XCDR1: the member behind its parameter header.
+    #[test]
+    fn decode_should_read_an_optional_member_behind_its_parameter_header_in_xcdr1() {
+        let mut w = Writer::new(0x01);
+        let at = w.parameter(0);
+        w.i32(-5).end_parameter(at).u8(9);
+
+        assert_eq!(
+            whole(&omgidl(OPTIONAL, "S"), &w.bytes()).to_json(),
+            json!({"a": -5, "after": 9})
+        );
+    }
+
+    // `readOptionalFinalMember` gives `undefined` when the length is 0.
+    #[test]
+    fn decode_should_leave_out_an_optional_member_whose_parameter_length_is_zero_in_xcdr1() {
+        let mut w = Writer::new(0x01);
+        w.bare_parameter(0, 0).u8(9);
+
+        let value = whole(&omgidl(OPTIONAL, "S"), &w.bytes());
+
+        assert_eq!(value.to_json(), json!({"after": 9}));
+        assert_eq!(value.get("a"), None);
+    }
+
+    // `memberHeaderV1` gives a sentinel a length of 0, which `readOptionalFinalMember` takes
+    // as absent ("this can happen for absent optional members at the end of a struct").
+    #[test]
+    fn decode_should_take_a_sentinel_in_place_of_an_optional_member_as_absent_in_xcdr1() {
+        let mut w = Writer::new(0x01);
+        w.sentinel().u8(9);
+
+        assert_eq!(
+            whole(&omgidl(OPTIONAL, "S"), &w.bytes()).to_json(),
+            json!({"after": 9})
+        );
+    }
+
+    // Fast-CDR counts alignment from the first byte of the member a parameter header
+    // placed, and goes on counting from there after it ("Don't POP(origin)"); Foxglove's
+    // `memberHeaderV1` resets its origin there and never restores it.
+    #[test]
+    fn decode_should_count_alignment_from_the_last_parameters_first_byte_in_xcdr1() {
+        let decoder = omgidl("struct S { @optional long a; double b; };", "S");
+        let mut w = Writer::new(0x01);
+        let at = w.parameter(0);
+        w.i32(1).end_parameter(at).f64(2.5);
+        // Header, `a`, four bytes of padding, `b`: from the message's start, `b` would need
+        // none.
+        assert_eq!(w.bytes().len(), 4 + 4 + 4 + 4 + 8);
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"a": 1, "b": 2.5})
+        );
+    }
+
+    #[test]
+    fn decode_should_read_a_parameter_named_by_pid_extended_in_xcdr1() {
+        let decoder = omgidl("@mutable struct M { @id(20000) long far; };", "M");
+        let mut w = Writer::new(0x03);
+        // `PID_EXTENDED`, its length of 8, then the member's id and length.
+        w.u16(0x3f01).u16(8).u32(20000).u32(4);
+        w.origin = w.data.len();
+        w.i32(12).sentinel();
+
+        assert_eq!(whole(&decoder, &w.bytes()).to_json(), json!({"far": 12}));
+    }
+
+    const PARAMETERS: &str =
+        "@mutable struct M { long a; @id(5) double b; string c; @optional long d; };";
+
+    // `readStructType` finds each member by its id, wherever it is.
+    #[test]
+    fn decode_should_read_xcdr1_parameters_by_id_in_any_order() {
+        let mut w = Writer::new(0x03);
+        let at = w.parameter(6);
+        w.string("hi").end_parameter(at);
+        let at = w.parameter(5);
+        w.f64(2.5).end_parameter(at);
+        let at = w.parameter(7);
+        w.i32(8).end_parameter(at);
+        let at = w.parameter(0);
+        w.i32(-4).end_parameter(at);
+        w.sentinel();
+
+        assert_eq!(
+            whole(&omgidl(PARAMETERS, "M"), &w.bytes()).to_json(),
+            json!({"a": -4, "b": 2.5, "c": "hi", "d": 8})
+        );
+    }
+
+    // `readStructType` seeks past a member whose id it does not know.
+    #[test]
+    fn decode_should_skip_xcdr1_parameters_it_does_not_know() {
+        let mut w = Writer::new(0x03);
+        let at = w.parameter(77);
+        w.u8(1).u8(2).u8(3).end_parameter(at);
+        let at = w.parameter(0);
+        w.i32(11).end_parameter(at);
+        w.sentinel();
+
+        assert_eq!(
+            whole(&omgidl(PARAMETERS, "M"), &w.bytes()).to_json(),
+            json!({"a": 11, "b": 0.0, "c": ""})
+        );
+    }
+
+    // As in XCDR2, `readStructType` gives a member it did not read `getFieldDefault`'s
+    // default, or `undefined` if optional.
+    #[test]
+    fn decode_should_give_xcdr1_parameters_left_out_their_defaults() {
+        let mut w = Writer::new(0x03);
+        w.sentinel();
+
+        let value = whole(&omgidl(PARAMETERS, "M"), &w.bytes());
+
+        assert_eq!(value.to_json(), json!({"a": 0, "b": 0.0, "c": ""}));
+        assert_eq!(value.get("d"), None);
+    }
+
+    #[test]
+    fn decode_should_read_a_sequence_of_xcdr1_mutable_structs_that_carry_no_members() {
+        // Two sentinels in eight bytes: a mutable struct may carry nothing, so its members'
+        // sizes are no lower bound on its own.
+        let decoder = omgidl(
+            "@mutable struct P { long long a; double b; }; struct S { sequence<P> ps; };",
+            "S",
+        );
+        let mut w = Writer::new(0x01);
+        w.u32(2).sentinel().sentinel();
+
+        assert_eq!(
+            whole(&decoder, &w.bytes()).to_json(),
+            json!({"ps": [{"a": 0, "b": 0.0}, {"a": 0, "b": 0.0}]})
+        );
+    }
+
+    #[test]
+    fn decode_should_refuse_a_parameter_list_that_ends_without_its_sentinel() {
+        let mut w = Writer::new(0x03);
+        let at = w.parameter(0);
+        w.i32(1).end_parameter(at);
+
+        let error = omgidl(PARAMETERS, "M").decode(&w.bytes()).unwrap_err();
+
+        assert!(matches!(error, DecodeError::TooShort { .. }), "{error:?}");
+    }
+
+    // `memberHeaderV1` throws on an id above the sentinel's.
+    #[test]
+    fn decode_should_refuse_a_reserved_parameter_id_as_foxglove_does() {
+        let mut w = Writer::new(0x03);
+        w.bare_parameter(0x3f03, 0).sentinel();
+
+        let error = omgidl(PARAMETERS, "M").decode(&w.bytes()).unwrap_err();
+
         assert!(matches!(error, DecodeError::Unreadable(_)), "{error:?}");
+    }
+
+    // `memberHeaderV1` throws on the implementation-specific flag.
+    #[test]
+    fn decode_should_refuse_a_vendor_specific_parameter_as_foxglove_does() {
+        let mut w = Writer::new(0x03);
+        w.bare_parameter(0x8000, 0).sentinel();
+
+        let error = omgidl(PARAMETERS, "M").decode(&w.bytes()).unwrap_err();
+
+        assert!(matches!(error, DecodeError::Unreadable(_)), "{error:?}");
+    }
+
+    #[test]
+    fn decode_should_refuse_a_parameter_claiming_more_than_the_message_holds() {
+        // The last thing read, so nothing after it would notice.
+        let decoder = omgidl("struct S { @optional long a; };", "S");
+        let mut w = Writer::new(0x01);
+        w.bare_parameter(0, 100).i32(1);
+
+        let error = decoder.decode(&w.bytes()).unwrap_err();
+
+        assert!(matches!(error, DecodeError::TooShort { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn decode_should_refuse_a_member_running_past_its_parameter_length() {
+        let mut w = Writer::new(0x03);
+        // `c`, a string of seven bytes with its length, in a parameter of four.
+        w.bare_parameter(6, 4).string("hi").sentinel();
+
+        let error = omgidl(PARAMETERS, "M").decode(&w.bytes()).unwrap_err();
+
+        assert!(matches!(error, DecodeError::Malformed { .. }), "{error:?}");
+    }
+
+    const PARAMETER_UNION: &str = "@mutable union U switch (long) {
+            case 1: double number; case 2: @optional string text;
+        };
+        struct S { U u; octet after; };";
+
+    /// An `S` of [`PARAMETER_UNION`] whose union holds the discriminator `label` and then
+    /// what `member` writes, before its sentinel.
+    fn parameter_union(label: i32, member: impl FnOnce(&mut Writer)) -> Value {
+        let mut w = Writer::new(0x01);
+        let at = w.parameter(0);
+        w.i32(label).end_parameter(at);
+        member(&mut w);
+        w.sentinel().u8(9);
+        whole(&omgidl(PARAMETER_UNION, "S"), &w.bytes())
+    }
+
+    // `readUnionType` in XCDR1: the discriminator behind one parameter header, the member
+    // behind the next.
+    #[test]
+    fn decode_should_read_an_xcdr1_mutable_unions_member_behind_its_parameter_header() {
+        let value = parameter_union(1, |w| {
+            let at = w.parameter(1);
+            w.f64(2.5).end_parameter(at);
+        });
+
+        assert_eq!(
+            value.to_json(),
+            json!({"u": {"$discriminator": 1, "number": 2.5}, "after": 9})
+        );
+    }
+
+    // `readUnionType` gives the member its default when the sentinel stands in its place.
+    #[test]
+    fn decode_should_give_an_xcdr1_mutable_unions_member_left_out_its_default() {
+        assert_eq!(
+            parameter_union(1, |_| {}).to_json(),
+            json!({"u": {"$discriminator": 1, "number": 0.0}, "after": 9})
+        );
+    }
+
+    // ...and `undefined` if it is optional.
+    #[test]
+    fn decode_should_leave_out_an_xcdr1_mutable_unions_optional_member_left_out() {
+        assert_eq!(
+            parameter_union(2, |_| {}).to_json(),
+            json!({"u": {"$discriminator": 2}, "after": 9})
+        );
+    }
+
+    // `readUnionType` skips every parameter to the sentinel when no case is selected.
+    #[test]
+    fn decode_should_skip_an_xcdr1_mutable_unions_parameters_when_no_case_is_selected() {
+        let value = parameter_union(7, |w| {
+            let at = w.parameter(3);
+            w.i32(1).end_parameter(at);
+        });
+
+        assert_eq!(
+            value.to_json(),
+            json!({"u": {"$discriminator": 7}, "after": 9})
+        );
+    }
+
+    // Foxglove's `readUnionType` reads the sentinel straight after the member, and would
+    // read on from the wrong place here; this reader skips the parameter, as a mutable
+    // struct's members it does not know are skipped.
+    #[test]
+    fn decode_should_skip_parameters_after_an_xcdr1_mutable_unions_member() {
+        let value = parameter_union(1, |w| {
+            let at = w.parameter(1);
+            w.f64(2.5).end_parameter(at);
+            let at = w.parameter(9);
+            w.u8(1).end_parameter(at);
+        });
+
+        assert_eq!(
+            value.to_json(),
+            json!({"u": {"$discriminator": 1, "number": 2.5}, "after": 9})
+        );
+    }
+
+    #[test]
+    fn decode_should_refuse_an_xcdr1_mutable_union_without_its_discriminator() {
+        let mut w = Writer::new(0x01);
+        w.sentinel().u8(9);
+
+        let error = omgidl(PARAMETER_UNION, "S").decode(&w.bytes()).unwrap_err();
+
+        assert!(matches!(error, DecodeError::Malformed { .. }), "{error:?}");
     }
 
     // `readOptionalFinalMember` (`@foxglove/omgidl-serialization`, MessageReader.ts) reads

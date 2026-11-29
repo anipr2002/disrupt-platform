@@ -1,0 +1,65 @@
+// The types fastcdr.cpp writes, as a channel would describe them to a reader. The writer's
+// own `Settings` and `Choice` differ from these: see fastcdr.cpp.
+module xcdr1 {
+  enum Kind { RED, GREEN, BLUE };
+
+  @final
+  struct Pair {
+    octet tag;
+    double value;
+  };
+
+  // Optional members of a final struct, each behind a parameter header.
+  @final
+  struct Optionals {
+    @optional long present;
+    double after_present;
+    @optional string absent;
+    double after_absent;
+    @optional Pair pair;
+    @optional sequence<long> numbers;
+    @optional @id(20000) double far;
+    long tail;
+  };
+
+  @mutable
+  struct Inner {
+    long count;
+    double x;
+  };
+
+  // A parameter list. The writer's has a member this lacks, and lacks `missing` and
+  // `level`.
+  @mutable
+  struct Settings {
+    double gain;
+    string name;
+    Pair pair;
+    sequence<Pair> pairs;
+    Kind kind;
+    @optional long limit;
+    @optional string note;
+    long missing;
+    @default(3) short level;
+    @id(20000) unsigned long long big;
+    Inner inner;
+    sequence<Inner> inners;
+  };
+
+  // The writer's has a case 9 this lacks.
+  @mutable
+  union Choice switch (long) {
+    case 1: double number;
+    case 2: string text;
+  };
+
+  // A final struct holding mutable types, each still a parameter list.
+  @final
+  struct Holder {
+    Inner inner;
+    double after;
+    Choice choice;
+    Choice unknown;
+    octet last;
+  };
+};

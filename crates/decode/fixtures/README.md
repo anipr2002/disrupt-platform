@@ -22,4 +22,5 @@ cargo run -p disrupt-foxglove-ws --example capture -- ws://127.0.0.1:18765 crate
   the container (`docker cp disrupt-ros-jazzy-1:/opt/ros/jazzy/share/<pkg>/msg/<Type>.idl`).
   The tests put them together as a `ros2idl` schema and read the messages in `ros2/` with
   it, which must give what the `ros2msg` definitions give.
-- `omgidl/`: XCDR1 and XCDR2 messages written by Cyclone DDS's serializer; see its README.
+- `omgidl/`: XCDR1 and XCDR2 messages written by Cyclone DDS's serializer, and XCDR1
+  parameter lists written by Fast DDS's; see its README.

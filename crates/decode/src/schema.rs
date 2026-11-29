@@ -42,9 +42,11 @@ pub(crate) enum Ty {
 pub(crate) struct Member {
     pub name: Arc<str>,
     pub ty: Ty,
-    /// The member id a mutable structure's member headers name it by.
+    /// The member id a mutable structure's member headers, or XCDR1's parameter headers,
+    /// name it by.
     pub id: u32,
-    /// Written only when present: behind a flag in XCDR2, by its header when mutable.
+    /// Written only when present: behind a flag in XCDR2, behind a parameter header in
+    /// XCDR1, by its header when mutable.
     pub optional: bool,
     /// What its `@default` annotation gives it, for a member of primitives or enums, one
     /// or a collection of them: what it is shown as when a mutable type leaves it out. One

@@ -12,7 +12,7 @@
 //! | Encoding | Schema | Read |
 //! |---|---|---|
 //! | `ros1` | `ros1msg` | Packed, little-endian, strings and sequences after a 32-bit length |
-//! | `cdr` | `ros2msg`, `ros2idl`, `omgidl` | CDR: XCDR1 as every ROS 2 middleware writes it, and XCDR2 with its delimiter and member headers |
+//! | `cdr` | `ros2msg`, `ros2idl`, `omgidl` | CDR: XCDR1 as every ROS 2 middleware writes it, with its parameter lists, and XCDR2 with its delimiter and member headers |
 //! | `protobuf` | `protobuf` | A `FileDescriptorSet`, through `prost-reflect`; times as `{sec, nsec}` |
 //! | `json` | `jsonschema`, or none | As written; strings the schema marks base64 become bytes |
 //! | `flatbuffer` | `flatbuffer` | A `.bfbs` reflection schema, read by a reader of our own, as is every message |
@@ -102,9 +102,7 @@ pub enum DecodeError {
         len: usize,
     },
     /// The CDR header names a representation this reader does not know.
-    #[error(
-        "CDR representation {0:#04x} cannot be read (parameter lists and delimited types are not ROS 2's)"
-    )]
+    #[error("CDR representation {0:#04x} cannot be read: it is neither XCDR1 nor XCDR2")]
     Representation(u8),
     /// A wide string, which nothing here reads yet.
     #[error("`{0}` is a wide string, which cannot be read yet")]
@@ -504,14 +502,14 @@ mod tests {
     }
 
     #[test]
-    fn new_should_refuse_a_cdr_representation_ros2_does_not_write() {
+    fn decode_should_refuse_a_representation_that_is_neither_xcdr1_nor_xcdr2() {
         let decoder = Decoder::new("cdr", "pkg/N", "ros2msg", b"uint32 a\n").unwrap();
-        // 0x03 is a parameter list, which only mutable types use.
+        // 0x00 to 0x03 are XCDR1, 0x06 to 0x0b and 0x10 to 0x15 XCDR2.
         assert_eq!(
             decoder
-                .decode(&[0x00, 0x03, 0x00, 0x00, 1, 0, 0, 0])
+                .decode(&[0x00, 0x04, 0x00, 0x00, 1, 0, 0, 0])
                 .unwrap_err(),
-            DecodeError::Representation(0x03)
+            DecodeError::Representation(0x04)
         );
     }
 }
