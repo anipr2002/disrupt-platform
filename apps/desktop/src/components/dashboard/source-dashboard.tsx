@@ -40,12 +40,14 @@ import {
 } from "@/lib/live/panels";
 import type { PlotCursor } from "@/lib/scene/moment";
 import type { SourceKind as PanelSourceKind } from "@/panels/context";
-import { PlusIcon } from "../icons/bulk.generated";
+import { PANELS } from "@/panels/list";
+import { findDefinition, titleOf } from "@/panels/registry";
+import { PlusIcon, XIcon } from "../icons/bulk.generated";
 import { type LiveChosen, LivePicker } from "../live/live-picker";
 import { RawMessagesPanel } from "../live/raw-messages-panel";
 import { TimeStrip } from "../scene/time-strip";
 import type { View } from "../trace-panel/view";
-import { HAIRLINE, PILL_BUTTON } from "../ui/styles";
+import { HAIRLINE, ICON_BUTTON, PILL_BUTTON } from "../ui/styles";
 import { PanelDashboard, type PanelDashboardHandle } from "./panel-dashboard";
 import { BRIDGE_PANELS } from "./panel-menu";
 import { PlotPanel, Plots, PlotsLayer } from "./plots";
@@ -338,6 +340,57 @@ export const SourceDashboard = forwardRef<
     }
   };
 
+  // ── Foxglove layouts, in and out ────────────────────────────────────────────────
+  const layoutFile = useRef<HTMLInputElement>(null);
+  /** The layout last opened, and what of it this app does not show, until dismissed. */
+  const [imported, setImported] = useState<{
+    name: string;
+    unshown: string[];
+  } | null>(null);
+  const importLayout = async (file: File) => {
+    try {
+      const text = await file.text();
+      const named = freshName(
+        file.name
+          .replace(/\.json$/i, "")
+          .trim()
+          .slice(0, LONGEST_NAME) || "Foxglove layout",
+      );
+      const id = `d-${randomId().slice(0, 12)}`;
+      const answer = await link.importLayout(name, id, named, text, true);
+      await store.refresh();
+      // Panels of types this app does not draw yet keep their tiles; say so too.
+      const opened = store.current().dashboards.find((d) => d.id === id);
+      const later = new Map<string, number>();
+      for (const panel of panelsOf(opened?.layout ?? null)) {
+        if (panel.kind !== "panel" || findDefinition(PANELS, panel.type))
+          continue;
+        const title = titleOf(PANELS, panel.type);
+        later.set(title, (later.get(title) ?? 0) + 1);
+      }
+      const notDrawn =
+        later.size === 0
+          ? []
+          : [
+              `${[...later].map(([title, n]) => (n > 1 ? `${title} ×${n}` : title)).join(", ")}, not drawn yet; their settings are kept and exported`,
+            ];
+      setImported({ name: named, unshown: [...answer.unshown, ...notDrawn] });
+    } catch (error) {
+      onError(
+        `Could not open ${file.name}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
+  const exportLayout = async () => {
+    if (!shown) return;
+    try {
+      const text = await link.exportLayout(name, shown);
+      saveText(`${shown.name}.json`, text);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const plottedIds = useMemo(() => [...idByName.values()], [idByName]);
   const source = useMemo(
     () => ({ kind: PANEL_SOURCE[kind ?? "foxglove"], name }),
@@ -398,8 +451,22 @@ export const SourceDashboard = forwardRef<
           onDelete={() => {
             if (shownId) void store.remove(shownId);
           }}
+          onImport={() => layoutFile.current?.click()}
+          onExport={() => void exportLayout()}
         />
       )}
+      <input
+        ref={layoutFile}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        data-testid="layout-file"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void importLayout(file);
+        }}
+      />
       <button
         ref={addButton}
         type="button"
@@ -437,6 +504,13 @@ export const SourceDashboard = forwardRef<
   return (
     <>
       {controls && createPortal(bar, controls)}
+      {imported && (
+        <ImportedNote
+          name={imported.name}
+          unshown={imported.unshown}
+          onDismiss={() => setImported(null)}
+        />
+      )}
       {state.ready && state.dashboards.length === 0 ? (
         <div className="grid flex-1 place-items-center">
           <p className="text-[13px] text-zinc-500">Making a dashboard…</p>
@@ -500,3 +574,61 @@ export const SourceDashboard = forwardRef<
     </>
   );
 });
+
+/** Hands the browser `text` as a file to save, called `fileName`. */
+function saveText(fileName: string, text: string) {
+  const url = URL.createObjectURL(
+    new Blob([text], { type: "application/json" }),
+  );
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Said once a Foxglove layout is opened: what of it this app does not show, so nothing
+ * is missed silently; kept until dismissed.
+ */
+function ImportedNote({
+  name,
+  unshown,
+  onDismiss,
+}: {
+  name: string;
+  unshown: readonly string[];
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      data-testid="layout-imported"
+      className="flex shrink-0 items-start gap-3 border-b border-zinc-100 px-4 py-2 text-[13px]"
+    >
+      <div className="min-w-0 flex-1">
+        <p className="text-zinc-900">
+          Opened {name}
+          {unshown.length === 0 ? ", all of it shown." : "."}
+        </p>
+        {unshown.length > 0 && (
+          <ul className="mt-0.5 text-zinc-500">
+            {unshown.map((line) => (
+              <li key={line} className="text-pretty">
+                Not shown: {line}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <button
+        type="button"
+        aria-label="Dismiss"
+        title="Dismiss"
+        onClick={onDismiss}
+        className={ICON_BUTTON}
+      >
+        <XIcon className="size-3.5" />
+      </button>
+    </div>
+  );
+}
