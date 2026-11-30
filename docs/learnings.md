@@ -5062,3 +5062,20 @@ hours took two cores.
   400 MB for 50 M): the 25 GB goal needs a coarser structure built in the background.
 - The timeline is summoned (⌘J) between the dashboard and the playback bar, which stays
   the collapsed timeline; live tracks show only topics being taken from the source.
+
+## 2026-11-30: the WebKit "freeze" was Playwright falling behind
+
+- The Scene's playback test hung because Playwright could not reach the page, not
+  because the page stopped: under Playwright, WebKit copies every WebSocket message the
+  page receives to Playwright as base64 inside JSON, and answers `evaluate` only after
+  what came before. Playing a past moment asked for each camera's cloud as soon as the
+  last arrived (about 55 a second of about 2 MB), so a page kept running while it could
+  not be reached for 35 s or more. A blank page taking 2 MB WebSocket messages back to
+  back did the same; the same bytes fetched at 100 a second did not.
+- Past-moment clouds (and 3D segments) are now asked for at most ten times a second, as
+  live ones were: under the stress load 12 of 12 pages passed, at 9.7–9.9 clouds a second,
+  where 6 of 12 could not be reached before. The app also stops copying 55 clouds a
+  second.
+- When a WebKit test hangs, sample `Playwright.app` (the browser process), not only the
+  page's. `reading-values.spec.ts:342`, which sweeps a live plot 82 times, failed the same
+  way in full runs and is worth the same stress method.
