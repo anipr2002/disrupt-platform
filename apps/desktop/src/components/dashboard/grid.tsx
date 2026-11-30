@@ -1,6 +1,5 @@
 "use client";
 
-import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
 import {
   type ReactNode,
@@ -50,6 +49,12 @@ import {
   PlusIcon,
   XIcon,
 } from "../icons/bulk.generated";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu";
 import { FLOATING, FOCUS, ICON_BUTTON } from "../ui/styles";
 import { fadeIn, reducedMotion, slideBar, slideBox } from "./slide";
 
@@ -1135,8 +1140,6 @@ const EDGE_OF: Record<Way, Exclude<Zone, "center">> = {
   down: "bottom",
 };
 
-const MENU_ROW = `flex h-8 w-full items-center rounded-xl px-2.5 text-left text-[13px] text-zinc-900 hover:bg-zinc-50 ${FOCUS}`;
-
 /** Foxglove's Split right and Split down: a copy of the panel, with its settings, beside it. */
 function SplitMenu({
   title,
@@ -1146,50 +1149,30 @@ function SplitMenu({
   /** `pointer`: chosen by a click, not a key. */
   onSplit: (zone: "right" | "bottom", pointer: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const split = (zone: "right" | "bottom", event: React.MouseEvent) => {
-    setOpen(false);
-    onSplit(zone, event.detail > 0);
-  };
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger
+    <DropdownMenu>
+      <DropdownMenuTrigger
         data-testid="panel-more"
         aria-label={`More for ${title}`}
         title="Split"
         className={ICON_BUTTON}
       >
         <MoreIcon className="size-3.5" />
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner
-          side="bottom"
-          align="end"
-          sideOffset={6}
-          className="z-50"
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem
+          data-testid="panel-split-right"
+          onClick={(event) => onSplit("right", event.detail > 0)}
         >
-          <Popover.Popup
-            className={`w-40 origin-(--transform-origin) rounded-2xl bg-white p-1.5 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none ${FLOATING}`}
-          >
-            <button
-              type="button"
-              data-testid="panel-split-right"
-              onClick={(event) => split("right", event)}
-              className={MENU_ROW}
-            >
-              Split right
-            </button>
-            <button
-              type="button"
-              data-testid="panel-split-down"
-              onClick={(event) => split("bottom", event)}
-              className={MENU_ROW}
-            >
-              Split down
-            </button>
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+          Split right
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="panel-split-down"
+          onClick={(event) => onSplit("bottom", event.detail > 0)}
+        >
+          Split down
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
