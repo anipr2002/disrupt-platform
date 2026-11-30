@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readDensity } from "./density";
 
-/** The bytes `crates/live/src/processor/timeline.rs` writes, in its own fixture test. */
+/** The bytes `crates/live/src/processor/timeline/mod.rs` writes, in its own fixture test. */
 function fixture(): ArrayBuffer {
   const file = readFileSync(
     new URL(
@@ -24,7 +24,7 @@ describe("readDensity", () => {
     expect(density.fromNs).toBe(FROM);
     expect(density.toNs).toBe(FROM + 5_000_000_000n);
     expect(density.columns).toBe(5);
-    expect(density.tracks).toHaveLength(2);
+    expect(density.tracks).toHaveLength(4);
   });
 
   it("should read each track's counts and total", () => {
@@ -48,10 +48,21 @@ describe("readDensity", () => {
     expect(second.gaps).toEqual([]);
   });
 
+  it("should read a log's most severe level in each column, and no levels for others", () => {
+    const [first, , log, reading] = readDensity(fixture()).tracks;
+    expect(first.levels).toBeNull();
+    expect(first.readingLevels).toBe(false);
+    expect([...(log.levels ?? [])]).toEqual([2, 0, 5, 0, 3]);
+    expect([...log.counts]).toEqual([1, 0, 4, 0, 2]);
+    expect(reading.levels).toBeNull();
+    expect(reading.readingLevels).toBe(true);
+    expect([...reading.counts]).toEqual([0, 1, 0, 0, 0]);
+  });
+
   it("should refuse bytes that are not an answer of counts", () => {
     const bytes = new Uint8Array(fixture());
-    bytes[3] = "2".charCodeAt(0);
-    expect(() => readDensity(bytes.buffer)).toThrow(/DTL2/);
+    bytes[3] = "1".charCodeAt(0);
+    expect(() => readDensity(bytes.buffer)).toThrow(/not DTL2 but "DTL1"/);
   });
 
   it("should refuse an answer cut short", () => {

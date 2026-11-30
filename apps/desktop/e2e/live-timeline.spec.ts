@@ -14,7 +14,8 @@ import {
  * The timeline, through the engine of `playwright.live.config.ts`: on a recording made
  * fresh for the run by `e2e/fixtures/make_timeline_recording.py` (twenty seconds; a
  * `/steady` topic at 100 Hz with a dropout made on purpose from 7.250 s to 9.750 s,
- * `/slow` at 2 Hz and thirty `/lane/<n>` topics at 10 Hz), and on foxglove_bridge.
+ * `/slow` at 2 Hz, thirty `/lane/<n>` topics at 10 Hz and a `/rosout` with an error at
+ * 12.500 s), and on foxglove_bridge.
  * Each test opens a copy of its own.
  */
 
@@ -103,7 +104,7 @@ test("the timeline shows a track for every topic, with its schema and exact coun
 }) => {
   await openTimeline(page, "rows");
 
-  await expect(page.getByTestId("timeline")).toContainText("32 topics");
+  await expect(page.getByTestId("timeline")).toContainText("33 topics");
   const first = page.getByTestId("timeline-row").first();
   await expect(first).toHaveAttribute("data-topic", "/lane/0");
   await expect(first).toContainText("demo.Lane");
@@ -280,6 +281,43 @@ test("a track is selected by its name and the arrows, and its menu pins, hides a
   const raw = page.getByTestId("raw-messages");
   await expect(raw).toHaveCount(1);
   await expect(raw).toContainText("at_ms");
+});
+
+test("a log is drawn as ticks in its levels' colours, and the pointer shows what it said", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "log");
+  await pause(page);
+  const rosout = row(page, "/rosout");
+  await page.getByTestId("timeline-names").focus();
+  await page.keyboard.press("End");
+  await expect(rosout).toHaveAttribute("data-drawn", "logs", {
+    timeout: 10_000,
+  });
+  await expect(rosout).toHaveAttribute("data-count", "24");
+
+  const rowBox = await rosout.boundingBox();
+  if (!rowBox) throw new Error("the log's row is not on screen");
+  const y = rowBox.y + rowBox.height / 2;
+  await page.mouse.move(await xOf(canvas, 12_500), y);
+  const card = page.getByTestId("timeline-said");
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-level", "4");
+  await expect(card).toContainText("Error");
+  await expect(card).toContainText("/arm");
+  await expect(card).toContainText("joint 3 over its limit");
+  await expect(card).toContainText("12.500");
+  await page.screenshot({ path: "test-results/timeline-log.png" });
+
+  // The warning, and nothing where nothing was said.
+  await page.mouse.move(await xOf(canvas, 5_001), y);
+  await expect(card).toHaveAttribute("data-level", "3");
+  await expect(card).toContainText("late frame");
+  await page.mouse.move(await xOf(canvas, 8_500), y);
+  await expect(card).toHaveCount(0);
+  // Off the log's row, nothing either.
+  await page.mouse.move(await xOf(canvas, 12_500), y - rowBox.height);
+  await expect(card).toHaveCount(0);
 });
 
 test("the timeline is summoned and put away with Cmd J, and keeps its height", async ({

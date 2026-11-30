@@ -4,6 +4,7 @@ import {
   clipsOf,
   drawAs,
   heightOf,
+  levelsPerPixel,
   MOST_COLUMNS,
   msOf,
   nsOf,
@@ -204,5 +205,35 @@ describe("onlyInside", () => {
       null,
       1,
     ]);
+  });
+});
+
+describe("levelsPerPixel", () => {
+  const asked = { startMs: 0, endMs: 100, columns: 10 };
+
+  it("should take the most severe of the columns a pixel covers", () => {
+    const levels = [2, 0, 4, 0, 0, 3, 1, 0, 0, 2];
+
+    // Five pixels, two columns each.
+    expect([
+      ...levelsPerPixel(levels, asked, { startMs: 0, spanMs: 100 }, 5),
+    ]).toEqual([2, 4, 3, 1, 2]);
+  });
+
+  it("should repeat a column across the pixels inside it when zoomed in", () => {
+    const levels = [2, 0, 4, 0, 0, 3, 1, 0, 0, 2];
+
+    expect([
+      ...levelsPerPixel(levels, asked, { startMs: 20, spanMs: 10 }, 4),
+    ]).toEqual([4, 4, 4, 4]);
+  });
+
+  it("should say nothing outside what was asked", () => {
+    expect([
+      ...levelsPerPixel([5, 5], { startMs: 0, endMs: 10, columns: 2 }, {
+        startMs: 20,
+        spanMs: 10,
+      }, 2),
+    ]).toEqual([0, 0]);
   });
 });

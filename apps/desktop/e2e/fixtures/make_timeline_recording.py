@@ -8,6 +8,9 @@ advance, all JSON:
 - `/slow` (demo.Slow) at 2 Hz, never quiet. 41 messages.
 - `/lane/0` to `/lane/29` (demo.Lane) at 10 Hz, more topics than the timeline shows at
   its first height, so its rows must scroll. 201 messages each.
+- `/rosout` (foxglove.Log): info from `/arm` every second, debug from `/arm` at 3.000 s,
+  a warning from `/camera` at 5.000 s ("late frame") and an error from `/arm` at
+  12.500 s ("joint 3 over its limit"). 24 messages.
 
 Usage: uv run --with mcap==1.6.0 python -I make_timeline_recording.py out.mcap
 """
@@ -34,6 +37,7 @@ def main(path):
         steady = w.register_channel("/steady", "json", schema(w, "demo.Steady"))
         slow = w.register_channel("/slow", "json", schema(w, "demo.Slow"))
         lane_schema = schema(w, "demo.Lane")
+        rosout = w.register_channel("/rosout", "json", schema(w, "foxglove.Log"))
         lanes = [
             w.register_channel(f"/lane/{i}", "json", lane_schema) for i in range(30)
         ]
@@ -47,14 +51,34 @@ def main(path):
         for lane in lanes:
             for i in range(LENGTH_S * 10 + 1):
                 messages.append((i * 100, lane))
+        said = {}
+        for i in range(LENGTH_S + 1):
+            said[i * 1000] = (2, "/arm", f"step {i}")
+        said[3_000 + 1] = (1, "/arm", "tick")
+        said[5_000 + 1] = (3, "/camera", "late frame")
+        said[12_500] = (4, "/arm", "joint 3 over its limit")
+        for ms in said:
+            messages.append((ms, rosout))
         messages.sort(key=lambda m: (m[0], m[1]))
         for ms, channel in messages:
             t = START_NS + ms * MS
+            if channel == rosout:
+                level, name, text = said[ms]
+                data = {
+                    "timestamp": {"sec": t // 1_000_000_000, "nsec": t % 1_000_000_000},
+                    "level": level,
+                    "message": text,
+                    "name": name,
+                    "file": "",
+                    "line": 0,
+                }
+            else:
+                data = {"at_ms": ms}
             w.add_message(
                 channel,
                 log_time=t,
                 publish_time=t,
-                data=json.dumps({"at_ms": ms}).encode(),
+                data=json.dumps(data).encode(),
             )
         w.finish()
 

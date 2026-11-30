@@ -47,14 +47,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// One log message, as read.
 #[derive(Debug, Clone)]
-struct Row {
+pub(super) struct Row {
     seq: u64,
     /// The message's own time, in nanoseconds since 1970; its log time when it has none.
-    stamp_ns: i64,
+    pub(super) stamp_ns: i64,
     /// 1 debug, 2 info, 3 warn, 4 error, 5 fatal; 0 when not known.
-    level: u8,
-    name: Arc<str>,
-    msg: String,
+    pub(super) level: u8,
+    pub(super) name: Arc<str>,
+    pub(super) msg: String,
     file: String,
     function: String,
     line: u64,
@@ -97,7 +97,7 @@ pub(crate) fn make(_: &Context) -> Arc<dyn Processor> {
 
 /// Whether messages of `schema` are log messages Log reads: every processor is given
 /// every topic some panel wants, and the rest are not this panel's.
-fn is_log(schema: &str) -> bool {
+pub(super) fn is_log(schema: &str) -> bool {
     matches!(
         schema.replace("/msg/", "/").as_str(),
         "rcl_interfaces/Log" | "rosgraph_msgs/Log" | "foxglove_msgs/Log" | "foxglove.Log"
@@ -166,7 +166,7 @@ fn normalised(level: i64, schema: &str) -> u8 {
 }
 
 /// A decoded message as a row, or why it is not a log message.
-fn row_of(value: &Value, schema: &str, log_time: u64, seq: u64) -> Result<Row, String> {
+pub(super) fn row_of(value: &Value, schema: &str, log_time: u64, seq: u64) -> Result<Row, String> {
     let level = whole(value.get("level")).ok_or("it has no `level`")?;
     let msg = match value.get("msg").or_else(|| value.get("message")) {
         Some(Value::String(text)) => text.clone(),
@@ -422,34 +422,13 @@ impl Processor for Log {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{self, Ros1};
+    use crate::testing;
     use crate::topic::Topic;
 
-    /// `rosgraph_msgs/Log` as ROS 1 defines it.
-    const ROS1_LOG: &str = "byte DEBUG=1\nbyte INFO=2\nbyte WARN=4\nbyte ERROR=8\nbyte FATAL=16\n\
-        Header header\nbyte level\nstring name\nstring msg\nstring file\nstring function\n\
-        uint32 line\nstring[] topics\n\
-        ================================================================================\n\
-        MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n";
+    use crate::testing::{ROS1_LOG, ros1_log};
 
     fn rosout() -> Arc<Topic> {
         testing::ros1_topic("/rosout", "rosgraph_msgs/Log", ROS1_LOG)
-    }
-
-    /// A ROS 1 log message stamped `stamp_ns`.
-    fn ros1_log(stamp_ns: u64, level: i8, name: &str, msg: &str) -> Vec<u8> {
-        Ros1::default()
-            .u32(0)
-            .time(stamp_ns)
-            .string("")
-            .i8(level)
-            .string(name)
-            .string(msg)
-            .string("arm.py")
-            .string("move")
-            .u32(42)
-            .len(0)
-            .done()
     }
 
     fn log() -> Arc<dyn Processor> {

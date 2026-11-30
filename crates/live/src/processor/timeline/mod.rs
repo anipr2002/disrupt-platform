@@ -23,12 +23,20 @@
 //!   recording's times took, once.
 //! - `{"what": "density", "from_ns", "to_ns", "columns", "topics"}`: how many messages of
 //!   each topic fall in each of `columns` equal stretches of `[from_ns, to_ns)`, and its
-//!   gaps that reach into that time, laid out as `DTL1` ([`encode`]), tracks in the order
-//!   asked. A topic the source does not have answers with nothing in it.
+//!   gaps that reach into that time, and for a log topic the most severe level in each
+//!   column ([`logs`]), laid out as `DTL2` ([`encode`]), tracks in the order asked. A
+//!   topic the source does not have answers with nothing in it.
+//! - `{"what": "log_at", "topic", "from_ns", "to_ns"}`: the log message the pointer
+//!   shows over `[from_ns, to_ns)`, the most severe and of those the nearest the middle,
+//!   JSON: `{"count", "said": {"log_ns", "stamp_ns", "level", "name", "msg"} | null}`.
 //!
 //! Counting a column is two binary searches of the topic's times, so an answer costs the
 //! columns times the log of the messages, whatever the zoom: 50 tracks of 2,000 columns
 //! over a million messages take about a millisecond.
+
+mod logs;
+
+use logs::{Said, levels_of, pick};
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -55,9 +63,14 @@ pub const MOST_COLUMNS: usize = 8_192;
 pub const MOST_TRACKS: usize = 1_024;
 
 /// What an answer of counts starts with; changed whenever its layout changes.
-pub const MAGIC: &[u8; 4] = b"DTL1";
+pub const MAGIC: &[u8; 4] = b"DTL2";
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+/// A track's flag: its answer carries the most severe log level in each column.
+pub const HAS_LEVELS: u32 = 1;
+/// A track's flag: it is a log whose levels are still being read.
+pub const READING_LEVELS: u32 = 2;
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -66,6 +79,7 @@ pub(super) fn make(context: &Context) -> Arc<dyn Processor> {
         source: context.source.clone(),
         recorded: Mutex::new(None),
         live: Mutex::new(Live::default()),
+        logs: logs::Reads::default(),
     })
 }
 
@@ -138,7 +152,7 @@ pub fn count_columns(
 }
 
 /// The first place in `times` (in order, `len` long) at or after `t`.
-fn partition(len: usize, at: &impl Fn(usize) -> u64, t: u64) -> usize {
+pub(crate) fn partition(len: usize, at: &impl Fn(usize) -> u64, t: u64) -> usize {
     let (mut lo, mut hi) = (0, len);
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
@@ -158,13 +172,17 @@ pub struct Counted {
     pub counts: Vec<u32>,
     /// Its gaps that reach into the time asked about.
     pub gaps: Vec<Gap>,
+    /// For a log, the most severe level in each column, 0 where none.
+    pub levels: Option<Vec<u8>>,
+    /// A log whose levels are still being read.
+    pub reading: bool,
 }
 
-/// An answer of counts, laid out as `DTL1`, little-endian:
+/// An answer of counts, laid out as `DTL2`, little-endian:
 ///
 /// | Bytes | What |
 /// |---|---|
-/// | 4 | `DTL1` |
+/// | 4 | `DTL2` |
 /// | 4 | `u32` columns |
 /// | 4 | `u32` tracks |
 /// | 4 | `u32` zero, kept for later |
@@ -172,13 +190,19 @@ pub struct Counted {
 /// | 8 | `u64` the time asked to |
 ///
 /// then for each track, in the order asked: `u32` its gaps, `u32` its messages in the
-/// time asked about, `u32` × columns its counts, and for each gap `u64` from, `u64` to and
-/// `u64` the usual period, in nanoseconds. Every part starts at a multiple of four bytes.
+/// time asked about, `u32` its flags ([`HAS_LEVELS`], [`READING_LEVELS`]), `u32` zero,
+/// `u32` × columns its counts; with levels, `u8` × columns the most severe log level in
+/// each (1 debug to 5 fatal, 0 none), padded with zeros to a multiple of four; and for
+/// each gap `u64` from, `u64` to and `u64` the usual period, in nanoseconds. Every part
+/// starts at a multiple of four bytes.
 pub fn encode(from: u64, to: u64, columns: usize, tracks: &[Counted]) -> Vec<u8> {
+    let padded = columns.div_ceil(4) * 4;
     let size = 32
         + tracks
             .iter()
-            .map(|t| 8 + 4 * columns + 24 * t.gaps.len())
+            .map(|t| {
+                16 + 4 * columns + 24 * t.gaps.len() + if t.levels.is_some() { padded } else { 0 }
+            })
             .sum::<usize>();
     let mut out = Vec::with_capacity(size);
     let u32_of = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes();
@@ -192,8 +216,24 @@ pub fn encode(from: u64, to: u64, columns: usize, tracks: &[Counted]) -> Vec<u8>
         out.extend_from_slice(&u32_of(track.gaps.len()));
         let total: u64 = track.counts.iter().map(|&c| u64::from(c)).sum();
         out.extend_from_slice(&u32::try_from(total).unwrap_or(u32::MAX).to_le_bytes());
+        let flags = if track.levels.is_some() {
+            HAS_LEVELS
+        } else {
+            0
+        } | if track.reading { READING_LEVELS } else { 0 };
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
         for i in 0..columns {
             out.extend_from_slice(&track.counts.get(i).copied().unwrap_or(0).to_le_bytes());
+        }
+        if let Some(levels) = &track.levels {
+            for i in 0..padded {
+                out.push(if i < columns {
+                    levels.get(i).copied().unwrap_or(0)
+                } else {
+                    0
+                });
+            }
         }
         for gap in &track.gaps {
             out.extend_from_slice(&gap.from_ns.to_le_bytes());
@@ -230,6 +270,8 @@ struct LiveTrack {
 struct Live {
     ledger: Ledger,
     tracks: HashMap<Arc<str>, LiveTrack>,
+    /// What each log topic said.
+    said: HashMap<Arc<str>, logs::LiveSaid>,
 }
 
 impl Live {
@@ -259,6 +301,14 @@ impl Live {
         while track.gaps.front().is_some_and(|g| g.to_ns < oldest) {
             track.gaps.pop_front();
         }
+        if logs::is_log_schema(&message.topic.schema)
+            && let Ok(said) = Said::of(&message.topic, &message.data, message.log_time)
+        {
+            self.said
+                .entry(Arc::clone(&message.topic.name))
+                .or_default()
+                .take(said, oldest);
+        }
     }
 }
 
@@ -270,6 +320,8 @@ struct Timeline {
     /// The recordings' tracks, by the generation of the source they were read from.
     recorded: Mutex<Option<(u64, Reading)>>,
     live: Mutex<Live>,
+    /// The recording's log topics, read for their levels.
+    logs: logs::Reads,
 }
 
 #[derive(Deserialize)]
@@ -283,6 +335,8 @@ struct Question {
     columns: Option<usize>,
     #[serde(default)]
     topics: Vec<String>,
+    #[serde(default)]
+    topic: Option<String>,
 }
 
 fn ns(text: Option<&str>, name: &str) -> Result<u64, String> {
@@ -419,26 +473,53 @@ impl Timeline {
             return Err(format!("ask for at most {MOST_TRACKS} topics at once"));
         }
         let reaches = |g: &Gap| g.to_ns > from && g.from_ns < to;
+        let nothing = || Counted {
+            counts: vec![0; columns],
+            ..Counted::default()
+        };
+        let topics = self.source.topics();
+        let log_topic = |name: &str| {
+            topics
+                .iter()
+                .find(|t| &*t.name == name && logs::is_log_schema(&t.schema))
+                .cloned()
+        };
         let counted: Vec<Counted> = if let Some(recorded) = self.recorded() {
             let recorded = recorded?;
+            let recording = self.source.recording();
             question
                 .topics
                 .iter()
                 .map(|topic| match recorded.tracks.get(topic) {
-                    None => Counted {
-                        counts: vec![0; columns],
-                        gaps: Vec::new(),
-                    },
-                    Some(track) => Counted {
-                        counts: count_columns(
-                            track.times.len(),
-                            |i| track.times[i],
-                            from,
-                            to,
-                            columns,
-                        ),
-                        gaps: track.gaps.iter().copied().filter(reaches).collect(),
-                    },
+                    None => nothing(),
+                    Some(track) => {
+                        let mut counted = Counted {
+                            counts: count_columns(
+                                track.times.len(),
+                                |i| track.times[i],
+                                from,
+                                to,
+                                columns,
+                            ),
+                            gaps: track.gaps.iter().copied().filter(reaches).collect(),
+                            ..Counted::default()
+                        };
+                        if let (Some(log), Some(recording)) = (log_topic(topic), &recording) {
+                            match logs::levels(&self.logs, &self.source, &log, recording) {
+                                Some(levels) => {
+                                    counted.levels = Some(levels_of(
+                                        levels.len(),
+                                        |i| levels[i],
+                                        from,
+                                        to,
+                                        columns,
+                                    ));
+                                }
+                                None => counted.reading = true,
+                            }
+                        }
+                        counted
+                    }
                 })
                 .collect()
         } else {
@@ -447,10 +528,7 @@ impl Timeline {
                 .topics
                 .iter()
                 .map(|topic| match live.tracks.get(topic.as_str()) {
-                    None => Counted {
-                        counts: vec![0; columns],
-                        gaps: Vec::new(),
-                    },
+                    None => nothing(),
                     Some(track) => Counted {
                         counts: count_columns(
                             track.times.len(),
@@ -460,11 +538,55 @@ impl Timeline {
                             columns,
                         ),
                         gaps: track.gaps.iter().copied().filter(reaches).collect(),
+                        levels: log_topic(topic).map(|_| {
+                            let said = live.said.get(topic.as_str());
+                            let said = said.map(|s| &s.said);
+                            levels_of(
+                                said.map_or(0, VecDeque::len),
+                                |i| said.map_or((0, 0), |s| (s[i].log_ns, s[i].level)),
+                                from,
+                                to,
+                                columns,
+                            )
+                        }),
+                        reading: false,
                     },
                 })
                 .collect()
         };
         Ok(encode(from, to, columns, &counted))
+    }
+
+    fn log_at(&self, question: &Question) -> Result<Json, String> {
+        let from = ns(question.from_ns.as_deref(), "from_ns")?;
+        let to = ns(question.to_ns.as_deref(), "to_ns")?;
+        let name = question.topic.as_deref().ok_or("say which topic")?;
+        let topic = self
+            .source
+            .topics()
+            .into_iter()
+            .find(|t| &*t.name == name && logs::is_log_schema(&t.schema))
+            .ok_or_else(|| format!("`{name}` is not a log topic of the source"))?;
+        if let Some(recording) = self.source.recording() {
+            let Some(levels) = logs::levels(&self.logs, &self.source, &topic, &recording) else {
+                return Ok(json!({"count": 0, "said": null, "reading": true}));
+            };
+            let Some((at, count)) = pick(levels.len(), |i| levels[i], from, to) else {
+                return Ok(json!({"count": 0, "said": null}));
+            };
+            let (log_ns, level) = levels[at];
+            let said = logs::said_at(&recording, &topic, log_ns, level)?;
+            return Ok(json!({"count": count, "said": said.map(|s| s.json())}));
+        }
+        let live = lock(&self.live);
+        let Some(said) = live.said.get(name).map(|s| &s.said) else {
+            return Ok(json!({"count": 0, "said": null}));
+        };
+        let found = pick(said.len(), |i| (said[i].log_ns, said[i].level), from, to);
+        Ok(match found {
+            Some((at, count)) => json!({"count": count, "said": said[at].json()}),
+            None => json!({"count": 0, "said": null}),
+        })
     }
 }
 
@@ -494,8 +616,9 @@ impl Processor for Timeline {
         match question.what.as_str() {
             "tracks" => self.tracks().map(Answer::Json),
             "density" => self.density(&question).map(Answer::Binary),
+            "log_at" => self.log_at(&question).map(Answer::Json),
             other => Err(format!(
-                "the timeline answers \"tracks\" and \"density\", not {other:?}"
+                "the timeline answers \"tracks\", \"density\" and \"log_at\", not {other:?}"
             )),
         }
     }
@@ -637,34 +760,61 @@ mod tests {
                     to_ns: 6,
                     period_ns: 7,
                 }],
+                ..Counted::default()
             },
             Counted::default(),
         ];
 
         let bytes = encode(10, 20, 2, &tracks);
 
-        let mut expected = b"DTL1".to_vec();
+        let mut expected = b"DTL2".to_vec();
         for n in [2u32, 2, 0] {
             expected.extend_from_slice(&n.to_le_bytes());
         }
         for n in [10u64, 20] {
             expected.extend_from_slice(&n.to_le_bytes());
         }
-        for n in [1u32, 3, 1, 2] {
+        // Gaps, total, flags, zero, then the counts.
+        for n in [1u32, 3, 0, 0, 1, 2] {
             expected.extend_from_slice(&n.to_le_bytes());
         }
         for n in [5u64, 6, 7] {
             expected.extend_from_slice(&n.to_le_bytes());
         }
         // A track with no counts given is zeros.
-        for n in [0u32, 0, 0, 0] {
+        for n in [0u32, 0, 0, 0, 0, 0] {
             expected.extend_from_slice(&n.to_le_bytes());
         }
         assert_eq!(bytes, expected);
     }
 
-    /// The bytes `apps/desktop/src/lib/timeline/density.ts` is tested against: two tracks
-    /// of five columns, one with two gaps, over times past what a JavaScript number holds.
+    #[test]
+    fn encode_should_put_a_logs_levels_after_its_counts_padded_to_four_bytes() {
+        let tracks = [Counted {
+            counts: vec![1, 0, 2, 0, 0],
+            levels: Some(vec![2, 0, 4, 0, 0]),
+            ..Counted::default()
+        }];
+
+        let bytes = encode(0, 5, 5, &tracks);
+
+        let mut expected = b"DTL2".to_vec();
+        for n in [5u32, 1, 0] {
+            expected.extend_from_slice(&n.to_le_bytes());
+        }
+        for n in [0u64, 5] {
+            expected.extend_from_slice(&n.to_le_bytes());
+        }
+        for n in [0u32, 3, HAS_LEVELS, 0, 1, 0, 2, 0, 0] {
+            expected.extend_from_slice(&n.to_le_bytes());
+        }
+        expected.extend_from_slice(&[2, 0, 4, 0, 0, 0, 0, 0]);
+        assert_eq!(bytes, expected);
+    }
+
+    /// The bytes `apps/desktop/src/lib/timeline/density.ts` is tested against: four tracks
+    /// of five columns, one with two gaps, one a log with its levels and one a log whose
+    /// levels are being read, over times past what a JavaScript number holds.
     /// After a deliberate change to the layout, write it again with
     /// `UPDATE_FIXTURES=1 cargo test -p disrupt-live fixture`.
     #[test]
@@ -685,10 +835,22 @@ mod tests {
                         period_ns: 1,
                     },
                 ],
+                ..Counted::default()
             },
             Counted {
                 counts: vec![9, 9, 9, 9, 9],
                 gaps: Vec::new(),
+                ..Counted::default()
+            },
+            Counted {
+                counts: vec![1, 0, 4, 0, 2],
+                levels: Some(vec![2, 0, 5, 0, 3]),
+                ..Counted::default()
+            },
+            Counted {
+                counts: vec![0, 1, 0, 0, 0],
+                reading: true,
+                ..Counted::default()
             },
         ];
 
@@ -749,14 +911,17 @@ mod tests {
                     to_ns: 1_700 * MS,
                     period_ns: 10 * MS,
                 }],
+                ..Counted::default()
             },
             Counted {
                 counts: vec![0; 10],
                 gaps: Vec::new(),
+                ..Counted::default()
             },
             Counted {
                 counts: vec![1; 10],
                 gaps: Vec::new(),
+                ..Counted::default()
             },
         ];
         assert_eq!(bytes, encode(from, to, 10, &expected));
@@ -782,7 +947,8 @@ mod tests {
                 3,
                 &[Counted {
                     counts: vec![10, 10, 10],
-                    gaps: Vec::new()
+                    gaps: Vec::new(),
+                    ..Counted::default()
                 }]
             )
         );
@@ -830,6 +996,172 @@ mod tests {
         let answer = json_of(&*timeline, json!({"what": "tracks"}));
 
         assert_eq!(answer["tracks"][0]["count"], 71);
+    }
+
+    /// A timeline on a recording of `/rosout` (ROS 1) saying, a second after it starts,
+    /// at 0, 10 and 20 ms: info, an error and a warning; and at 500 ms debug.
+    fn logged() -> (tempfile::TempDir, Feed, Arc<dyn Processor>) {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("log.mcap");
+        let at = |ms: u64| 1_000 * MS + ms * MS;
+        let said = vec![
+            (at(0), testing::ros1_log(at(0), 2, "/arm", "moving")),
+            (
+                at(10),
+                testing::ros1_log(at(10), 8, "/arm", "joint 3 over its limit"),
+            ),
+            (
+                at(20),
+                testing::ros1_log(at(20), 4, "/camera", "late frame"),
+            ),
+            (at(500), testing::ros1_log(at(500), 1, "/arm", "tick")),
+        ];
+        testing::write_mcap_ros1(
+            &file,
+            &[("/rosout", "rosgraph_msgs/Log", testing::ROS1_LOG, said)],
+        );
+        let (feed, board) = feed();
+        let recorded = crate::files::open_recorded(&[file.display().to_string()]).expect("opens");
+        let topics = crate::files::topics_of(&recorded);
+        feed.open(Some("log.mcap".into()), Some(Arc::new(recorded)), topics);
+        (folder, feed, timeline_of(board))
+    }
+
+    /// The density of `/rosout` over its first second in `columns`, asked until its
+    /// levels have been read.
+    fn read_levels(timeline: &dyn Processor, columns: usize) -> Vec<u8> {
+        let question = json!({
+            "what": "density", "from_ns": (1_000 * MS).to_string(),
+            "to_ns": (2_000 * MS).to_string(), "columns": columns, "topics": ["/rosout"],
+        });
+        for _ in 0..200 {
+            let bytes = binary_of(timeline, question.clone());
+            let flags = u32::from_le_bytes(bytes[40..44].try_into().expect("four bytes"));
+            if flags & READING_LEVELS == 0 {
+                assert_eq!(flags & HAS_LEVELS, HAS_LEVELS);
+                let start = 48 + 4 * columns;
+                return bytes[start..start + columns].to_vec();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the log's levels were never read");
+    }
+
+    #[test]
+    fn a_recorded_logs_density_should_say_it_is_reading_then_carry_its_levels() {
+        let (_folder, _feed, timeline) = logged();
+
+        let first = binary_of(
+            &*timeline,
+            json!({"what": "density", "from_ns": (1_000 * MS).to_string(),
+                   "to_ns": (2_000 * MS).to_string(), "columns": 4, "topics": ["/rosout"]}),
+        );
+        let flags = u32::from_le_bytes(first[40..44].try_into().expect("four bytes"));
+        assert_eq!(flags, READING_LEVELS);
+
+        // The error outranks the info and warning beside it; debug alone at 500 ms.
+        assert_eq!(read_levels(&*timeline, 4), [4, 0, 1, 0]);
+    }
+
+    #[test]
+    fn a_topic_that_is_not_a_log_should_carry_no_levels() {
+        let (_folder, _feed, timeline) = recorded();
+
+        let bytes = binary_of(
+            &*timeline,
+            json!({"what": "density", "from_ns": (1_000 * MS).to_string(),
+                   "to_ns": (2_000 * MS).to_string(), "columns": 2, "topics": ["/fast"]}),
+        );
+
+        assert_eq!(
+            u32::from_le_bytes(bytes[40..44].try_into().expect("four")),
+            0
+        );
+    }
+
+    #[test]
+    fn the_log_under_the_pointer_should_be_the_most_severe_read_from_the_recording() {
+        let (_folder, _feed, timeline) = logged();
+        read_levels(&*timeline, 4);
+
+        let answer = json_of(
+            &*timeline,
+            json!({"what": "log_at", "topic": "/rosout",
+                   "from_ns": (1_000 * MS).to_string(), "to_ns": (1_030 * MS).to_string()}),
+        );
+
+        assert_eq!(answer["count"], 3);
+        assert_eq!(
+            answer["said"],
+            json!({"log_ns": (1_010 * MS).to_string(), "stamp_ns": (1_010 * MS).to_string(),
+                   "level": 4, "name": "/arm", "msg": "joint 3 over its limit"})
+        );
+    }
+
+    #[test]
+    fn the_log_under_the_pointer_should_be_nothing_where_nothing_was_said() {
+        let (_folder, _feed, timeline) = logged();
+        read_levels(&*timeline, 4);
+
+        let answer = json_of(
+            &*timeline,
+            json!({"what": "log_at", "topic": "/rosout",
+                   "from_ns": (1_100 * MS).to_string(), "to_ns": (1_200 * MS).to_string()}),
+        );
+
+        assert_eq!(answer, json!({"count": 0, "said": null}));
+    }
+
+    #[test]
+    fn the_log_under_the_pointer_should_refuse_a_topic_that_is_not_a_log() {
+        let (_folder, _feed, timeline) = recorded();
+
+        let refused = ask(
+            &*timeline,
+            json!({"what": "log_at", "topic": "/fast", "from_ns": "0", "to_ns": "1"}),
+        );
+
+        assert!(matches!(refused, Err(why) if why.contains("not a log")));
+    }
+
+    #[test]
+    fn a_live_log_should_carry_its_levels_and_show_what_it_said() {
+        let (feed, board) = feed();
+        feed.open(Some("ws://test".into()), None, Vec::new());
+        let rosout = testing::ros1_topic("/rosout", "rosgraph_msgs/Log", testing::ROS1_LOG);
+        feed.set_topics([Arc::clone(&rosout)]);
+        let timeline = timeline_of(board);
+
+        timeline.take(&[
+            testing::message(&rosout, 10 * MS, testing::ros1_log(0, 4, "/arm", "slow")),
+            testing::message(&rosout, 30 * MS, testing::ros1_log(0, 16, "/arm", "down")),
+        ]);
+        let bytes = binary_of(
+            &*timeline,
+            json!({"what": "density", "from_ns": "0", "to_ns": (40 * MS).to_string(),
+                   "columns": 2, "topics": ["/rosout"]}),
+        );
+        let answer = json_of(
+            &*timeline,
+            json!({"what": "log_at", "topic": "/rosout", "from_ns": "0",
+                   "to_ns": (20 * MS).to_string()}),
+        );
+
+        assert_eq!(
+            bytes,
+            encode(
+                0,
+                40 * MS,
+                2,
+                &[Counted {
+                    counts: vec![1, 1],
+                    levels: Some(vec![3, 5]),
+                    ..Counted::default()
+                }]
+            )
+        );
+        assert_eq!(answer["said"]["msg"], "slow");
+        assert_eq!(answer["said"]["level"], 3);
     }
 
     /// A timeline on a live source offering `/a` and `/b`, with `/a` wanted.
@@ -903,6 +1235,7 @@ mod tests {
                         to_ns: 700 * MS,
                         period_ns: 10 * MS
                     }],
+                    ..Counted::default()
                 }]
             )
         );

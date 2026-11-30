@@ -13,6 +13,7 @@ import {
 } from "@/lib/live/playback-time";
 import { readDensity } from "@/lib/timeline/density";
 import { zoomKey } from "@/lib/timeline/keys";
+import { kindOfTrack } from "@/lib/timeline/kinds";
 import {
   type Listing,
   readListing,
@@ -47,7 +48,9 @@ import {
 } from "@/lib/timeline/view";
 import type { SourceKind } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
+import { levelLook, levelWords } from "@/panels/ros-out/rows";
 import { MoreIcon } from "../icons/bulk.generated";
+import { LEVEL_LOOK } from "../trace-panel/log-look";
 import type { View as PlotView } from "../trace-panel/view";
 import {
   DropdownMenu,
@@ -56,7 +59,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
-import { FOCUS, ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
+import {
+  FLOATING,
+  FOCUS,
+  ICON_BUTTON,
+  NUMBER,
+  PILL_BUTTON,
+} from "../ui/styles";
 import { type DrawnTrack, draw, type Held, hold } from "./draw";
 
 /** One track's row. */
@@ -71,6 +80,25 @@ const LIVE_EVERY_MS = 200;
 const LIVE_LIST_EVERY_MS = 1000;
 /** A live view's first span, until the person zooms. */
 const LIVE_SPAN_MS = 60_000;
+
+/** How far either side of the pointer a log message is looked for, in pixels. */
+const SAID_REACH_PX = 3;
+
+/** A log message shown under the pointer. */
+interface SaidShown {
+  topic: string;
+  /** Where it is shown, in pixels from the tracks' left and top. */
+  x: number;
+  y: number;
+  /** Whether the pointer is past the middle, so the card goes to its left. */
+  flip: boolean;
+  logNs: bigint;
+  level: number;
+  name: string;
+  msg: string;
+  /** How many messages the pointer is over. */
+  count: number;
+}
 
 /** The stretch of a recording the timeline shows, as shares of its length. */
 export interface Shown {
@@ -327,7 +355,12 @@ export function TimelinePanel({
         shifted &&
         held.topics.join("\n") === key &&
         stillGood(shifted, view, width) &&
-        !(live && performance.now() - askedAtRef.current > LIVE_EVERY_MS);
+        !(live && performance.now() - askedAtRef.current > LIVE_EVERY_MS) &&
+        // A log still being read is asked again until its levels come.
+        !(
+          held.density.tracks.some((t) => t.readingLevels) &&
+          performance.now() - askedAtRef.current > LIVE_EVERY_MS
+        );
       if (fresh) return;
       const asked = askFor(view, width);
       askingRef.current = true;
@@ -483,6 +516,92 @@ export function TimelinePanel({
     shownRef,
     viewRef,
   ]);
+
+  // ── The log message under the pointer ─────────────────────────────────────────
+  const [said, setSaid] = useState<SaidShown | null>(null);
+  const saidAsk = useRef({
+    key: "",
+    busy: false,
+    next: null as null | (() => void),
+  });
+  /** Asks what the log under the pointer said, one question at a time, the latest last. */
+  const askSaid = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    const view = viewMs.current;
+    const origin = originRef.current;
+    if (!canvas || !view || origin === null) return;
+    const box = canvas.getBoundingClientRect();
+    const y =
+      clientY - box.top - RULER_HEIGHT + (scroller.current?.scrollTop ?? 0);
+    const track = y < 0 ? undefined : tracks[Math.floor(y / ROW_HEIGHT)];
+    if (!track || kindOfTrack(track.schema) !== "log") {
+      saidAsk.current.key = "";
+      saidAsk.current.next = null;
+      setSaid(null);
+      return;
+    }
+    const x = Math.round(clientX - box.left);
+    const key = `${track.topic}\n${x}\n${view.startMs}\n${view.spanMs}`;
+    if (key === saidAsk.current.key) return;
+    const ask = () => {
+      saidAsk.current.key = key;
+      saidAsk.current.busy = true;
+      const reach = (SAID_REACH_PX / box.width) * view.spanMs;
+      const at = timeAt(view, box.width, x);
+      const rowTop =
+        RULER_HEIGHT +
+        tracks.indexOf(track) * ROW_HEIGHT -
+        (scroller.current?.scrollTop ?? 0);
+      data
+        .ask("timeline", {
+          what: "log_at",
+          topic: track.topic,
+          from_ns: nsOf(at - reach, origin).toString(),
+          to_ns: nsOf(at + reach, origin).toString(),
+        })
+        .then((body) => {
+          if (saidAsk.current.key !== key) return;
+          const answer = body as {
+            count: number;
+            said: null | {
+              log_ns: string;
+              level: number;
+              name: string;
+              msg: string;
+            };
+          };
+          setSaid(
+            answer.said
+              ? {
+                  topic: track.topic,
+                  x,
+                  y: rowTop + ROW_HEIGHT,
+                  flip: x > box.width / 2,
+                  logNs: BigInt(answer.said.log_ns),
+                  level: answer.said.level,
+                  name: answer.said.name,
+                  msg: answer.said.msg,
+                  count: answer.count,
+                }
+              : null,
+          );
+        })
+        .catch(() => setSaid(null))
+        .finally(() => {
+          saidAsk.current.busy = false;
+          const next = saidAsk.current.next;
+          saidAsk.current.next = null;
+          next?.();
+        });
+    };
+    if (saidAsk.current.busy) saidAsk.current.next = ask;
+    else ask();
+  };
+  const leaveSaid = () => {
+    saidAsk.current.key = "";
+    saidAsk.current.next = null;
+    setSaid(null);
+  };
 
   // ── Pointer: seek, scrub, zoom, pan ───────────────────────────────────────────
   const pressRef = useRef<{ x: number; moved: boolean } | null>(null);
@@ -776,6 +895,7 @@ export function TimelinePanel({
           }}
           onPointerMove={(event) => {
             hoverRef.current = timeAtX(event.clientX);
+            if (event.buttons === 0) askSaid(event.clientX, event.clientY);
             const press = pressRef.current;
             if (!press || event.buttons !== 1) return;
             if (Math.abs(event.clientX - press.x) >= DRAG_THRESHOLD_PX)
@@ -789,11 +909,77 @@ export function TimelinePanel({
           }}
           onPointerLeave={() => {
             hoverRef.current = null;
+            leaveSaid();
           }}
           className={`min-w-0 flex-1 cursor-text touch-none ${FOCUS}`}
         />
+        {said && originRef.current !== null && (
+          <SaidCard
+            said={said}
+            left={NAMES_WIDTH}
+            time={timeText(
+              msOf(said.logNs, originRef.current),
+              originRef.current,
+              live,
+              shape,
+              clocked,
+            )}
+          />
+        )}
       </div>
     </section>
+  );
+}
+
+/**
+ * The log message under the pointer: its level's badge, who said it and when, and what
+ * it said, under the track, beside the pointer.
+ */
+function SaidCard({
+  said,
+  left,
+  time,
+}: {
+  said: SaidShown;
+  /** Where the tracks start, in pixels from the timeline's left. */
+  left: number;
+  time: string;
+}) {
+  const look = LEVEL_LOOK[levelLook(said.level)];
+  return (
+    <div
+      data-testid="timeline-said"
+      data-level={said.level}
+      className={`pointer-events-none absolute z-20 w-max max-w-96 rounded-xl bg-white px-3 py-2 text-xs ${FLOATING}`}
+      style={
+        said.flip
+          ? { left: left + said.x - 8, top: said.y + 4, translate: "-100% 0" }
+          : { left: left + said.x + 8, top: said.y + 4 }
+      }
+    >
+      <div className="flex items-center gap-2">
+        <span
+          className={clsx(
+            "inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 text-[11px] font-medium ring-1 ring-inset",
+            look.badge,
+          )}
+        >
+          {levelWords(said.level)}
+        </span>
+        <span className="min-w-0 truncate text-zinc-500">{said.name}</span>
+        <span className={`ml-auto shrink-0 pl-2 text-zinc-400 ${NUMBER}`}>
+          {time}
+        </span>
+      </div>
+      <p className={clsx("mt-1 line-clamp-3 break-words", look.message)}>
+        {said.msg}
+      </p>
+      {said.count > 1 && (
+        <p className="mt-1 text-zinc-400">
+          <span className={NUMBER}>{said.count - 1}</span> more here
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -904,7 +1090,7 @@ function timeText(
   return clocked ? `${into} · ${clockText(ns)}` : into;
 }
 
-/** Writes each row's gaps, as the latest answer has them, for tests to read. */
+/** Writes each row's gaps and what it draws, as the latest answer has them, for tests to read. */
 function markGaps(names: HTMLElement | null, held: Held | null) {
   if (!names || !held) return;
   held.topics.forEach((topic, i) => {
@@ -915,5 +1101,11 @@ function markGaps(names: HTMLElement | null, held: Held | null) {
     row.dataset.gaps = held.gaps[i]
       .map((g) => `${g.startMs.toFixed(3)}-${g.endMs.toFixed(3)}`)
       .join(" ");
+    const track = held.density.tracks[i];
+    row.dataset.drawn = track?.levels
+      ? "logs"
+      : track?.readingLevels
+        ? "reading-logs"
+        : "messages";
   });
 }

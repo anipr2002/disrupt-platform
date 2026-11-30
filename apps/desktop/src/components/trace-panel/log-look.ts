@@ -43,3 +43,15 @@ export const LEVEL_LOOK: Record<
     mark: "bg-zinc-200",
   },
 };
+
+/**
+ * Each level's tick on the timeline's canvas, which takes colours rather than classes:
+ * the marks' colours above (red-500, amber-400, sky-300), but debug a step darker
+ * (zinc-300), as a tick sits on a track's grey ground where zinc-200 would not show.
+ */
+export const LEVEL_TICK: Record<LogLevel, string> = {
+  error: "#ef4444",
+  warn: "#fbbf24",
+  info: "#7dd3fc",
+  debug: "#d4d4d8",
+};

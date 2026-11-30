@@ -249,3 +249,33 @@ export function heightOf(rateHz: number, usualHz: number): number {
   if (!(usualHz > 0) || !(rateHz > 0)) return 0;
   return Math.min(1, rateHz / (usualHz * 1.15));
 }
+
+/**
+ * The most severe log level in each of `width` pixel columns of `view`, from levels per
+ * column over `asked`: the highest of the columns a pixel touches, 0 where it said
+ * nothing or nothing was asked.
+ */
+export function levelsPerPixel(
+  levels: ArrayLike<number>,
+  asked: Asked,
+  view: View,
+  width: number,
+): Uint8Array {
+  const out = new Uint8Array(Math.max(0, Math.ceil(width)));
+  const columns = levels.length;
+  if (columns === 0) return out;
+  const perColumn = (asked.endMs - asked.startMs) / columns;
+  const msPerPx = view.spanMs / width;
+  for (let x = 0; x < out.length; x++) {
+    const t0 = view.startMs + x * msPerPx;
+    const first = Math.max(0, Math.floor((t0 - asked.startMs) / perColumn));
+    const last = Math.min(
+      columns - 1,
+      Math.ceil((t0 + msPerPx - asked.startMs) / perColumn) - 1,
+    );
+    let most = 0;
+    for (let c = first; c <= last; c++) if (levels[c] > most) most = levels[c];
+    out[x] = most;
+  }
+  return out;
+}

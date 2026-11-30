@@ -4,6 +4,7 @@
  * `lib/timeline/`, which is tested.
  */
 
+import type { LogLevel } from "@/lib/datalink/client";
 import type { Density } from "@/lib/timeline/density";
 import type { Tick } from "@/lib/timeline/ruler";
 import {
@@ -12,6 +13,7 @@ import {
   drawAs,
   type GapMs,
   heightOf,
+  levelsPerPixel,
   msOf,
   onlyInside,
   perPixel,
@@ -21,6 +23,8 @@ import {
   usualRate,
 } from "@/lib/timeline/tracks";
 import { type Range, type View, xAt } from "@/lib/timeline/view";
+import { levelLook } from "@/panels/ros-out/rows";
+import { LEVEL_TICK } from "../trace-panel/log-look";
 
 const SANS = '"Inter Variable", ui-sans-serif, system-ui, sans-serif';
 const MONO = '"Geist Mono Variable", ui-monospace, monospace';
@@ -208,9 +212,52 @@ function drawTrack(
     ctx.fillStyle = CLIP;
     ctx.fill();
   }
-  if (held && answered !== undefined)
+  const levels =
+    held && answered !== undefined
+      ? held.density.tracks[answered]?.levels
+      : null;
+  if (held && levels) drawLevels(ctx, s, held, levels, top, inner);
+  else if (held && answered !== undefined)
     drawCounts(ctx, s, track, held, answered, gaps, clips, top, inner);
   drawGapLengths(ctx, s, gaps, top, inner);
+}
+
+/** What an answer asked for, in the view's times: the view's origin may have moved on. */
+function askedNow(s: Scene, held: Held): Asked {
+  const shift = msOf(held.origin, s.origin);
+  return {
+    startMs: held.asked.startMs + shift,
+    endMs: held.asked.endMs + shift,
+    columns: held.asked.columns,
+  };
+}
+
+/** The order levels are drawn in, so the most severe is drawn last, over the rest. */
+const LOOKS: LogLevel[] = ["debug", "info", "warn", "error"];
+
+/**
+ * A log: a tick at every pixel where it said something, in the colour of the most
+ * severe level said there; warnings and errors the track's full height, info and debug
+ * shorter, so what asks to be read stands out at any zoom.
+ */
+function drawLevels(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  held: Held,
+  levels: Uint8Array,
+  top: number,
+  inner: number,
+) {
+  const pixels = levelsPerPixel(levels, askedNow(s, held), s.view, s.width);
+  const full = inner - 4;
+  for (const look of LOOKS) {
+    ctx.fillStyle = LEVEL_TICK[look];
+    const h = look === "warn" || look === "error" ? full : full * 0.5;
+    const y = top + (inner - h) / 2;
+    for (let x = 0; x < pixels.length; x++)
+      if (pixels[x] > 0 && levelLook(pixels[x]) === look)
+        ctx.fillRect(x, y, 1, h);
+  }
 }
 
 /** Where the track's messages are: each as a tick, or its rate over time. */
@@ -226,13 +273,7 @@ function drawCounts(
   inner: number,
 ) {
   const width = Math.ceil(s.width);
-  // The answer's times are from its own origin; the view's may have moved on.
-  const shift = msOf(held.origin, s.origin);
-  const asked = {
-    startMs: held.asked.startMs + shift,
-    endMs: held.asked.endMs + shift,
-    columns: held.asked.columns,
-  };
+  const asked = askedNow(s, held);
   const pixels = onlyInside(
     perPixel(held.sums[answered], asked, s.view, width),
     clips,
