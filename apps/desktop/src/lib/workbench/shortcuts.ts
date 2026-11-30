@@ -62,6 +62,15 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
         { keys: ["End"], does: "Go to the end, or follow live" },
       ],
     },
+    {
+      title: "Timeline",
+      shortcuts: [
+        { keys: [cmd, "J"], does: "Show or hide the timeline" },
+        { keys: ["=", "-"], does: "Zoom the tracks in or out" },
+        { keys: ["0"], does: "Show the whole time on the tracks" },
+        { keys: [cmd, "Scroll"], does: "Zoom the tracks around the pointer" },
+      ],
+    },
   ];
 }
 

@@ -32,6 +32,23 @@ export function tickLabel(msOfDay: number, stepMs: number): string {
   return text;
 }
 
+/**
+ * How far into a recording, written as finely as a step of `stepMs` needs: `0:05`,
+ * `1:30`, `0:31.200`; with hours once there are any, `1:02:00`.
+ */
+export function elapsedLabel(ms: number, stepMs: number): string {
+  const whole = Math.max(0, Math.round(ms));
+  const hours = Math.floor(whole / 3_600_000);
+  const minutes = Math.floor(whole / 60_000) % 60;
+  const seconds = Math.floor(whole / 1000) % 60;
+  let text =
+    hours > 0
+      ? `${hours}:${pad(minutes, 2)}:${pad(seconds, 2)}`
+      : `${minutes}:${pad(seconds, 2)}`;
+  if (stepMs < 1_000) text += `.${pad(whole % 1000, 3)}`;
+  return text;
+}
+
 /** How many small ticks each step between labels is split into. */
 function parts(stepMs: number): number {
   const leading = stepMs / 10 ** Math.floor(Math.log10(stepMs));
@@ -41,7 +58,9 @@ function parts(stepMs: number): number {
 /**
  * The ruler's ticks for a view starting `startMs` (from the session's start) and
  * `spanMs` long, across `width` pixels. `dayOffsetMs` is the time of day at the
- * session's start. Labels are at least `spacing` pixels apart.
+ * session's start. Labels are at least `spacing` pixels apart, and written by `label`
+ * (times of day unless told otherwise; `elapsedLabel` with no offset for how far into
+ * a recording).
  */
 export function rulerTicks(
   startMs: number,
@@ -49,6 +68,7 @@ export function rulerTicks(
   width: number,
   dayOffsetMs: number,
   spacing = 110,
+  label: (ms: number, stepMs: number) => string = tickLabel,
 ): { stepMs: number; major: Tick[]; minor: number[] } {
   const msPerPx = spanMs / width;
   const stepMs =
@@ -60,7 +80,7 @@ export function rulerTicks(
   const to = from + spanMs;
   const major: Tick[] = [];
   for (let t = Math.ceil(from / stepMs) * stepMs; t <= to; t += stepMs) {
-    major.push({ x: xOf(t), label: tickLabel(t, stepMs) });
+    major.push({ x: xOf(t), label: label(t, stepMs) });
   }
   const minor: number[] = [];
   for (let k = Math.ceil(from / minorMs); k * minorMs <= to; k++) {

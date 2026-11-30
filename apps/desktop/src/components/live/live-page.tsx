@@ -8,6 +8,7 @@ import { connectionOf } from "@/lib/live/connection";
 import { canAct, stopSource } from "@/lib/live/panel-act";
 import { SourceSession } from "@/lib/live/panel-data";
 import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
+import { isTimelineKey } from "@/lib/timeline/keys";
 import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
 import {
@@ -15,6 +16,7 @@ import {
   type SourceDashboardHandle,
 } from "../dashboard/source-dashboard";
 import { AlertTriangleIcon, SquareListIcon } from "../icons/bulk.generated";
+import { type Shown, TimelinePanel } from "../timeline/timeline-panel";
 import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
@@ -27,6 +29,20 @@ import { TOPICS_ID, TopicsPanel } from "./topics-panel";
 
 /** Where the choice to show the topic list is kept between runs. */
 const TOPICS_KEY = "disrupt.live.topics.v1";
+
+/** Where whether the timeline is shown, and its height, are kept between runs. */
+const TIMELINE_KEY = "disrupt.live.timeline.v1";
+const TIMELINE_HEIGHT = 240;
+const TIMELINE_LOWEST = 96;
+
+/** The timeline's height held between its least and most of the window. */
+const timelineHeight = (height: number) =>
+  Math.round(
+    Math.min(
+      Math.max(TIMELINE_LOWEST, height),
+      Math.max(TIMELINE_LOWEST, window.innerHeight * 0.7),
+    ),
+  );
 
 /**
  * The source open, as Foxglove lays out a source: a dashboard of panels over the page,
@@ -92,6 +108,86 @@ export function LivePage({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mac, toggleTopics]);
+
+  // ── The timeline, summoned under the dashboard ──────────────────────────────────
+  const [timeline, setTimeline] = useState({
+    open: false,
+    height: TIMELINE_HEIGHT,
+  });
+  useEffect(() => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(TIMELINE_KEY) ?? "null");
+      if (kept && typeof kept.height === "number")
+        setTimeline({ open: kept.open === true, height: kept.height });
+    } catch {
+      // Nothing kept, or not readable: the timeline starts hidden.
+    }
+  }, []);
+  const keepTimeline = useCallback(
+    (
+      change: (was: { open: boolean; height: number }) => {
+        open: boolean;
+        height: number;
+      },
+    ) =>
+      setTimeline((was) => {
+        const next = change(was);
+        try {
+          localStorage.setItem(TIMELINE_KEY, JSON.stringify(next));
+        } catch {
+          // Kept for this run only.
+        }
+        return next;
+      }),
+    [],
+  );
+  const toggleTimeline = useCallback(
+    () => keepTimeline((was) => ({ ...was, open: !was.open })),
+    [keepTimeline],
+  );
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTimelineKey(event, mac)) return;
+      event.preventDefault();
+      toggleTimeline();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mac, toggleTimeline]);
+  const shownRef = useRef<Shown | null>(null);
+  // A seek from the tracks: one asked at a time, the latest kept while one is out, so
+  // dragging across them never queues a backlog of seeks.
+  const seeking = useRef<{ busy: boolean; next: bigint | null }>({
+    busy: false,
+    next: null,
+  });
+  const seek = useCallback(
+    (ns: bigint) => {
+      const state = seeking.current;
+      if (state.busy) {
+        state.next = ns;
+        return;
+      }
+      state.busy = true;
+      link
+        .playback({ seekNs: ns })
+        .then(({ playback, epoch }) => {
+          session.notePlayback(playback);
+          session.noteEpoch(epoch);
+          onPlayback();
+        })
+        .catch((error: unknown) =>
+          onError(error instanceof Error ? error.message : String(error)),
+        )
+        .finally(() => {
+          state.busy = false;
+          const next = state.next;
+          state.next = null;
+          if (next !== null) seek(next);
+        });
+    },
+    [link, session, onPlayback, onError],
+  );
 
   const dashboard = useRef<SourceDashboardHandle>(null);
   const [controls, setControls] = useState<HTMLElement | null>(null);
@@ -256,6 +352,26 @@ export function LivePage({
           {/* The search pill, put here by the workbench, so this page has one bar. */}
           <div ref={paletteSlot} className="flex items-center empty:hidden" />
           {stoppable && <SourceStop link={link} mac={mac} />}
+          {!unreached && (
+            <button
+              tabIndex={0}
+              type="button"
+              data-testid="timeline-toggle"
+              aria-expanded={timeline.open}
+              aria-keyshortcuts={mac ? "Meta+J" : "Control+J"}
+              title={`${timeline.open ? "Hide" : "Show"} the timeline (${mac ? "⌘J" : "Ctrl+J"})`}
+              onClick={toggleTimeline}
+              className={clsx(
+                PILL_BUTTON,
+                "px-2.5",
+                timeline.open
+                  ? "bg-zinc-100 text-zinc-900"
+                  : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
+              )}
+            >
+              Timeline
+            </button>
+          )}
           <button
             tabIndex={0}
             type="button"
@@ -355,8 +471,27 @@ export function LivePage({
               pointerRef={pointerRef}
               strip={!files}
             />
+            {timeline.open && (
+              <TimelinePanel
+                session={session}
+                sourceKey={key}
+                live={!files}
+                viewRef={viewRef}
+                shownRef={shownRef}
+                onSeek={seek}
+                height={timeline.height}
+                onHeight={(height) =>
+                  keepTimeline((was) => ({
+                    ...was,
+                    height: timelineHeight(height),
+                  }))
+                }
+                onError={onError}
+              />
+            )}
             {files && status.playback && (
               <PlaybackBar
+                shownRef={timeline.open ? shownRef : undefined}
                 link={link}
                 session={session}
                 playback={status.playback}

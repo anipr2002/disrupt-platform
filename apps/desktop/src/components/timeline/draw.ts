@@ -1,0 +1,296 @@
+/**
+ * Draws the timeline on one canvas: the ruler, every track in view, the playhead and
+ * the time under the pointer. Only draws; the rules it follows are in
+ * `lib/timeline/`, which is tested.
+ */
+
+import type { Density } from "@/lib/timeline/density";
+import type { Tick } from "@/lib/timeline/ruler";
+import {
+  type Asked,
+  clipsOf,
+  drawAs,
+  type GapMs,
+  heightOf,
+  msOf,
+  onlyInside,
+  perPixel,
+  rates,
+  rateWindow,
+  runningTotals,
+  usualRate,
+} from "@/lib/timeline/tracks";
+import { type Range, type View, xAt } from "@/lib/timeline/view";
+
+const SANS = '"Inter Variable", ui-sans-serif, system-ui, sans-serif';
+const MONO = '"Geist Mono Variable", ui-monospace, monospace';
+
+/** zinc-100: the ground a clip is drawn on, so a gap shows as white. */
+const CLIP = "#f4f4f5";
+const ZINC_200 = "#e4e4e7";
+const ZINC_300 = "#d4d4d8";
+const ZINC_400 = "#a1a1aa";
+const ZINC_500 = "#71717a";
+/** indigo-500: the playhead, as on the playback bar. */
+const INDIGO = "#6366f1";
+
+/** Room above and below what a track draws inside its row. */
+const ROW_PAD = 3;
+const RADIUS = 3;
+
+/** A track as the canvas needs it. */
+export interface DrawnTrack {
+  topic: string;
+  /** Its top, in pixels from the top of the tracks (below the ruler), unscrolled. */
+  top: number;
+  height: number;
+  count: number;
+  firstMs: number;
+  lastMs: number;
+  /** Whether its messages are taken from the source; a live topic no panel shows is not. */
+  taken: boolean;
+}
+
+/** What one answer of counts covered, kept to draw from while the view moves. */
+export interface Held {
+  asked: Asked;
+  origin: bigint;
+  topics: string[];
+  density: Density;
+  /** Each track's running totals, worked out once per answer. */
+  sums: Float64Array[];
+  gaps: GapMs[][];
+}
+
+/** Everything one frame draws. */
+export interface Scene {
+  width: number;
+  height: number;
+  dpr: number;
+  rulerHeight: number;
+  scrollTop: number;
+  view: View;
+  ticks: { major: Tick[]; minor: number[] };
+  tracks: DrawnTrack[];
+  held: Held | null;
+  origin: bigint;
+  /** Where the playhead is, or null when there is none (a live source following). */
+  playheadMs: number | null;
+  /** The time under the pointer, and its words, or null when it is elsewhere. */
+  hover: { ms: number; text: string } | null;
+}
+
+/** Keeps what an answer said, ready to draw. */
+export function hold(
+  asked: Asked,
+  origin: bigint,
+  topics: string[],
+  density: Density,
+): Held {
+  return {
+    asked,
+    origin,
+    topics,
+    density,
+    sums: density.tracks.map((t) => runningTotals(t.counts)),
+    gaps: density.tracks.map((t) =>
+      t.gaps.map((g) => ({
+        startMs: msOf(g.fromNs, origin),
+        endMs: msOf(g.toNs, origin),
+      })),
+    ),
+  };
+}
+
+/** Draws one frame. */
+export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
+  const { width, height, dpr, rulerHeight } = s;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  // The ruler: small ticks between labels, and a hairline under it.
+  ctx.fillStyle = ZINC_200;
+  for (const x of s.ticks.minor) ctx.fillRect(x, rulerHeight - 4, 1, 4);
+  ctx.fillStyle = ZINC_300;
+  for (const tick of s.ticks.major) ctx.fillRect(tick.x, rulerHeight - 8, 1, 8);
+  ctx.fillStyle = ZINC_400;
+  ctx.font = `11px ${SANS}`;
+  ctx.textBaseline = "middle";
+  for (const tick of s.ticks.major) {
+    // A label the right edge would cut is left out; its tick still says where it is.
+    if (tick.x + 4 + ctx.measureText(tick.label).width > width) continue;
+    ctx.fillText(tick.label, tick.x + 4, rulerHeight / 2 - 2);
+  }
+  ctx.fillStyle = "rgba(0,0,0,0.06)";
+  ctx.fillRect(0, rulerHeight - 1, width, 1);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, rulerHeight, width, height - rulerHeight);
+  ctx.clip();
+  const index = new Map(s.held?.topics.map((t, i) => [t, i]) ?? []);
+  for (const track of s.tracks) {
+    const y = rulerHeight + track.top - s.scrollTop;
+    if (y + track.height < rulerHeight || y > height) continue;
+    drawTrack(ctx, s, track, y, index.get(track.topic));
+  }
+  ctx.restore();
+
+  const last = s.tracks[s.tracks.length - 1];
+  const bottom = Math.min(
+    height,
+    rulerHeight + (last ? last.top + last.height : 0) - s.scrollTop,
+  );
+  const hoverX = s.hover ? xAt(s.view, width, s.hover.ms) : -1;
+  if (s.hover && hoverX >= 0 && hoverX <= width) {
+    const x = Math.round(hoverX * dpr) / dpr;
+    ctx.fillStyle = ZINC_300;
+    ctx.fillRect(x, 0, 1, bottom);
+    ctx.font = `11px ${MONO}`;
+    const w = ctx.measureText(s.hover.text).width + 10;
+    const left = Math.min(width - w, Math.max(0, x - w / 2));
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(left, 0, w, rulerHeight - 2);
+    ctx.fillStyle = "#18181b";
+    ctx.fillText(s.hover.text, left + 5, rulerHeight / 2 - 2);
+  }
+  if (s.playheadMs !== null) {
+    const x = Math.round(xAt(s.view, width, s.playheadMs) * dpr) / dpr;
+    if (x >= -1 && x <= width + 1) {
+      ctx.fillStyle = INDIGO;
+      ctx.fillRect(x, rulerHeight - 10, 1, bottom - rulerHeight + 10);
+      ctx.beginPath();
+      ctx.moveTo(x - 4, rulerHeight - 10);
+      ctx.lineTo(x + 5, rulerHeight - 10);
+      ctx.lineTo(x + 0.5, rulerHeight - 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+}
+
+function drawTrack(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  track: DrawnTrack,
+  y: number,
+  answered: number | undefined,
+) {
+  const top = y + ROW_PAD;
+  const inner = track.height - 2 * ROW_PAD;
+  if (!track.taken) {
+    ctx.font = `11px ${SANS}`;
+    ctx.fillStyle = ZINC_400;
+    ctx.textBaseline = "middle";
+    ctx.fillText("Not taken: no panel shows it", 8, top + inner / 2);
+    return;
+  }
+  if (track.count === 0) return;
+  const held = s.held;
+  const gaps = held && answered !== undefined ? held.gaps[answered] : [];
+  const clips = clipsOf(track.firstMs, track.lastMs, gaps);
+  const startMs = s.view.startMs;
+  const endMs = startMs + s.view.spanMs;
+  for (const clip of clips) {
+    if (clip.endMs < startMs || clip.startMs > endMs) continue;
+    const x0 = Math.max(-RADIUS * 2, xAt(s.view, s.width, clip.startMs));
+    const x1 = Math.min(s.width + RADIUS * 2, xAt(s.view, s.width, clip.endMs));
+    const w = Math.max(2, x1 - x0);
+    ctx.beginPath();
+    ctx.roundRect(x0, top, w, inner, Math.min(RADIUS, w / 2));
+    ctx.fillStyle = CLIP;
+    ctx.fill();
+  }
+  if (held && answered !== undefined)
+    drawCounts(ctx, s, track, held, answered, gaps, clips, top, inner);
+  drawGapLengths(ctx, s, gaps, top, inner);
+}
+
+/** Where the track's messages are: each as a tick, or its rate over time. */
+function drawCounts(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  track: DrawnTrack,
+  held: Held,
+  answered: number,
+  gaps: GapMs[],
+  clips: Range[],
+  top: number,
+  inner: number,
+) {
+  const width = Math.ceil(s.width);
+  // The answer's times are from its own origin; the view's may have moved on.
+  const shift = msOf(held.origin, s.origin);
+  const asked = {
+    startMs: held.asked.startMs + shift,
+    endMs: held.asked.endMs + shift,
+    columns: held.asked.columns,
+  };
+  const pixels = onlyInside(
+    perPixel(held.sums[answered], asked, s.view, width),
+    clips,
+    s.view,
+    s.width,
+  );
+  const msPerPx = s.view.spanMs / s.width;
+  const usual = usualRate(track.count, track.firstMs, track.lastMs, gaps);
+  const bottom = top + inner - 1;
+  const room = inner - 3;
+  if (drawAs(usual, msPerPx) === "ticks") {
+    ctx.fillStyle = ZINC_500;
+    for (let x = 0; x < pixels.length; x++)
+      if (pixels[x] > 0) ctx.fillRect(x, top + 3, 1, inner - 6);
+    return;
+  }
+  const shown = rates(pixels, msPerPx, rateWindow(usual, msPerPx));
+  ctx.fillStyle = ZINC_300;
+  ctx.beginPath();
+  let open = false;
+  let lastX = 0;
+  for (let x = 0; x < shown.length; x++) {
+    const r = shown[x];
+    if (Number.isNaN(r) || !(pixels[x] > 0 || r > 0)) {
+      if (open) {
+        ctx.lineTo(lastX + 1, bottom);
+        ctx.closePath();
+        open = false;
+      }
+      continue;
+    }
+    const h = Math.max(1, heightOf(r, usual ?? r) * room);
+    if (!open) {
+      ctx.moveTo(x, bottom);
+      open = true;
+    }
+    ctx.lineTo(x, bottom - h);
+    ctx.lineTo(x + 1, bottom - h);
+    lastX = x;
+  }
+  if (open) {
+    ctx.lineTo(lastX + 1, bottom);
+    ctx.closePath();
+  }
+  ctx.fill();
+}
+
+/** How long each gap lasted, written in it when it is wide enough to hold the words. */
+function drawGapLengths(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  gaps: GapMs[],
+  top: number,
+  inner: number,
+) {
+  ctx.font = `10px ${MONO}`;
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = ZINC_400;
+  for (const gap of gaps) {
+    const x0 = xAt(s.view, s.width, gap.startMs);
+    const x1 = xAt(s.view, s.width, gap.endMs);
+    if (x1 < 0 || x0 > s.width) continue;
+    const text = `${((gap.endMs - gap.startMs) / 1000).toFixed(3)} s`;
+    const needed = ctx.measureText(text).width;
+    if (x1 - x0 < needed + 16) continue;
+    ctx.fillText(text, (x0 + x1) / 2 - needed / 2, top + inner / 2);
+  }
+}

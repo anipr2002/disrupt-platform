@@ -21,20 +21,7 @@ import {
   PRESS,
 } from "@/components/ui/styles";
 import type { LogLevel } from "@/lib/datalink/client";
-import { latestAt, rateAt } from "./columns";
-import { drawStrip, drawTracks } from "./draw";
-import { clock, elapsed, offset, reading, seconds, speed } from "./format";
-import {
-  clampTime,
-  type KeyAction,
-  keyAction,
-  nextSpeed,
-  stepped,
-} from "./keys";
-import { drawFront, drawWrist, Pictures } from "./pictures";
-import { type PlacedRow, placeRows } from "./rows";
-import { rulerTicks, type Tick } from "./ruler";
-import { LEVELS, type MockEvent, type MockRow, makeSession } from "./session";
+import { rulerTicks, type Tick } from "@/lib/timeline/ruler";
 import {
   DRAG_THRESHOLD_PX,
   fitAll,
@@ -48,7 +35,20 @@ import {
   wheelGesture,
   xAt,
   zoomAround,
-} from "./view";
+} from "@/lib/timeline/view";
+import { latestAt, rateAt } from "./columns";
+import { drawStrip, drawTracks } from "./draw";
+import { clock, elapsed, offset, reading, seconds, speed } from "./format";
+import {
+  clampTime,
+  type KeyAction,
+  keyAction,
+  nextSpeed,
+  stepped,
+} from "./keys";
+import { drawFront, drawWrist, Pictures } from "./pictures";
+import { type PlacedRow, placeRows } from "./rows";
+import { LEVELS, type MockEvent, type MockRow, makeSession } from "./session";
 
 /** Width of the column of track names, in CSS pixels. */
 const NAME_WIDTH = 256;

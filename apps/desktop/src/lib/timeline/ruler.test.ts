@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rulerTicks, tickLabel } from "./ruler";
+import { elapsedLabel, rulerTicks, tickLabel } from "./ruler";
 
 /** 14:02:00.000 */
 const DAY = (14 * 60 + 2) * 60_000;
@@ -74,5 +74,31 @@ describe("rulerTicks", () => {
     expect(two.stepMs).toBe(2_000);
     expect(two.minor[1] - two.minor[0]).toBeCloseTo(120 / 4, 9);
     expect(minor.length).toBeGreaterThan(0);
+  });
+});
+
+describe("elapsedLabel", () => {
+  it("should write minutes and seconds for steps of a second or more", () => {
+    expect(elapsedLabel(5_000, 1_000)).toBe("0:05");
+    expect(elapsedLabel(90_000, 30_000)).toBe("1:30");
+  });
+
+  it("should add milliseconds for steps under a second", () => {
+    expect(elapsedLabel(31_200, 100)).toBe("0:31.200");
+  });
+
+  it("should add hours once there are any", () => {
+    expect(elapsedLabel(3_720_000, 60_000)).toBe("1:02:00");
+  });
+
+  it("should label a ruler from the recording's start when given no offset", () => {
+    const { major } = rulerTicks(0, 20_000, 1000, 0, 110, elapsedLabel);
+    expect(major.map((tick) => tick.label)).toEqual([
+      "0:00",
+      "0:05",
+      "0:10",
+      "0:15",
+      "0:20",
+    ]);
   });
 });
