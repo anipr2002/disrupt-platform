@@ -588,6 +588,7 @@ export function TimelinePanel({
                     data-testid="timeline-row"
                     data-topic={track.topic}
                     data-count={track.count}
+                    data-taken={track.taken}
                     title={`${track.topic}${track.schema ? `\n${track.schema}` : ""}`}
                     className="absolute inset-x-0 flex items-center gap-2 px-4 text-[13px]"
                     style={{ height: ROW_HEIGHT, top: row.start }}
