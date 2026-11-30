@@ -1,3 +1,4 @@
+import { publishHooks } from "../hooks";
 import { definePanel } from "../registry";
 
 /** Foxglove's settings for its Publish panel. */
@@ -45,5 +46,6 @@ export default definePanel<PublishConfig>({
     { input: "text", key: "buttonText", label: "Button text" },
     { input: "text", key: "buttonTooltip", label: "Button tooltip" },
   ],
+  ...publishHooks,
   load: () => import("./publish-panel"),
 });

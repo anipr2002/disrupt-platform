@@ -1,3 +1,4 @@
+import { indicatorHooks } from "../hooks";
 import { ANY_SOURCE, definePanel } from "../registry";
 import type { IndicatorConfig } from "./rules";
 
@@ -76,5 +77,6 @@ export default definePanel<IndicatorConfig>({
       ],
     },
   ],
+  ...indicatorHooks,
   load: () => import("./indicator-panel"),
 });

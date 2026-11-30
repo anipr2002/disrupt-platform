@@ -1,3 +1,4 @@
+import { imageHooks } from "../hooks";
 import { definePanel } from "../registry";
 import type { Setting } from "../settings";
 import { DEFAULT_IMAGE, type ImageConfig, PICTURE_SCHEMAS } from "./image";
@@ -103,5 +104,6 @@ export default definePanel<ImageConfig>({
       },
     ];
   },
+  ...imageHooks,
   load: () => import("./image-panel"),
 });

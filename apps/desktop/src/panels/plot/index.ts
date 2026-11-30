@@ -1,3 +1,4 @@
+import { plotHooks } from "../hooks";
 import { definePanel } from "../registry";
 import { DEFAULT_PLOT, NEW_PATH, type PlotConfig, rowTitle } from "./config";
 
@@ -103,5 +104,6 @@ export default definePanel<PlotConfig>({
       ],
     },
   ],
+  ...plotHooks,
   load: () => import("./plot-panel"),
 });

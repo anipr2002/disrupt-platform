@@ -1,3 +1,4 @@
+import { tableHooks } from "../hooks";
 import { ANY_SOURCE, definePanel } from "../registry";
 import type { TableConfig } from "./shape";
 
@@ -19,5 +20,6 @@ export default definePanel<TableConfig>({
       help: "A topic shows its whole message; a path into it, that part.",
     },
   ],
+  ...tableHooks,
   load: () => import("./table-panel"),
 });

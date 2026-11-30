@@ -1,3 +1,4 @@
+import { stateTransitionsHooks } from "../hooks";
 import { ANY_SOURCE, definePanel } from "../registry";
 import { DEFAULT_RANGE_S, type StateTransitionsConfig } from "./runs";
 
@@ -56,5 +57,6 @@ export default definePanel<StateTransitionsConfig>({
       most: 20,
     },
   ],
+  ...stateTransitionsHooks,
   load: () => import("./state-transitions-panel"),
 });
