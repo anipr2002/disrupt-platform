@@ -342,3 +342,11 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
   Linux.
 - Check how fast WebKitGTK strokes long paths into the panel's offscreen layer while
   dragging a long history (`docs/learnings.md`, 2026-11-30).
+
+## Keyboard and windows (2026-11-30)
+
+- macOS's WebKit tabs only to fields unless the system's keyboard navigation is on, so
+  the app gives the controls Tab must reach `tabIndex={0}`. Check what WebKitGTK tabs to.
+- The sidebar shows only icons under 1280 px, and right-hand panels float over the page
+  when pushing it would leave it under 480 px; check both at a Linux desktop's usual
+  window sizes and scaling.

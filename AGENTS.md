@@ -230,7 +230,18 @@ What follows from that. The owner's brief is "extremely minimal and very intenti
 - **Stop is one action away** whenever the app is connected to something that can
   move, or has lost such a machine and is reaching for it again, and it is the only
   loud thing on screen. A stop that cannot reach the machine says so.
-- **Keyboard first.** Nothing animates in response to a key press.
+- **Keyboard first.** Nothing animates in response to a key press. Every action has a
+  shortcut or a command palette entry, and "?" lists the shortcuts
+  (`src/lib/workbench/shortcuts.ts`). macOS's WebKit, and so the app's window, tabs only to
+  fields unless the system's keyboard navigation is on, so a control that Tab must reach
+  carries `tabIndex={0}`.
+- **Say plainly when a source is not there.** A source never reached gives way to its
+  cause and the address to fix (`src/components/live/connection-state.tsx`); a lost one
+  dims its panels under a band saying when it was lost, with Stop where it always is.
+  Right-hand panels go through `src/components/ui/side-panel.tsx`: one at a time, floating
+  over the page when pushing it would leave it under 480 px. Text from the engine goes
+  through `InlineCode` (`src/components/ui/inline-code.tsx`), which sets `` `names` `` in
+  mono.
 - **Motion is feedback, not decoration.** A press gives slightly, a popover grows from
   its button, a side panel slides open and shut (`src/components/ui/side-panel.tsx`),
   and nothing takes longer than 200 ms. The same panel opened from the keyboard, or on
