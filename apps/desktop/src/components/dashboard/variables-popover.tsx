@@ -210,7 +210,7 @@ function Adder({
         />
         <input
           aria-label="New variable's value"
-          placeholder="value, such as 2 or robot1"
+          placeholder="value: 2, robot1, [1, 2]"
           value={value}
           onChange={(event) => setValue(event.target.value)}
           className={clsx(FIELD, NUMBER, "flex-1")}
