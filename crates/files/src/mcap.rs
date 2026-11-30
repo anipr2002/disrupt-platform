@@ -482,7 +482,7 @@ pub(crate) fn index_times(bytes: &[u8], mut each: impl FnMut(Key, u64)) -> Resul
             })?;
         let (channel, entries) = list;
         // Each entry is a log time and where its message is in the chunk.
-        for entry in entries.chunks_exact(16) {
+        for entry in entries.as_chunks::<16>().0 {
             each(Key::from(channel), u64_at(entry, 0));
         }
         Ok(())
