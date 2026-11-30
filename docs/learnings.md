@@ -4984,3 +4984,19 @@ hours took two cores.
   foxglove_bridge had stopped accepting connections hours earlier, failing 49 tests;
   restarting the container fixed them. A run where every ROS 1 test fails at once
   points there first.
+
+## 2026-11-30: the end-to-end suites after the tests round
+
+- `pnpm test:live` (25 tests: the bridge, a lost and a wrong address, layouts round trip,
+  the palette, a small window, and every new panel on a recording) passed three runs in
+  a row in 87 s. The main suite (413 tests, 13 min, four workers and about 35 servers)
+  ran with 4–5 failures in each of six full runs, mostly different tests each time and
+  passing alone: load, apart from what follows.
+- The Scene stops answering clicks while it plays a past moment
+  (`scene-page.spec.ts:374` failed in 4 of 6 runs): a likely performance problem, not
+  only load. An episode's note once came back empty, which looks like the name's save
+  answer overwriting it (`recordings.spec.ts:340`).
+- The topic list must subscribe to its topics itself while open: since panels took over
+  subscriptions nothing did, so its rates stayed blank.
+- A recording's Plot shows the 10 s before the cursor where Foxglove's shows the whole
+  recording, and its legend reads only under the pointer: to compare with Foxglove.
