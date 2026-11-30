@@ -350,3 +350,6 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
 - The sidebar shows only icons under 1280 px, and right-hand panels float over the page
   when pushing it would leave it under 480 px; check both at a Linux desktop's usual
   window sizes and scaling.
+- Files dragged over the window are outlined with "Drop to open" through Tauri's
+  drag-drop event, and "Choose files…" filters the dialog to `.mcap`, `.bag`, `.db3` and
+  `.ulg`; check both on Linux (and in a production build on macOS, not checked either).
