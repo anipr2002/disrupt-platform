@@ -215,3 +215,14 @@ export function bridgeRows(
   };
   return [open, ...rows.filter((row) => row.url !== key)];
 }
+
+/** The ways onto the home screen: a recording, a ROS bridge, a viam-server. */
+export type HomeWay = "files" | "bridge" | "viam";
+
+/** Where the way last taken on the home screen is kept, to offer it first next time. */
+export const HOME_WAY_KEY = "disrupt.home.way.v1";
+
+/** The way kept, or a viam-server's address when none was. */
+export function parseHomeWay(saved: string | null): HomeWay {
+  return saved === "files" || saved === "bridge" ? saved : "viam";
+}

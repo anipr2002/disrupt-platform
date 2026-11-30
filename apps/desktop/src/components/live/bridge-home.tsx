@@ -1,28 +1,304 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useState } from "react";
-import type { SourceKind } from "@/lib/live/bridge";
+import {
+  type KeyboardEvent,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { chooseRecordings, inDesktop } from "@/lib/live/open-files";
 import {
   BRIDGE_STATE_WORDS,
   type BridgeRow,
   DEFAULT_BRIDGE,
   DEFAULT_ROSBRIDGE,
+  type HomeWay,
 } from "@/lib/live/recent-bridges";
-import { XIcon } from "../icons/bulk.generated";
-import { FOCUS, PRESS } from "../ui/styles";
+import {
+  ChipsetCircuitIcon,
+  FolderIcon,
+  TransferHorizontalyIcon,
+  XIcon,
+} from "../icons/bulk.generated";
+import { FOCUS, HAIRLINE, PRESS } from "../ui/styles";
 import { SECONDARY } from "../workbench/connect-form";
 
-const FIELD = `h-8 min-w-0 flex-1 rounded-full bg-zinc-100 px-3.5 text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`;
-const PRIMARY = `h-8 shrink-0 rounded-full bg-zinc-900 px-3.5 font-medium text-white hover:bg-zinc-700 ${PRESS} ${FOCUS}`;
+const FIELD = `h-8 min-w-0 flex-1 rounded-full bg-zinc-100 px-3.5 text-zinc-900 placeholder:text-zinc-400 ${FOCUS} data-quiet:focus-visible:ring-0`;
+const PRIMARY = `h-8 shrink-0 rounded-full bg-zinc-900 px-3.5 font-medium text-white hover:bg-zinc-700 disabled:opacity-60 ${PRESS} ${FOCUS}`;
 
 /** What the home screen opens. */
 export type SourceTarget =
   | { kind: "foxglove" | "rosbridge"; url: string }
   | { kind: "files"; paths: string[] };
 
-const KINDS: { kind: SourceKind; label: string; about: string }[] = [
+const WAYS: {
+  way: HomeWay;
+  label: string;
+  icon: typeof FolderIcon;
+  testId: string;
+}[] = [
+  {
+    way: "files",
+    label: "Open a recording",
+    icon: FolderIcon,
+    testId: "source-kind-files",
+  },
+  {
+    way: "bridge",
+    label: "Connect to a ROS bridge",
+    icon: TransferHorizontalyIcon,
+    testId: "connect-bridge",
+  },
+  {
+    way: "viam",
+    label: "Connect to viam-server",
+    icon: ChipsetCircuitIcon,
+    testId: "connect-viam",
+  },
+];
+
+/**
+ * The three ways onto the home screen, side by side and of equal weight: a recording,
+ * a ROS bridge, a viam-server. Arrow keys move between them, as between radio buttons.
+ */
+export function WayPicker({
+  way,
+  onWay,
+}: {
+  way: HomeWay;
+  /** `focusField` is false when arrow keys moved here, so the keyboard stays put. */
+  onWay: (way: HomeWay, focusField?: boolean) => void;
+}) {
+  const move = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step =
+      event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const at = WAYS.findIndex((w) => w.way === way);
+    const next = WAYS[(at + step + WAYS.length) % WAYS.length];
+    if (!next) return;
+    onWay(next.way, false);
+    event.currentTarget
+      .querySelector<HTMLElement>(`[data-way="${next.way}"]`)
+      ?.focus();
+  };
+  return (
+    <div
+      role="radiogroup"
+      aria-label="What to open"
+      onKeyDown={move}
+      className="mt-6 grid grid-cols-3 gap-0.5 rounded-full bg-zinc-100 p-0.5"
+    >
+      {WAYS.map((w) => {
+        const chosen = w.way === way;
+        const Icon = w.icon;
+        return (
+          // biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons, as elsewhere in the app
+          <button
+            key={w.way}
+            type="button"
+            role="radio"
+            aria-checked={chosen}
+            data-way={w.way}
+            data-testid={w.testId}
+            // Reached by Tab in WebKit, which otherwise tabs only to fields.
+            tabIndex={chosen ? 0 : -1}
+            onClick={() => onWay(w.way)}
+            className={clsx(
+              "flex h-8 min-w-0 items-center justify-center gap-1.5 rounded-full px-3 text-[13px] whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none",
+              FOCUS,
+              chosen
+                ? `bg-white font-medium text-zinc-900 ${HAIRLINE}`
+                : "text-zinc-500 hover:text-zinc-900",
+            )}
+          >
+            <Icon
+              className={clsx(
+                "size-3.5 shrink-0",
+                chosen ? "text-zinc-700" : "text-zinc-400",
+              )}
+            />
+            <span className="truncate">{w.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Keeps the focus ring off a field the page focused by itself, so a field waiting for
+ * typing does not look selected; the ring comes back once the keyboard leaves and
+ * returns to it. The field carries `data-quiet:focus-visible:ring-0` (or its parent
+ * hides the ring on `[data-quiet]`).
+ */
+export function useQuietFocus(
+  field: RefObject<HTMLElement | null>,
+  when: unknown,
+): void {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new field or a new way focuses
+  useEffect(() => {
+    const element = field.current;
+    if (!element || document.activeElement !== element) return;
+    element.dataset.quiet = "";
+    const speak = () => delete element.dataset.quiet;
+    element.addEventListener("blur", speak, { once: true });
+    return () => element.removeEventListener("blur", speak);
+  }, [when]);
+}
+
+/** Paths typed or dropped, one per line, as a list. */
+function pathsOf(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** The line saying what opening another source lets go of. */
+function Closes({ title }: { title: string | null }) {
+  if (!title) return null;
+  return (
+    <p data-testid="source-closes" className="mt-2 truncate text-zinc-500">
+      Opening this closes <span className="text-zinc-700">{title}</span>.
+    </p>
+  );
+}
+
+function Problem({ text }: { text: string | null }) {
+  if (!text) return null;
+  return (
+    <p role="alert" className="mt-2 text-xs text-red-600">
+      {text}
+    </p>
+  );
+}
+
+/**
+ * Recordings opened by path or URL, or, in the desktop app, chosen with the system's
+ * dialog. Several open as one, merged by time. A browser hands over a dropped file's
+ * name and never its place, so there the paths are typed.
+ */
+export function RecordingForm({
+  onConnect,
+  closes,
+  autoFocus = true,
+}: {
+  /** Resolves once the engine is opening them; rejects saying why it cannot. */
+  onConnect: (target: SourceTarget) => Promise<void>;
+  /** The source open now, which opening these closes. */
+  closes: string | null;
+  /** Whether the field takes the keyboard when shown. */
+  autoFocus?: boolean;
+}) {
+  const [paths, setPaths] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const desktop = inDesktop();
+  useQuietFocus(field, null);
+  const open = (chosen: string[]) => {
+    setOpening(true);
+    setProblem(null);
+    onConnect({ kind: "files", paths: chosen })
+      .catch((error: unknown) =>
+        setProblem(error instanceof Error ? error.message : String(error)),
+      )
+      .finally(() => setOpening(false));
+  };
+  return (
+    <form
+      className="mt-4"
+      aria-label="Open a recording"
+      onSubmit={(event) => {
+        event.preventDefault();
+        open(pathsOf(paths));
+      }}
+    >
+      <p className="mb-2 text-pretty text-zinc-500">
+        MCAP, ROS 1 bags, ROS 2 .db3 and PX4 ULog, on this computer or at an
+        http(s):// URL, one per line. Several open as one, merged by time.
+        {desktop
+          ? " Or drop them anywhere on the window."
+          : " Type the path: a browser cannot hand over where a dropped file is."}
+      </p>
+      <div className="flex items-start gap-2">
+        <textarea
+          ref={field}
+          data-testid="source-paths"
+          aria-label="Files or URLs"
+          value={paths}
+          // biome-ignore lint/a11y/noAutofocus: chosen to type a path
+          autoFocus={autoFocus}
+          rows={Math.min(4, Math.max(1, pathsOf(paths).length))}
+          placeholder="/data/run.mcap"
+          onChange={(event) => setPaths(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+          onDrop={(event) => {
+            // Text dropped is kept; a dropped file is the window's to take.
+            const text = event.dataTransfer.getData("text/plain");
+            if (!text) return;
+            event.preventDefault();
+            setPaths((before) => [before, text].filter(Boolean).join("\n"));
+          }}
+          autoComplete="off"
+          spellCheck={false}
+          className={`${FIELD} min-h-8 resize-none rounded-2xl py-1.5 leading-5`}
+        />
+        {desktop && (
+          <button
+            type="button"
+            data-testid="choose-files"
+            disabled={opening}
+            onClick={() => {
+              chooseRecordings()
+                .then((chosen) => {
+                  if (chosen.length === 0) return;
+                  setPaths(chosen.join("\n"));
+                  open(chosen);
+                })
+                .catch((error: unknown) =>
+                  setProblem(
+                    error instanceof Error ? error.message : String(error),
+                  ),
+                );
+            }}
+            className={pathsOf(paths).length === 0 ? PRIMARY : SECONDARY}
+          >
+            Choose files…
+          </button>
+        )}
+        <button
+          type="submit"
+          data-testid="bridge-connect"
+          disabled={opening || pathsOf(paths).length === 0}
+          className={
+            desktop && pathsOf(paths).length === 0
+              ? `${SECONDARY} disabled:opacity-60`
+              : PRIMARY
+          }
+        >
+          {opening ? "Opening…" : "Open"}
+        </button>
+      </div>
+      <Closes title={closes} />
+      <Problem text={problem} />
+    </form>
+  );
+}
+
+const BRIDGE_KINDS: {
+  kind: "foxglove" | "rosbridge";
+  label: string;
+  about: string;
+}[] = [
   {
     kind: "foxglove",
     label: "Foxglove WebSocket",
@@ -34,184 +310,113 @@ const KINDS: { kind: SourceKind; label: string; about: string }[] = [
     label: "rosbridge",
     about: "rosbridge_server on ROS 1 or ROS 2.",
   },
-  {
-    kind: "files",
-    label: "Files",
-    about:
-      "MCAP, ROS 1 bags, ROS 2 .db3 and PX4 ULog files: paths on this computer or http(s):// URLs, one per line. Several open as one, merged by time.",
-  },
 ];
 
-/** Paths typed or dropped, one per line, as a list. */
-function pathsOf(text: string): string[] {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
 /**
- * Where a source is opened on the home screen, as Foxglove's dialog: a Foxglove
- * WebSocket server or rosbridge by address (`ws://` and the port added when left out),
- * or files by path or URL. The engine opens it, not this window.
+ * A live ROS source by address, as Foxglove's "Open connection": a Foxglove WebSocket
+ * server or rosbridge (`ws://` and the port added when left out). The engine opens it,
+ * not this window.
  */
 export function BridgeForm({
   onConnect,
-  onCancel,
+  closes,
+  autoFocus = true,
 }: {
   /** Resolves once the engine is reaching for it; rejects saying why it cannot. */
   onConnect: (target: SourceTarget) => Promise<void>;
-  onCancel: () => void;
+  /** The source open now, which connecting closes. */
+  closes: string | null;
+  /** Whether the field takes the keyboard when shown. */
+  autoFocus?: boolean;
 }) {
-  const [kind, setKind] = useState<SourceKind>("foxglove");
+  const [kind, setKind] = useState<"foxglove" | "rosbridge">("foxglove");
   const [url, setUrl] = useState(DEFAULT_BRIDGE);
-  const [paths, setPaths] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
-  const about = KINDS.find((k) => k.kind === kind)?.about ?? "";
-  const choose = (next: SourceKind) => {
+  const field = useRef<HTMLInputElement>(null);
+  useQuietFocus(field, null);
+  const about = BRIDGE_KINDS.find((k) => k.kind === kind)?.about ?? "";
+  const choose = (next: "foxglove" | "rosbridge") => {
     setKind(next);
     setProblem(null);
     if (next === "foxglove" && url === DEFAULT_ROSBRIDGE)
       setUrl(DEFAULT_BRIDGE);
     if (next === "rosbridge" && url === DEFAULT_BRIDGE)
       setUrl(DEFAULT_ROSBRIDGE);
+    field.current?.focus();
   };
   return (
     <form
-      className="mt-6"
-      aria-label="Open a source"
+      className="mt-4"
+      aria-label="Connect to a ROS bridge"
       onSubmit={(event) => {
         event.preventDefault();
-        const target: SourceTarget =
-          kind === "files" ? { kind, paths: pathsOf(paths) } : { kind, url };
         setOpening(true);
-        onConnect(target)
+        setProblem(null);
+        onConnect({ kind, url })
           .catch((error: unknown) =>
             setProblem(error instanceof Error ? error.message : String(error)),
           )
           .finally(() => setOpening(false));
       }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          onCancel();
-        }
-      }}
     >
-      <div
-        role="radiogroup"
-        aria-label="Kind of source"
-        className="mb-3 flex gap-1"
-      >
-        {KINDS.map((k) => (
-          <button
-            key={k.kind}
-            type="button"
-            role="radio"
-            aria-checked={kind === k.kind}
-            data-testid={`source-kind-${k.kind}`}
-            onClick={() => choose(k.kind)}
-            className={clsx(
-              "h-7 rounded-full px-3 text-[13px]",
-              PRESS,
-              FOCUS,
-              kind === k.kind
-                ? "bg-zinc-900 text-white"
-                : "text-zinc-600 hover:bg-zinc-100",
-            )}
-          >
-            {k.label}
-          </button>
-        ))}
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <div
+          role="radiogroup"
+          aria-label="Kind of bridge"
+          className="flex gap-0.5"
+        >
+          {BRIDGE_KINDS.map((k) => (
+            // biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons, as elsewhere in the app
+            <button
+              key={k.kind}
+              type="button"
+              role="radio"
+              aria-checked={kind === k.kind}
+              data-testid={`source-kind-${k.kind}`}
+              onClick={() => choose(k.kind)}
+              className={clsx(
+                "h-6 rounded-full px-2.5 text-[13px]",
+                PRESS,
+                FOCUS,
+                kind === k.kind
+                  ? "bg-zinc-100 font-medium text-zinc-900"
+                  : "text-zinc-500 hover:text-zinc-900",
+              )}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+        <span className="text-pretty text-zinc-500">{about}</span>
       </div>
-      <p className="mb-2 text-pretty text-zinc-500">{about}</p>
       <div className="flex items-start gap-2">
-        {kind === "files" ? (
-          <textarea
-            data-testid="source-paths"
-            aria-label="Files or URLs"
-            value={paths}
-            // biome-ignore lint/a11y/noAutofocus: opened to type a path
-            autoFocus
-            rows={Math.min(4, Math.max(1, pathsOf(paths).length))}
-            placeholder="/data/run.mcap"
-            onChange={(event) => setPaths(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => {
-              // A browser gives a dropped file's name, not its place; text dropped is kept.
-              const text = event.dataTransfer.getData("text/plain");
-              if (!text) return;
-              event.preventDefault();
-              setPaths((before) => [before, text].filter(Boolean).join("\n"));
-            }}
-            autoComplete="off"
-            spellCheck={false}
-            className={`${FIELD} min-h-8 resize-none rounded-2xl py-1.5 leading-5`}
-          />
-        ) : (
-          <input
-            data-testid="bridge-address"
-            aria-label={
-              kind === "rosbridge" ? "rosbridge address" : "Bridge address"
-            }
-            value={url}
-            // biome-ignore lint/a11y/noAutofocus: opened to type an address
-            autoFocus
-            onFocus={(event) => event.target.select()}
-            onChange={(event) => setUrl(event.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-            className={FIELD}
-          />
-        )}
-        {kind === "files" && inDesktop() && (
-          <button
-            type="button"
-            data-testid="choose-files"
-            onClick={() => {
-              chooseRecordings()
-                .then((chosen) => {
-                  if (chosen.length === 0) return;
-                  setPaths(chosen.join("\n"));
-                  setOpening(true);
-                  return onConnect({ kind: "files", paths: chosen });
-                })
-                .catch((error: unknown) =>
-                  setProblem(
-                    error instanceof Error ? error.message : String(error),
-                  ),
-                )
-                .finally(() => setOpening(false));
-            }}
-            className={SECONDARY}
-          >
-            Choose files…
-          </button>
-        )}
+        <input
+          ref={field}
+          data-testid="bridge-address"
+          aria-label={
+            kind === "rosbridge" ? "rosbridge address" : "Bridge address"
+          }
+          value={url}
+          // biome-ignore lint/a11y/noAutofocus: chosen to type an address
+          autoFocus={autoFocus}
+          onFocus={(event) => event.target.select()}
+          onChange={(event) => setUrl(event.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          className={FIELD}
+        />
         <button
           type="submit"
           data-testid="bridge-connect"
           disabled={opening}
-          className={`${PRIMARY} disabled:opacity-60`}
+          className={PRIMARY}
         >
-          {kind === "files" ? "Open" : "Connect"}
-        </button>
-        <button type="button" onClick={onCancel} className={SECONDARY}>
-          Cancel
+          Connect
         </button>
       </div>
-      {problem && (
-        <p role="alert" className="mt-2 text-xs text-red-600">
-          {problem}
-        </p>
-      )}
+      <Closes title={closes} />
+      <Problem text={problem} />
     </form>
   );
 }
@@ -221,11 +426,14 @@ export function BridgeRows({
   rows,
   onOpen,
   onForget,
+  closes = null,
 }: {
   rows: readonly BridgeRow[];
   /** Opens the bridge's page, connecting to it first if it is not connected. */
   onOpen: (row: BridgeRow) => void;
   onForget: (url: string) => void;
+  /** The source open now, which opening another row closes. */
+  closes?: string | null;
 }) {
   if (rows.length === 0) return null;
   return (
@@ -241,6 +449,11 @@ export function BridgeRows({
             type="button"
             data-recent
             onClick={() => onOpen(row)}
+            title={
+              row.state === null && closes
+                ? `Opens ${row.title} and closes ${closes}`
+                : undefined
+            }
             className={`grid w-full gap-0.5 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
           >
             <span className="flex min-w-0 items-center gap-1.5">
@@ -264,7 +477,9 @@ export function BridgeRows({
                           : "text-zinc-500"
                       }
                     >
-                      {BRIDGE_STATE_WORDS[row.state]}
+                      {row.kind === "files" && row.state === "connected"
+                        ? "Open"
+                        : BRIDGE_STATE_WORDS[row.state]}
                     </span>
                   </>
                 ) : (

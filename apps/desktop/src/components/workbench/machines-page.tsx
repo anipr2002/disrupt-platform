@@ -13,7 +13,14 @@ import type {
   MachineParts,
   MachineStatus,
 } from "@/lib/datalink/client";
-import { bridgeRows } from "@/lib/live/recent-bridges";
+import {
+  bridgeRows,
+  HOME_WAY_KEY,
+  type HomeWay,
+  parseHomeWay,
+  sourceKey,
+  sourceTitle,
+} from "@/lib/live/recent-bridges";
 import type { BridgeControls } from "@/lib/live/use-bridge";
 import {
   DEMO_ID,
@@ -31,7 +38,15 @@ import {
 } from "@/lib/workbench/recent-machines";
 import type { MadeMachinesControls } from "@/lib/workbench/use-made-machines";
 import { KeyIcon, PlusIcon, TrashIcon, XIcon } from "../icons/bulk.generated";
-import { BridgeForm, BridgeRows, type SourceTarget } from "../live/bridge-home";
+import {
+  BridgeForm,
+  BridgeRows,
+  RecordingForm,
+  type SourceTarget,
+  useQuietFocus,
+  WayPicker,
+} from "../live/bridge-home";
+import { FileDrop } from "../live/file-drop";
 import { FOCUS, PILL_BUTTON, PRESS } from "../ui/styles";
 import {
   AddressForm,
@@ -117,8 +132,27 @@ export function MachinesPage({
   const keyField = useRef<HTMLInputElement>(null);
   // Making a machine shows its form in place of the address field.
   const [adding, setAdding] = useState(false);
-  // So does connecting to a ROS bridge.
-  const [bridging, setBridging] = useState(false);
+  // Which way in is offered: a recording, a ROS bridge or a viam-server, as last taken.
+  const [way, setWayNow] = useState<HomeWay>(() => {
+    try {
+      return parseHomeWay(localStorage.getItem(HOME_WAY_KEY));
+    } catch {
+      return "viam";
+    }
+  });
+  // Whether the way's field takes the keyboard when it shows: not while arrow keys
+  // move between the ways.
+  const [fieldFocus, setFieldFocus] = useState(true);
+  const setWay = (next: HomeWay, focusField = true) => {
+    setFieldFocus(focusField);
+    setWayNow(next);
+    try {
+      localStorage.setItem(HOME_WAY_KEY, next);
+    } catch {
+      // Not kept; offered again by default next time.
+    }
+  };
+  useQuietFocus(field, way);
   // The row of a machine this app made that is being deleted, asking to be sure.
   const [deleting, setDeleting] = useState<string | null>(null);
 
@@ -137,6 +171,7 @@ export function MachinesPage({
   useImperativeHandle(ref, () => ({
     focusAddress: () => {
       setAdding(false);
+      setWay("viam");
       // After the form above has given way to the field.
       requestAnimationFrame(() => field.current?.focus());
     },
@@ -229,7 +264,7 @@ export function MachinesPage({
   const madeMachines = made.made?.machines ?? [];
   const rows = matchRows(
     machineRows(recent, status, now, answered, madeMachines),
-    adding ? "" : address,
+    adding || way !== "viam" ? "" : address,
   );
 
   // Made, then run like any configuration file. Once made, the form's job is done:
@@ -259,51 +294,39 @@ export function MachinesPage({
   const connectBridge = async (target: SourceTarget) => {
     if (target.kind === "files") await bridges.openFiles(target.paths);
     else await bridges.connect(target.url, target.kind);
-    setBridging(false);
     onOpenBridge();
   };
+
+  // The source open now, which opening another closes: one source at a time.
+  const openStatus = bridges.status;
+  const openKey = openStatus ? sourceKey(openStatus) : null;
+  const closes =
+    openStatus && openStatus.state !== "idle" && openKey !== null
+      ? sourceTitle(openStatus.kind, openKey)
+      : null;
 
   return (
     <Page
       title="Machines"
-      description="A viam-server on your computer or network, or a config file for Disrupt to run. Code pasted from the Viam app brings its key too."
+      description="Robots on viam-server or ROS, and recordings of them."
       action={
         !adding &&
-        !bridging && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="connect-bridge"
-              onClick={() => setBridging(true)}
-              className={`${PILL_BUTTON} bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200`}
-            >
-              Open a source
-            </button>
-            {canMake && (
-              <button
-                type="button"
-                onClick={() => setAdding(true)}
-                className={`${PILL_BUTTON} gap-1.5 bg-zinc-100 pr-3 pl-2.5 text-zinc-700 hover:bg-zinc-200`}
-              >
-                <PlusIcon className="size-3.5 text-zinc-500" />
-                New machine
-              </button>
-            )}
-          </div>
+        canMake && (
+          <button
+            type="button"
+            onClick={() => setAdding(true)}
+            className={`${PILL_BUTTON} gap-1.5 bg-zinc-100 pr-3 pl-2.5 text-zinc-700 hover:bg-zinc-200`}
+          >
+            <PlusIcon className="size-3.5 text-zinc-500" />
+            New machine
+          </button>
         )
       }
     >
+      <FileDrop />
       {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys only move focus between controls inside, each reachable by Tab */}
       <div data-connect-view onKeyDown={moveThroughRecent}>
-        {bridging ? (
-          <BridgeForm
-            onConnect={connectBridge}
-            onCancel={() => {
-              setBridging(false);
-              requestAnimationFrame(() => field.current?.focus());
-            }}
-          />
-        ) : adding ? (
+        {adding ? (
           <NewMachineForm
             suggested={nextMachineName(madeMachines.map((m) => m.name))}
             onMake={makeMachine}
@@ -313,14 +336,39 @@ export function MachinesPage({
             }}
           />
         ) : (
-          <AddressForm
-            className="mt-6"
-            inputRef={field}
-            autoFocus
-            address={address}
-            onAddress={setAddress}
-            onConnect={reach}
-          />
+          <>
+            <WayPicker way={way} onWay={setWay} />
+            {way === "files" ? (
+              <RecordingForm
+                key="files"
+                autoFocus={fieldFocus}
+                onConnect={connectBridge}
+                closes={closes}
+              />
+            ) : way === "bridge" ? (
+              <BridgeForm
+                key="bridge"
+                autoFocus={fieldFocus}
+                onConnect={connectBridge}
+                closes={closes}
+              />
+            ) : (
+              <div className="mt-4 [&_[data-quiet]:focus-visible]:ring-0">
+                <p className="mb-2 text-pretty text-zinc-500">
+                  A viam-server on your computer or network, or a config file
+                  for Disrupt to run. Code pasted from the Viam app brings its
+                  key too.
+                </p>
+                <AddressForm
+                  inputRef={field}
+                  autoFocus={fieldFocus}
+                  address={address}
+                  onAddress={setAddress}
+                  onConnect={reach}
+                />
+              </div>
+            )}
+          </>
         )}
         {problem && (
           <p role="alert" className="mt-2 text-xs text-red-600">
@@ -394,6 +442,7 @@ export function MachinesPage({
               ).catch(setProblemFrom);
           }}
           onForget={bridges.forget}
+          closes={closes}
         />
       </div>
     </Page>
