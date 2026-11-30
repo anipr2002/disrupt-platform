@@ -1030,3 +1030,706 @@ impl Processor for Map {
         problems
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::FRAC_PI_4;
+
+    use super::*;
+    use crate::source::Feed;
+    use crate::testing::{self, Ros1};
+
+    /// `sensor_msgs/NavSatFix` as ROS 1 defines it.
+    const NAV_SAT_FIX: &str = "Header header\nNavSatStatus status\nfloat64 latitude\n\
+        float64 longitude\nfloat64 altitude\nfloat64[9] position_covariance\n\
+        uint8 position_covariance_type\n\
+        ================================================================================\n\
+        MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n\
+        ================================================================================\n\
+        MSG: sensor_msgs/NavSatStatus\nint8 status\nuint16 service\n";
+
+    fn gps() -> Arc<Topic> {
+        testing::ros1_topic("/gps/fix", "sensor_msgs/NavSatFix", NAV_SAT_FIX)
+    }
+
+    /// A NavSatFix at `lat`, `lon`, with a fix, and its covariance as given.
+    fn nav_sat_fix(lat: f64, lon: f64, status: i8, covariance: [f64; 9], kind: u8) -> Vec<u8> {
+        let mut message = Ros1::default()
+            .u32(0)
+            .time(0)
+            .string("gps")
+            .i8(status)
+            .u16(1)
+            .f64(lat)
+            .f64(lon)
+            .f64(12.5);
+        for value in covariance {
+            message = message.f64(value);
+        }
+        message.u8(kind).done()
+    }
+
+    fn fix_at(log_time: u64, lat: f64, lon: f64) -> Message {
+        testing::message(&gps(), log_time, nav_sat_fix(lat, lon, 0, [0.0; 9], 0))
+    }
+
+    /// Map seeing a live source offering `/gps/fix`, `/fixes`, `/field` and `/greeting`.
+    fn live() -> (Feed, Arc<dyn Processor>) {
+        let feed = testing::feed();
+        feed.open(
+            Some("ws://robot:8765".into()),
+            None,
+            vec![
+                gps(),
+                testing::json_topic("/fixes", "foxglove.LocationFixes"),
+                testing::json_topic("/field", "foxglove.GeoJSON"),
+                testing::ros1_topic("/greeting", "std_msgs/String", "string data\n"),
+            ],
+        );
+        let map = make(&testing::context(&feed));
+        (feed, map)
+    }
+
+    /// An answer read back as `DMP1` lays it out: its JSON, and its points.
+    fn drawing(bytes: &[u8]) -> (Json, Vec<[f32; 2]>) {
+        assert_eq!(&bytes[..4], b"DMP1");
+        let length = u32::from_le_bytes(bytes[4..8].try_into().expect("4")) as usize;
+        assert_eq!(length % 4, 0, "the points start on a four-byte boundary");
+        let header = serde_json::from_slice(&bytes[8..8 + length]).expect("JSON");
+        let floats: Vec<f32> = bytes[8 + length..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        assert_eq!(floats.len() % 2, 0);
+        (header, floats.chunks(2).map(|p| [p[0], p[1]]).collect())
+    }
+
+    fn ask_drawing(map: &dyn Processor, body: Json) -> (Json, Vec<[f32; 2]>) {
+        drawing(&testing::ask_binary(map, body))
+    }
+
+    /// The whole world at zoom 1 is 512 pixels across; this region is its middle.
+    fn middle(topics: &[&str]) -> Json {
+        json!({"topics": topics, "zoom": 1, "region": [200.0, 200.0, 300.0, 300.0]})
+    }
+
+    #[test]
+    fn kind_should_be_read_from_the_types_name_in_every_encoding() {
+        for name in [
+            "sensor_msgs/NavSatFix",
+            "sensor_msgs/msg/NavSatFix",
+            "foxglove.LocationFix",
+            "foxglove_msgs/msg/LocationFix",
+        ] {
+            assert_eq!(kind_of(name), Some(MapKind::Fix), "{name}");
+        }
+        assert_eq!(kind_of("foxglove.LocationFixes"), Some(MapKind::Fixes));
+        assert_eq!(kind_of("foxglove_msgs/GeoJSON"), Some(MapKind::GeoJson));
+        assert_eq!(kind_of("nav_msgs/Odometry"), None);
+    }
+
+    #[test]
+    fn mercator_should_put_the_equator_and_meridian_in_the_middle_and_come_back() {
+        assert_eq!(mercator::project(0.0, 0.0), [0.5, 0.5]);
+        assert_eq!(
+            mercator::project(90.0, -180.0),
+            mercator::project(mercator::MOST_LATITUDE, -180.0)
+        );
+        let (lat, lon) = mercator::unproject(mercator::project(51.5, -0.12));
+        assert!((lat - 51.5).abs() < 1e-9 && (lon + 0.12).abs() < 1e-9);
+        let top = mercator::project(mercator::MOST_LATITUDE, 0.0)[1];
+        assert!(top.abs() < 1e-9, "{top}");
+    }
+
+    fn value(json: Json) -> Value {
+        let topic = testing::json_topic("/j", "foxglove.LocationFix");
+        let decoder = topic.decoder.as_ref().expect("reads JSON");
+        decoder
+            .decode(json.to_string().as_bytes())
+            .expect("decodes")
+    }
+
+    #[test]
+    fn fix_without_a_place_or_outside_the_world_should_be_passed_over() {
+        assert!(fix_of(&value(json!({"latitude": 1.0})), 1).is_none());
+        assert!(fix_of(&value(json!({"latitude": 91.0, "longitude": 0.0})), 1).is_none());
+        assert!(fix_of(&value(json!({"latitude": 0.0, "longitude": 181.0})), 1).is_none());
+    }
+
+    #[test]
+    fn receiver_without_a_fix_should_be_passed_over_only_at_zero_zero() {
+        let at_zero = json!({"latitude": 0.0, "longitude": 0.0, "status": {"status": -1}});
+        let somewhere = json!({"latitude": 1.0, "longitude": 2.0, "status": {"status": -1}});
+
+        assert!(fix_of(&value(at_zero), 1).is_none());
+        assert!(fix_of(&value(somewhere), 1).expect("kept").no_fix);
+    }
+
+    #[test]
+    fn fix_should_keep_east_cross_and_north_covariance_and_named_types() {
+        let fix = fix_of(
+            &value(json!({
+                "latitude": 1.0, "longitude": 2.0,
+                "position_covariance": [4.0, 0.5, 9.0, 0.5, 1.0, 9.0, 9.0, 9.0, 9.0],
+                "position_covariance_type": "COVARIANCE_TYPE_KNOWN",
+            })),
+            1,
+        )
+        .expect("a fix");
+
+        assert_eq!(fix.covariance, [4.0, 0.5, 1.0]);
+        assert_eq!(fix.covariance_type, 3);
+        assert_eq!(
+            covariance_type(Some(&Value::String("APPROXIMATED".into()))),
+            1
+        );
+        assert_eq!(
+            covariance_type(Some(&Value::String("DIAGONAL_KNOWN".into()))),
+            2
+        );
+        assert_eq!(covariance_type(Some(&Value::UInt(7))), 3);
+    }
+
+    fn fix_with(covariance: [f32; 3], covariance_type: u8) -> Fix {
+        Fix {
+            log_time: 0,
+            at: [0.5, 0.5],
+            alt: 0.0,
+            covariance,
+            covariance_type,
+            no_fix: false,
+        }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn ellipse_of_a_diagonal_covariance_should_lie_along_east() {
+        let ellipse = ellipse(&fix_with([4.0, 3.0, 1.0], 2)).expect("an ellipse");
+
+        // The cross term is not known for a diagonal: left out, as Foxglove does.
+        assert_eq!(ellipse, json!({"major": 2.0, "minor": 1.0, "angle": 0.0}));
+    }
+
+    #[test]
+    fn ellipse_of_a_known_covariance_should_follow_its_eigenvectors() {
+        let ellipse = ellipse(&fix_with([2.0, 1.0, 2.0], 3)).expect("an ellipse");
+
+        // Eigenvalues 3 and 1, the larger along north-east.
+        assert!(close(
+            ellipse["major"].as_f64().expect("major"),
+            3f64.sqrt()
+        ));
+        assert!(close(ellipse["minor"].as_f64().expect("minor"), 1.0));
+        assert!(close(ellipse["angle"].as_f64().expect("angle"), FRAC_PI_4));
+    }
+
+    #[test]
+    fn ellipse_should_not_be_drawn_when_the_covariance_is_unknown_or_not_a_number() {
+        assert_eq!(ellipse(&fix_with([1.0, 0.0, 1.0], 0)), None);
+        assert_eq!(ellipse(&fix_with([f32::NAN; 3], 2)), None);
+    }
+
+    /// A pixel's points, from a path given as pixel places.
+    fn thinned(points: &[[f64; 2]], w: f64, h: f64) -> (usize, Vec<f32>) {
+        let mut cover = Cover::new(w, h, CELL_PX);
+        let mut out = Vec::new();
+        let count = thin_history(points.iter().copied(), w, h, &mut cover, &mut out);
+        (count, out)
+    }
+
+    #[test]
+    fn receiver_standing_still_should_cost_two_points_however_long_it_stands() {
+        let still = vec![[50.0, 50.0]; 10_000];
+
+        let (count, _) = thinned(&still, 100.0, 100.0);
+
+        assert!(count <= 2, "{count}");
+    }
+
+    #[test]
+    fn second_lap_over_the_same_road_should_add_nothing_but_its_ends() {
+        let lap: Vec<[f64; 2]> = (0..100).map(|i| [10.0 + f64::from(i), 50.0]).collect();
+        let twice: Vec<[f64; 2]> = lap.iter().chain(&lap).copied().collect();
+
+        let (once, _) = thinned(&lap, 200.0, 100.0);
+        let (both, _) = thinned(&twice, 200.0, 100.0);
+
+        assert!(both <= once + 1, "{once} then {both}");
+    }
+
+    #[test]
+    fn line_leaving_the_region_should_break_and_start_again_where_it_comes_back() {
+        // In, out past the right edge and back along a row it has not drawn.
+        let path = [
+            [10.0, 10.0],
+            [50.0, 10.0],
+            [150.0, 10.0],
+            [160.0, 20.0],
+            [150.0, 60.0],
+            [50.0, 60.0],
+        ];
+
+        let (_, out) = thinned(&path, 100.0, 100.0);
+
+        let points: Vec<[f32; 2]> = out.chunks(2).map(|p| [p[0], p[1]]).collect();
+        let breaks = points.iter().filter(|p| p[0].is_nan()).count();
+        assert_eq!(breaks, 1, "{points:?}");
+        // It starts again at the point before the first segment worth drawing.
+        let after = points.iter().position(|p| p[0].is_nan()).expect("a break") + 1;
+        assert_eq!(points[after], [150.0, 60.0]);
+        assert_eq!(*points.last().expect("points"), [50.0, 60.0]);
+    }
+
+    #[test]
+    fn points_sent_should_be_bounded_by_the_cells_the_line_covers() {
+        // A thousand laps of a small square, each a little off the last.
+        let mut path = Vec::new();
+        for lap in 0..1000 {
+            let wobble = f64::from(lap % 7) * 0.1;
+            for [x, y] in [[10.0, 10.0], [40.0, 10.0], [40.0, 40.0], [10.0, 40.0]] {
+                path.push([x + wobble, y + wobble]);
+            }
+        }
+
+        let (count, _) = thinned(&path, 100.0, 100.0);
+
+        assert!(count < 100, "{count}");
+    }
+
+    #[test]
+    fn ring_should_keep_points_further_apart_than_the_tolerance_and_its_last() {
+        let ring = [[0.0, 0.0], [0.1, 0.0], [0.2, 0.0], [5.0, 0.0], [5.1, 0.0]];
+        let mut out = Vec::new();
+
+        let count = thin_ring(ring.into_iter(), TOLERANCE_PX, &mut out);
+
+        assert_eq!(count, 3);
+        assert_eq!(out, [0.0, 0.0, 5.0, 0.0, 5.1, 0.0]);
+    }
+
+    #[test]
+    fn fixes_should_be_drawn_in_pixels_from_the_regions_corner() {
+        let (_feed, map) = live();
+        map.take(&[fix_at(1, 0.0, 0.0)]);
+
+        let (header, points) = ask_drawing(&*map, middle(&["/gps/fix"]));
+
+        let topic = &header["topics"][0];
+        assert_eq!(header["zoom"], 1);
+        assert_eq!(header["origin"], json!([200.0, 200.0]));
+        assert_eq!(topic["kind"], "fix");
+        assert_eq!(topic["schema"], "sensor_msgs/NavSatFix");
+        assert_eq!(
+            (topic["total"].clone(), topic["count"].clone()),
+            (json!(1), json!(1))
+        );
+        assert_eq!(topic["sent"], true);
+        assert_eq!(points, [[56.0, 56.0]]);
+    }
+
+    #[test]
+    fn latest_should_be_the_last_fix_logged_at_or_before_the_time_asked() {
+        let (_feed, map) = live();
+        map.take(&[
+            fix_at(10, 1.0, 2.0),
+            fix_at(20, 3.0, 4.0),
+            fix_at(30, 5.0, 6.0),
+        ]);
+
+        let (at_25, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"], "at": "25"}));
+        let (newest, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"]}));
+        let (before, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"], "at": "5"}));
+
+        let latest = &at_25["topics"][0]["latest"];
+        assert_eq!(latest["logTimeNs"], "20");
+        assert!(close(latest["lat"].as_f64().expect("lat"), 3.0));
+        assert!(close(latest["lon"].as_f64().expect("lon"), 4.0));
+        assert_eq!(latest["alt"], 12.5);
+        assert_eq!(latest["noFix"], false);
+        assert_eq!(newest["topics"][0]["latest"]["logTimeNs"], "30");
+        assert_eq!(before["topics"][0]["latest"], Json::Null);
+        // Asked without a region, nothing is drawn.
+        assert_eq!(newest["topics"][0]["sent"], false);
+    }
+
+    #[test]
+    fn fix_logged_out_of_order_should_be_kept_in_log_time_order() {
+        let (_feed, map) = live();
+        map.take(&[fix_at(30, 5.0, 6.0), fix_at(10, 1.0, 2.0)]);
+
+        let (header, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"]}));
+
+        assert_eq!(header["topics"][0]["latest"]["logTimeNs"], "30");
+    }
+
+    #[test]
+    fn latest_fix_should_carry_its_covariance_ellipse() {
+        let (_feed, map) = live();
+        let covariance = [4.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 9.0];
+        map.take(&[testing::message(
+            &gps(),
+            1,
+            nav_sat_fix(1.0, 2.0, 0, covariance, 2),
+        )]);
+
+        let (header, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"]}));
+
+        let latest = &header["topics"][0]["latest"];
+        assert_eq!(latest["covarianceType"], 2);
+        assert_eq!(
+            latest["ellipse"],
+            json!({"major": 2.0, "minor": 1.0, "angle": 0.0})
+        );
+    }
+
+    #[test]
+    fn geometry_the_panel_holds_should_not_be_sent_again() {
+        let (_feed, map) = live();
+        map.take(&[fix_at(1, 0.0, 0.0)]);
+        let (first, _) = ask_drawing(&*map, middle(&["/gps/fix"]));
+        let version = first["topics"][0]["version"].clone();
+
+        let mut again = middle(&["/gps/fix"]);
+        again["known"] = json!({"/gps/fix": version});
+        let (header, points) = ask_drawing(&*map, again);
+
+        assert_eq!(header["topics"][0]["sent"], false);
+        assert_eq!(header["topics"][0]["version"], version);
+        assert!(points.is_empty());
+    }
+
+    #[test]
+    fn new_fix_should_change_the_version() {
+        let (_feed, map) = live();
+        map.take(&[fix_at(1, 0.0, 0.0)]);
+        let (first, _) = ask_drawing(&*map, middle(&["/gps/fix"]));
+
+        map.take(&[fix_at(2, 0.1, 0.1)]);
+        let (second, _) = ask_drawing(&*map, middle(&["/gps/fix"]));
+
+        assert_ne!(
+            first["topics"][0]["version"],
+            second["topics"][0]["version"]
+        );
+    }
+
+    #[test]
+    fn location_fixes_should_give_each_fix_of_a_message() {
+        let (_feed, map) = live();
+        let fixes = testing::json_topic("/fixes", "foxglove.LocationFixes");
+        let message = json!({"fixes": [
+            {"latitude": 0.0, "longitude": 0.0},
+            {"latitude": 0.1, "longitude": 0.1},
+            {"longitude": 0.1},
+        ]});
+        map.take(&[testing::message(
+            &fixes,
+            1,
+            message.to_string().into_bytes(),
+        )]);
+
+        let (header, _) = ask_drawing(&*map, json!({"topics": ["/fixes"]}));
+
+        assert_eq!(header["topics"][0]["total"], 2);
+        assert_eq!(header["topics"][0]["kind"], "fix");
+    }
+
+    #[test]
+    fn topic_not_offered_or_not_drawn_should_say_why() {
+        let (_feed, map) = live();
+
+        let (header, _) = ask_drawing(&*map, json!({"topics": ["/nowhere", "/greeting"]}));
+
+        assert_eq!(
+            header["topics"][0]["problem"],
+            "The source offers no topic `/nowhere` now"
+        );
+        assert_eq!(
+            header["topics"][1]["problem"],
+            "`/greeting` is a std_msgs/String, which the map does not draw"
+        );
+        assert_eq!(header["topics"][1]["kind"], Json::Null);
+    }
+
+    #[test]
+    fn question_out_of_bounds_should_be_refused() {
+        let (_feed, map) = live();
+        let many: Vec<String> = (0..65).map(|i| format!("/t{i}")).collect();
+
+        assert!(testing::ask(&*map, json!({"topics": many})).is_err());
+        assert!(
+            testing::ask(
+                &*map,
+                json!({"topics": [], "zoom": 31, "region": [0, 0, 1, 1]})
+            )
+            .is_err()
+        );
+        assert!(testing::ask(&*map, json!({"topics": [], "at": "soon"})).is_err());
+    }
+
+    #[test]
+    fn history_past_a_million_fixes_should_keep_the_newest_and_say_so() {
+        let mut track = Track::new(MapKind::Fix);
+        for i in 0..=MOST_FIXES as u64 {
+            track.push(Fix {
+                log_time: i,
+                ..fix_with([f32::NAN; 3], 0)
+            });
+        }
+        let map = Map {
+            source: SourceView::default(),
+            shared: Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                arrived: Condvar::new(),
+            }),
+            tiles: Tiles::at(None),
+        };
+        lock(&map.shared.state)
+            .tracks
+            .insert(Arc::from("/gps/fix"), track);
+
+        let problems = map.problems();
+        let state = lock(&map.shared.state);
+        let kept = &state.tracks["/gps/fix"];
+
+        assert_eq!(kept.fixes.len(), MOST_FIXES);
+        assert_eq!(kept.fixes.front().map(|f| f.log_time), Some(1));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].level, Level::Info);
+        assert_eq!(
+            problems[0].message,
+            "The map keeps the newest 1000000 fixes of `/gps/fix`; 1 older ones are not shown"
+        );
+    }
+
+    #[test]
+    fn history_past_the_point_budget_should_be_drawn_with_coarser_cells() {
+        let (_feed, map) = live();
+        // Rows 4 px apart across a region 2,400 px square at zoom 12: 360,000 fixes,
+        // each in a cell of its own at the finest.
+        let zoom = 12;
+        let scale = 256.0 * 2f64.powi(zoom);
+        let messages: Vec<Message> = (0..600u32)
+            .flat_map(|row| (0..600u32).map(move |column| (row, column)))
+            .enumerate()
+            .map(|(i, (row, column))| {
+                let column = if row % 2 == 0 { column } else { 599 - column };
+                let (lat, lon) = mercator::unproject([
+                    (2.0 + f64::from(column) * 4.0) / scale + 0.5,
+                    (2.0 + f64::from(row) * 4.0) / scale + 0.3,
+                ]);
+                fix_at(i as u64, lat, lon)
+            })
+            .collect();
+        map.take(&messages);
+        let x0 = 0.5 * scale;
+        let y0 = 0.3 * scale;
+
+        let (header, points) = ask_drawing(
+            &*map,
+            json!({"topics": ["/gps/fix"], "zoom": zoom, "region": [x0, y0, x0 + 2400.0, y0 + 2400.0]}),
+        );
+
+        let count = header["topics"][0]["count"].as_u64().expect("count");
+        assert_eq!(header["topics"][0]["total"], 360_000);
+        assert!(count as usize <= MOST_POINTS, "{count}");
+        assert!(count > 1000, "{count}");
+        assert_eq!(points.len() as u64, count);
+    }
+
+    const FIELD: &str = r##"{"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"name": "fence", "style": {"color": "#f00"}},
+         "geometry": {"type": "LineString", "coordinates": [[0, 0], [0.01, 0.01]]}},
+        {"type": "Feature", "properties": {},
+         "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [0.01, 0], [0.01, 0.01], [0, 0]]]}},
+        {"type": "Point", "coordinates": [0.02, 0.02]}
+    ]}"##;
+
+    #[test]
+    fn geojson_should_be_drawn_as_its_shapes_with_their_style_and_name() {
+        let (_feed, map) = live();
+        let field = testing::json_topic("/field", "foxglove.GeoJSON");
+        let message = json!({ "geojson": FIELD }).to_string().into_bytes();
+        map.take(&[testing::message(&field, 1, message)]);
+
+        let (header, points) = ask_drawing(
+            &*map,
+            json!({"topics": ["/field"], "zoom": 18, "region": [0.5 * 256.0 * 262_144.0 - 100.0, 0.5 * 256.0 * 262_144.0 - 100.0, 0.5 * 256.0 * 262_144.0 + 100.0, 0.5 * 256.0 * 262_144.0 + 100.0]}),
+        );
+
+        let topic = &header["topics"][0];
+        assert_eq!(topic["kind"], "geojson");
+        let shapes = topic["shapes"].as_array().expect("shapes");
+        let kinds: Vec<&str> = shapes
+            .iter()
+            .map(|s| s["kind"].as_str().expect("a kind"))
+            .collect();
+        assert_eq!(kinds, ["line", "polygon", "points"]);
+        assert_eq!(shapes[0]["name"], "fence");
+        assert_eq!(shapes[0]["style"], json!({"color": "#f00"}));
+        assert_eq!(shapes[1]["name"], Json::Null);
+        assert_eq!(shapes[0]["rings"], json!([2]));
+        assert_eq!(shapes[1]["rings"], json!([4]));
+        assert_eq!(shapes[2]["rings"], json!([1]));
+        assert_eq!(points.len(), 7);
+        // Longitude 0 is the region's middle, 100 px in.
+        assert!((points[0][0] - 100.0).abs() < 0.01, "{points:?}");
+        let bounds = topic["bounds"].as_array().expect("bounds");
+        assert!(bounds[0].as_f64() < bounds[2].as_f64());
+    }
+
+    #[test]
+    fn geojson_that_does_not_parse_should_be_counted_in_problems() {
+        let (_feed, map) = live();
+        let field = testing::json_topic("/field", "foxglove.GeoJSON");
+        let bad = json!({ "geojson": "{" }).to_string().into_bytes();
+        map.take(&[testing::message(&field, 1, bad)]);
+
+        let problems = map.problems();
+
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].kind, ProblemKind::Decoding);
+        assert!(
+            problems[0].message.starts_with(
+                "1 message on `/field` could not be shown on the map: its GeoJSON does not parse"
+            ),
+            "{}",
+            problems[0].message
+        );
+    }
+
+    #[test]
+    fn panel_asking_for_newer_should_be_told_nothing_changed_after_waiting() {
+        let (_feed, map) = live();
+        map.take(&[fix_at(1, 0.0, 0.0)]);
+        let (first, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"]}));
+        let seq = first["seq"].as_str().expect("seq").to_string();
+        let started = Instant::now();
+
+        let answer = testing::ask_json(&*map, json!({"topics": ["/gps/fix"], "after": seq}));
+
+        assert!(started.elapsed() >= CHANGE_WAIT - Duration::from_millis(50));
+        assert_eq!(answer, json!({"seq": seq, "unchanged": true}));
+    }
+
+    #[test]
+    fn panel_asking_for_newer_should_be_answered_as_soon_as_a_fix_comes() {
+        let (_feed, map) = live();
+        map.take(&[fix_at(1, 0.0, 0.0)]);
+        let (first, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"]}));
+        let seq = first["seq"].as_str().expect("seq").to_string();
+        let later = Arc::clone(&map);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            later.take(&[fix_at(2, 1.0, 1.0)]);
+        });
+        let started = Instant::now();
+
+        let (header, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"], "after": seq}));
+
+        sender.join().expect("sent");
+        assert!(started.elapsed() < CHANGE_WAIT);
+        assert_eq!(header["topics"][0]["total"], 2);
+    }
+
+    #[test]
+    fn connection_made_again_should_keep_the_history_and_another_source_forget_it() {
+        let (_feed, map) = live();
+        map.take(&[fix_at(1, 0.0, 0.0)]);
+
+        map.restart(&Restart {
+            why: Why::Reconnected,
+            at_ns: None,
+            epoch: 2,
+        });
+        let (kept, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"]}));
+        map.restart(&Restart {
+            why: Why::Opened,
+            at_ns: None,
+            epoch: 3,
+        });
+        let (forgotten, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"]}));
+
+        assert_eq!(kept["topics"][0]["total"], 1);
+        assert_eq!(forgotten["topics"][0]["total"], 0);
+    }
+
+    /// Map seeing a recording of fixes on `/gps/fix` along the equator, a fix every
+    /// 100 ms.
+    fn recording(folder: &tempfile::TempDir, count: u32) -> (Feed, Arc<dyn Processor>) {
+        let file = folder.path().join("gps.mcap");
+        let fixes: Vec<(u64, Vec<u8>)> = (0..count)
+            .map(|i| {
+                let message = nav_sat_fix(0.0, f64::from(i) * 0.001, 0, [0.0; 9], 0);
+                (1_000_000_000 + u64::from(i) * 100_000_000, message)
+            })
+            .collect();
+        testing::write_mcap_ros1(
+            &file,
+            &[("/gps/fix", "sensor_msgs/NavSatFix", NAV_SAT_FIX, fixes)],
+        );
+        let path = file.to_string_lossy().into_owned();
+        let recorded = crate::files::open_recorded(std::slice::from_ref(&path)).expect("opens");
+        let feed = testing::feed();
+        feed.open(Some(path), Some(Arc::new(recorded)), vec![gps()]);
+        let map = make(&testing::context(&feed));
+        (feed, map)
+    }
+
+    /// Asks until the topic is no longer loading.
+    fn loaded(map: &dyn Processor) -> Json {
+        let started = Instant::now();
+        loop {
+            let (header, _) = ask_drawing(map, json!({"topics": ["/gps/fix"]}));
+            if header["topics"][0]["loading"] == false {
+                return header;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "still loading");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn fixes_of_a_recording_should_be_read_whole_when_first_asked_for() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (_feed, map) = recording(&folder, 50);
+
+        let header = loaded(&*map);
+
+        assert_eq!(header["topics"][0]["total"], 50);
+        assert_eq!(header["topics"][0]["latest"]["logTimeNs"], "5900000000");
+    }
+
+    #[test]
+    fn fixes_played_back_should_not_be_taken_again_once_read_whole() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (_feed, map) = recording(&folder, 50);
+        loaded(&*map);
+
+        map.take(&[fix_at(1_000_000_000, 0.0, 0.0)]);
+        let header = loaded(&*map);
+
+        assert_eq!(header["topics"][0]["total"], 50);
+    }
+
+    #[test]
+    fn seek_should_keep_what_was_read_whole() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (_feed, map) = recording(&folder, 50);
+        loaded(&*map);
+
+        map.restart(&Restart {
+            why: Why::Seek,
+            at_ns: Some(2_000_000_000),
+            epoch: 2,
+        });
+        let header = loaded(&*map);
+
+        assert_eq!(header["topics"][0]["total"], 50);
+    }
+}
