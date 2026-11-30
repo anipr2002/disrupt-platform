@@ -145,9 +145,10 @@ test("draws the obstacles a world state store reports, while live", async ({
   await openScene(page);
 
   // viam-server's fake store holds a box, a sphere and a capsule, and a box that moves.
-  await expect(page.getByTestId("scene-layer-line")).toHaveText(
-    "4 obstacles reported by world",
-  );
+  // Among the layers' lines, beside one about the fake camera, which has no lens.
+  await expect(
+    page.getByTestId("scene-layer-line").filter({ hasText: "obstacles" }),
+  ).toHaveText("4 obstacles reported by world");
   await page.screenshot({ path: "test-results/scene-obstacles.png" });
 });
 
