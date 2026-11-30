@@ -21,7 +21,9 @@ disrupt-urdf = { path = "../urdf" }
 # A message's bytes stay the slice of the frame they arrived in, the latest one too.
 bytes = "1"
 serde.workspace = true
-serde_json.workspace = true
+# Keys in the order written, as the data link builds it anyway (agent and machine ask
+# for it), so an answer's bytes are the same whether this crate is built alone or not.
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
 tokio = { workspace = true }
 tracing.workspace = true

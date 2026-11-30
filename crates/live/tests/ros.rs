@@ -25,6 +25,16 @@ use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(30);
 
+/// Held shared for the first seconds of each connection, and alone by a test measuring
+/// a rate. On connecting this app asks the bridge how many messages it keeps
+/// (`qos::check`), and foxglove_bridge on Jazzy sends nothing to any client for about a
+/// second while it answers; the tests here connect at once, so a rate is measured only
+/// while no connection is that new.
+static QUIET: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// How long a connection is new.
+const SETTLING: Duration = Duration::from_secs(3);
+
 /// One of the bridges in the containers, and how its ROS names things.
 #[derive(Clone, Copy)]
 struct Bridge {
@@ -119,6 +129,11 @@ fn field<'a>(message: &'a Value, path: &[&str]) -> &'a Value {
 
 /// Connects, and waits until both fixture topics are listed; says how long that took.
 async fn connected(bridge: Bridge, engine: Arc<Engine>) -> (Sources, Duration) {
+    let new = QUIET.read().await;
+    tokio::spawn(async move {
+        tokio::time::sleep(SETTLING).await;
+        drop(new);
+    });
     let sources = Sources::new(engine).expect("the processors start");
     let started = Instant::now();
     sources
@@ -420,6 +435,10 @@ async fn ros2_bridge_should_plot_a_path_at_the_topics_rate() {
     .await;
 
     plots(JAZZY).await;
+    // A rate counts every arrival of the last five seconds, so it is read once five
+    // seconds have passed with no connection new (`QUIET`).
+    let _quiet = QUIET.write().await;
+    tokio::time::sleep(Duration::from_millis(5500)).await;
     let rate = until("a rate while plotted", || {
         sources
             .topics()
@@ -462,6 +481,9 @@ async fn ros2_rosout_history_replayed_on_subscribing_should_not_count_toward_its
     }
     let (sources, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
     let viewer = sources.viewer();
+    // With no connection new (`QUIET`), which would hold the history back beyond the time
+    // a rate leaves out after subscribing.
+    let _quiet = QUIET.write().await;
 
     viewer.want("log", vec!["/rosout".into()]);
     // `/rosout` keeps a thousand messages for late subscribers, sent at once.
