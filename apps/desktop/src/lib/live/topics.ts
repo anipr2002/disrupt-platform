@@ -105,3 +105,64 @@ export function problemWhen(
   if (problem.untilNs === null) return from;
   return `${from}, for ${lastedText(problem.fromNs, problem.untilNs)}`;
 }
+
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+/** When a bridge was last asked: the day, unless it is today, and the time. */
+export interface Checked {
+  /** `28 Nov 2026`, or null for today. */
+  day: string | null;
+  /** `14:05:09`. */
+  time: string;
+}
+
+/**
+ * When a bridge was last asked how many messages it keeps, on this computer's clock:
+ * the time to the second, and the day when it was not today. Read as `Checked today at
+ * 14:05:09` or `Checked on 28 Nov 2026 at 14:05:09` ([`checkedText`]).
+ */
+export function checked(
+  checkedNs: bigint,
+  nowNs: bigint,
+  utcOffsetMinutes: number,
+): Checked {
+  const local = (ns: bigint) =>
+    new Date(Number(ns / 1_000_000n) + utcOffsetMinutes * 60_000);
+  const at = local(checkedNs);
+  const now = local(nowNs);
+  const time = `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}:${pad(at.getUTCSeconds())}`;
+  const sameDay =
+    at.getUTCFullYear() === now.getUTCFullYear() &&
+    at.getUTCMonth() === now.getUTCMonth() &&
+    at.getUTCDate() === now.getUTCDate();
+  if (sameDay) return { day: null, time };
+  return {
+    day: `${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]} ${at.getUTCFullYear()}`,
+    time,
+  };
+}
+
+/** [`checked`] as one line of words. */
+export function checkedText(when: Checked): string {
+  return when.day === null
+    ? `Checked today at ${when.time}`
+    : `Checked on ${when.day} at ${when.time}`;
+}
+
+/** What the button that asks a bridge again says: again, or for the first time. */
+export function checkLabel(checkedNs: bigint | null): string {
+  return checkedNs === null ? "Check this bridge" : "Check again";
+}

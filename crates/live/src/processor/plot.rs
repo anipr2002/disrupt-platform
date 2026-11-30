@@ -184,6 +184,7 @@ impl Plotted {
                 count: Some(running.failures),
                 from_ns: None,
                 until_ns: None,
+                action: None,
             });
         }
         if running.late > 0 {
@@ -200,6 +201,7 @@ impl Plotted {
                 count: Some(running.late),
                 from_ns: None,
                 until_ns: None,
+                action: None,
             });
         }
         if running.beyond > 0 {
@@ -214,6 +216,7 @@ impl Plotted {
                 count: Some(running.beyond),
                 from_ns: None,
                 until_ns: None,
+                action: None,
             });
         }
         if let Some(why) = &running.unread {
@@ -225,6 +228,7 @@ impl Plotted {
                 count: None,
                 from_ns: None,
                 until_ns: None,
+                action: None,
             });
         }
         out

@@ -2368,6 +2368,18 @@ export class DataLink {
   }
 
   /**
+   * Asks the ROS 2 foxglove_bridge connected to again how many messages it keeps per
+   * topic, which the engine remembers; gives the problems as they then stand. While it
+   * answers, the bridge sends nothing to anyone for about a second.
+   */
+  async sourceCheckBridge(): Promise<BridgeProblem[]> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_check_bridge",
+    });
+    return readProblems(reply as unknown as WireProblems);
+  }
+
+  /**
    * The topics panel `panel` needs now, replacing what it said before; none forgets
    * the panel. A topic is subscribed to only while some panel wants it.
    */

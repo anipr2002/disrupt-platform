@@ -417,17 +417,19 @@ mod tests {
         values.take(&[testing::message(
             &battery(),
             1,
-            reading(f64::NAN, &[f64::INFINITY], &[]),
+            reading(f64::NAN, &[f64::INFINITY, f64::NEG_INFINITY], &[]),
         )]);
 
         let answer = testing::ask_json(
             &*values,
-            json!({"paths": ["/battery.percentage", "/battery.cells[0]"]}),
+            json!({"paths": ["/battery.percentage", "/battery.cells[0]", "/battery.cells[1]"]}),
         );
 
         assert_eq!(answer["values"][0]["value"], "NaN");
-        // As Rust names it, which is how `Value::to_json` writes every non-finite number.
-        assert_eq!(answer["values"][1]["value"], "inf");
+        // As JavaScript and Foxglove name it, which is how `Value::to_json` writes every
+        // non-finite number.
+        assert_eq!(answer["values"][1]["value"], "Infinity");
+        assert_eq!(answer["values"][2]["value"], "-Infinity");
     }
 
     #[test]

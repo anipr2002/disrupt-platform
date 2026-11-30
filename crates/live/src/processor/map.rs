@@ -1010,6 +1010,7 @@ impl Processor for Map {
                     count: Some(track.failures),
                     from_ns: None,
                     until_ns: None,
+                    action: None,
                 });
             }
             if track.dropped > 0 {
@@ -1024,6 +1025,7 @@ impl Processor for Map {
                     count: Some(track.dropped),
                     from_ns: None,
                     until_ns: None,
+                    action: None,
                 });
             }
         }

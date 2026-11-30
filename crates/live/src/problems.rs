@@ -54,6 +54,8 @@ pub enum Kind {
     Lost,
     /// The bridge keeps one message per topic, so bursts are lost.
     KeepsOne,
+    /// The bridge could not be asked how many messages it keeps.
+    BridgeUnchecked,
     /// A channel whose messages cannot be read.
     Unreadable,
     /// Two channels on one topic; only the first is read.
@@ -77,6 +79,7 @@ impl Kind {
             Kind::Status => "status",
             Kind::Lost => "lost",
             Kind::KeepsOne => "keeps_one",
+            Kind::BridgeUnchecked => "bridge_unchecked",
             Kind::Unreadable => "unreadable",
             Kind::Duplicate => "duplicate",
             Kind::Decoding => "decoding",
@@ -84,6 +87,26 @@ impl Kind {
             Kind::HeldBack => "held_back",
             Kind::FellBehind => "fell_behind",
             Kind::File => "file",
+        }
+    }
+}
+
+/// What the person can do about a problem from the Problems list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Ask the bridge again how many messages it keeps ([`crate::Sources::check_bridge`]),
+    /// which it was last asked at `checked_ns` (nanoseconds since 1970), if ever.
+    CheckBridge {
+        /// When it was last asked; `None` when it could not be.
+        checked_ns: Option<i64>,
+    },
+}
+
+impl Action {
+    /// The action's name on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::CheckBridge { .. } => "check_bridge",
         }
     }
 }
@@ -105,6 +128,8 @@ pub struct Problem {
     pub from_ns: Option<i64>,
     /// When it ended, for a stretch that has.
     pub until_ns: Option<i64>,
+    /// What the person can do about it from the list, if anything.
+    pub action: Option<Action>,
 }
 
 /// The most statuses kept; the oldest go first.
@@ -137,13 +162,28 @@ struct Gone {
     why: String,
 }
 
+/// What is known of a ROS 2 bridge's settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Bridge {
+    /// Not asked, or not a ROS 2 foxglove_bridge.
+    #[default]
+    Unknown,
+    /// It said, at `checked_ns`; `warning` is what its settings will lose, if anything.
+    Said {
+        warning: Option<String>,
+        checked_ns: i64,
+    },
+    /// It could not be asked, for the reason given.
+    Unchecked { why: String },
+}
+
 /// The problems of one source that are not about one topic.
 #[derive(Debug, Clone, Default)]
 pub struct Book {
     said: VecDeque<Said>,
     held: VecDeque<Held>,
     gone: VecDeque<Gone>,
-    keeps_one: Option<String>,
+    bridge: Bridge,
 }
 
 impl Book {
@@ -229,9 +269,23 @@ impl Book {
         }
     }
 
-    /// What the bridge's settings will lose, or `None` once known to be fine.
-    pub fn keeps_one(&mut self, warning: Option<String>) {
-        self.keeps_one = warning;
+    /// What the bridge said, at `checked_ns`, now or when it was last asked: what its
+    /// settings will lose, or `None` when they are fine.
+    pub fn bridge_said(&mut self, warning: Option<String>, checked_ns: i64) {
+        self.bridge = Bridge::Said {
+            warning,
+            checked_ns,
+        };
+    }
+
+    /// The bridge could not be asked what it keeps, for the reason given.
+    pub fn bridge_unchecked(&mut self, why: String) {
+        self.bridge = Bridge::Unchecked { why };
+    }
+
+    /// Nothing is known of the bridge's settings: it is not one that says.
+    pub fn bridge_unknown(&mut self) {
+        self.bridge = Bridge::Unknown;
     }
 
     /// Everything here, the connection first, then the bridge's settings, then what
@@ -256,10 +310,14 @@ impl Book {
                 count: None,
                 from_ns: Some(gone.from_ns),
                 until_ns: gone.until_ns,
+                action: None,
             });
         }
-        if let Some(warning) = &self.keeps_one {
-            out.push(Problem {
+        match &self.bridge {
+            Bridge::Said {
+                warning: Some(warning),
+                checked_ns,
+            } => out.push(Problem {
                 level: Level::Warning,
                 kind: Kind::KeepsOne,
                 topic: None,
@@ -267,7 +325,25 @@ impl Book {
                 count: None,
                 from_ns: None,
                 until_ns: None,
-            });
+                action: Some(Action::CheckBridge {
+                    checked_ns: Some(*checked_ns),
+                }),
+            }),
+            Bridge::Unchecked { why } => out.push(Problem {
+                level: Level::Info,
+                kind: Kind::BridgeUnchecked,
+                topic: None,
+                message: format!(
+                    "Could not ask this bridge how many messages it keeps per topic: {why}. \
+                     One that keeps one loses all but the last message of every burst, \
+                     without saying so."
+                ),
+                count: None,
+                from_ns: None,
+                until_ns: None,
+                action: Some(Action::CheckBridge { checked_ns: None }),
+            }),
+            Bridge::Said { warning: None, .. } | Bridge::Unknown => {}
         }
         for said in self.said.iter().rev() {
             out.push(Problem {
@@ -278,6 +354,7 @@ impl Book {
                 count: None,
                 from_ns: Some(said.at_ns),
                 until_ns: None,
+                action: None,
             });
         }
         for held in self.held.iter().rev() {
@@ -292,6 +369,7 @@ impl Book {
                 count: Some(held.times),
                 from_ns: Some(held.from_ns),
                 until_ns: Some(held.until_ns),
+                action: None,
             });
         }
         out
@@ -414,7 +492,7 @@ mod tests {
         let mut book = Book::default();
         book.held_back(0, Duration::from_millis(20));
         book.status(status(ServerLevel::Info, "hello", None), 1);
-        book.keeps_one(Some("keeps one".into()));
+        book.bridge_said(Some("keeps one".into()), 1);
         book.lost(2, "gone".into());
 
         assert_eq!(
@@ -426,8 +504,54 @@ mod tests {
     #[test]
     fn keeps_one_should_be_taken_back_once_known_to_be_fine() {
         let mut book = Book::default();
-        book.keeps_one(Some("keeps one".into()));
-        book.keeps_one(None);
+        book.bridge_said(Some("keeps one".into()), 1);
+        book.bridge_said(None, 2);
+
+        assert!(book.problems().is_empty());
+    }
+
+    #[test]
+    fn keeps_one_should_offer_to_check_again_saying_when_it_was_checked() {
+        let mut book = Book::default();
+        book.bridge_said(Some("keeps one".into()), 42);
+
+        let problems = book.problems();
+
+        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems[0].action,
+            Some(Action::CheckBridge {
+                checked_ns: Some(42)
+            })
+        );
+        assert_eq!(problems[0].level, Level::Warning);
+    }
+
+    #[test]
+    fn bridge_that_could_not_be_asked_should_say_why_and_offer_a_check() {
+        let mut book = Book::default();
+        book.bridge_unchecked("`/foxglove_bridge/get_parameters` did not answer within 2 s".into());
+
+        let problems = book.problems();
+
+        assert_eq!(kinds(&book), [Kind::BridgeUnchecked]);
+        assert_eq!(problems[0].level, Level::Info);
+        assert!(
+            problems[0].message.contains("did not answer within 2 s"),
+            "{}",
+            problems[0].message
+        );
+        assert_eq!(
+            problems[0].action,
+            Some(Action::CheckBridge { checked_ns: None })
+        );
+    }
+
+    #[test]
+    fn bridge_unknown_should_take_back_what_was_said_of_it() {
+        let mut book = Book::default();
+        book.bridge_unchecked("no answer".into());
+        book.bridge_unknown();
 
         assert!(book.problems().is_empty());
     }

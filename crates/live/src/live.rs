@@ -28,6 +28,7 @@ use serde_json::{Value as Json, json};
 use tokio::sync::{Notify, mpsc};
 
 use crate::act::{self, Called, Parameter, Published, Stopped};
+use crate::checks::{BridgeChecks, Checked};
 use crate::encode::{self, Wire};
 use crate::graph;
 use crate::problems::{Book, Kind as ProblemKind, Level, Problem};
@@ -489,6 +490,8 @@ struct Shared {
     protocol: Protocol,
     url: String,
     feed: Feed,
+    /// What each bridge said about how many messages it keeps, so it is asked once.
+    checks: Arc<BridgeChecks>,
     inner: Mutex<Inner>,
     /// Set when what is wanted or offered changed, so subscriptions are looked at again.
     dirty: AtomicBool,
@@ -516,11 +519,17 @@ impl Drop for AbortOnDrop {
 
 impl Live {
     /// Starts connecting to `url`; must be called within a tokio runtime.
-    pub(crate) fn start(protocol: Protocol, url: String, feed: Feed) -> Self {
+    pub(crate) fn start(
+        protocol: Protocol,
+        url: String,
+        feed: Feed,
+        checks: Arc<BridgeChecks>,
+    ) -> Self {
         let shared = Arc::new(Shared {
             protocol,
             url,
             feed,
+            checks,
             inner: Mutex::new(Inner {
                 state: State::Connecting,
                 since_ns: Some(now_ns()),
@@ -620,6 +629,7 @@ impl Live {
                     count: None,
                     from_ns: None,
                     until_ns: None,
+                    action: None,
                 });
             }
             if !entry.duplicates.is_empty() {
@@ -635,10 +645,21 @@ impl Live {
                     count: None,
                     from_ns: None,
                     until_ns: None,
+                    action: None,
                 });
             }
         }
         out
+    }
+
+    /// Asks the bridge again how many messages it keeps per topic, and remembers it.
+    pub(crate) async fn check_bridge(&self) -> Result<(), LiveError> {
+        match self.client()? {
+            Client::Foxglove(client) => self.shared.check_bridge(&client, true).await,
+            Client::Rosbridge(_) => Err(LiveError::NotOffered(
+                "Only a ROS 2 foxglove_bridge says how many messages it keeps".into(),
+            )),
+        }
     }
 
     fn client(&self) -> Result<Client, LiveError> {
@@ -1551,10 +1572,9 @@ impl Shared {
             Client::Foxglove(fox) => {
                 let shared = Arc::clone(self);
                 let fox = fox.clone();
-                let port = port_of(&self.url);
                 Some(AbortOnDrop(tokio::spawn(async move {
-                    let warning = qos::check(&fox, port).await;
-                    lock(&shared.inner).book.keeps_one(warning);
+                    // What it could not do is in the problems already.
+                    let _ = shared.check_bridge(&fox, false).await;
                 })))
             }
             Client::Rosbridge(_) => None,
@@ -1591,6 +1611,75 @@ impl Shared {
                 }
                 () = self.wake.notified() => {}
             }
+        }
+    }
+
+    /// Says how many messages a ROS 2 foxglove_bridge keeps per topic. Asking stops
+    /// the bridge sending to everyone for about a second, so a bridge is asked once and
+    /// what it said is remembered by address and bridge nodes: shown at once on a later
+    /// connection, and asked again only when `again` (the person asked).
+    async fn check_bridge(&self, client: &fws::Client, again: bool) -> Result<(), LiveError> {
+        let remembered = self.checks.recall(&self.url);
+        if let Some(said) = &remembered {
+            lock(&self.inner)
+                .book
+                .bridge_said(said.warning.clone(), said.checked_ns);
+        }
+        let services = qos::bridge_services(client).await;
+        if services.is_empty() {
+            // Not a ROS 2 foxglove_bridge, or no longer one: what it said is no longer so.
+            lock(&self.inner).book.bridge_unknown();
+            if remembered.is_some() {
+                self.keep(None).await;
+            }
+            return Err(LiveError::NotOffered(
+                "This server offers no foxglove_bridge `get_parameters` service to ask".into(),
+            ));
+        }
+        let nodes = qos::nodes(&services);
+        if !again && remembered.as_ref().is_some_and(|said| said.nodes == nodes) {
+            return Ok(());
+        }
+        match qos::ask(client, &services, port_of(&self.url)).await {
+            Ok(warning) => {
+                let checked_ns = now_ns();
+                lock(&self.inner)
+                    .book
+                    .bridge_said(warning.clone(), checked_ns);
+                self.keep(Some(Checked {
+                    url: self.url.clone(),
+                    nodes,
+                    warning,
+                    checked_ns,
+                }))
+                .await;
+                Ok(())
+            }
+            Err(why) => {
+                // What was said before still stands when asking again fails.
+                if !again || remembered.is_none() {
+                    lock(&self.inner).book.bridge_unchecked(why.clone());
+                }
+                Err(LiveError::Source(format!(
+                    "Could not ask the bridge: {why}"
+                )))
+            }
+        }
+    }
+
+    /// Keeps what the bridge said, or forgets it for `None`, off the async threads.
+    async fn keep(&self, checked: Option<Checked>) {
+        let checks = Arc::clone(&self.checks);
+        let url = self.url.clone();
+        let kept = tokio::task::spawn_blocking(move || match checked {
+            Some(checked) => checks.remember(checked),
+            None => checks.forget(&url),
+        })
+        .await;
+        match kept {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "what the bridge said is not kept"),
+            Err(error) => tracing::warn!(%error, "what the bridge said is not kept"),
         }
     }
 

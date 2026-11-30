@@ -169,6 +169,7 @@ impl Dispatch {
                     count: Some(dropped),
                     from_ns: None,
                     until_ns: None,
+                    action: None,
                 });
             }
         }

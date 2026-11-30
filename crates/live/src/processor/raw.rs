@@ -264,6 +264,7 @@ impl Processor for Raw {
                 count: Some(failures.count),
                 from_ns: None,
                 until_ns: None,
+                action: None,
             })
             .collect()
     }

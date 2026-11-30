@@ -16,8 +16,10 @@
 //! `disrupt_recorder`), and the files being written are finished when the app ends.
 //! Machines made from the home screen are kept in `machines` there (see
 //! `disrupt_machine::MadeMachines`), and earlier versions of the configurations it
-//! runs in `config-versions` (see `disrupt_machine::ConfigVersions`), and each
-//! machine's dashboards in `dashboards` (see `disrupt_dashboards`).
+//! runs in `config-versions` (see `disrupt_machine::ConfigVersions`), each
+//! machine's dashboards in `dashboards` (see `disrupt_dashboards`), and what each ROS 2
+//! foxglove_bridge said about how many messages it keeps in `bridge-checks` (see
+//! `disrupt_live::checks`), so each is asked once.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -152,6 +154,11 @@ pub fn run() -> tauri::Result<()> {
                 Ok(data) => Dashboards::at(&data.join("dashboards")),
                 Err(_) => Dashboards::off(),
             });
+            // Without a data folder, a bridge is asked once while the app runs.
+            let checks = Arc::new(match app.path().app_data_dir() {
+                Ok(data) => disrupt_datalink::BridgeChecks::at(&data.join("bridge-checks")),
+                Err(_) => disrupt_datalink::BridgeChecks::off(),
+            });
             // Held in app state so the files can be finished when the app ends.
             app.manage(Arc::clone(&recordings));
             // Programs written for Viam's visualizer draw in the Scene; the port moves
@@ -198,7 +205,10 @@ pub fn run() -> tauri::Result<()> {
                     dashboards,
                 });
                 let result = match tokio::net::TcpListener::from_std(listener) {
-                    Ok(listener) => disrupt_datalink::serve(link, listener, token.into()).await,
+                    Ok(listener) => {
+                        disrupt_datalink::serve_remembering(link, listener, token.into(), checks)
+                            .await
+                    }
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {

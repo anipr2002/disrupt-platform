@@ -602,6 +602,7 @@ impl Processor for Videos {
                 count: Some(failures.count),
                 from_ns: None,
                 until_ns: None,
+                action: None,
             })
             .collect()
     }

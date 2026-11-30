@@ -1374,6 +1374,7 @@ impl Processor for ThreeD {
                 count: Some(r.count),
                 from_ns: None,
                 until_ns: None,
+                action: None,
             })
             .collect();
         let mut failed: Vec<(&Arc<str>, &Drawn)> = state
@@ -1399,6 +1400,7 @@ impl Processor for ThreeD {
             count: Some(d.failures),
             from_ns: None,
             until_ns: None,
+            action: None,
         }));
         out
     }

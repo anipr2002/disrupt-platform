@@ -374,6 +374,7 @@ impl Processor for Images {
                 count: Some(failures.count),
                 from_ns: None,
                 until_ns: None,
+                action: None,
             })
             .collect()
     }

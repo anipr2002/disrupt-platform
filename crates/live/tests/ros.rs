@@ -20,20 +20,48 @@ use std::time::{Duration, Instant};
 
 use disrupt_engine::{Engine, SignalId};
 use disrupt_live::processor::Answer;
-use disrupt_live::{Parameter, ProblemKind as Kind, Protocol, Sources, State, Viewer};
+use disrupt_live::{
+    BridgeChecks, Parameter, ProblemKind as Kind, Protocol, Sources, State, Viewer,
+};
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(30);
 
-/// Held shared for the first seconds of each connection, and alone by a test measuring
-/// a rate. On connecting this app asks the bridge how many messages it keeps
-/// (`qos::check`), and foxglove_bridge on Jazzy sends nothing to any client for about a
-/// second while it answers; the tests here connect at once, so a rate is measured only
-/// while no connection is that new.
+/// Held shared for the first seconds of each connection that asks the bridge how many
+/// messages it keeps, and alone by a test measuring a rate: foxglove_bridge on Jazzy
+/// sends nothing to any client for about a second while it answers. This app asks a
+/// bridge once and remembers (`disrupt_live::checks`), and every connection here
+/// shares [`CHECKS`], so only its priming and the test of the warning itself ask. Other
+/// programs on the shared containers (another checkout's tests, the end-to-end suite of
+/// a ROS bridge, a person's app) can still ask, and this cannot hold them back.
 static QUIET: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-/// How long a connection is new.
+/// How long a connection that asked is new.
 const SETTLING: Duration = Duration::from_secs(3);
+
+/// What the bridges said about how many messages they keep, shared by every connection
+/// here, so that the Jazzy bridge is asked once for the whole run ([`checks`]).
+static CHECKS: tokio::sync::OnceCell<Arc<BridgeChecks>> = tokio::sync::OnceCell::const_new();
+
+/// [`CHECKS`], with the Jazzy bridge asked the first time, while no rate is measured.
+async fn checks() -> Arc<BridgeChecks> {
+    CHECKS
+        .get_or_init(|| async {
+            let checks = Arc::new(BridgeChecks::off());
+            let _asking = QUIET.write().await;
+            let sources = Sources::remembering(Arc::new(Engine::new(100)), Arc::clone(&checks))
+                .expect("the processors start");
+            sources
+                .connect(JAZZY.protocol, JAZZY.url)
+                .expect("the address is fine");
+            until("the Jazzy bridge asked once", || checks.recall(JAZZY.url)).await;
+            sources.close();
+            tokio::time::sleep(SETTLING).await;
+            checks
+        })
+        .await
+        .clone()
+}
 
 /// One of the bridges in the containers, and how its ROS names things.
 #[derive(Clone, Copy)]
@@ -127,14 +155,25 @@ fn field<'a>(message: &'a Value, path: &[&str]) -> &'a Value {
     })
 }
 
-/// Connects, and waits until both fixture topics are listed; says how long that took.
+/// Connects, as the app does to a bridge it has asked before, and waits until both
+/// fixture topics are listed; says how long that took.
 async fn connected(bridge: Bridge, engine: Arc<Engine>) -> (Sources, Duration) {
+    let sources = Sources::remembering(engine, checks().await).expect("the processors start");
+    listed(sources, bridge).await
+}
+
+/// Connects as the app does to a bridge it has never asked, which it then asks.
+async fn connected_asking(bridge: Bridge, engine: Arc<Engine>) -> (Sources, Duration) {
     let new = QUIET.read().await;
     tokio::spawn(async move {
         tokio::time::sleep(SETTLING).await;
         drop(new);
     });
     let sources = Sources::new(engine).expect("the processors start");
+    listed(sources, bridge).await
+}
+
+async fn listed(sources: Sources, bridge: Bridge) -> (Sources, Duration) {
     let started = Instant::now();
     sources
         .connect(bridge.protocol, bridge.url)
@@ -436,7 +475,7 @@ async fn ros2_bridge_should_plot_a_path_at_the_topics_rate() {
 
     plots(JAZZY).await;
     // A rate counts every arrival of the last five seconds, so it is read once five
-    // seconds have passed with no connection new (`QUIET`).
+    // seconds have passed with no connection here asking the bridge (`QUIET`).
     let _quiet = QUIET.write().await;
     tokio::time::sleep(Duration::from_millis(5500)).await;
     let rate = until("a rate while plotted", || {
@@ -481,7 +520,7 @@ async fn ros2_rosout_history_replayed_on_subscribing_should_not_count_toward_its
     }
     let (sources, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
     let viewer = sources.viewer();
-    // With no connection new (`QUIET`), which would hold the history back beyond the time
+    // With no connection here asking the bridge (`QUIET`), which would hold the history back beyond the time
     // a rate leaves out after subscribing.
     let _quiet = QUIET.write().await;
 
@@ -514,7 +553,7 @@ async fn ros2_bridge_keeping_one_message_per_topic_should_be_named_with_the_fix(
     if !ros(JAZZY) {
         return;
     }
-    let (sources, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
+    let (sources, _) = connected_asking(JAZZY, Arc::new(Engine::new(100))).await;
 
     let warning = until("the bridge's depth read", || {
         sources
@@ -535,6 +574,38 @@ async fn ros2_bridge_keeping_one_message_per_topic_should_be_named_with_the_fix(
         warning.message.contains("`foxglove_bridge` keeps 1"),
         "{}",
         warning.message
+    );
+}
+
+#[tokio::test]
+async fn ros2_bridge_asked_before_should_be_shown_without_asking_again() {
+    if !ros(JAZZY) {
+        return;
+    }
+    let checks = checks().await;
+    let before = checks.recall(JAZZY.url).expect("asked once");
+    let (sources, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
+
+    let warning = until("what it said, remembered", || {
+        sources
+            .problems()
+            .into_iter()
+            .find(|problem| problem.kind == Kind::KeepsOne)
+    })
+    .await;
+    // The bridge's services are listed by now; asking would be under way.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    assert_eq!(
+        checks.recall(JAZZY.url),
+        Some(before.clone()),
+        "asked again"
+    );
+    assert_eq!(
+        warning.action,
+        Some(disrupt_live::ProblemAction::CheckBridge {
+            checked_ns: Some(before.checked_ns)
+        })
     );
 }
 

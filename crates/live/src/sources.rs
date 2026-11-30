@@ -10,6 +10,7 @@ use disrupt_engine::Engine;
 use serde_json::Value as Json;
 
 use crate::act::{Called, Parameter, Published, Stopped};
+use crate::checks::BridgeChecks;
 use crate::files::{Files, Playback, PlaybackChange, PlayerStats};
 use crate::live::{Live, Protocol};
 use crate::path;
@@ -243,6 +244,7 @@ struct Hub {
     current: Mutex<Option<Current>>,
     wants: Mutex<BTreeMap<Panel, BTreeSet<String>>>,
     next_viewer: AtomicU64,
+    checks: Arc<BridgeChecks>,
 }
 
 impl Hub {
@@ -273,15 +275,30 @@ pub struct Sources {
 
 impl Sources {
     /// No source yet; plotted numbers go into `engine`. Starts every processor in
-    /// [`PROCESSORS`], each on a thread of its own.
+    /// [`PROCESSORS`], each on a thread of its own. What bridges say about themselves is
+    /// remembered only while it lasts.
     pub fn new(engine: Arc<Engine>) -> std::io::Result<Self> {
         Self::with_processors(engine, &[])
+    }
+
+    /// As [`Sources::new`], remembering what each bridge says about itself in `checks`,
+    /// so that a bridge is asked once.
+    pub fn remembering(engine: Arc<Engine>, checks: Arc<BridgeChecks>) -> std::io::Result<Self> {
+        Self::build(engine, &[], checks)
     }
 
     /// As [`Sources::new`], with `extra` processors besides those in [`PROCESSORS`].
     pub fn with_processors(
         engine: Arc<Engine>,
         extra: &[(&'static str, Make)],
+    ) -> std::io::Result<Self> {
+        Self::build(engine, extra, Arc::new(BridgeChecks::off()))
+    }
+
+    fn build(
+        engine: Arc<Engine>,
+        extra: &[(&'static str, Make)],
+        checks: Arc<BridgeChecks>,
     ) -> std::io::Result<Self> {
         let board = Arc::new(Board::default());
         let context = Context {
@@ -301,6 +318,7 @@ impl Sources {
                 current: Mutex::new(None),
                 wants: Mutex::new(BTreeMap::new()),
                 next_viewer: AtomicU64::new(1),
+                checks,
             }),
         })
     }
@@ -335,6 +353,7 @@ impl Sources {
                     protocol,
                     url,
                     self.hub.feed.clone(),
+                    Arc::clone(&self.hub.checks),
                 )));
             }
         }
@@ -499,6 +518,14 @@ impl Sources {
             Ok(live) => live.stop().await,
             Err(_) => Stopped::default(),
         }
+    }
+
+    /// Asks the ROS 2 foxglove_bridge connected to again how many messages it keeps per
+    /// topic, and remembers what it says in place of what it said before. While it
+    /// answers, the bridge sends nothing to anyone for about a second, which is why it is
+    /// otherwise asked only the first time it is connected to.
+    pub async fn check_bridge(&self) -> Result<(), LiveError> {
+        self.live()?.check_bridge().await
     }
 
     /// A renderer's own say in what is taken from the source, taken back when dropped.
