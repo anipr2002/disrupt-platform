@@ -212,6 +212,28 @@ test("goes to the machines, ready to type an address", async ({ page }) => {
   await expect(page.getByLabel("Machine address")).toBeFocused();
 });
 
+test("goes to the machines on the way asked for: a bridge, a recording, a viam-server", async ({
+  page,
+}) => {
+  const way = (testId: string) => page.getByTestId(testId);
+
+  // From another page, before the machines are shown.
+  await runFromPalette(page, "open recording", "Open recording…");
+  await expect(way("source-kind-files")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+
+  // And on the machines, already shown.
+  await runFromPalette(page, "connect bridge", "Connect to a bridge…");
+  await expect(way("connect-bridge")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("bridge-address")).toBeFocused();
+
+  await runFromPalette(page, "connect viam", "Connect to a viam-server…");
+  await expect(way("connect-viam")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByLabel("Machine address")).toBeFocused();
+});
+
 test("goes to a place in the sidebar, found by what is done there", async ({
   page,
 }) => {

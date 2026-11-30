@@ -301,7 +301,7 @@ these are the pair's ceiling, not ours alone. Nothing was measured against Foxgl
 | rosbridge, native ROS 1 | rosbridge on ROS 1 and 2 as a live source (`crates/rosbridge`); native ROS 1 none | Live ROS and SDK data |
 | Decoding ROS 1, CDR, protobuf, FlatBuffers, JSON, OMG IDL | All six decoded (`crates/decode`) for every panel | Live ROS and SDK data |
 | MCAP, bag, db3, ULog, remote files | Played back with Foxglove's speeds, seeks and loop, on disk or over HTTP (`crates/files`) | Files |
-| Plot, State Transitions | Both, on message paths, Plot drawn by one shared WebGL context. As in Foxglove, a recording's Plot shows it whole unless `followingViewWidth` sets a window up to the cursor, and the legend's values (`showPlotValuesInLegend`) read at the cursor when the pointer is elsewhere | Panels |
+| Plot, State Transitions | Both, on message paths, Plot drawn by one shared WebGL context. As in Foxglove, a recording's Plot shows it whole and a live source's everything since connecting, unless `followingViewWidth` sets a window up to the cursor or now (a live series keeps 600,000 samples, then says older data is gone), and the legend's values (`showPlotValuesInLegend`) read at the cursor when the pointer is elsewhere | Panels |
 | 3D | Transforms, the URDF robot, scans, clouds (Draco too), markers, `SceneUpdate`, grids, paths and poses | Panels |
 | Image, video | Every raw encoding and JPEG, PNG, WebP through `crates/images`; H.264, H.265 and VP9 decoded by WebCodecs; AV1 not on Macs before M3 | Panels |
 | Log, Raw Messages, Table, Gauge, Indicator, Diagnostics, Map, Teleop, Publish, Service Call, Parameters, Topic Graph, Audio, Markdown | All but Audio | Panels |

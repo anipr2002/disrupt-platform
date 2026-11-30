@@ -43,8 +43,8 @@ export interface PlotConfig {
   /** `timestamp`; `index` and the custom x axes are kept but not drawn yet. */
   xAxisVal: string;
   /**
-   * Seconds shown, ending at the moment shown. Left out, a recording is shown whole,
-   * as Foxglove shows it, and a live source the app's ten seconds up to the newest.
+   * Seconds shown, ending at the moment shown. Left out, a recording is shown whole and
+   * a live source everything since it connected, as Foxglove shows them.
    */
   followingViewWidth?: number;
   sidebarDimension?: number;
@@ -165,8 +165,11 @@ export function extentOf(
   return lo <= hi ? { lo, hi } : null;
 }
 
-/** The app's window when the layout gives none, while live: ten seconds. */
+/** The window before a live plot knows what the engine holds: ten seconds. */
 export const DEFAULT_WINDOW_NS = 10e9;
+
+/** The narrowest a live plot shown whole gets, while it holds less than this. */
+export const MIN_LIVE_SPAN_NS = 1e9;
 
 /** `followingViewWidth` in seconds when the layout gives a usable one. */
 function followingWidth(config: PlotConfig): number | null {
@@ -189,6 +192,11 @@ export interface PlotMoment {
   nowNs: bigint | null;
   /** A recording's first and last moments; null while live or not yet known. */
   range: { startNs: bigint; endNs: bigint } | null;
+  /**
+   * The oldest and newest samples the engine holds for the plot's series, as the last
+   * frame said; null before one came or while it holds none.
+   */
+  held?: { oldestNs: bigint; newestNs: bigint } | null;
 }
 
 /** The stretch of time a plot draws: `spanNs` up to `t1Ns`, or up to the newest. */
@@ -198,14 +206,17 @@ export interface PlotWindow {
   t1Ns: bigint | null;
   /** True when it is a recording shown whole, so the cursor moves across it. */
   whole: boolean;
+  /** True when it is a live source shown from the oldest sample held to the newest. */
+  all: boolean;
 }
 
 /**
  * The stretch of time a plot draws, as Foxglove's Plot chooses it. Moved by hand, it is
  * where it was moved. Otherwise, with `followingViewWidth` set, that many seconds up to
  * the moment shown; without it a recording is shown from its first moment to its last
- * (Foxglove 1.87's `PlotCoordinator`, `#getXResetBounds`), and a live source the app's
- * ten seconds up to the newest, where Foxglove shows everything since it connected.
+ * and a live source from its first sample to its newest (Foxglove 1.87's
+ * `PlotCoordinator`, `#getXResetBounds`). Live, that is everything the engine still
+ * holds, which is everything since connecting until a series fills what it keeps.
  */
 export function plotWindow(
   view: View,
@@ -213,8 +224,22 @@ export function plotWindow(
   moment: PlotMoment,
 ): PlotWindow {
   if (view.endNs !== null)
-    return { spanNs: view.spanNs, t1Ns: view.endNs, whole: false };
-  if (moment.live) return { spanNs: view.spanNs, t1Ns: null, whole: false };
+    return { spanNs: view.spanNs, t1Ns: view.endNs, whole: false, all: false };
+  if (moment.live) {
+    const held = moment.held;
+    if (followingWidth(config) === null && held) {
+      // The window excludes its end, so it runs one past the newest to show it.
+      const heldNs = Number(held.newestNs - held.oldestNs) + 1;
+      if (heldNs > 0)
+        return {
+          spanNs: Math.max(MIN_LIVE_SPAN_NS, heldNs),
+          t1Ns: null,
+          whole: false,
+          all: true,
+        };
+    }
+    return { spanNs: view.spanNs, t1Ns: null, whole: false, all: false };
+  }
   const range = moment.range;
   if (
     followingWidth(config) === null &&
@@ -223,9 +248,44 @@ export function plotWindow(
   ) {
     // The window excludes its end, so it runs one past the last moment to show it.
     const t1Ns = range.endNs + 1n;
-    return { spanNs: Number(t1Ns - range.startNs), t1Ns, whole: true };
+    return {
+      spanNs: Number(t1Ns - range.startNs),
+      t1Ns,
+      whole: true,
+      all: false,
+    };
   }
-  return { spanNs: view.spanNs, t1Ns: moment.nowNs, whole: false };
+  return { spanNs: view.spanNs, t1Ns: moment.nowNs, whole: false, all: false };
+}
+
+/**
+ * The oldest sample a live plot has seen the engine hold for its series, `firstNs`,
+ * and the oldest it holds now, `oldestNs`, for series `key`. The engine keeps a fixed
+ * number of samples per series and says nothing when it drops one, so a plot tells by
+ * the oldest moving on.
+ */
+export interface Kept {
+  key: string;
+  firstNs: bigint;
+  oldestNs: bigint;
+}
+
+/** What is kept after a frame for series `key` that holds `extent`. */
+export function keptAfter(
+  kept: Kept | null,
+  key: string,
+  extent: { oldestNs: bigint; newestNs: bigint } | null,
+): Kept | null {
+  const same = kept !== null && kept.key === key ? kept : null;
+  if (!extent) return same;
+  if (!same)
+    return { key, firstNs: extent.oldestNs, oldestNs: extent.oldestNs };
+  return { ...same, oldestNs: extent.oldestNs };
+}
+
+/** The moment before which samples were dropped, or null while none were. */
+export function goneBefore(kept: Kept | null): bigint | null {
+  return kept && kept.oldestNs > kept.firstNs ? kept.oldestNs : null;
 }
 
 /** What a row of the series list is called in the settings. */

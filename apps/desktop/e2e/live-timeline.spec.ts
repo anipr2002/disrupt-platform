@@ -1,0 +1,305 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  BridgeProxy,
+  connectBridge,
+  needsRos,
+  openRecording,
+} from "./live-helpers";
+
+/**
+ * The timeline, through the engine of `playwright.live.config.ts`: on a recording made
+ * fresh for the run by `e2e/fixtures/make_timeline_recording.py` (twenty seconds; a
+ * `/steady` topic at 100 Hz with a dropout made on purpose from 7.250 s to 9.750 s,
+ * `/slow` at 2 Hz and thirty `/lane/<n>` topics at 10 Hz), and on foxglove_bridge.
+ * Each test opens a copy of its own.
+ */
+
+const MOD = process.platform === "darwin" ? "Meta" : "Control";
+
+function recording(name: string): string {
+  process.env.DISRUPT_E2E_TIMELINE_RECORDING ??= mkdtempSync(
+    path.join(tmpdir(), "disrupt-e2e-timeline-"),
+  );
+  const folder = process.env.DISRUPT_E2E_TIMELINE_RECORDING;
+  const made = path.join(folder, "timeline.mcap");
+  if (!existsSync(made)) {
+    execFileSync(
+      "uv",
+      [
+        "run",
+        "--with",
+        "mcap==1.6.0",
+        "python",
+        "-I",
+        path.join(__dirname, "fixtures", "make_timeline_recording.py"),
+        made,
+      ],
+      { stdio: "inherit" },
+    );
+  }
+  const copy = path.join(folder, `${name}.mcap`);
+  if (!existsSync(copy)) copyFileSync(made, copy);
+  return copy;
+}
+
+/** Opens a recording and its timeline, and waits for its tracks' first counts. */
+async function openTimeline(page: Page, name: string): Promise<Locator> {
+  await openRecording(page, recording(name));
+  const toggle = page.getByTestId("timeline-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true")
+    await toggle.click();
+  const canvas = page.getByTestId("timeline-canvas");
+  await expect(canvas).toHaveAttribute("data-answers", /^[1-9]/, {
+    timeout: 10_000,
+  });
+  return canvas;
+}
+
+/** What the tracks show, in ms from the recording's start. */
+async function shown(canvas: Locator) {
+  const [from, span] = await Promise.all([
+    canvas.getAttribute("data-from-ms"),
+    canvas.getAttribute("data-span-ms"),
+  ]);
+  return { fromMs: Number(from), spanMs: Number(span) };
+}
+
+/** Where the time `ms` is across the tracks, in page pixels. */
+async function xOf(canvas: Locator, ms: number): Promise<number> {
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const { fromMs, spanMs } = await shown(canvas);
+  return box.x + ((ms - fromMs) / spanMs) * box.width;
+}
+
+/** The time at page pixel `x` across the tracks, in ms from the start. */
+async function msAt(canvas: Locator, x: number): Promise<number> {
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const { fromMs, spanMs } = await shown(canvas);
+  return fromMs + ((x - box.x) / box.width) * spanMs;
+}
+
+/** The playback time the bar shows, in ms. */
+async function playbackMs(page: Page): Promise<number> {
+  return Number(await page.getByTestId("playback-time").textContent()) * 1000;
+}
+
+async function pause(page: Page) {
+  const play = page.getByTestId("play");
+  if ((await play.getAttribute("aria-label")) === "Pause") await play.click();
+  await expect(page.getByTestId("playback-bar")).toHaveAttribute(
+    "data-playing",
+    "false",
+  );
+}
+
+test("the timeline shows a track for every topic, with its schema and exact count", async ({
+  page,
+}) => {
+  await openTimeline(page, "rows");
+
+  await expect(page.getByTestId("timeline")).toContainText("32 topics");
+  const first = page.getByTestId("timeline-row").first();
+  await expect(first).toHaveAttribute("data-topic", "/lane/0");
+  await expect(first).toContainText("demo.Lane");
+  await expect(first).toContainText("201");
+  // The rows scroll; the last is the dropout's.
+  await page
+    .getByTestId("timeline-names")
+    .evaluate((names) => names.scrollTo(0, names.scrollHeight));
+  const steady = page.locator(
+    '[data-testid="timeline-row"][data-topic="/steady"]',
+  );
+  await expect(steady).toContainText("demo.Steady");
+  await expect(steady).toContainText("1,752");
+  await expect(steady).toHaveAttribute("data-count", "1752");
+  await page.screenshot({ path: "test-results/timeline-recording.png" });
+});
+
+test("a dropout made on purpose shows as a gap in the right place, to the millisecond", async ({
+  page,
+}) => {
+  await openTimeline(page, "dropout");
+  await page
+    .getByTestId("timeline-names")
+    .evaluate((names) => names.scrollTo(0, names.scrollHeight));
+
+  await expect(
+    page.locator('[data-testid="timeline-row"][data-topic="/steady"]'),
+  ).toHaveAttribute("data-gaps", "7250.000-9750.000", { timeout: 10_000 });
+  await expect(
+    page.locator('[data-testid="timeline-row"][data-topic="/slow"]'),
+  ).toHaveAttribute("data-gaps", "");
+});
+
+test("pressing on the tracks moves the playhead there, and dragging scrubs", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "seek");
+  await pause(page);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const y = box.y + 80;
+
+  const at = Math.round(await xOf(canvas, 5_000));
+  await page.mouse.click(at, y);
+  const asked = await msAt(canvas, at);
+  await expect
+    .poll(async () => Math.abs((await playbackMs(page)) - asked))
+    .toBeLessThanOrEqual(1);
+
+  const to = Math.round(await xOf(canvas, 15_000));
+  await page.mouse.move(at, y);
+  await page.mouse.down();
+  for (let x = at; x <= to; x += 40) await page.mouse.move(x, y);
+  await page.mouse.move(to, y);
+  await page.mouse.up();
+  const dragged = await msAt(canvas, to);
+  await expect
+    .poll(async () => Math.abs((await playbackMs(page)) - dragged))
+    .toBeLessThanOrEqual(1);
+});
+
+test("zooming keeps the playhead where it is, and the playback bar shows the stretch shown", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "zoom");
+  await pause(page);
+  await canvas.focus();
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 80; i++) await page.keyboard.press("ArrowRight");
+  await expect.poll(() => playbackMs(page)).toBe(8_000);
+  const whole = await shown(canvas);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const before = await xOf(canvas, 8_000);
+  await expect(page.getByTestId("playback-shown")).toBeHidden();
+
+  await page.keyboard.press("=");
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeCloseTo(whole.spanMs / 2, 3);
+  expect(Math.abs((await xOf(canvas, 8_000)) - before)).toBeLessThan(1);
+  await expect(page.getByTestId("playback-shown")).toBeVisible();
+
+  // Zoomed with Cmd and the wheel, around the pointer.
+  const pointer = box.x + box.width * 0.25;
+  const under = await msAt(canvas, pointer);
+  await page.mouse.move(pointer, box.y + 80);
+  await page.keyboard.down(MOD);
+  await page.mouse.wheel(0, -200);
+  await page.keyboard.up(MOD);
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeLessThan(whole.spanMs / 2);
+  expect(Math.abs((await msAt(canvas, pointer)) - under)).toBeLessThan(1);
+  await page.screenshot({ path: "test-results/timeline-zoomed.png" });
+
+  // A sideways swipe pans.
+  const panned = await shown(canvas);
+  await page.mouse.wheel(120, 0);
+  await expect
+    .poll(async () => (await shown(canvas)).fromMs)
+    .toBeGreaterThan(panned.fromMs);
+
+  await canvas.focus();
+  await page.keyboard.press("0");
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeCloseTo(whole.spanMs, 3);
+  await expect(page.getByTestId("playback-shown")).toBeHidden();
+});
+
+test("the timeline is summoned and put away with Cmd J, and keeps its height", async ({
+  page,
+}) => {
+  await openRecording(page, recording("summoned"));
+  const timeline = page.getByTestId("timeline");
+  const toggle = page.getByTestId("timeline-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) === "true")
+    await toggle.click();
+  await expect(timeline).toHaveCount(0);
+
+  await page.keyboard.press(`${MOD}+j`);
+  await expect(timeline).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const height = (await timeline.boundingBox())?.height ?? 0;
+  await page.getByTestId("timeline-resize").focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect
+    .poll(async () => (await timeline.boundingBox())?.height)
+    .toBeCloseTo(height + 48, 0);
+
+  await page.keyboard.press(`${MOD}+j`);
+  await expect(timeline).toHaveCount(0);
+  await page.keyboard.press(`${MOD}+j`);
+  await expect
+    .poll(async () => (await timeline.boundingBox())?.height)
+    .toBeCloseTo(height + 48, 0);
+});
+
+test.describe("on a live source", () => {
+  needsRos();
+
+  test("a topic taken grows its track live, and pressing back on it says how to return", async ({
+    page,
+  }) => {
+    const proxy = await BridgeProxy.start();
+    try {
+      await connectBridge(page, proxy.url);
+      const toggle = page.getByTestId("timeline-toggle");
+      if ((await toggle.getAttribute("aria-expanded")) !== "true")
+        await toggle.click();
+      await expect(page.getByTestId("timeline-row").first()).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect(page.getByTestId("timeline")).toHaveAttribute(
+        "data-source",
+        "live",
+      );
+      // The topic list takes every topic while it is open, for their rates; with it
+      // hidden, a topic nothing shows is not taken, so its track stops growing, and
+      // keeps what came before.
+      await page.keyboard.press(`${MOD}+b`);
+      const untaken = page.locator(
+        '[data-testid="timeline-row"][data-taken="false"]',
+      );
+      await expect(untaken.first()).toBeVisible();
+      const topic = await untaken.first().getAttribute("data-topic");
+      if (!topic) throw new Error("no topic");
+      const row = page.locator(
+        `[data-testid="timeline-row"][data-topic="${topic}"]`,
+      );
+      const count = async () => Number(await row.getAttribute("data-count"));
+      await page.waitForTimeout(1_500);
+      const held = await count();
+      await page.waitForTimeout(2_500);
+      expect(await count()).toBe(held);
+
+      // Taken again, its track grows.
+      await page.keyboard.press(`${MOD}+b`);
+      await expect(row).toHaveAttribute("data-taken", "true", {
+        timeout: 10_000,
+      });
+      await expect.poll(count, { timeout: 10_000 }).toBeGreaterThan(held);
+
+      const canvas = page.getByTestId("timeline-canvas");
+      const box = await canvas.boundingBox();
+      if (!box) throw new Error("the tracks are not on screen");
+      await page.mouse.click(box.x + box.width * 0.9, box.y + 60);
+      const live = page.getByTestId("timeline-live");
+      await expect(live).toBeVisible();
+      await page.screenshot({ path: "test-results/timeline-live.png" });
+      await live.click();
+      await expect(live).toHaveCount(0);
+    } finally {
+      await proxy.cut();
+    }
+  });
+});

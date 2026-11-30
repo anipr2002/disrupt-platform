@@ -61,6 +61,8 @@ const scenePage = (page: Page) =>
 
 /** Connects to the scene machine and opens its Scene page. */
 async function openScene(page: Page) {
+  // The home screen opens on a ROS bridge; this machine is a viam-server.
+  await page.getByTestId("connect-viam").click();
   await page.getByLabel("Machine address").fill(MACHINE);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect
@@ -296,6 +298,7 @@ test("plays the scene back from a recording, as it was", async ({ page }) => {
 test("is not offered for a machine whose parts have no frames", async ({
   page,
 }) => {
+  await page.getByTestId("connect-viam").click();
   await page.getByLabel("Machine address").fill("localhost:18080");
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect

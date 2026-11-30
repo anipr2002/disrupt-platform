@@ -51,6 +51,15 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
       ],
     },
     {
+      title: "Machines",
+      shortcuts: [
+        {
+          keys: [cmd, "S"],
+          does: "Save the configuration, or the Scene's build changes",
+        },
+      ],
+    },
+    {
       title: "Recordings",
       shortcuts: [
         { keys: ["Space"], does: "Play or pause" },
@@ -60,6 +69,15 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
         { keys: [shift, "↑↓"], does: "Faster or slower" },
         { keys: ["Home"], does: "Go to the start" },
         { keys: ["End"], does: "Go to the end, or follow live" },
+      ],
+    },
+    {
+      title: "Timeline",
+      shortcuts: [
+        { keys: [cmd, "J"], does: "Show or hide the timeline" },
+        { keys: ["=", "-"], does: "Zoom the tracks in or out" },
+        { keys: ["0"], does: "Show the whole time on the tracks" },
+        { keys: [cmd, "Scroll"], does: "Zoom the tracks around the pointer" },
       ],
     },
   ];

@@ -75,6 +75,10 @@ impl Block {
 pub(crate) struct Index {
     pub(crate) channels: BTreeMap<Key, Arc<Channel>>,
     pub(crate) blocks: Vec<Block>,
+    /// Where each block's list of its messages' times is, by the block's `order`, for
+    /// formats that keep one beside the block (an MCAP chunk's message indexes): `len`
+    /// bytes at `offset`. A block not here has its times read from its messages.
+    pub(crate) times: BTreeMap<u64, (u64, u64)>,
 }
 
 impl Index {
@@ -203,7 +207,7 @@ mod tests {
     fn keys_should_be_the_channels_on_the_topics_asked_for() {
         let index = Index {
             channels: BTreeMap::from([(1, channel("/a")), (2, channel("/b")), (3, channel("/a"))]),
-            blocks: Vec::new(),
+            ..Index::default()
         };
 
         assert_eq!(index.keys(&Topics::only(["/a"])), Some(keys(&[1, 3])));
@@ -245,7 +249,7 @@ mod tests {
     fn keys_should_be_none_for_every_topic() {
         let index = Index {
             channels: BTreeMap::from([(1, channel("/a"))]),
-            blocks: Vec::new(),
+            ..Index::default()
         };
 
         assert_eq!(index.keys(&Topics::All), None);

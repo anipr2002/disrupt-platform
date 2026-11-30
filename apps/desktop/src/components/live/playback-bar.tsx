@@ -19,6 +19,7 @@ import {
   PlayIcon,
   RectangleRepeatIcon,
 } from "../icons/bulk.generated";
+import type { Shown } from "../timeline/timeline-panel";
 import type { View } from "../trace-panel/view";
 import {
   Select,
@@ -80,6 +81,7 @@ export function PlaybackBar({
   viewRef,
   onChanged,
   onError,
+  shownRef,
 }: {
   link: DataLink;
   session: SourceSession;
@@ -90,6 +92,8 @@ export function PlaybackBar({
   onChanged: () => void;
   onError: (message: string) => void;
   pointerRef: React.RefObject<bigint | null>;
+  /** The stretch the timeline shows, drawn on the track, when the timeline is open. */
+  shownRef?: React.RefObject<Shown | null>;
 }) {
   const { startNs, endNs } = playback;
   const length = endNs - startNs;
@@ -101,6 +105,7 @@ export function PlaybackBar({
   const dayRef = useRef<HTMLSpanElement>(null);
   const hoverRef = useRef<HTMLDivElement>(null);
   const hoverTextRef = useRef<HTMLSpanElement>(null);
+  const windowRef = useRef<HTMLDivElement>(null);
   // Elapsed time keeps the shape and width of the length, so nothing beside it moves.
   const shape = elapsedShape(length);
   const lengthText = elapsedText(length, shape);
@@ -150,6 +155,18 @@ export function PlaybackBar({
       const percent = `${Math.min(100, Math.max(0, done * 100))}%`;
       if (headRef.current) headRef.current.style.left = percent;
       if (fillRef.current) fillRef.current.style.width = percent;
+      // The stretch the timeline's tracks show, as a band under the playhead.
+      const band = windowRef.current;
+      const shown = shownRef?.current;
+      if (band) {
+        if (shown && (shown.from > 0.001 || shown.to < 0.999)) {
+          const from = Math.max(0, shown.from) * 100;
+          const to = Math.min(1, shown.to) * 100;
+          band.hidden = false;
+          band.style.left = `${from}%`;
+          band.style.width = `${Math.max(0.5, to - from)}%`;
+        } else band.hidden = true;
+      }
       const put = (element: HTMLElement | null, text: string) => {
         if (element && element.textContent !== text) element.textContent = text;
       };
@@ -162,7 +179,7 @@ export function PlaybackBar({
     };
     draw();
     return () => cancelAnimationFrame(frame);
-  }, [now, length, startNs, shape, clocked]);
+  }, [now, length, startNs, shape, clocked, shownRef]);
 
   // Play at the end starts again from the start, as every player does.
   const toggle = useCallback(() => {
@@ -365,6 +382,13 @@ export function PlaybackBar({
         className={`group relative h-6 min-w-0 flex-1 cursor-pointer touch-none rounded-full ${FOCUS}`}
       >
         <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-zinc-100" />
+        <div
+          ref={windowRef}
+          hidden
+          aria-hidden
+          data-testid="playback-shown"
+          className="absolute top-1/2 h-3 -translate-y-1/2 rounded-full bg-zinc-200/70"
+        />
         <div
           ref={fillRef}
           className="absolute top-1/2 left-0 h-1 -translate-y-1/2 rounded-full bg-indigo-500"

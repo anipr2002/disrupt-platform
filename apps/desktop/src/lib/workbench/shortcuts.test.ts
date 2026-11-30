@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { sceneKey } from "@/lib/scene/tools";
+import { isTimelineKey, zoomKey } from "../timeline/keys";
 import { isPaletteKey } from "./command-palette";
+import { isSaveKey } from "./config";
 import { isStopKey } from "./machine";
 import { isShellKey } from "./shell";
 import { isShortcutsKey, shortcutGroups } from "./shortcuts";
@@ -37,7 +40,9 @@ describe("shortcutGroups", () => {
     expect(shortcutGroups(true).map((group) => group.title)).toEqual([
       "Everywhere",
       "Dashboards",
+      "Machines",
       "Recordings",
+      "Timeline",
     ]);
   });
 
@@ -97,6 +102,36 @@ describe("shortcutGroups", () => {
         pressOf(keysFor(mac, "Show or hide the shell on the machine")),
       ),
     ).toBe(true);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the keys the timeline shows with (Mac: %s)", (mac) => {
+    expect(
+      isTimelineKey(pressOf(keysFor(mac, "Show or hide the timeline")), mac),
+    ).toBe(true);
+  });
+
+  it("should list the keys the tracks zoom with", () => {
+    const [zoomIn, zoomOut] = keysFor(true, "Zoom the tracks in or out");
+    expect(zoomKey(pressOf([zoomIn]))).toBe("in");
+    expect(zoomKey(pressOf([zoomOut]))).toBe("out");
+    expect(
+      zoomKey(pressOf(keysFor(true, "Show the whole time on the tracks"))),
+    ).toBe("all");
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the keys a configuration and build mode save with (Mac: %s)", (mac) => {
+    const press = pressOf(
+      keysFor(mac, "Save the configuration, or the Scene's build changes"),
+    );
+    // The configuration editor and the Scene page's build mode both take it here.
+    expect(isSaveKey(press, mac)).toBe(true);
+    expect(sceneKey(press, mac)).toEqual({ kind: "save" });
   });
 
   it("should list the key this sheet opens with", () => {

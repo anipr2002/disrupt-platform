@@ -156,7 +156,20 @@ fn indexed(disk: &Disk, summary: &::mcap::Summary) -> Result<Opened, Unindexed> 
     }
 
     let mut blocks = Vec::with_capacity(summary.chunk_indexes.len());
+    let mut times = BTreeMap::new();
     for chunk in &summary.chunk_indexes {
+        // A chunk's message indexes follow it, one record per channel, together; each
+        // lists when every message of its channel in the chunk was logged.
+        if let Some(&first) = chunk.message_index_offsets.values().min()
+            && first
+                .checked_add(chunk.message_index_length)
+                .is_some_and(|end| end <= disk.len())
+        {
+            times.insert(
+                chunk.chunk_start_offset,
+                (first, chunk.message_index_length),
+            );
+        }
         let offset = chunk
             .chunk_start_offset
             .checked_add(RECORD_HEAD + CHUNK_HEADER + len_of(chunk.compression.as_bytes()) + 8)
@@ -224,7 +237,11 @@ fn indexed(disk: &Disk, summary: &::mcap::Summary) -> Result<Opened, Unindexed> 
         read_through: Vec::new(),
     };
     Ok(Opened {
-        index: Index { channels, blocks },
+        index: Index {
+            channels,
+            blocks,
+            times,
+        },
         summary,
     })
 }
@@ -440,6 +457,36 @@ fn describe(
         _ => {}
     }
     Ok(())
+}
+
+/// Calls `each` with the channel and log time of every entry in a chunk's message index
+/// records, `bytes`, which lie one after another after the chunk.
+pub(crate) fn index_times(bytes: &[u8], mut each: impl FnMut(Key, u64)) -> Result<(), Damage> {
+    records(bytes, |opcode, at, body| {
+        if opcode != op::MESSAGE_INDEX {
+            return Err(Damage {
+                at,
+                what: format!("a record of opcode {opcode:#04x} among the message indexes"),
+            });
+        }
+        let list = body
+            .split_first_chunk::<2>()
+            .and_then(|(channel, rest)| {
+                let (len, rest) = rest.split_first_chunk::<4>()?;
+                let len = usize::try_from(u32::from_le_bytes(*len)).ok()?;
+                Some((u16::from_le_bytes(*channel), rest.get(..len)?))
+            })
+            .ok_or_else(|| Damage {
+                at,
+                what: "a message index's entries run past its record".into(),
+            })?;
+        let (channel, entries) = list;
+        // Each entry is a log time and where its message is in the chunk.
+        for entry in entries.as_chunks::<16>().0 {
+            each(Key::from(channel), u64_at(entry, 0));
+        }
+        Ok(())
+    })
 }
 
 /// Calls `each` with every message in a block of MCAP records, in the order stored.

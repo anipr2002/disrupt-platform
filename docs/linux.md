@@ -361,3 +361,10 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
 - What each foxglove_bridge said about its depth is kept in
   `$XDG_DATA_HOME/dev.disrupt.desktop/bridge-checks/bridges.json` through Tauri's
   `app_data_dir`; check the path on Linux.
+
+## Production build (2026-11-30)
+
+- On macOS a production build was checked: choosing and dropping recordings, layout
+  import and export, video, map tiles, glTF textures (fixed by `blob:` in `connect-src`),
+  plots, a camera and Configure's diffs. On WebKitGTK, check the save dialog with
+  `writeTextFile`, and whether its user agent also leads three.js to fetch `blob:` URLs.

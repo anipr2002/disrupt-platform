@@ -6,6 +6,7 @@
  */
 
 import type { LogLevel } from "@/lib/datalink/client";
+import { msPerPixel, type Range, type View, xAt } from "@/lib/timeline/view";
 import { SERIES_COLORS, towardsWhite } from "@/lib/workbench/palette";
 import { type Clip, gapsBetween, overlaps } from "./clips";
 import {
@@ -25,7 +26,6 @@ import {
   type Recording,
   type Session,
 } from "./session";
-import { msPerPixel, type Range, type View, xAt } from "./view";
 
 const SANS = '"Inter Variable", ui-sans-serif, system-ui, sans-serif';
 const MONO = '"Geist Mono Variable", ui-monospace, monospace';

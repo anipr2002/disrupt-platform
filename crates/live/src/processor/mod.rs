@@ -90,6 +90,7 @@ mod raw;
 mod signals;
 mod states;
 mod three_d;
+mod timeline;
 mod values;
 mod video;
 
@@ -139,6 +140,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     // Image, for compressed video: the frames since the latest keyframe, untouched, for
     // the panel to decode.
     ("video", video::make),
+    // The timeline: every topic as a track of where its messages are, and its gaps.
+    ("timeline", timeline::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.

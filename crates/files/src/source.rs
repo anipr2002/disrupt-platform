@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::ops::RangeBounds;
 use std::path::Path;
 
-use crate::{FileError, Message, Messages, READ_AHEAD, Recording, Summary, Topics};
+use crate::{FileError, Message, Messages, READ_AHEAD, Recording, Summary, Times, Topics};
 
 /// Recordings opened as one, as when a robot's day is split across files, or a bag and
 /// an MCAP file were recorded side by side. Their messages are merged into one stream in
@@ -89,6 +89,18 @@ impl Source {
             }
         }
         Ok(latest.into_values().collect())
+    }
+}
+
+impl Source {
+    /// When every message on each topic was logged, across every recording, in order, by
+    /// topic, without decoding any ([`Recording::times`]). Blocks.
+    pub fn times(&self) -> Result<Times, FileError> {
+        let mut times = Times::new();
+        for recording in &self.recordings {
+            crate::times::merge(&mut times, recording.times()?);
+        }
+        Ok(times)
     }
 }
 
