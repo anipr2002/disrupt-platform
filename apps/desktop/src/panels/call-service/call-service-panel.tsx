@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Autocomplete,
   AutocompleteItem,
@@ -13,6 +13,7 @@ import {
 import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { readJson, timeNow, writeJson } from "../publish/json";
+import { serviceRequestOf } from "../publish/template";
 import type { CallServiceConfig } from ".";
 
 type Outcome =
@@ -66,6 +67,25 @@ export default function CallServicePanel({
 
   const read = useMemo(() => readJson(text), [text]);
   const type = services.find((s) => s.name === service)?.type;
+
+  // A service of a type whose request is known starts with that request, every field at
+  // zero, unless something was written already. The source says only a service's type,
+  // so other types start as `{}`.
+  const templateRef = useRef<string | null>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: filled again only when the service's type changes
+  useEffect(() => {
+    const request = serviceRequestOf(type);
+    if (request === null) return;
+    const now = textRef.current.trim();
+    if (now !== "" && now !== "{}" && textRef.current !== templateRef.current)
+      return;
+    const made = writeJson(request);
+    templateRef.current = made;
+    setText(made);
+    setConfig((c) => ({ ...c, requestPayload: made }));
+  }, [service, type]);
 
   const commit = () => {
     if (text !== config.requestPayload)
@@ -180,37 +200,46 @@ export default function CallServicePanel({
             {!read.ok && <p className="text-red-700">{read.problem}</p>}
           </div>
         )}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
-          <span className="text-xs text-zinc-400">
-            {outcome?.kind === "answered" ? (
-              <>
-                Answered at <span className={NUMBER}>{outcome.at}</span>, in{" "}
-                <span className={NUMBER}>{outcome.ms.toFixed(0)}</span> ms
-              </>
-            ) : outcome?.kind === "refused" ? (
-              <>
-                Refused at <span className={NUMBER}>{outcome.at}</span>
-              </>
-            ) : (
-              "Answer"
+        {(outcome || !config.editingMode) && (
+          <div
+            className={clsx(
+              "flex min-h-0 min-w-0 flex-col gap-1",
+              beside || !config.editingMode ? "flex-1" : "max-h-[50%] shrink-0",
             )}
-          </span>
-          {outcome?.kind === "refused" ? (
-            <p
-              role="alert"
-              className="min-h-0 flex-1 overflow-auto text-pretty text-red-700"
-            >
-              {outcome.why}
-            </p>
-          ) : (
-            <pre
-              data-testid="call-service-response"
-              className={`min-h-0 flex-1 overflow-auto rounded-xl bg-zinc-50 p-2.5 text-[12px] text-zinc-900 ${NUMBER}`}
-            >
-              {outcome?.kind === "answered" ? writeJson(outcome.response) : ""}
-            </pre>
-          )}
-        </div>
+          >
+            <span className="text-xs text-zinc-400">
+              {outcome?.kind === "answered" ? (
+                <>
+                  Answered at <span className={NUMBER}>{outcome.at}</span>, in{" "}
+                  <span className={NUMBER}>{outcome.ms.toFixed(0)}</span> ms
+                </>
+              ) : outcome?.kind === "refused" ? (
+                <>
+                  Refused at <span className={NUMBER}>{outcome.at}</span>
+                </>
+              ) : (
+                "Answer"
+              )}
+            </span>
+            {outcome?.kind === "refused" ? (
+              <p
+                role="alert"
+                className="min-h-0 flex-1 overflow-auto text-pretty text-red-700"
+              >
+                {outcome.why}
+              </p>
+            ) : (
+              <pre
+                data-testid="call-service-response"
+                className={`min-h-0 overflow-auto rounded-xl bg-zinc-50 p-2.5 text-[12px] text-zinc-900 ${NUMBER} ${beside || !config.editingMode ? "flex-1" : ""}`}
+              >
+                {outcome?.kind === "answered"
+                  ? writeJson(outcome.response)
+                  : ""}
+              </pre>
+            )}
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-3">
         <button
