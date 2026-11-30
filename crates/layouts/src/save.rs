@@ -1644,4 +1644,106 @@ mod tests {
             (75.0, 50.0)
         );
     }
+
+    const VARIABLES: &str = r#"{
+  "configById": {
+    "3D!a": {}
+  },
+  "globalVariables": {
+    "speed": 1.0,
+    "robot": "arm1",
+    "goal": {
+      "x": 2,
+      "joints": [1e0, 2]
+    }
+  },
+  "layout": "3D!a"
+}"#;
+
+    #[test]
+    fn save_should_write_variables_back_as_the_file_wrote_them_when_unchanged() {
+        let original = layout(VARIABLES);
+
+        assert_eq!(saved(&dashboard_of(&original), &original), VARIABLES);
+    }
+
+    #[test]
+    fn save_should_write_a_changed_variable_and_keep_the_rest_as_written() {
+        let original = layout(VARIABLES);
+        let mut dashboard = dashboard_of(&original);
+        dashboard
+            .global_variables
+            .insert("speed".to_owned(), serde_json::json!(0.25));
+
+        assert_eq!(
+            saved(&dashboard, &original),
+            VARIABLES.replace("\"speed\": 1.0", "\"speed\": 0.25")
+        );
+    }
+
+    #[test]
+    fn save_should_add_a_variable_after_those_the_file_wrote() {
+        let original = layout(VARIABLES);
+        let mut dashboard = dashboard_of(&original);
+        dashboard
+            .global_variables
+            .insert("armed".to_owned(), serde_json::json!(true));
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        let names: Vec<String> = written
+            .variables()
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        assert_eq!(names, ["speed", "robot", "goal", "armed"]);
+    }
+
+    #[test]
+    fn save_should_take_out_a_variable_the_dashboard_no_longer_has() {
+        let original = layout(VARIABLES);
+        let mut dashboard = dashboard_of(&original);
+        dashboard.global_variables.remove("robot");
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written
+                .json()
+                .get("globalVariables")
+                .map(crate::convert::to_serde),
+            Some(serde_json::json!({"speed": 1.0, "goal": {"x": 2, "joints": [1.0, 2]}}))
+        );
+    }
+
+    #[test]
+    fn save_should_write_no_variables_into_a_layout_that_had_none_and_has_none() {
+        let text = r#"{"configById": {"3D!a": {}}, "layout": "3D!a"}"#;
+        let original = layout(text);
+
+        assert_eq!(saved(&dashboard_of(&original), &original), text);
+    }
+
+    #[test]
+    fn save_should_write_the_variables_of_a_new_layout() {
+        let dashboard = Dashboard {
+            id: "d".to_owned(),
+            name: "Bench".to_owned(),
+            global_variables: serde_json::json!({"speed": 2})
+                .as_object()
+                .cloned()
+                .expect("an object"),
+            layout: Some(tabs(vec![scene("a")], 0)),
+        };
+
+        let written = save(&dashboard, None).expect("saved");
+
+        assert_eq!(
+            written
+                .json()
+                .get("globalVariables")
+                .map(crate::convert::to_serde),
+            Some(serde_json::json!({"speed": 2}))
+        );
+    }
 }

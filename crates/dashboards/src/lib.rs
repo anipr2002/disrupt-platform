@@ -1721,4 +1721,74 @@ mod tests {
 
         assert!(read.is_ok_and(|d| check(d).is_ok()));
     }
+
+    fn with_variables(variables: serde_json::Value) -> Dashboard {
+        let serde_json::Value::Object(global_variables) = variables else {
+            panic!("variables are an object");
+        };
+        Dashboard {
+            global_variables,
+            ..dashboard("d1", None)
+        }
+    }
+
+    #[test]
+    fn save_should_keep_variables_of_every_kind_that_a_new_store_reads_back() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let saved = with_variables(serde_json::json!({
+            "speed": 0.5,
+            "robot": "arm1",
+            "armed": false,
+            "joints": [1, 2, 3],
+            "goal": {"x": 1.0, "y": [2]},
+        }));
+        kept_in(folder.path())
+            .save("m", saved.clone(), false)
+            .expect("saved");
+
+        let kept = kept_in(folder.path()).of("m").expect("read");
+
+        assert_eq!(kept.dashboards, vec![saved]);
+    }
+
+    #[test]
+    fn variables_should_be_kept_under_foxgloves_key_and_left_out_when_there_are_none() {
+        let with = serde_json::to_value(with_variables(serde_json::json!({"speed": 1})))
+            .expect("serialised");
+        let without = serde_json::to_value(dashboard("d1", None)).expect("serialised");
+
+        assert_eq!(with["globalVariables"], serde_json::json!({"speed": 1}));
+        assert!(without.get("globalVariables").is_none(), "{without}");
+    }
+
+    #[test]
+    fn dashboard_kept_before_variables_should_read_with_none() {
+        let read: Dashboard =
+            serde_json::from_str(r#"{"id": "d1", "name": "Bench", "layout": null}"#)
+                .expect("reads");
+
+        assert!(read.global_variables.is_empty());
+    }
+
+    #[test]
+    fn check_should_refuse_a_variable_without_a_name() {
+        let refused = check(with_variables(serde_json::json!({"": 1})));
+
+        assert_eq!(refused, Err(invalid("a variable needs a name")));
+    }
+
+    #[test]
+    fn check_should_refuse_variables_larger_than_their_room() {
+        let fits = "x".repeat(LARGEST_VARIABLES - 16);
+        let too_large = "x".repeat(LARGEST_VARIABLES);
+
+        let kept = check(with_variables(serde_json::json!({ "a": fits })));
+        let refused = check(with_variables(serde_json::json!({ "a": too_large })));
+
+        assert!(kept.is_ok());
+        assert_eq!(
+            refused,
+            Err(invalid("a dashboard's variables may take at most 64 KiB"))
+        );
+    }
 }

@@ -2160,4 +2160,48 @@ mod tests {
     fn span_should_keep_to_an_hour() {
         assert_eq!(span_ns(Some(1e9), 10.0).unwrap(), 3_600_000_000_000);
     }
+
+    #[test]
+    fn write_dashboard_should_keep_the_variables_of_the_dashboard_it_rewrites() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let kept = Dashboards::at(folder.path());
+        let mut first = Dashboard {
+            id: "bench".to_owned(),
+            name: "Bench".to_owned(),
+            layout: None,
+            global_variables: serde_json::Map::new(),
+        };
+        first
+            .global_variables
+            .insert("speed".to_owned(), json!(0.5));
+        kept.save("m", first, true).expect("saved");
+
+        write_dashboard(
+            &kept,
+            "m",
+            write_asked(
+                json!({ "id": "bench", "name": "Arm", "panels": [{ "kind": "log", "id": "l" }] }),
+            ),
+            3,
+        )
+        .expect("written");
+
+        let now = kept.of("m").expect("read");
+        assert_eq!(now.dashboards[0].name, "Arm");
+        assert_eq!(
+            now.dashboards[0].global_variables.get("speed"),
+            Some(&json!(0.5))
+        );
+    }
+
+    #[test]
+    fn write_dashboard_should_make_a_new_dashboard_with_no_variables() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let kept = Dashboards::at(folder.path());
+
+        write_dashboard(&kept, "m", write_asked(json!({ "name": "Arm" })), 4).expect("written");
+
+        let now = kept.of("m").expect("read");
+        assert!(now.dashboards[0].global_variables.is_empty());
+    }
 }

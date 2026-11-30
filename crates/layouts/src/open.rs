@@ -1253,9 +1253,6 @@ mod tests {
         assert_eq!(
             opened.unshown,
             vec![
-                Unshown::Variables {
-                    names: vec!["steer".to_owned()]
-                },
                 Unshown::UserScripts {
                     names: vec!["u1".to_owned()]
                 },
@@ -1316,5 +1313,27 @@ mod tests {
         let mut found: Vec<String> = reachable(layout.json()).into_iter().collect();
         found.sort();
         assert_eq!(found, ["A!1", "B!2", "Tab!t"]);
+    }
+
+    #[test]
+    fn open_should_give_the_dashboard_the_layouts_variables() {
+        let opened = opened(
+            r#"{"configById": {}, "globalVariables": {"steer": "n", "speed": 0.5,
+            "goal": {"x": [1, 2]}, "armed": false}}"#,
+        );
+
+        assert_eq!(
+            serde_json::Value::Object(opened.dashboard.global_variables),
+            serde_json::json!({"steer": "n", "speed": 0.5, "goal": {"x": [1, 2]}, "armed": false})
+        );
+    }
+
+    #[test]
+    fn open_should_give_no_variables_when_the_layout_has_none_or_not_an_object() {
+        let none = opened(r#"{"configById": {}}"#);
+        let odd = opened(r#"{"configById": {}, "globalVariables": [1]}"#);
+
+        assert!(none.dashboard.global_variables.is_empty());
+        assert!(odd.dashboard.global_variables.is_empty());
     }
 }
