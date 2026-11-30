@@ -1,0 +1,412 @@
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { addPanel, openRecording, recording } from "./live-helpers";
+
+/**
+ * A recording in the app, through the engine of `playwright.live.config.ts`: twenty
+ * seconds of `/demo/sine`, `/demo/cosine`, `/demo/array`, `/gps/fix` and `/scan` made
+ * fresh for the run by `e2e/fixtures/make_recording.py`, whose docstring says what each
+ * holds. Every test opens a copy of its own, so starts on an empty dashboard of its own.
+ */
+
+const SINE = "/demo/sine.data";
+const COSINE = "/demo/cosine.data";
+
+/** The recording's playback time, as the bar shows it, in seconds. */
+async function shownSeconds(page: Page): Promise<number> {
+  const text = await page.getByTestId("playback-time").textContent();
+  return Number(text?.trim());
+}
+
+/**
+ * What a Plot's legend reads under the pointer, by path: as in Foxglove, it says a value
+ * only for the time under the pointer. A recording's plot ends at the cursor, so the
+ * cursor goes to the end first and the pointer near the right, where there is data.
+ */
+async function readUnderPointer(page: Page): Promise<Record<string, string>> {
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("End");
+  const body = page.getByTestId("plot-body");
+  const box = await body.boundingBox();
+  if (!box) throw new Error("the plot is not on screen");
+  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2);
+  const readouts = page.getByTestId("plot-readout");
+  await expect(readouts.first()).toHaveText(/\d/, { timeout: 10_000 });
+  return Object.fromEntries(
+    await readouts.evaluateAll((all) =>
+      all.map((r) => [r.getAttribute("data-path"), r.textContent?.trim()]),
+    ),
+  );
+}
+
+/** A number a plot reads: a sine's, between -1 and 1. */
+const SINE_READING = /^-?[01]\.\d+$/;
+
+/** Pauses playback and puts the cursor at the start. */
+async function pauseAtStart(page: Page) {
+  const play = page.getByTestId("play");
+  if ((await play.getAttribute("aria-label")) === "Pause") await play.click();
+  await expect(page.getByTestId("playback-bar")).toHaveAttribute(
+    "data-playing",
+    "false",
+  );
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("Home");
+  await expect.poll(() => shownSeconds(page)).toBe(0);
+}
+
+test("an empty dashboard offers panels made from the recording's topics", async ({
+  page,
+}) => {
+  await openRecording(page, recording("suggestions"));
+
+  await expect(page.getByText("Nothing here yet")).toBeVisible();
+  const offered = page.getByTestId("dashboard-suggestion");
+  await expect(offered).toHaveCount(4);
+  expect(
+    await offered.evaluateAll((all) =>
+      all.map((b) => [b.getAttribute("data-type"), b.textContent]),
+    ),
+  ).toEqual([
+    ["3D", "3D/scan"],
+    ["map", "Map/gps/fix"],
+    ["Plot", "Plot/demo/cosine, /demo/sine"],
+    ["RawMessages", "Raw Messages/demo/array"],
+  ]);
+  await page.screenshot({ path: "test-results/live-suggestions.png" });
+});
+
+test("a suggestion puts its one panel on the dashboard, showing its data", async ({
+  page,
+}) => {
+  await openRecording(page, recording("suggestion-one"));
+
+  await page
+    .locator('[data-testid="dashboard-suggestion"][data-type="Plot"]')
+    .click();
+  await expect(page.getByTestId("dashboard-panel")).toHaveCount(1);
+  await expect(page.getByTestId("dashboard-suggestions")).toHaveCount(0);
+  const readouts = page.getByTestId("plot-readout");
+  await expect(readouts).toHaveCount(2);
+  expect(
+    await readouts.evaluateAll((all) =>
+      all.map((r) => r.getAttribute("data-path")),
+    ),
+  ).toEqual([COSINE, SINE]);
+  const read = await readUnderPointer(page);
+  expect(read[COSINE]).toMatch(SINE_READING);
+  expect(read[SINE]).toMatch(SINE_READING);
+});
+
+/**
+ * Drags a topic from the list on the left to `to`, as a person does: press, move in
+ * steps so the dashboard's own drag follows, let go.
+ */
+async function dragTopic(page: Page, topic: string, to: Locator) {
+  const row = page.locator(`[data-testid="topic-row"][data-topic="${topic}"]`);
+  const from = await row.boundingBox();
+  const target = await to.boundingBox();
+  if (!from || !target) throw new Error("not on screen");
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  const [x, y] = [target.x + target.width / 2, target.y + target.height / 2];
+  await page.mouse.move(x - 40, y, { steps: 12 });
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.up();
+}
+
+/** The list of topics on the left, open from the start. */
+async function showTopics(page: Page) {
+  await expect(page.getByRole("button", { name: "Hide topics" })).toBeVisible();
+  await expect(page.getByTestId("bridge-topics")).toBeVisible();
+}
+
+test("a topic dragged onto an empty dashboard becomes the panel that suits it", async ({
+  page,
+}) => {
+  await openRecording(page, recording("drag-empty"));
+  await showTopics(page);
+
+  await dragTopic(page, "/gps/fix", page.getByTestId("dashboard-grid"));
+  await expect(page.getByTestId("dashboard-panel")).toHaveCount(1);
+  await expect(page.getByTestId("map-panel")).toHaveCount(1);
+  await expect(
+    page.locator('[data-testid="map-topic"][data-topic="/gps/fix"]'),
+  ).toBeVisible();
+});
+
+test("a topic of one number dragged onto a Plot is plotted beside what it had", async ({
+  page,
+}) => {
+  await openRecording(page, recording("drag-plot"));
+  await addPanel(page, "Plot");
+  await page.getByTestId("path-step").filter({ hasText: SINE }).click();
+  await expect(page.getByTestId("plot-readout")).toHaveCount(1);
+  await showTopics(page);
+
+  await dragTopic(page, "/demo/cosine", page.getByTestId("plot-body"));
+  await expect(page.getByTestId("dashboard-panel")).toHaveCount(1);
+  const readouts = page.getByTestId("plot-readout");
+  await expect(readouts).toHaveCount(2);
+  expect(
+    await readouts.evaluateAll((all) =>
+      all.map((r) => r.getAttribute("data-path")),
+    ),
+  ).toEqual([SINE, COSINE]);
+  await page.screenshot({ path: "test-results/live-drag-plot.png" });
+});
+
+test("Add all puts every suggestion on the dashboard at once", async ({
+  page,
+}) => {
+  await openRecording(page, recording("suggestion-all"));
+
+  const all = page.getByTestId("dashboard-suggestions-all");
+  await expect(all).toHaveText("Add all 4");
+  await all.click();
+
+  const panels = page.getByTestId("dashboard-panel");
+  await expect(panels).toHaveCount(4);
+  await expect(page.getByTestId("three-d-panel")).toHaveCount(1);
+  await expect(page.getByTestId("map-panel")).toHaveCount(1);
+  await expect(page.getByTestId("plot-panel")).toHaveCount(1);
+  await expect(page.getByTestId("raw-messages")).toHaveCount(1);
+  // Laid out together: four tiles, none of them covering another.
+  const boxes = await panels.evaluateAll((all) =>
+    all.map((p) => p.getBoundingClientRect().toJSON()),
+  );
+  for (const [i, a] of boxes.entries())
+    for (const b of boxes.slice(i + 1))
+      expect(
+        a.right <= b.left + 1 ||
+          b.right <= a.left + 1 ||
+          a.bottom <= b.top + 1 ||
+          b.bottom <= a.top + 1,
+      ).toBe(true);
+  await page.screenshot({ path: "test-results/live-suggestions-all.png" });
+});
+
+test("an empty Plot takes a path typed and kept with Enter", async ({
+  page,
+}) => {
+  await openRecording(page, recording("path-keyboard"));
+  await addPanel(page, "Plot");
+
+  // Just added, so its field has the keyboard.
+  const field = page.getByTestId("path-start").getByTestId("path-field");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("/demo/si");
+  const first = page.getByTestId("path-suggestion").first();
+  await expect(first).toHaveText(new RegExp(`^${SINE}`));
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByTestId("path-start")).toHaveCount(0);
+  await expect(page.getByTestId("plot-readout")).toHaveCount(1);
+  expect(await readUnderPointer(page)).toEqual({
+    [SINE]: expect.stringMatching(SINE_READING),
+  });
+});
+
+test("an empty Plot takes a path from one of the chips under its field", async ({
+  page,
+}) => {
+  await openRecording(page, recording("path-chip"));
+  await addPanel(page, "Plot");
+
+  const chip = page.getByTestId("path-step").filter({ hasText: SINE });
+  await expect(chip).toHaveCount(1);
+  await chip.click();
+
+  await expect(page.getByTestId("path-start")).toHaveCount(0);
+  await expect(page.getByTestId("plot-readout")).toHaveAttribute(
+    "data-path",
+    SINE,
+  );
+  await page.screenshot({ path: "test-results/live-path-chip.png" });
+});
+
+test("the playback bar's time keeps one width while it plays", async ({
+  page,
+}) => {
+  await openRecording(page, recording("playback-width"));
+  const time = page.getByTestId("playback-time");
+  await pauseAtStart(page);
+
+  const widthAt = async () => (await time.boundingBox())?.width ?? 0;
+  const widths = new Set<number>([Math.round(await widthAt())]);
+  const texts = new Set<string>();
+  await page.getByTestId("play").click();
+  await expect(page.getByTestId("playback-bar")).toHaveAttribute(
+    "data-playing",
+    "true",
+  );
+  // Through times of one digit and of two before the point.
+  for (let i = 0; i < 12; i++) {
+    texts.add((await time.textContent()) ?? "");
+    widths.add(Math.round(await widthAt()));
+    await page.waitForTimeout(1_000);
+  }
+  expect(texts.size).toBeGreaterThan(5);
+  expect([...texts].some((t) => /^\d{2}\./.test(t.trim()))).toBe(true);
+  expect(widths.size).toBe(1);
+  await page.screenshot({ path: "test-results/live-playback.png" });
+});
+
+test("the playback bar steps a tenth of a second forward and back", async ({
+  page,
+}) => {
+  await openRecording(page, recording("playback-step"));
+  await pauseAtStart(page);
+
+  await page.getByTestId("playback-forward").click();
+  await expect.poll(() => shownSeconds(page)).toBeCloseTo(0.1, 3);
+  await page.getByTestId("playback-forward").click();
+  await expect.poll(() => shownSeconds(page)).toBeCloseTo(0.2, 3);
+  await page.getByTestId("playback-back").click();
+  await expect.poll(() => shownSeconds(page)).toBeCloseTo(0.1, 3);
+  // And from the keyboard, Shift for a hundredth.
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect.poll(() => shownSeconds(page)).toBeCloseTo(0.11, 3);
+});
+
+test("the playback bar loops back to the start when looping", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await openRecording(page, recording("playback-loop"));
+  await pauseAtStart(page);
+
+  const loop = page.getByTestId("playback-loop");
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+
+  // From a second before the end, played on past it.
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("End");
+  await expect.poll(() => shownSeconds(page)).toBeCloseTo(20, 1);
+  for (let i = 0; i < 2; i++) await page.keyboard.press("Alt+ArrowLeft");
+  await page.getByTestId("play").click();
+  await expect
+    .poll(() => shownSeconds(page), { timeout: 10_000 })
+    .toBeLessThan(5);
+  await expect(page.getByTestId("playback-bar")).toHaveAttribute(
+    "data-playing",
+    "true",
+  );
+});
+
+test("the playback bar's speed is chosen from its menu", async ({ page }) => {
+  await openRecording(page, recording("playback-speed"));
+  await pauseAtStart(page);
+
+  const speed = page.getByTestId("playback-speed");
+  await expect(speed).toHaveText("1×");
+  await speed.click();
+  await page.getByRole("option", { name: "5×", exact: true }).click();
+  await expect(speed).toHaveText("5×");
+
+  // Five seconds of the recording in about one.
+  await page.getByTestId("play").click();
+  await page.waitForTimeout(1_000);
+  await page.getByTestId("play").click();
+  expect(await shownSeconds(page)).toBeGreaterThan(3);
+});
+
+test("a Map shows the recording's fix where the cursor is", async ({
+  page,
+}) => {
+  await openRecording(page, recording("map"));
+  await addPanel(page, "map");
+  await pauseAtStart(page);
+
+  const row = page.locator('[data-testid="map-topic"][data-topic="/gps/fix"]');
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await expect(row.locator('[data-part="lat"]')).toHaveText(/^\s*37\.43000/);
+  await expect(row.locator('[data-part="lon"]')).toHaveText(/^\s*-122\.17000/);
+
+  // Padded to a fixed width, so nothing beside it moves as it changes.
+  // Twenty seconds on, twenty metres north: 20 / 111,320 of a degree.
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("End");
+  await expect(row.locator('[data-part="lat"]')).toHaveText(/^\s*37\.4301797/);
+  await expect(row.locator('[data-part="lon"]')).toHaveText(/^\s*-122\.17000/);
+  await page.screenshot({ path: "test-results/live-map.png" });
+});
+
+test("a 3D panel draws a recording with no transforms in its first message's frame", async ({
+  page,
+}) => {
+  await openRecording(page, recording("three-d"));
+  await page
+    .locator('[data-testid="dashboard-suggestion"][data-type="3D"]')
+    .click();
+
+  const frame = page.getByTestId("three-d-display-frame");
+  await expect(frame).toContainText("laser", { timeout: 10_000 });
+  await expect(frame).toContainText("no transforms");
+  await expect(page.getByTestId("three-d-waiting")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/live-three-d.png" });
+});
+
+/**
+ * A Variable Slider renamed to `$i` and a Gauge of `/demo/array.values[$i]`, on a copy
+ * of the recording named `name`, paused at its start; gives back the slider and the
+ * Gauge's value.
+ */
+async function sliderAndGauge(page: Page, name: string) {
+  await openRecording(page, recording(name));
+  await pauseAtStart(page);
+
+  await addPanel(page, "GlobalVariableSliderPanel");
+  const named = page.getByTestId("variable-slider-name");
+  await named.fill("i");
+  await named.press("Enter");
+  await expect(named).toHaveValue("i");
+  await expect(page.getByTestId("variable-slider-value")).toHaveText("not set");
+
+  await addPanel(page, "Gauge");
+  const field = page
+    .getByTestId("gauge")
+    .getByTestId("path-start")
+    .getByTestId("path-field");
+  await field.fill("/demo/array.values[$i]");
+  await field.press("Enter");
+  return {
+    slider: page.getByRole("slider", { name: "$i" }),
+    value: page.getByTestId("gauge-value"),
+  };
+}
+
+test("a Variable Slider changes what a $name path reads", async ({ page }) => {
+  const { slider, value } = await sliderAndGauge(page, "slider");
+
+  await slider.focus();
+  await page.keyboard.press("Home");
+  await expect(page.getByTestId("variable-slider-value")).toHaveText("0");
+  await expect(value).toHaveText("10.000");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("variable-slider-value")).toHaveText("1");
+  await expect(value).toHaveText("20.000");
+  await page.screenshot({ path: "test-results/live-slider.png" });
+});
+
+test("a Variable Slider counts every step pressed, however quickly", async ({
+  page,
+}) => {
+  const { slider, value } = await sliderAndGauge(page, "slider-quick");
+  await slider.focus();
+  await page.keyboard.press("Home");
+  await expect(value).toHaveText("10.000");
+
+  // Three steps within one frame, as a key held down can send them.
+  await slider.evaluate((element) => {
+    for (let i = 0; i < 3; i++)
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+  });
+  await expect(page.getByTestId("variable-slider-value")).toHaveText("3");
+  await expect(value).toHaveText("40.000");
+});

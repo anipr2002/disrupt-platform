@@ -169,17 +169,16 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
   const plot = page.getByTestId("plot-panel");
   await expect(plot).toHaveCount(1);
   await expect(start).toHaveCount(0);
-  await expect(plot.getByTestId("plot-readout")).toHaveText(
-    /^\s*1(\.0+)?\s*$/,
-    {
-      timeout: 10_000,
-    },
-  );
   // Its line is drawn: the first series colour right across the plot.
   const body = plot.getByTestId("plot-body");
   await expect
     .poll(() => colourShare(page, body, SERIES_COLORS[0]), { timeout: 10_000 })
     .toBeGreaterThan(0.5);
+  // As in Foxglove, the legend reads the time under the pointer, here near now.
+  const area = await body.boundingBox();
+  if (!area) throw new Error("the plot is not on screen");
+  await page.mouse.move(area.x + area.width * 0.97, area.y + area.height / 2);
+  await expect(plot.getByTestId("plot-readout")).toHaveText(/^\s*1(\.0+)?\s*$/);
 
   // Problems, from the right: this bridge keeps one message per topic.
   await page.getByTestId("problems-toggle").click();
