@@ -13,6 +13,9 @@
  * - **live**: the gaps between the browser's frames while the arm moves and the
  *   clouds arrive, and the scene's own work per frame (the CPU's part);
  * - **turning**: the same while the view is dragged round without a pause;
+ * - **playing**: the same while the scene plays on from a moment in the past, and how
+ *   long a click on Pause and Play takes to be answered, from the click to the frame
+ *   that shows it;
  * - **GPU**: opened with `measure=scene`, each draw waits for the GPU, so the scene's
  *   time per frame is the whole cost of drawing it;
  * - **pick**: from releasing the pointer over a part to the animation frame in which
@@ -237,9 +240,16 @@ interface Gaps {
   p95: number;
   p99: number;
   late: number;
+  /** Milliseconds of each frame the page's main thread was busy, on average. */
+  busyPerFrame: number;
 }
 
-/** Records the gaps between the browser's frames for `ms`, while `during` runs. */
+/**
+ * Records the gaps between the browser's frames for `ms`, while `during` runs, and how
+ * busy the main thread is: a message passed to itself without a pause runs whenever
+ * the thread is free, so the gaps of more than 2 ms between its runs are time taken by
+ * something else (scripts, layout, drawing).
+ */
 async function frameGaps(
   page: Page,
   ms: number,
@@ -247,8 +257,18 @@ async function frameGaps(
 ): Promise<Gaps> {
   await page.evaluate(() => {
     const w = window as unknown as Record<string, unknown>;
-    const record = { gaps: [] as number[], on: true };
+    const record = { gaps: [] as number[], on: true, busy: 0 };
     w.__gaps = record;
+    const channel = new MessageChannel();
+    let ran = performance.now();
+    channel.port1.onmessage = () => {
+      const now = performance.now();
+      if (now - ran > 2) record.busy += now - ran;
+      ran = now;
+      if (record.on) channel.port2.postMessage(0);
+      else channel.port1.close();
+    };
+    channel.port2.postMessage(0);
     let last = performance.now();
     const loop = (now: number) => {
       record.gaps.push(now - last);
@@ -263,13 +283,14 @@ async function frameGaps(
   const done = new Promise((resolve) => setTimeout(resolve, ms));
   if (during) await Promise.all([done, during()]);
   else await done;
-  const gaps = await page.evaluate(() => {
+  const { gaps, busy } = await page.evaluate(() => {
     const record = (window as unknown as Record<string, unknown>).__gaps as {
       gaps: number[];
       on: boolean;
+      busy: number;
     };
     record.on = false;
-    return record.gaps;
+    return record;
   });
   const rolling = new Rolling(gaps.length);
   for (const gap of gaps) rolling.add(gap);
@@ -278,6 +299,7 @@ async function frameGaps(
     p95: rolling.percentile(95) ?? Number.NaN,
     p99: rolling.percentile(99) ?? Number.NaN,
     late: (100 * gaps.filter((gap) => gap > LATE_MS).length) / gaps.length,
+    busyPerFrame: busy / Math.max(gaps.length, 1),
   };
 }
 
@@ -309,6 +331,65 @@ async function turnTheView(page: Page, ms: number) {
     await page.waitForTimeout(8);
   }
   await page.mouse.up();
+}
+
+/** Puts the scene at a moment a third of the way through what the engine holds, playing. */
+async function playFromThePast(page: Page) {
+  const track = page.getByTestId("scene-track");
+  await expect(track).toHaveAttribute("data-newest-ns", /\d/);
+  const box = await track.boundingBox();
+  if (!box) throw new Error("no strip of time");
+  await track.click({ position: { x: box.width / 3, y: box.height / 2 } });
+  await expect(page.getByTestId("scene-moment")).toHaveAttribute(
+    "data-live",
+    "false",
+  );
+  const play = page.getByTestId("scene-time-play");
+  await play.click();
+  await expect(play).toHaveAttribute("aria-pressed", "true");
+}
+
+/**
+ * Clicks Pause and Play in turn while the scene plays, `runs` times each: from the
+ * click, as the browser took it, to the first frame after the button says so, and
+ * from Playwright's click to its being done, which waits for the button to keep still
+ * over two frames as a person's click does not.
+ */
+async function clickAnswers(page: Page, runs: number) {
+  const play = page.getByTestId("scene-time-play");
+  const answered: number[] = [];
+  const clicked: number[] = [];
+  for (let run = 0; run < runs * 2; run++) {
+    const pressed = String(run % 2 === 1);
+    await play.evaluate((button: HTMLElement) => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__answer = new Promise<number>((resolve) => {
+        const onClick = (event: Event) => {
+          button.removeEventListener("click", onClick, true);
+          const at = event.timeStamp;
+          const was = button.getAttribute("aria-pressed");
+          const check = () => {
+            if (button.getAttribute("aria-pressed") !== was)
+              requestAnimationFrame((now) => resolve(now - at));
+            else requestAnimationFrame(check);
+          };
+          check();
+        };
+        button.addEventListener("click", onClick, true);
+      });
+    });
+    const started = performance.now();
+    await play.click();
+    clicked.push(performance.now() - started);
+    answered.push(
+      await page.evaluate(
+        () => (window as unknown as Record<string, Promise<number>>).__answer,
+      ),
+    );
+    await expect(play).toHaveAttribute("aria-pressed", pressed);
+    await pause(300);
+  }
+  return { answered, clicked };
 }
 
 /**
@@ -558,6 +639,15 @@ test("the Scene with 125 frames, a moving arm, three clouds and drawings", async
   const live = await frameGaps(page, PHASE_MS);
   const after = await sceneSays(page);
   load.push(loadavg()[0]);
+  await playFromThePast(page);
+  const playing = await frameGaps(page, PHASE_MS);
+  const answers = await clickAnswers(page, 5);
+  await page.getByTestId("scene-time-live").click();
+  await expect(page.getByTestId("scene-moment")).toHaveAttribute(
+    "data-live",
+    "true",
+  );
+  load.push(loadavg()[0]);
   const turning = await frameGaps(page, PHASE_MS / 2, () =>
     turnTheView(page, PHASE_MS / 2),
   );
@@ -598,10 +688,22 @@ test("the Scene with 125 frames, a moving arm, three clouds and drawings", async
       gapP95: round(live.p95),
       gapP99: round(live.p99),
       latePercent: round(live.late),
+      busyPerFrameMs: round(live.busyPerFrame),
       drawsPerSecond: round(((after.drawn - before.drawn) * 1000) / PHASE_MS),
       cpuDrawP50: after.drawP50,
       cpuDrawP95: after.drawP95,
       drawCalls: after.drawCalls,
+    },
+    playing: {
+      gapP50: round(playing.p50),
+      gapP95: round(playing.p95),
+      gapP99: round(playing.p99),
+      latePercent: round(playing.late),
+      busyPerFrameMs: round(playing.busyPerFrame),
+      clickAnsweredP50: round(median(answers.answered)),
+      clickAnsweredMax: round(Math.max(...answers.answered)),
+      clickDoneP50: round(median(answers.clicked)),
+      clickDoneMax: round(Math.max(...answers.clicked)),
     },
     turning: {
       gapP50: round(turning.p50),

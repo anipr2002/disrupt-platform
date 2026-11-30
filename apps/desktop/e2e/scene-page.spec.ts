@@ -383,15 +383,28 @@ test("plays on from a moment past at the clock's speed, and goes back to live", 
   const play = page.getByTestId("scene-time-play");
   await play.click();
   await expect(play).toHaveAttribute("aria-pressed", "true");
-  // A second of playing moves the moment on about a second, still behind live data.
-  const started = Date.now();
   await expect
     .poll(async () => BigInt((await moment.getAttribute("data-t-ns")) ?? "0"))
-    .toBeGreaterThan(from + 500_000_000n);
-  const played = Number(
-    BigInt((await moment.getAttribute("data-t-ns")) ?? "0") - from,
+    .toBeGreaterThan(from);
+  // A second of playing moves the moment on about a second, still behind live data.
+  // Timed in the page, by its own clock: Playwright's round trips to a busy computer
+  // take long enough to make the moment look faster than the clock.
+  const { playedMs, elapsedMs } = await moment.evaluate(
+    (shown: HTMLElement) =>
+      new Promise<{ playedMs: number; elapsedMs: number }>((resolve) => {
+        const at = () => BigInt(shown.dataset.tNs ?? "0");
+        const first = at();
+        const started = performance.now();
+        setTimeout(() => {
+          resolve({
+            playedMs: Number(at() - first) / 1e6,
+            elapsedMs: performance.now() - started,
+          });
+        }, 1000);
+      }),
   );
-  expect(played / 1e6).toBeLessThanOrEqual(Date.now() - started + 100);
+  expect(playedMs).toBeGreaterThan(elapsedMs * 0.5);
+  expect(playedMs).toBeLessThanOrEqual(elapsedMs + 100);
   await expect(moment).toHaveAttribute("data-live", "false");
   await page.screenshot({ path: "test-results/scene-page-playing.png" });
 
