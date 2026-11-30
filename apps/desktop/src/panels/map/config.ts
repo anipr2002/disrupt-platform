@@ -39,8 +39,10 @@ export const DEFAULT_MAP: MapConfig = {
   maxNativeZoom: 18,
 };
 
-/** The deepest level the built-in layers are fetched at, as Foxglove asks for them. */
+/** The deepest level satellite tiles are fetched at, as Foxglove asks for them. */
 export const BUILT_IN_DEEPEST = 18;
+/** The deepest level OpenStreetMap's standard tiles exist at. */
+const OPENSTREETMAP_DEEPEST = 19;
 
 /** What a topic holds for the map, by its schema's name as each encoding writes it. */
 export function mapKind(schemaName: string): "fix" | "geojson" | null {
@@ -110,7 +112,8 @@ export function tileUrlProblem(url: string): string | null {
 
 /** The deepest level the layer the settings choose has tiles for. */
 export function deepestTiles(config: MapConfig): number {
-  if (config.layer !== "custom") return BUILT_IN_DEEPEST;
+  if (config.layer === "satellite") return BUILT_IN_DEEPEST;
+  if (config.layer !== "custom") return OPENSTREETMAP_DEEPEST;
   const deepest = config.maxNativeZoom ?? BUILT_IN_DEEPEST;
   return Math.max(0, Math.min(24, Math.round(deepest)));
 }

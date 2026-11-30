@@ -476,11 +476,12 @@ impl Cover {
 const BREAK: f32 = f32::NAN;
 
 /// The points of a history worth drawing in a region `w` × `h` from the origin, in order,
-/// appended to `out` as f32 pairs; how many, breaks included. Each segment of the line is
-/// drawn only if it reaches a cell of `cover` that no segment before it reached; one with
-/// both ends outside on the same side of the region is not drawn, as it cannot be seen.
-/// Where drawing starts again after segments let go, the line breaks (a NaN pair) and
-/// starts exactly at the point before.
+/// appended to `out` as f32 pairs; how many, breaks included. While the line goes on, a
+/// point in the same cell of `cover` as the last one sent is held back, and the next that
+/// leaves it is sent if the line from the last one sent reaches a cell no segment before
+/// it reached. Where it reaches none (a lap over what was drawn) or both ends lie outside
+/// on the same side of the region (it cannot be seen), the line stops; it starts again,
+/// after a break (a NaN pair), exactly at the point before the first segment worth drawing.
 fn thin_history(
     points: impl Iterator<Item = [f64; 2]>,
     w: f64,
@@ -493,35 +494,66 @@ fn thin_history(
         out.push(point[0] as f32);
         out.push(point[1] as f32);
     };
-    // The point before, its place against the region, and whether it was sent.
-    let mut before: Option<([f64; 2], u8, bool)> = None;
+    // The point before and its place against the region.
+    let mut before: Option<([f64; 2], u8)> = None;
+    // While the line goes on: the last point sent, and the last held back since.
+    let mut line: Option<[f64; 2]> = None;
+    let mut held: Option<[f64; 2]> = None;
     for point in points {
         let code = outcode(point, w, h);
-        let drawn = match before {
-            None => {
-                if let Some(cell) = cover.index(point) {
-                    cover.cells[cell] = true;
-                }
-                push(out, point);
-                before = Some((point, code, true));
-                continue;
-            }
-            // Both ends on one side of the region: it cannot be seen.
-            Some((_, before_code, _)) if before_code & code != 0 => false,
-            Some((from, _, _)) => cover.mark(from, point),
-        };
-        let Some((from, _, sent)) = before else {
-            continue;
-        };
-        if drawn {
-            if !sent {
-                out.push(BREAK);
-                out.push(BREAK);
-                push(out, from);
+        let Some((previous, previous_code)) = before else {
+            if let Some(cell) = cover.index(point) {
+                cover.cells[cell] = true;
             }
             push(out, point);
+            before = Some((point, code));
+            line = Some(point);
+            continue;
+        };
+        before = Some((point, code));
+        if previous_code & code != 0 {
+            // Both ends on one side of the region: it cannot be seen, and the line stops.
+            if line.take().is_some()
+                && let Some(last) = held.take()
+            {
+                push(out, last);
+            }
+            continue;
         }
-        before = Some((point, code, drawn));
+        match line {
+            Some(sent) => {
+                let here = cover.index(point);
+                if here.is_some() && here == cover.index(sent) {
+                    held = Some(point);
+                    continue;
+                }
+                if cover.mark(sent, point) {
+                    push(out, point);
+                    line = Some(point);
+                } else {
+                    if let Some(last) = held {
+                        push(out, last);
+                    }
+                    line = None;
+                }
+                held = None;
+            }
+            None => {
+                if cover.mark(previous, point) {
+                    out.push(BREAK);
+                    out.push(BREAK);
+                    push(out, previous);
+                    push(out, point);
+                    line = Some(point);
+                    held = None;
+                }
+            }
+        }
+    }
+    if line.is_some()
+        && let Some(last) = held
+    {
+        push(out, last);
     }
     (out.len() - start) / 2
 }
