@@ -299,6 +299,7 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
             if (frames && last) {
               after = last.seq;
               await player.push(frames);
+              await player.drained();
             }
           } else if (answer.problem) {
             say(`This video cannot be shown: ${answer.problem}`);

@@ -2,15 +2,17 @@
  * Plays the frames Video's processor hands over: WebCodecs' `VideoDecoder` decodes them
  * on the computer's own video decoder, and the newest picture is drawn to the panel's
  * canvas once per screen refresh, at the size it is shown. A picture decoded and
- * overtaken before the screen refreshes is closed undrawn, so a panel behind drops
- * pictures rather than queueing them; a decoder that falls further behind drops what
- * it has not decoded and starts again at the next keyframe. Nothing here touches React.
+ * overtaken before the screen refreshes is closed undrawn, and frames before the last
+ * keyframe of an answer are not decoded at all, so a panel that falls behind drops
+ * pictures rather than queueing them. While the decoder works through a backlog the
+ * panel waits before asking again (`drained`); the processor keeps every frame since
+ * the keyframe meanwhile. Nothing here touches React.
  */
 
 import { type Frames, formatName } from "./video";
 
-/** The most chunks waiting in the decoder before the rest up to a keyframe are dropped. */
-const MOST_QUEUED = 30;
+/** The most chunks waiting in the decoder before the panel waits to ask for more. */
+const MOST_QUEUED = 8;
 
 /** What the panel shows of the picture drawn. */
 export interface Shown {
@@ -35,7 +37,7 @@ export interface PlayerCounts {
   drawn: number;
   /** Pictures overtaken by a newer one before they could be drawn. */
   overtaken: number;
-  /** Frames dropped because no keyframe was held or the decoder was behind. */
+  /** Frames not decoded: before a later keyframe, or with no keyframe to start from. */
   dropped: number;
 }
 
@@ -118,8 +120,17 @@ export class VideoPlayer {
   async push(frames: Frames): Promise<void> {
     if (this.closed) return;
     if (frames.fresh) this.needKey = true;
-    for (const frame of frames.frames) {
-      this.counts.received++;
+    this.counts.received += frames.frames.length;
+    // Frames before the answer's last keyframe would only be overtaken: skip them.
+    let from = 0;
+    for (let i = frames.frames.length - 1; i > 0; i--) {
+      if (frames.frames[i].key) {
+        from = i;
+        break;
+      }
+    }
+    this.counts.dropped += from;
+    for (const frame of frames.frames.slice(from)) {
       if (frame.key) {
         const codec = frame.codec || this.codec;
         if (codec === "") {
@@ -148,11 +159,6 @@ export class VideoPlayer {
       } else if (this.needKey || !this.decoder) {
         this.counts.dropped++;
         continue;
-      } else if (this.decoder.decodeQueueSize > MOST_QUEUED) {
-        // Behind: what is waiting still decodes, the rest waits for a keyframe.
-        this.needKey = true;
-        this.counts.dropped++;
-        continue;
       }
       const decoder = this.decoder;
       if (!decoder || decoder.state !== "configured") continue;
@@ -174,6 +180,17 @@ export class VideoPlayer {
         }),
       );
       this.counts.decoded++;
+    }
+  }
+
+  /** Resolves once the decoder has no more than a few chunks waiting. */
+  async drained(): Promise<void> {
+    while (
+      !this.closed &&
+      this.decoder?.state === "configured" &&
+      this.decoder.decodeQueueSize > MOST_QUEUED
+    ) {
+      await new Promise((done) => setTimeout(done, 4));
     }
   }
 
