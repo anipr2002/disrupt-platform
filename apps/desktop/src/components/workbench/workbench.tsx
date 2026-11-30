@@ -3,14 +3,15 @@
 import { clsx } from "clsx";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   DEFAULT_SPAN_NS,
   TracePanel,
 } from "@/components/trace-panel/trace-panel";
 import type { View } from "@/components/trace-panel/view";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
-import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { useDroppedFiles } from "@/lib/live/open-files";
+import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { useBridge } from "@/lib/live/use-bridge";
 import type { PlotCursor } from "@/lib/scene/moment";
 import { meshSetsOf } from "@/lib/scene/robot-meshes";
@@ -22,8 +23,11 @@ import { isCamera } from "@/lib/workbench/camera";
 import {
   type DashboardCommand,
   type DashboardsShown,
+  type LiveCommand,
+  type LiveShown,
   type PaletteItem,
   type PaletteState,
+  type RecentSource,
   runCommand,
 } from "@/lib/workbench/command-palette";
 import {
@@ -103,6 +107,7 @@ import { PlaybackBar } from "./playback-bar";
 import { RecordButton } from "./record-button";
 import { RecordingsPage } from "./recordings-page";
 import { SHELL_DRAWER_ID, ShellDrawer } from "./shell-drawer";
+import { ShortcutsSheet } from "./shortcuts-sheet";
 import { Sidebar } from "./sidebar";
 import { SIGNAL_LIST_ID, SignalList } from "./signal-list";
 import { StopButton } from "./stop-button";
@@ -299,6 +304,12 @@ export function Workbench() {
   const dashboardCommands = useRef<((does: DashboardCommand) => void) | null>(
     null,
   );
+  // What the live page offers the palette while it is shown, and its commands.
+  const [liveShown, setLiveShown] = useState<LiveShown | null>(null);
+  const liveCommands = useRef<((does: LiveCommand) => void) | null>(null);
+  // Where the live page wants the search pill, in its own bar.
+  const [paletteSlot, setPaletteSlot] = useState<HTMLElement | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // Where the plots are in time, for the scene, which follows them.
   const cursorRef = useRef<PlotCursor | null>(null);
   // What the machine open now is called, when this app made it.
@@ -503,7 +514,11 @@ export function Workbench() {
   };
 
   // The command palette reaches what the sidebar, the header and the popover offer.
-  const home = useRef<{ focusAddress: () => void }>(null);
+  const home = useRef<{
+    focusAddress: () => void;
+    /** Shows the form to connect to a bridge or open a recording, when the page has one. */
+    openSource?: (what: "bridge" | "recording") => void;
+  }>(null);
   // Making a machine, asked for from the palette, shows its form on the home screen.
   const [newAsked, setNewAsked] = useState(false);
   const canMake = made.made?.folder != null;
@@ -535,6 +550,19 @@ export function Workbench() {
       : recordings.status?.auto
         ? null
         : undefined;
+  const recentSources = useMemo<RecentSource[]>(
+    () =>
+      bridge.recent.map((source) => ({
+        kind: source.kind,
+        url: source.url,
+        title: sourceTitle(source.kind, source.url),
+        detail:
+          source.kind === "files"
+            ? "recording"
+            : `${source.kind === "rosbridge" ? "rosbridge" : "foxglove_bridge"}${source.rosDistro ? `, ${source.rosDistro}` : ""}`,
+      })),
+    [bridge.recent],
+  );
   const paletteState = useMemo<PaletteState>(
     () => ({
       status,
@@ -550,6 +578,8 @@ export function Workbench() {
       canMake,
       shell: shellOffered ? (shellShown ? "shown" : "hidden") : null,
       dashboards: page === "dashboards" ? dashboardsShown : null,
+      live: route === "live" ? liveShown : null,
+      sources: recentSources,
       mac,
     }),
     [
@@ -568,10 +598,21 @@ export function Workbench() {
       shellOffered,
       shellShown,
       dashboardsShown,
+      route,
+      liveShown,
+      recentSources,
       mac,
     ],
   );
   // Chosen from the keyboard as often as not, so no panel slides.
+  // The live page's bar takes the search pill when nothing else would share the app's.
+  const headerless =
+    live !== null &&
+    route === "live" &&
+    bridgeOpen &&
+    !page &&
+    !stopOffered(status) &&
+    !shellOffered;
   const runItem = (item: PaletteItem) =>
     runCommand(item.command, {
       control,
@@ -598,6 +639,24 @@ export function Workbench() {
       stop: () => stopButton.current?.stop(),
       newId: () => crypto.randomUUID(),
       dashboard: (does) => dashboardCommands.current?.(does),
+      openSource: (what) => {
+        go("machines");
+        if (home.current?.openSource) home.current.openSource(what);
+        else home.current?.focusAddress();
+      },
+      source: (kind, url) => {
+        const opening =
+          kind === "files"
+            ? bridge.openFiles(url.split("\n"))
+            : bridge.connect(url, kind);
+        opening
+          .then(() => go("live"))
+          .catch((error: unknown) =>
+            fail(error instanceof Error ? error.message : String(error)),
+          );
+      },
+      live: (does) => liveCommands.current?.(does),
+      shortcuts: () => setShortcutsOpen(true),
     });
 
   const effectiveListMotion =
@@ -615,113 +674,127 @@ export function Workbench() {
         }
       />
       <main className="relative flex min-w-0 flex-1 flex-col">
-        <header className="flex h-11 shrink-0 items-center gap-2 px-4">
-          {/* Connect is a page with its own title; the rest are named here. */}
-          {page && page !== "connect" && (
-            <h1 className="sr-only">{ROUTE_TITLES[page]}</h1>
-          )}
-          {live && page === "timeline" && layout && (
-            <button
-              ref={listToggle}
-              type="button"
-              aria-label={listLabel}
-              aria-expanded={listShown}
-              aria-controls={SIGNAL_LIST_ID}
-              aria-keyshortcuts={mac ? "Meta+B" : "Control+B"}
-              title={`${listLabel} (${mac ? "⌘B" : "Ctrl+B"})`}
-              // A click with no detail came from Enter or Space, not the pointer.
-              onClick={(event) =>
-                toggleList(event.detail === 0 ? "instant" : "slide")
-              }
-              // Pulled left so the icon lines up with the list's own left edge.
-              className={`-ml-1.5 ${ICON_BUTTON}`}
-            >
-              <SquareListIcon className="size-4" />
-            </button>
-          )}
-          {!live ? (
-            <p
-              data-testid="status"
-              data-status={engine.status}
-              className="flex items-center gap-2 text-[13px] font-medium tracking-tighter text-zinc-900"
-            >
-              <span
-                aria-hidden
-                className={
-                  engine.status === "error"
-                    ? "size-1.5 rounded-full bg-red-500"
-                    : "size-1.5 rounded-full bg-zinc-300"
-                }
-              />
-              {engine.status === "connecting" && "Connecting…"}
-              {engine.status === "error" &&
-                `Engine unavailable: ${engine.message}`}
-            </p>
-          ) : page && played ? (
-            <PlaybackBar
-              file={played}
-              problem={
-                playback?.state === "failed" ? playback.problem : playProblem
-              }
-              onBack={() => setPlayed(null)}
-            />
-          ) : page ? (
-            <MachineMenu
-              status={status}
-              name={madeName}
-              recent={machine.recent}
-              onConnect={machine.connect}
-              onRun={machine.run}
-              onDisconnect={letGo}
-              onEditConfig={() => go("configure")}
-              onForget={machine.forgetMachine}
-              onControl={drivable ? control : undefined}
-            />
-          ) : null}
-          {live && page && !played && recordings.status?.auto && (
-            <RecordButton status={recordings.status} controls={recordings} />
-          )}
-          {live && page && !played && (
-            <EpisodeStatus
-              open={openEpisode}
-              problem={episodeProblem}
-              onEnd={() => changeEpisode(endEpisode)}
-            />
-          )}
-          <div className="ml-auto flex min-w-0 items-center gap-3">
-            {shellOffered && (
+        {/* On the live page, a bar holding only the search pill would cost the data
+          a row: the pill goes into the page's own bar instead. */}
+        {headerless && paletteSlot ? (
+          createPortal(
+            <CommandPalette state={paletteState} onRun={runItem} />,
+            paletteSlot,
+          )
+        ) : (
+          <header className="flex h-11 shrink-0 items-center gap-2 px-4">
+            {/* Connect is a page with its own title; the rest are named here. */}
+            {page && page !== "connect" && (
+              <h1 className="sr-only">{ROUTE_TITLES[page]}</h1>
+            )}
+            {live && page === "timeline" && layout && (
               <button
-                ref={shellToggle}
+                ref={listToggle}
                 type="button"
-                aria-expanded={shellShown}
-                aria-controls={SHELL_DRAWER_ID}
-                aria-keyshortcuts="Control+`"
-                title={`${shellShown ? "Hide" : "Show"} a shell on the machine (${mac ? "⌃`" : "Ctrl+`"})`}
-                onClick={toggleShell}
-                className={clsx(
-                  PILL_BUTTON,
-                  "gap-1.5 px-2.5",
-                  shellShown
-                    ? "bg-indigo-50 text-indigo-600 hover:bg-indigo-100"
-                    : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
-                )}
+                aria-label={listLabel}
+                aria-expanded={listShown}
+                aria-controls={SIGNAL_LIST_ID}
+                aria-keyshortcuts={mac ? "Meta+B" : "Control+B"}
+                title={`${listLabel} (${mac ? "⌘B" : "Ctrl+B"})`}
+                // A click with no detail came from Enter or Space, not the pointer.
+                onClick={(event) =>
+                  toggleList(event.detail === 0 ? "instant" : "slide")
+                }
+                // Pulled left so the icon lines up with the list's own left edge.
+                className={`-ml-1.5 ${ICON_BUTTON}`}
               >
-                {shellRunning && (
-                  <span
-                    aria-hidden
-                    data-testid="shell-running"
-                    className="size-1.5 rounded-full bg-indigo-500"
-                  />
-                )}
-                Shell
+                <SquareListIcon className="size-4" />
               </button>
             )}
-            {live && <CommandPalette state={paletteState} onRun={runItem} />}
-            {stopOffered(status) && (
-              <StopButton ref={stopButton} onStop={stopAll} mac={mac} />
+            {!live ? (
+              <p
+                data-testid="status"
+                data-status={engine.status}
+                className="flex items-center gap-2 text-[13px] font-medium tracking-tighter text-zinc-900"
+              >
+                <span
+                  aria-hidden
+                  className={
+                    engine.status === "error"
+                      ? "size-1.5 rounded-full bg-red-500"
+                      : "size-1.5 rounded-full bg-zinc-300"
+                  }
+                />
+                {engine.status === "connecting" && "Connecting…"}
+                {engine.status === "error" &&
+                  `Engine unavailable: ${engine.message}`}
+              </p>
+            ) : page && played ? (
+              <PlaybackBar
+                file={played}
+                problem={
+                  playback?.state === "failed" ? playback.problem : playProblem
+                }
+                onBack={() => setPlayed(null)}
+              />
+            ) : page ? (
+              <MachineMenu
+                status={status}
+                name={madeName}
+                recent={machine.recent}
+                onConnect={machine.connect}
+                onRun={machine.run}
+                onDisconnect={letGo}
+                onEditConfig={() => go("configure")}
+                onForget={machine.forgetMachine}
+                onControl={drivable ? control : undefined}
+              />
+            ) : null}
+            {live && page && !played && recordings.status?.auto && (
+              <RecordButton status={recordings.status} controls={recordings} />
             )}
-          </div>
-        </header>
+            {live && page && !played && (
+              <EpisodeStatus
+                open={openEpisode}
+                problem={episodeProblem}
+                onEnd={() => changeEpisode(endEpisode)}
+              />
+            )}
+            <div className="ml-auto flex min-w-0 items-center gap-3">
+              {shellOffered && (
+                <button
+                  ref={shellToggle}
+                  type="button"
+                  aria-expanded={shellShown}
+                  aria-controls={SHELL_DRAWER_ID}
+                  aria-keyshortcuts="Control+`"
+                  title={`${shellShown ? "Hide" : "Show"} a shell on the machine (${mac ? "⌃`" : "Ctrl+`"})`}
+                  onClick={toggleShell}
+                  className={clsx(
+                    PILL_BUTTON,
+                    "gap-1.5 px-2.5",
+                    shellShown
+                      ? "bg-indigo-50 text-indigo-600 hover:bg-indigo-100"
+                      : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
+                  )}
+                >
+                  {shellRunning && (
+                    <span
+                      aria-hidden
+                      data-testid="shell-running"
+                      className="size-1.5 rounded-full bg-indigo-500"
+                    />
+                  )}
+                  Shell
+                </button>
+              )}
+              {live && <CommandPalette state={paletteState} onRun={runItem} />}
+              {stopOffered(status) && (
+                <StopButton ref={stopButton} onStop={stopAll} mac={mac} />
+              )}
+            </div>
+          </header>
+        )}
+        <ShortcutsSheet
+          mac={mac}
+          open={shortcutsOpen}
+          onOpenChange={setShortcutsOpen}
+        />
 
         {live && page && BESIDE_PLOTS.has(page) && (
           <div className="flex min-h-0 flex-1">
@@ -930,7 +1003,17 @@ export function Workbench() {
               void bridge.disconnect();
               go("machines");
             }}
+            onConnect={(address, kind) => {
+              bridge
+                .connect(address, kind)
+                .catch((error: unknown) =>
+                  fail(error instanceof Error ? error.message : String(error)),
+                );
+            }}
             onPlayback={bridge.refresh}
+            onShown={setLiveShown}
+            commandsRef={liveCommands}
+            paletteSlot={setPaletteSlot}
           />
         )}
         {live && route === "live" && !bridgeOpen && bridgeStatus && (

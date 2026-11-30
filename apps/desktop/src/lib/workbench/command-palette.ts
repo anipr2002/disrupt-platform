@@ -5,6 +5,7 @@
  */
 
 import type { MachineStatus, SignalInfo } from "@/lib/datalink/client";
+import type { SourceKind } from "@/lib/live/bridge";
 import { controllableOf } from "./controls";
 import { addPlot, type Layout, toggleSignal } from "./layout";
 import { kindOf, stopOffered } from "./machine";
@@ -36,7 +37,51 @@ export type Command =
   | { kind: "end-episode" }
   | { kind: "stop" }
   /** Something done on the dashboard shown. */
-  | { kind: "dashboard"; does: DashboardCommand };
+  | { kind: "dashboard"; does: DashboardCommand }
+  /** Goes to the home screen, to connect to a ROS bridge or open a recording. */
+  | { kind: "open-source"; what: "bridge" | "recording" }
+  /** Opens a source opened before: an address, or files one per line. */
+  | { kind: "source"; source: SourceKind; url: string }
+  /** Something done on the live page. */
+  | { kind: "live"; does: LiveCommand }
+  /** Shows every keyboard shortcut. */
+  | { kind: "shortcuts" };
+
+/** What the palette does on the live page of a ROS source or recording. */
+export type LiveCommand =
+  | { kind: "show-topic"; topic: string }
+  | { kind: "add-panel" }
+  | { kind: "toggle-topics" }
+  | { kind: "toggle-problems" }
+  | { kind: "play-pause" }
+  | { kind: "stop" }
+  | { kind: "close" };
+
+/** What the palette knows of the ROS source or recording open. */
+export interface LiveShown {
+  /** Its name as the live page titles it. */
+  title: string;
+  files: boolean;
+  /** Whether it answers now; a source not reached offers only closing it. */
+  connected: boolean;
+  /** Whether this app can publish on it, and so has something to stop. */
+  canStop: boolean;
+  /** Its readable topics, by name, with their schemas. */
+  topics: readonly { topic: string; schema: string }[];
+  /** Null off the live page. */
+  topicsShown: boolean | null;
+  problemsShown: boolean | null;
+  /** For a recording: whether it plays. */
+  playing: boolean | null;
+}
+
+/** A source opened before, for the palette. */
+export interface RecentSource {
+  kind: SourceKind;
+  url: string;
+  title: string;
+  detail: string | null;
+}
 
 /** What the palette does on the Dashboards page. */
 export type DashboardCommand =
@@ -63,6 +108,8 @@ export type Group =
   | "places"
   | "components"
   | "machines"
+  | "sources"
+  | "topics"
   | "signals";
 
 export const GROUP_TITLES: Record<Group, string> = {
@@ -70,6 +117,8 @@ export const GROUP_TITLES: Record<Group, string> = {
   places: "Go to",
   components: "Components",
   machines: "Recent machines",
+  sources: "Recent sources",
+  topics: "Topics",
   signals: "Signals",
 };
 
@@ -141,6 +190,10 @@ export interface PaletteState {
   shell: "shown" | "hidden" | null;
   /** The Dashboards page, while it is shown. */
   dashboards?: DashboardsShown | null;
+  /** The ROS source or recording open, if any. */
+  live?: LiveShown | null;
+  /** ROS sources and recordings opened before, newest first. */
+  sources?: readonly RecentSource[];
   mac: boolean;
 }
 
@@ -182,6 +235,63 @@ const action = (
   ...more,
 });
 
+/** What can be done on the live page, while it is shown. */
+function liveActions(state: PaletteState): PaletteItem[] {
+  const live = state.live;
+  if (!live || live.topicsShown === null) return [];
+  const does = (d: LiveCommand): Command => ({ kind: "live", does: d });
+  const { mac } = state;
+  const items: PaletteItem[] = [];
+  if (live.connected)
+    items.push(
+      action("live-add-panel", "Add panel…", does({ kind: "add-panel" }), {
+        keywords:
+          "dashboard plot image 3d map log raw messages gauge teleop panel",
+      }),
+    );
+  if (live.playing !== null)
+    items.push(
+      action(
+        "live-play",
+        live.playing ? "Pause" : "Play",
+        does({ kind: "play-pause" }),
+        { shortcut: "Space", keywords: "playback recording" },
+      ),
+    );
+  items.push(
+    action(
+      "live-topics",
+      live.topicsShown ? "Hide topics" : "Show topics",
+      does({ kind: "toggle-topics" }),
+      { shortcut: shortcutWords("B", mac), keywords: "list sidebar" },
+    ),
+    action(
+      "live-problems",
+      live.problemsShown ? "Hide problems" : "Show problems",
+      does({ kind: "toggle-problems" }),
+      { keywords: "errors warnings issues" },
+    ),
+  );
+  if (live.canStop)
+    items.push(
+      action(
+        "live-stop",
+        "Stop everything this app publishes",
+        does({ kind: "stop" }),
+        { shortcut: shortcutWords(".", mac), keywords: "halt teleop zero" },
+      ),
+    );
+  items.push(
+    action(
+      "live-close",
+      live.files ? "Close recording" : "Disconnect",
+      does({ kind: "close" }),
+      { subject: live.title, keywords: "close disconnect source" },
+    ),
+  );
+  return items;
+}
+
 /** Every item the palette offers for `state`, grouped and in the order listed. */
 export function paletteItems(state: PaletteState): PaletteItem[] {
   const { status, layout, mac } = state;
@@ -192,6 +302,7 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
 
   if (layout)
     items.push(action("add-plot", "Add a plot", { kind: "add-plot" }));
+  items.push(...liveActions(state));
   const board = state.dashboards;
   if (board) {
     const does = (d: DashboardCommand): Command => ({
@@ -311,7 +422,7 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       idle
         ? action(
             "connect",
-            "Connect to a machine…",
+            "Connect to a viam-server…",
             { kind: "open-machine" },
             { keywords: "address viam-server" },
           )
@@ -321,6 +432,25 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
             { kind: "open-machine" },
             { keywords: "connect address" },
           ),
+    );
+  }
+  if (!state.playing) {
+    items.push(
+      action(
+        "open-bridge",
+        "Connect to a bridge…",
+        { kind: "open-source", what: "bridge" },
+        {
+          keywords:
+            "ros ros2 foxglove_bridge rosbridge websocket address source live",
+        },
+      ),
+      action(
+        "open-recording",
+        "Open recording…",
+        { kind: "open-source", what: "recording" },
+        { keywords: "file mcap bag db3 ulog playback source" },
+      ),
     );
   }
   if (state.canMake && !state.playing) {
@@ -354,6 +484,14 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       ),
     );
   }
+  items.push(
+    action(
+      "shortcuts",
+      "Keyboard shortcuts",
+      { kind: "shortcuts" },
+      { shortcut: "?", keywords: "keys help hotkeys cheat sheet" },
+    ),
+  );
 
   for (const place of state.places) {
     if (place === state.here) continue;
@@ -401,6 +539,35 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
     });
   }
 
+  const openUrl = state.live ? state.live.title : null;
+  for (const source of state.sources ?? []) {
+    if (source.title === openUrl) continue;
+    items.push({
+      id: `source:${source.kind}:${source.url}`,
+      group: "sources",
+      verb: source.kind === "files" ? "Open" : "Connect to",
+      subject: source.title,
+      detail: source.detail,
+      shortcut: null,
+      keywords: `${source.url} ${source.kind === "files" ? "recording file" : "bridge ros"}`,
+      command: { kind: "source", source: source.kind, url: source.url },
+    });
+  }
+
+  if (state.live?.topicsShown !== null && state.live?.topicsShown !== undefined)
+    for (const { topic, schema } of state.live.topics) {
+      items.push({
+        id: `topic:${topic}`,
+        group: "topics",
+        verb: "Show",
+        subject: topic,
+        detail: schema || null,
+        shortcut: null,
+        keywords: "latest message raw",
+        command: { kind: "live", does: { kind: "show-topic", topic } },
+      });
+    }
+
   if (layout) {
     const active = layout.plots.find((plot) => plot.id === layout.active);
     const shown = new Set(active?.signals.map((signal) => signal.name));
@@ -440,7 +607,13 @@ export interface Section {
   items: PaletteItem[];
 }
 
-const LISTED_UNTYPED: Group[] = ["actions", "places", "components", "machines"];
+const LISTED_UNTYPED: Group[] = [
+  "actions",
+  "places",
+  "components",
+  "machines",
+  "sources",
+];
 
 /**
  * What the palette lists for `query`.
@@ -531,6 +704,14 @@ export interface Handlers {
   newId: () => string;
   /** Does something on the dashboard shown. */
   dashboard?: (does: DashboardCommand) => void;
+  /** Goes to the home screen to open a ROS source or a recording. */
+  openSource?: (what: "bridge" | "recording") => void;
+  /** Opens a source opened before. */
+  source?: (kind: SourceKind, url: string) => void;
+  /** Does something on the live page. */
+  live?: (does: LiveCommand) => void;
+  /** Shows the keyboard shortcuts. */
+  shortcuts?: () => void;
 }
 
 export function runCommand(command: Command, on: Handlers): void {
@@ -586,6 +767,18 @@ export function runCommand(command: Command, on: Handlers): void {
       break;
     case "dashboard":
       on.dashboard?.(command.does);
+      break;
+    case "open-source":
+      on.openSource?.(command.what);
+      break;
+    case "source":
+      on.source?.(command.source, command.url);
+      break;
+    case "live":
+      on.live?.(command.does);
+      break;
+    case "shortcuts":
+      on.shortcuts?.();
       break;
   }
 }
