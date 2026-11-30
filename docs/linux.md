@@ -326,3 +326,11 @@ hidden panel stops asking in WebKitGTK.
 On WebKitGTK, check the slides after a drop (Web Animations on `transform` and
 `clip-path`), the CSS `translate` property moving the drag preview, pointer capture on
 the grid for drags out of Add panel, and the cursor while the pointer is captured.
+
+## Compressed video (2026-11-30)
+
+The Image panel decodes H.264, H.265 and VP9 with the window's `VideoDecoder`. Check
+that WebKitGTK has it: WebCodecs must be built in, and its decoders come from GStreamer
+(`gst-libav`, or VA-API's), which the person must have installed. If it is missing,
+decoding in the processor (dav1d for AV1, and the others likewise) is the fallback
+`docs/learnings.md` describes.
