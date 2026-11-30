@@ -23,10 +23,13 @@ const MARGIN = 24;
 /** The most a fitted graph is enlarged. */
 const MOST_FIT = 1.25;
 /**
- * The least a graph is shrunk to fit: below it names cannot be read, so a larger graph
- * is shown from its start at this size, to be moved by hand.
+ * The least a graph is shrunk to fit: below it, names (12 px, services 11 px) fall under
+ * 11 px and cannot be read at a bench, so a larger graph is shown from its start at this
+ * size, to be moved by hand or zoomed out with the buttons.
  */
-const LEAST_FIT = 0.6;
+const LEAST_FIT = 1;
+/** How much each press of + or − zooms. */
+const ZOOM_STEP = 1.25;
 const LEAST_ZOOM = 0.05;
 const MOST_ZOOM = 4;
 
@@ -66,7 +69,7 @@ function measure(text: string): number {
 export default function TopicGraphPanel({
   context,
 }: PanelProps<TopicGraphConfig>) {
-  const { data, config, topics, source } = context;
+  const { data, config, setConfig, topics, source } = context;
   const [heard, setHeard] = useState<Heard>({ state: "waiting" });
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -143,7 +146,15 @@ export default function TopicGraphPanel({
       {heard.state === "graph" &&
         laid &&
         (laid.vertices.length > 0 ? (
-          <Drawing laid={laid} heard={heard.graph} schemaOf={schemaOf} />
+          <Drawing
+            laid={laid}
+            heard={heard.graph}
+            schemaOf={schemaOf}
+            services={config.showServices}
+            onServices={(showServices) =>
+              setConfig((now) => ({ ...now, showServices }))
+            }
+          />
         ) : (
           <Quiet>
             {heard.graph.topics.length === 0 &&
@@ -167,10 +178,14 @@ function Drawing({
   laid,
   heard,
   schemaOf,
+  services,
+  onServices,
 }: {
   laid: Laid;
   heard: GraphAnswer;
   schemaOf: ReadonlyMap<string, string>;
+  services: boolean;
+  onServices: (shown: boolean) => void;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const layer = useRef<SVGGElement>(null);
@@ -254,6 +269,38 @@ function Drawing({
     return () => element.removeEventListener("wheel", onWheel);
   }, [apply]);
 
+  /** Zooms about the middle of the panel, as the buttons and keys do. */
+  const zoomBy = useCallback(
+    (factor: number) => {
+      const box = frame.current?.getBoundingClientRect();
+      if (!box) return;
+      const v = view.current;
+      const k = Math.min(MOST_ZOOM, Math.max(LEAST_ZOOM, v.k * factor));
+      const px = box.width / 2;
+      const py = box.height / 2;
+      view.current = {
+        k,
+        x: px - ((px - v.x) * k) / v.k,
+        y: py - ((py - v.y) * k) / v.k,
+      };
+      apply();
+      setFitted(false);
+    },
+    [apply],
+  );
+  const fitAgain = () => {
+    setFitted(true);
+    fit();
+  };
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "+" || event.key === "=") zoomBy(ZOOM_STEP);
+    else if (event.key === "-" || event.key === "_") zoomBy(1 / ZOOM_STEP);
+    else if (event.key === "0") fitAgain();
+    else return;
+    event.preventDefault();
+  };
+
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const onPointerDown = (event: React.PointerEvent) => {
     if (event.button !== 0) return;
@@ -282,10 +329,14 @@ function Drawing({
   const words = hovered ? said(hovered, laid, heard, schemaOf) : null;
 
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: moving and zooming the graph by pointer; double-click fits it, as the Fit button does
     <div
       ref={frame}
-      className="relative min-h-0 flex-1 cursor-grab touch-none select-none active:cursor-grabbing"
+      role="application"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: focused to zoom with + and − and fit with 0, as the buttons do
+      tabIndex={0}
+      aria-label="Topic graph: drag to move, + and − to zoom, 0 to fit"
+      onKeyDown={onKeyDown}
+      className={`relative min-h-0 flex-1 cursor-grab touch-none select-none active:cursor-grabbing ${FOCUS_INSET}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -360,27 +411,89 @@ function Drawing({
           {words}
         </p>
       )}
-      {!fitted && (
+      <div
+        role="toolbar"
+        aria-label="Graph view"
+        className="absolute top-2 right-2 flex items-center gap-1.5"
+        onPointerDown={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
         <button
           type="button"
-          data-testid="topic-graph-fit"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={() => {
-            setFitted(true);
-            fit();
-          }}
+          data-testid="topic-graph-services"
+          aria-pressed={services}
+          onClick={() => onServices(!services)}
+          title={
+            services
+              ? "Hide the services each node answers"
+              : "List the services each node answers"
+          }
           className={clsx(
             PILL_BUTTON,
             HAIRLINE,
-            "absolute top-2 right-2 bg-white px-3 text-zinc-700 hover:bg-zinc-50",
+            "bg-white px-3 tracking-tight",
+            services
+              ? "text-indigo-600 hover:bg-indigo-50"
+              : "text-zinc-600 hover:bg-zinc-50",
           )}
         >
-          Fit
+          Services
         </button>
-      )}
+        <div
+          className={clsx(
+            "flex h-7 items-center rounded-full bg-white",
+            HAIRLINE,
+          )}
+        >
+          <button
+            type="button"
+            data-testid="topic-graph-zoom-out"
+            aria-label="Zoom out"
+            title="Zoom out (−)"
+            onClick={() => zoomBy(1 / ZOOM_STEP)}
+            className={ZOOM_BUTTON}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            data-testid="topic-graph-fit"
+            aria-pressed={fitted}
+            title="Fit the graph to the panel (0)"
+            onClick={fitAgain}
+            className={clsx(
+              PILL_BUTTON,
+              "rounded-none px-1.5 text-[12px] tracking-tight",
+              fitted ? "text-zinc-400" : "text-zinc-700 hover:text-zinc-900",
+            )}
+          >
+            Fit
+          </button>
+          <button
+            type="button"
+            data-testid="topic-graph-zoom-in"
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+            onClick={() => zoomBy(ZOOM_STEP)}
+            className={ZOOM_BUTTON}
+          >
+            +
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
+
+/** The + and − at either end of the zoom pill. */
+const ZOOM_BUTTON = clsx(
+  PILL_BUTTON,
+  "w-7 justify-center text-[15px] leading-none text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900",
+);
+
+/** The keyboard's ring drawn inside the graph, which fills its panel to the edges. */
+const FOCUS_INSET =
+  "outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 focus-visible:ring-inset";
 
 const SHAPE = {
   node: { fill: "#ffffff", stroke: "#d4d4d8", text: "#18181b", round: 6 },

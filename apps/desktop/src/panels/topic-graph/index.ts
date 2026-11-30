@@ -10,8 +10,8 @@ export type { TopicGraphConfig } from "./graph";
 /**
  * The live source's nodes, topics and services as a graph. Foxglove keeps its choices
  * in the panel alone (its default settings are `{}`); here they are kept under the
- * names it gives them, so they last. A layout of Foxglove's opens with every topic and
- * the services shown, as Foxglove's does, but left to right where Foxglove goes top to
+ * names it gives them, so they last. A layout of Foxglove's opens with every topic shown,
+ * as Foxglove's does, but services hidden (the Services button shows them) and left to right where Foxglove goes top to
  * bottom: a dashboard's panels are wider than tall, and a layer of a dozen topics laid
  * across one is too wide to read once fitted.
  */
@@ -22,7 +22,9 @@ export default definePanel<TopicGraphConfig>({
   sources: ["bridge", "rosbridge", "file"],
   defaultConfig: {
     topicVisibility: "all",
-    showServices: true,
+    // Off, unlike Foxglove's: every ROS 2 node answers seven parameter services, which
+    // swamp the graph; the panel's Services button lists them in one press.
+    showServices: false,
     lrOrientation: true,
   },
   settings: () => [
