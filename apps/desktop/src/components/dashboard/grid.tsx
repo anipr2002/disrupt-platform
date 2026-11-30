@@ -16,9 +16,11 @@ import { createPortal } from "react-dom";
 import { type Aim, aimAt, type TabExtent } from "@/lib/dashboard/landing";
 import {
   activate as activateIn,
+  changePanel,
   type DividerPlace,
   dragDivider,
   evenSizes,
+  findPanel,
   type Landing,
   landMoved,
   landPanel,
@@ -91,6 +93,12 @@ export interface NewPanelDrag {
   make: () => Panel;
   /** Called once the press has become a drag, so the menu it came from can close. */
   onStart?: () => void;
+  /**
+   * What dropping it on the middle of `target` makes of that panel instead of adding a
+   * new one, with the words for it (`"Add to Plot"`), or null where it goes in as a new
+   * tab. A topic dragged onto a Plot adds a series this way.
+   */
+  onto?: (target: Panel) => { panel: Panel; action: string } | null;
 }
 
 /** What the dashboard around the grid can ask of it. */
@@ -120,6 +128,44 @@ const zoneName = (landing: Landing) =>
     : landing.kind === "edge"
       ? `edge-${landing.edge}`
       : landing.kind;
+
+/** What letting go of a dragged panel does there, as the card beside the pointer says it. */
+function actionOf(landing: Landing): string {
+  switch (landing.kind) {
+    case "zone":
+      return ZONE_ACTIONS[landing.zone];
+    case "strip":
+      return "Stack as tab";
+    case "edge":
+      return `Along the ${landing.edge} edge`;
+    case "page":
+      return "Into this tab";
+    case "whole":
+      return "";
+  }
+}
+
+const ZONE_ACTIONS: Record<Zone, string> = {
+  left: "Split left",
+  right: "Split right",
+  top: "Split above",
+  bottom: "Split below",
+  center: "Stack as tab",
+};
+
+/**
+ * Takes the click a drag from outside the grid ends in, so the row it started on, such
+ * as a topic's, does not also take it as a press.
+ */
+function swallowClick() {
+  const swallow = (event: MouseEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+  };
+  window.addEventListener("click", swallow, { capture: true, once: true });
+  // A drop with no click after it leaves nothing waiting.
+  setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+}
 
 /** How far an arrow key moves a divider, as a share of its split; Shift moves more. */
 const KEY_STEP = 0.02;
@@ -460,6 +506,10 @@ export function DashboardGrid({
     let fresh: Panel | null = null;
     let aimKey: string | null = null;
     let aim: Aim | null = null;
+    /** A panel a new one is dropped into, as it would become (`NewPanelDrag.onto`). */
+    let into: { target: string; panel: Panel } | null = null;
+    /** What the card beside the pointer says when nothing is aimed at. */
+    let restingType = "";
     const tabs = new Map<string, TabExtent[]>();
     const dimmed: HTMLElement[] = [];
 
@@ -485,10 +535,21 @@ export function DashboardGrid({
       return found;
     };
 
+    /** Says on the card what letting go here does, measured again for its new width. */
+    const sayAction = (action: string) => {
+      const typeEl = previewTypeRef.current;
+      if (!typeEl || typeEl.textContent === action) return;
+      typeEl.textContent = action;
+      typeEl.hidden = action === "";
+      size = { width: preview.offsetWidth, height: preview.offsetHeight };
+    };
+
     const hideAim = () => {
       aim = null;
+      into = null;
       overlay.hidden = true;
       caret.hidden = true;
+      sayAction(restingType);
     };
 
     /** Outlines where the panel would land, when it changes; never at every move. */
@@ -505,6 +566,29 @@ export function DashboardGrid({
       aimKey = key;
       if (!found) return hideAim();
       const tree = layoutRef.current;
+      // The middle of a panel that can take what is dragged takes it into itself.
+      const onto = source.kind === "new" ? source.item.onto : undefined;
+      if (
+        onto &&
+        found.landing.kind === "zone" &&
+        found.landing.zone === "center"
+      ) {
+        const target = findPanel(tree, found.landing.target);
+        const made = target ? onto(target) : null;
+        const rect = target && placedNow.current.panels.get(target.id);
+        if (target && made && rect) {
+          overlay.hidden = false;
+          overlay.dataset.zone = "into";
+          overlay.dataset.target = target.id;
+          placeElement(overlay, rect);
+          caret.hidden = true;
+          aim = found;
+          into = { target: target.id, panel: made.panel };
+          sayAction(made.action);
+          return;
+        }
+      }
+      into = null;
       const id = movingId ?? fresh?.id;
       const next = movingId
         ? landMoved(tree, movingId, found.landing)
@@ -528,6 +612,15 @@ export function DashboardGrid({
       caret.hidden = !found.caret;
       if (found.caret) placeElement(caret, found.caret);
       aim = found;
+      // A panel made from a topic says which panel it will be, then where.
+      const action = actionOf(found.landing);
+      sayAction(
+        !action
+          ? restingType
+          : onto && restingType
+            ? `${restingType} · ${action.toLowerCase()}`
+            : action,
+      );
     };
 
     /** Puts the card just off the pointer, on the side with room for it. */
@@ -576,9 +669,10 @@ export function DashboardGrid({
       const type =
         source.kind === "move" ? typeTitle(source.panel) : source.item.type;
       if (previewTitleRef.current) previewTitleRef.current.textContent = title;
+      restingType = type === title ? "" : type;
       if (previewTypeRef.current) {
-        previewTypeRef.current.textContent = type === title ? "" : type;
-        previewTypeRef.current.hidden = type === title;
+        previewTypeRef.current.textContent = restingType;
+        previewTypeRef.current.hidden = restingType === "";
       }
       preview.hidden = false;
       size = { width: preview.offsetWidth, height: preview.offsetHeight };
@@ -617,14 +711,22 @@ export function DashboardGrid({
         return;
       }
       const landing = drop ? aim?.landing : undefined;
+      const dropInto = drop ? into : null;
       hideAim();
       preview.hidden = true;
       shield.hidden = true;
       (capture ?? container).style.cursor = "";
       delete container.dataset.dragging;
       for (const element of dimmed) delete element.dataset.dragSource;
-      if (!landing) return;
+      if (!capture) swallowClick();
       const tree = layoutRef.current;
+      if (dropInto) {
+        const next = changePanel(tree, dropInto.target, () => dropInto.panel);
+        if (next !== tree) onLayout(next);
+        onFocus(dropInto.target);
+        return;
+      }
+      if (!landing) return;
       const panel = source.kind === "move" ? source.panel : source.item.make();
       const next =
         source.kind === "move"

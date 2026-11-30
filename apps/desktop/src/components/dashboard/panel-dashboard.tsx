@@ -33,14 +33,17 @@ import {
   suggestionLabel,
   suggestPanels,
 } from "@/lib/dashboard/suggest";
+import { followTopicDrags } from "@/lib/dashboard/topic-drag";
 import { VariableStore, type Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import { actFor } from "@/lib/live/panel-act";
 import type { PanelData, PanelMoment, Source, Topic } from "@/panels/context";
+import type { Dropped } from "@/panels/describe";
+import { panelTypeFor } from "@/panels/hooks";
 import { type PanelEnvironment, RegistryPanel } from "@/panels/host";
 import { PANELS } from "@/panels/list";
 import { foxgloveName } from "@/panels/names";
-import { findDefinition } from "@/panels/registry";
+import { dropOnto, findDefinition, titleOf } from "@/panels/registry";
 import { SettingsPanel } from "@/panels/settings/settings-panel";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
 import { FOCUS, HAIRLINE, PILL_BUTTON } from "../ui/styles";
@@ -53,6 +56,9 @@ import {
 } from "./panel-menu";
 
 const NONE: Variables = {};
+
+/** Panels a topic dropped on adds to, rather than replaces what they show. */
+const ADDS_TO = new Set(["Plot", "StateTransitions", "3D", "map"]);
 
 /** The most arrangements kept to undo. */
 const MOST_UNDO = 100;
@@ -352,6 +358,50 @@ export function PanelDashboard({
     change(next);
     onFocus(panel.id);
   };
+
+  // ── Topics and paths dragged in ─────────────────────────────────────────────────
+  /** A new panel for what was dropped: the one its schema suits (`panelTypeFor`). */
+  const panelFromDrop = (dropped: Dropped): NewPanel => {
+    const suited = findDefinition(PANELS, panelTypeFor(dropped));
+    const type =
+      suited?.sources.includes(source.kind) === true
+        ? suited.type
+        : "RawMessages";
+    const config =
+      dropOnto(PANELS, type, {}, dropped) ??
+      (findDefinition(PANELS, type)?.defaultConfig as Config | undefined) ??
+      {};
+    return { kind: "panel", type, config };
+  };
+  const dragTopic = (event: PointerEvent, dropped: Dropped) => {
+    const made = panelFromDrop(dropped);
+    gridHandle.current?.dragNew(event, {
+      title: dropped.path ?? dropped.topic,
+      type: made.kind === "panel" ? titleOf(PANELS, made.type) : "",
+      make: () => withId(made),
+      onto: (target) => {
+        if (target.kind !== "panel") return null;
+        const config = dropOnto(PANELS, target.type, target.config, dropped);
+        if (!config) return null;
+        const title = titleOf(PANELS, target.type);
+        return {
+          panel: { ...target, config },
+          action: ADDS_TO.has(target.type)
+            ? `Add to ${title}`
+            : `Show in ${title}`,
+        };
+      },
+    });
+  };
+  const dragTopicNow = useRef(dragTopic);
+  dragTopicNow.current = dragTopic;
+  useEffect(
+    () =>
+      followTopicDrags((event, dropped) =>
+        dragTopicNow.current(event, dropped),
+      ),
+    [],
+  );
 
   // ── Drawing panels ──────────────────────────────────────────────────────────────
   const draw = (panel: Panel): ReactNode => {
