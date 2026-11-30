@@ -23,13 +23,12 @@
 //!
 //! it waits, given `after`, up to [`CHANGE_WAIT`] for anything newer and otherwise answers
 //! `{"seq","unchanged":true}`. Each topic's history is thinned to what the region can
-//! show (`docs/plan.md`, rule 1): a point is kept when it is more than [`TOLERANCE_PX`]
-//! from the last kept, or where the line enters or leaves the region, and points outside
-//! it only where the line could cross it; where the line comes back over pixels it drew
-//! before (another lap, a receiver standing still) it breaks and is let go until it
-//! leaves them, so what is sent is bounded by the pixels covered, not by the laps; at
-//! most [`MOST_POINTS`] across the topics,
-//! made coarser until they fit. A topic's geometry is sent only when its version, which
+//! show (`docs/plan.md`, rule 1): each segment of the line is sent only if it reaches a
+//! cell of a few pixels that no segment before it reached and could be seen in the
+//! region at all, so a lap over the same road or a receiver standing still costs nothing
+//! and what is sent is bounded by the pixels the line covers; where segments were let go
+//! the line breaks. At most [`MOST_POINTS`] across the topics: past that the cells are
+//! made coarser, so the line becomes a band, never a shortcut. A topic's geometry is sent only when its version, which
 //! changes with its fixes and the region, differs from the one the panel says it holds
 //! (`known`). The answer is laid out so, little endian:
 //!
@@ -82,7 +81,7 @@ use tiles::{TileAsk, Tiles};
 pub const CHANGE_WAIT: Duration = Duration::from_secs(1);
 /// The most fixes a topic keeps; past this, its newest.
 pub const MOST_FIXES: usize = 1_000_000;
-/// How far apart, in pixels, two points of a history must be for both to be drawn.
+/// How far apart, in pixels, two points of a GeoJSON ring must be for both to be drawn.
 pub const TOLERANCE_PX: f64 = 0.75;
 /// The most points of history an answer carries across its topics.
 pub const MOST_POINTS: usize = 200_000;
@@ -413,32 +412,32 @@ fn outcode([x, y]: [f64; 2], w: f64, h: f64) -> u8 {
     code
 }
 
-/// The cells of a region, each remembering the first kept point that reached it, so a line
-/// that comes back over what it already drew (another lap of the same road, a receiver
-/// standing still) is let go there: the points sent are bounded by the pixels the line
-/// covers, not by how often it covered them.
+/// The cells of a region a line has been drawn through, so a stretch that only goes over
+/// what was drawn before (another lap of the same road, a receiver standing still) is let
+/// go: the points sent are bounded by the pixels the line covers, not by how often it
+/// covered them.
 struct Cover {
-    cells: Vec<u32>,
+    cells: Vec<bool>,
     columns: usize,
     rows: usize,
     size: f64,
 }
 
 /// The most cells a cover holds; larger regions get larger cells.
-const MOST_CELLS: f64 = 2_000_000.0;
+const MOST_CELLS: f64 = 4_000_000.0;
 /// A cover's cell, in pixels: the width of the line drawn and a pixel either side, so two
 /// laps closer than that, which no one could tell apart, are drawn as one.
 const CELL_PX: f64 = 3.0;
-/// Kept points this recent may share a cell with the next without it counting as drawn.
-const RECENT: u32 = 3;
+/// The most cells looked at along one segment.
+const MOST_STEPS: f64 = 4096.0;
 
 impl Cover {
-    fn new(w: f64, h: f64) -> Self {
-        let size = CELL_PX.max((w * h / MOST_CELLS).sqrt());
+    fn new(w: f64, h: f64, size: f64) -> Self {
+        let size = size.max((w * h / MOST_CELLS).sqrt());
         let columns = (w / size).ceil().max(1.0) as usize + 1;
         let rows = (h / size).ceil().max(1.0) as usize + 1;
         Self {
-            cells: vec![0; columns * rows],
+            cells: vec![false; columns * rows],
             columns,
             rows,
             size,
@@ -452,106 +451,103 @@ impl Cover {
         let (column, row) = ((x / self.size) as usize, (y / self.size) as usize);
         (column < self.columns && row < self.rows).then(|| row * self.columns + column)
     }
+
+    /// Marks the cells of the region the segment from `a` to `b` passes through; whether
+    /// any of them had not been reached before.
+    fn mark(&mut self, a: [f64; 2], b: [f64; 2]) -> bool {
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let steps = (length / (self.size * 0.5)).ceil().clamp(1.0, MOST_STEPS) as usize;
+        let mut fresh = false;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let point = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            if let Some(cell) = self.index(point)
+                && !self.cells[cell]
+            {
+                self.cells[cell] = true;
+                fresh = true;
+            }
+        }
+        fresh
+    }
 }
 
 /// Where a line breaks in the points sent: the next point starts a new line.
 const BREAK: f32 = f32::NAN;
 
-/// The points of a line worth drawing, in order, appended to `out` as f32 pairs; how many,
-/// breaks included. Within `region` (`w` × `h` from the origin; none for no clipping), a
-/// point is kept when it is `tolerance` or further from the last kept, and, given a
-/// `cover`, not where the line comes back over cells it drew before: there it breaks
-/// (a NaN pair) and starts again exactly where it leaves them. Outside the region, a
-/// point is kept only where the line from the last kept could cross the region, with the
-/// point before it, so no kept segment cuts a corner the line went around. The last point
-/// is always kept.
-fn thin(
+/// The points of a history worth drawing in a region `w` × `h` from the origin, in order,
+/// appended to `out` as f32 pairs; how many, breaks included. Each segment of the line is
+/// drawn only if it reaches a cell of `cover` that no segment before it reached; one with
+/// both ends outside on the same side of the region is not drawn, as it cannot be seen.
+/// Where drawing starts again after segments let go, the line breaks (a NaN pair) and
+/// starts exactly at the point before.
+fn thin_history(
     points: impl Iterator<Item = [f64; 2]>,
-    region: Option<(f64, f64)>,
-    tolerance: f64,
-    mut cover: Option<&mut Cover>,
+    w: f64,
+    h: f64,
+    cover: &mut Cover,
     out: &mut Vec<f32>,
 ) -> usize {
     let start = out.len();
-    let tolerance2 = tolerance * tolerance;
-    let mut last: Option<([f64; 2], u8)> = None;
-    let mut held: Option<([f64; 2], u8)> = None;
-    // Passing over what was drawn before: the next point kept starts a new line.
-    let mut skipping = false;
-    let mut kept: u32 = 0;
-    let code_of = |point: [f64; 2]| region.map_or(0, |(w, h)| outcode(point, w, h));
-    let push = |out: &mut Vec<f32>, point: [f64; 2], kept: &mut u32| {
+    let push = |out: &mut Vec<f32>, point: [f64; 2]| {
         out.push(point[0] as f32);
         out.push(point[1] as f32);
-        *kept += 1;
     };
+    // The point before, its place against the region, and whether it was sent.
+    let mut before: Option<([f64; 2], u8, bool)> = None;
     for point in points {
-        let code = code_of(point);
-        let Some((_, kept_code)) = last else {
-            push(out, point, &mut kept);
-            last = Some((point, code));
+        let code = outcode(point, w, h);
+        let drawn = match before {
+            None => {
+                if let Some(cell) = cover.index(point) {
+                    cover.cells[cell] = true;
+                }
+                push(out, point);
+                before = Some((point, code, true));
+                continue;
+            }
+            // Both ends on one side of the region: it cannot be seen.
+            Some((_, before_code, _)) if before_code & code != 0 => false,
+            Some((from, _, _)) => cover.mark(from, point),
+        };
+        let Some((from, _, sent)) = before else {
             continue;
         };
-        if code == 0 {
-            if let Some(cover) = cover.as_deref_mut()
-                && let Some(cell) = cover.index(point)
-            {
-                let mark = cover.cells[cell];
-                if mark != 0 && mark + RECENT < kept + 1 {
-                    held = Some((point, code));
-                    skipping = true;
-                    continue;
-                }
-                if mark == 0 {
-                    cover.cells[cell] = kept + 1;
-                }
-            }
-            if skipping {
-                // Leaving what was drawn: a new line from the last point passed over.
+        if drawn {
+            if !sent {
                 out.push(BREAK);
                 out.push(BREAK);
-                if let Some((before, before_code)) = held {
-                    push(out, before, &mut kept);
-                    last = Some((before, before_code));
-                }
-                skipping = false;
-            } else if let Some((before, before_code)) = held
-                && before_code != 0
-            {
-                // Coming back in: the point outside before this one first, exactly.
-                push(out, before, &mut kept);
-                last = Some((before, before_code));
+                push(out, from);
             }
-            let from = last.map_or(point, |(from, _)| from);
-            let (dx, dy) = (point[0] - from[0], point[1] - from[1]);
-            if dx * dx + dy * dy >= tolerance2 {
-                push(out, point, &mut kept);
-                last = Some((point, code));
+            push(out, point);
+        }
+        before = Some((point, code, drawn));
+    }
+    (out.len() - start) / 2
+}
+
+/// A ring of a shape, each point kept when it is `tolerance` or further from the last
+/// kept, and the last always; how many.
+fn thin_ring(points: impl Iterator<Item = [f64; 2]>, tolerance: f64, out: &mut Vec<f32>) -> usize {
+    let start = out.len();
+    let mut last: Option<[f64; 2]> = None;
+    let mut held: Option<[f64; 2]> = None;
+    for point in points {
+        match last {
+            Some(from) if (point[0] - from[0]).hypot(point[1] - from[1]) < tolerance => {
+                held = Some(point);
+            }
+            _ => {
+                out.push(point[0] as f32);
+                out.push(point[1] as f32);
+                last = Some(point);
                 held = None;
-            } else {
-                held = Some((point, code));
             }
-        } else if kept_code & code != 0 && !skipping {
-            // From the last kept to here stays on one side of the region.
-            held = Some((point, code));
-        } else {
-            if skipping {
-                out.push(BREAK);
-                out.push(BREAK);
-                skipping = false;
-            }
-            if let Some((before, _)) = held {
-                push(out, before, &mut kept);
-            }
-            push(out, point, &mut kept);
-            last = Some((point, code));
-            held = None;
         }
     }
-    if let Some((point, _)) = held
-        && !skipping
-    {
-        push(out, point, &mut kept);
+    if let Some(point) = held {
+        out.push(point[0] as f32);
+        out.push(point[1] as f32);
     }
     (out.len() - start) / 2
 }
@@ -776,21 +772,23 @@ impl Map {
                 let (w, h) = (x1 - x0, y1 - y0);
                 let to_px = |[x, y]: [f64; 2]| [x * scale - x0, y * scale - y0];
                 let start = floats.len();
-                let mut tolerance = TOLERANCE_PX;
+                // Past the budget, coarser cells: the line is drawn as a band, never as a
+                // shortcut across what it did.
+                let mut cell = CELL_PX;
                 loop {
                     floats.truncate(start);
-                    let mut cover = Cover::new(w, h);
-                    count = thin(
+                    let mut cover = Cover::new(w, h, cell);
+                    count = thin_history(
                         track.fixes.iter().map(|fix| to_px(fix.at)),
-                        Some((w, h)),
-                        tolerance,
-                        Some(&mut cover),
+                        w,
+                        h,
+                        &mut cover,
                         &mut floats,
                     );
-                    if count <= budget || tolerance > 1e6 {
+                    if count <= budget || cell > 1024.0 {
                         break;
                     }
-                    tolerance *= 2.0;
+                    cell *= 2.0;
                 }
                 for shape in &track.shapes {
                     let rings: Vec<usize> = shape
@@ -806,13 +804,7 @@ impl Map {
                                 ring.len()
                             } else {
                                 // Shapes are not clipped: a ring is drawn whole or not at all.
-                                thin(
-                                    ring.iter().map(|p| to_px(*p)),
-                                    None,
-                                    TOLERANCE_PX,
-                                    None,
-                                    &mut floats,
-                                )
+                                thin_ring(ring.iter().map(|p| to_px(*p)), TOLERANCE_PX, &mut floats)
                             }
                         })
                         .collect();
