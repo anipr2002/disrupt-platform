@@ -6,6 +6,15 @@ import type { DataLink } from "@/lib/datalink/client";
 import type { Playback } from "@/lib/live/bridge";
 import type { SourceSession } from "@/lib/live/panel-data";
 import {
+  clockText,
+  dayText,
+  elapsedShape,
+  elapsedText,
+  isClockTime,
+} from "@/lib/live/playback-time";
+import {
+  ArrowLeft2Icon,
+  ArrowRight2Icon,
   PauseIcon,
   PlayIcon,
   RectangleRepeatIcon,
@@ -18,7 +27,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select";
-import { FOCUS, ICON_BUTTON, NUMBER } from "../ui/styles";
+import {
+  FLOATING,
+  FOCUS,
+  ICON_BUTTON,
+  NUMBER,
+  PILL_BUTTON,
+  PRESS,
+} from "../ui/styles";
 
 /** Foxglove's playback speeds. */
 export const SPEEDS = [
@@ -29,14 +45,6 @@ const MS = 1_000_000n;
 
 /** A speed as the bar shows it: `0.01×`, `1×`. */
 const speedText = (speed: number) => `${speed}×`;
-
-/** Seconds into the recording, to the millisecond: `12.345 s`. */
-function secondsText(ns: bigint): string {
-  const ms = ns / MS;
-  const whole = ms / 1000n;
-  const part = (ms % 1000n).toString().padStart(3, "0");
-  return `${whole}.${part}`;
-}
 
 /** The next speed up or down Foxglove's steps from `speed`. */
 function stepSpeed(speed: number, up: boolean): number {
@@ -89,6 +97,14 @@ export function PlaybackBar({
   const headRef = useRef<HTMLDivElement>(null);
   const fillRef = useRef<HTMLDivElement>(null);
   const timeRef = useRef<HTMLSpanElement>(null);
+  const clockRef = useRef<HTMLSpanElement>(null);
+  const dayRef = useRef<HTMLSpanElement>(null);
+  const hoverRef = useRef<HTMLDivElement>(null);
+  const hoverTextRef = useRef<HTMLSpanElement>(null);
+  // Elapsed time keeps the shape and width of the length, so nothing beside it moves.
+  const shape = elapsedShape(length);
+  const lengthText = elapsedText(length, shape);
+  const clocked = isClockTime(startNs);
 
   // The plots show the whole recording, as Foxglove's Plot does for a file.
   useEffect(() => {
@@ -134,34 +150,53 @@ export function PlaybackBar({
       const percent = `${Math.min(100, Math.max(0, done * 100))}%`;
       if (headRef.current) headRef.current.style.left = percent;
       if (fillRef.current) fillRef.current.style.width = percent;
-      if (timeRef.current) {
-        const text = secondsText(at - startNs);
-        if (timeRef.current.textContent !== text)
-          timeRef.current.textContent = text;
+      const put = (element: HTMLElement | null, text: string) => {
+        if (element && element.textContent !== text) element.textContent = text;
+      };
+      put(timeRef.current, elapsedText(at - startNs, shape));
+      if (clocked) {
+        put(clockRef.current, clockText(at));
+        put(dayRef.current, dayText(at));
       }
       frame = requestAnimationFrame(draw);
     };
     draw();
     return () => cancelAnimationFrame(frame);
-  }, [now, length, startNs]);
+  }, [now, length, startNs, shape, clocked]);
+
+  // Play at the end starts again from the start, as every player does.
+  const toggle = useCallback(() => {
+    if (!playback.playing && now() >= endNs - MS)
+      change({ seekNs: startNs, playing: true });
+    else change({ playing: !playback.playing });
+  }, [playback.playing, now, endNs, startNs, change]);
+
+  const seekBy = useCallback(
+    (ns: bigint) => {
+      let next = now() + ns;
+      if (next < startNs) next = startNs;
+      if (next > endNs) next = endNs;
+      change({ seekNs: next });
+    },
+    [now, startNs, endNs, change],
+  );
 
   // Foxglove's keys.
-  const latest = useRef({ playback, change, now });
-  latest.current = { playback, change, now };
+  const latest = useRef({ playback, change, toggle, seekBy });
+  latest.current = { playback, change, toggle, seekBy };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (typing(event.target) || event.metaKey || event.ctrlKey) return;
-      const { playback: shown, change: ask, now: at } = latest.current;
-      const seekBy = (ns: bigint) => {
-        let next = at() + ns;
-        if (next < shown.startNs) next = shown.startNs;
-        if (next > shown.endNs) next = shown.endNs;
-        ask({ seekNs: next });
-      };
+      const {
+        playback: shown,
+        change: ask,
+        toggle: play,
+        seekBy,
+      } = latest.current;
       const step = event.altKey ? 500n : event.shiftKey ? 10n : 100n;
       switch (event.key) {
         case " ":
-          ask({ playing: !shown.playing });
+          play();
           break;
         case "ArrowLeft":
           seekBy(-step * MS);
@@ -201,34 +236,112 @@ export function PlaybackBar({
     change({ seekNs: startNs + BigInt(Math.round(Number(length) * share)) });
   };
 
+  // Where the pointer is over the track, in elapsed and clock time, drawn outside React.
+  const showHover = (clientX: number) => {
+    const track = trackRef.current;
+    const hover = hoverRef.current;
+    if (!track || !hover || length <= 0n) return;
+    const box = track.getBoundingClientRect();
+    const share = Math.min(1, Math.max(0, (clientX - box.left) / box.width));
+    const at = BigInt(Math.round(Number(length) * share));
+    hover.style.left = `${share * 100}%`;
+    hover.hidden = false;
+    if (hoverTextRef.current)
+      hoverTextRef.current.textContent = clocked
+        ? `${elapsedText(at, shape)} · ${clockText(startNs + at)}`
+        : elapsedText(at, shape);
+  };
+  const hideHover = () => {
+    if (hoverRef.current) hoverRef.current.hidden = true;
+  };
+
   return (
     <div
       data-testid="playback-bar"
       data-playing={playback.playing}
-      className="flex h-11 shrink-0 items-center gap-3 border-t border-zinc-100 px-4"
+      className="@container flex h-11 shrink-0 items-center gap-3 border-t border-zinc-100 px-4"
     >
-      <button
-        type="button"
-        data-testid="play"
-        aria-label={playback.playing ? "Pause" : "Play"}
-        aria-keyshortcuts="Space"
-        title={`${playback.playing ? "Pause" : "Play"} (Space)`}
-        onClick={() => change({ playing: !playback.playing })}
-        className={`-ml-1.5 ${ICON_BUTTON}`}
+      <div className="-ml-1.5 flex shrink-0 items-center gap-0.5 [&_button:not([data-testid=play])]:text-zinc-600 [&_button:not([data-testid=play])_path]:opacity-100">
+        <button
+          type="button"
+          data-testid="playback-start"
+          aria-label="Jump to start"
+          aria-keyshortcuts="Home"
+          title="Jump to start (Home)"
+          onClick={() => change({ seekNs: startNs })}
+          className={`hidden @2xl:grid ${ICON_BUTTON}`}
+        >
+          <span aria-hidden className="flex items-center">
+            <span className="h-2.5 w-[1.5px] rounded-full bg-current" />
+            <ArrowLeft2Icon className="-ml-0.5 size-4" />
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="playback-back"
+          aria-label="Back 100 ms"
+          aria-keyshortcuts="ArrowLeft"
+          title="Back 100 ms (←; Shift 10 ms, Alt 500 ms)"
+          onClick={() => seekBy(-100n * MS)}
+          className={ICON_BUTTON}
+        >
+          <ArrowLeft2Icon className="size-4" />
+        </button>
+        <button
+          type="button"
+          data-testid="play"
+          aria-label={playback.playing ? "Pause" : "Play"}
+          aria-keyshortcuts="Space"
+          title={`${playback.playing ? "Pause" : "Play"} (Space)`}
+          onClick={toggle}
+          className={`relative grid size-7 place-items-center rounded-full bg-zinc-900 text-white after:absolute after:-inset-1.5 hover:bg-zinc-700 ${PRESS} ${FOCUS}`}
+        >
+          {playback.playing ? (
+            <PauseIcon className="size-3.5 [&_path]:opacity-100" />
+          ) : (
+            // A triangle looks centred a little right of its box's centre.
+            <PlayIcon className="ml-px size-3.5 [&_path]:opacity-100" />
+          )}
+        </button>
+        <button
+          type="button"
+          data-testid="playback-forward"
+          aria-label="Forward 100 ms"
+          aria-keyshortcuts="ArrowRight"
+          title="Forward 100 ms (→; Shift 10 ms, Alt 500 ms)"
+          onClick={() => seekBy(100n * MS)}
+          className={ICON_BUTTON}
+        >
+          <ArrowRight2Icon className="size-4" />
+        </button>
+      </div>
+      <p
+        className="flex shrink-0 items-baseline gap-2 text-[13px] text-zinc-500"
+        title={
+          clocked
+            ? `Started ${dayText(startNs)} ${clockText(startNs)}`
+            : undefined
+        }
       >
-        {playback.playing ? (
-          <PauseIcon className="size-4" />
-        ) : (
-          <PlayIcon className="size-4" />
+        <span className="whitespace-nowrap">
+          <span
+            ref={timeRef}
+            data-testid="playback-time"
+            style={{ minWidth: `${lengthText.length}ch` }}
+            className={`inline-block text-right text-zinc-900 ${NUMBER}`}
+          />{" "}
+          <span className={NUMBER}>/ {lengthText}</span>
+          {shape === "s" && " s"}
+        </span>
+        {clocked && (
+          <span
+            data-testid="playback-clock"
+            className={`hidden whitespace-nowrap text-zinc-400 @3xl:inline ${NUMBER}`}
+          >
+            <span ref={dayRef} className="hidden @5xl:inline" />{" "}
+            <span ref={clockRef} />
+          </span>
         )}
-      </button>
-      <p className="shrink-0 text-[13px] text-zinc-500">
-        <span
-          ref={timeRef}
-          data-testid="playback-time"
-          className={`inline-block min-w-[7ch] text-right text-zinc-900 ${NUMBER}`}
-        />{" "}
-        <span className={NUMBER}>/ {secondsText(length)}</span> s
       </p>
       <div
         ref={trackRef}
@@ -244,8 +357,11 @@ export function PlaybackBar({
           seekAt(event.clientX);
         }}
         onPointerMove={(event) => {
+          showHover(event.clientX);
           if (event.buttons === 1) seekAt(event.clientX);
         }}
+        onPointerLeave={hideHover}
+        aria-valuetext={elapsedText(playback.atNs - startNs, shape)}
         className={`group relative h-6 min-w-0 flex-1 cursor-pointer touch-none rounded-full ${FOCUS}`}
       >
         <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-zinc-100" />
@@ -257,6 +373,18 @@ export function PlaybackBar({
           ref={headRef}
           className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-indigo-500 shadow-[0_0_0_2px_white]"
         />
+        <div
+          ref={hoverRef}
+          hidden
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0"
+        >
+          <div className="absolute top-1/2 h-3 w-px -translate-x-1/2 -translate-y-1/2 bg-zinc-400" />
+          <span
+            ref={hoverTextRef}
+            className={`absolute bottom-full mb-1.5 -translate-x-1/2 rounded-md bg-white px-1.5 py-0.5 text-xs whitespace-nowrap text-zinc-900 ${NUMBER} ${FLOATING}`}
+          />
+        </div>
       </div>
       <Select
         value={playback.speed}
@@ -268,7 +396,7 @@ export function PlaybackBar({
           aria-label="Speed"
           data-testid="playback-speed"
           title="Speed (Shift+↑, Shift+↓)"
-          variant="ghost"
+          variant="pill"
           className={NUMBER}
         >
           <SelectValue>{(speed: number) => speedText(speed)}</SelectValue>
@@ -286,14 +414,18 @@ export function PlaybackBar({
         aria-label="Loop"
         aria-pressed={playback.looping}
         data-testid="playback-loop"
-        title="Loop"
+        title={playback.looping ? "Looping: press to stop" : "Loop"}
         onClick={() => change({ looping: !playback.looping })}
         className={clsx(
-          ICON_BUTTON,
-          playback.looping ? "text-indigo-600" : "text-zinc-400",
+          PILL_BUTTON,
+          "gap-1.5 pr-2.5 pl-2",
+          playback.looping
+            ? "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+            : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800",
         )}
       >
-        <RectangleRepeatIcon className="size-4" />
+        <RectangleRepeatIcon className="size-3.5" />
+        <span className="hidden @2xl:inline">Loop</span>
       </button>
     </div>
   );
