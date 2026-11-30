@@ -353,3 +353,8 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
 - Files dragged over the window are outlined with "Drop to open" through Tauri's
   drag-drop event, and "Choose files…" filters the dialog to `.mcap`, `.bag`, `.db3` and
   `.ulg`; check both on Linux (and in a production build on macOS, not checked either).
+
+## Test fixtures (2026-11-30)
+
+- `crates/live/fixtures/video/make.sh` makes some frames with VideoToolbox, macOS's
+  encoder; on Linux it cannot remake those (the committed fixtures still test).

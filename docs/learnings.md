@@ -4968,3 +4968,19 @@ hours took two cores.
   definition.
 - The engine keeps dashboards in memory: to set one up for screenshots, send
   `save_dashboard` over the data link rather than writing its file.
+
+## 2026-11-30: asking foxglove_bridge for a parameter stops it for everyone
+
+- On connecting, the app asked each foxglove_bridge node for `min_qos_depth` through
+  ROS 2's `get_parameters` service (`crates/live/src/qos.rs`), to warn that a depth of
+  one loses bursts. While the Jazzy bridge answers, it sends nothing to *any* client for
+  about a second, then sometimes delivers what it held at once. A bare WebSocket client
+  and our own client both get a 10 Hz topic steadily; with the check off, so does the
+  app. With it on, every connect began with about a second missing, rates read 40–200 Hz
+  for a 10 Hz topic for up to 5 s, and `/rosout`'s replayed history was counted as rate.
+- Every client on a shared bridge feels it, so the owner chose to ask each bridge once
+  and remember the answer, asking again only when the person asks.
+- The baseline of the tests round also found the shared Noetic container's
+  foxglove_bridge had stopped accepting connections hours earlier, failing 49 tests;
+  restarting the container fixed them. A run where every ROS 1 test fails at once
+  points there first.
