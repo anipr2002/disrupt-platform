@@ -297,16 +297,16 @@ these are the pair's ceiling, not ours alone. Nothing was measured against Foxgl
 
 | Foxglove | Here today | Milestone in the plan |
 |---|---|---|
-| Foxglove WebSocket connection | The protocol client, tested against the SDK and a `foxglove.websocket.v1` server; not yet in the app | Live ROS and SDK data |
-| rosbridge, native ROS 1 | None | Live ROS and SDK data |
-| Decoding ROS 1, CDR, protobuf, FlatBuffers, JSON, OMG IDL | All six decoded (`crates/decode`), not yet in the app | Live ROS and SDK data |
-| MCAP, bag, db3, ULog, remote files | MCAP, ROS 1 bags, `.db3` and ULog read by their index, on disk or over HTTP (`crates/files`), not yet in the app; our own recordings play back | Files |
-| Plot, State Transitions | Plots of the engine's signals, min/max per pixel; no message paths | Panels |
-| 3D | The Scene: frames, meshes, clouds, obstacles, drawings, measuring; Viam's shapes, not ROS's | Panels |
-| Image, video | Camera pictures on the timeline | Panels |
-| Log, Raw Messages, Table, Gauge, Indicator, Diagnostics, Map, Teleop, Publish, Service Call, Parameters, Topic Graph, Audio, Markdown | Log page and teleop for Viam only | Panels |
-| Layouts, tabs, splits | Dashboards: splits and tab stacks per machine | Layouts |
-| FoxQL, variables, user scripts, extensions, data loaders | Message paths parsed, checked, evaluated and compiled (`crates/paths`), not yet in the app | Layouts and extensions |
+| Foxglove WebSocket connection | foxglove_bridge and any Foxglove WebSocket server as a live source (`crates/live` over `crates/foxglove-ws`), with publishing, services, parameters and the connection graph | Live ROS and SDK data |
+| rosbridge, native ROS 1 | rosbridge on ROS 1 and 2 as a live source (`crates/rosbridge`); native ROS 1 none | Live ROS and SDK data |
+| Decoding ROS 1, CDR, protobuf, FlatBuffers, JSON, OMG IDL | All six decoded (`crates/decode`) for every panel | Live ROS and SDK data |
+| MCAP, bag, db3, ULog, remote files | Played back with Foxglove's speeds, seeks and loop, on disk or over HTTP (`crates/files`) | Files |
+| Plot, State Transitions | Both, on message paths, Plot drawn by one shared WebGL context | Panels |
+| 3D | Transforms, the URDF robot, scans, clouds (Draco too), markers, `SceneUpdate`, grids, paths and poses | Panels |
+| Image, video | Every raw encoding and JPEG, PNG, WebP through `crates/images`; H.264, H.265 and VP9 decoded by WebCodecs; AV1 not on Macs before M3 | Panels |
+| Log, Raw Messages, Table, Gauge, Indicator, Diagnostics, Map, Teleop, Publish, Service Call, Parameters, Topic Graph, Audio, Markdown | All but Audio | Panels |
+| Layouts, tabs, splits | Dashboards: splits, tab stacks, Tab panels, drag and drop; Foxglove layouts opened and saved back through the data link, with no buttons yet | Layouts |
+| FoxQL, variables, user scripts, extensions, data loaders | Message paths (`crates/paths`) in every panel, with `$variables`; the Variables editor and Variable Slider; no user scripts, extensions or data loaders | Layouts and extensions |
 | Events, comparison, video export | Episodes marked over a recording | Timeline |
 | Agent sidebar, MCP server | The local MCP tool server and agent desk | Done for Viam; extend to topics |
 | Data platform, Foxlet, edge sites, API, webhooks, SSO, audit logs | None | The self-hosted platform |

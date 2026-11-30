@@ -4934,3 +4934,19 @@ hours took two cores.
 - Tiles are fetched in Rust and kept on disk (512 MiB at most), sent with a User-Agent
   naming only the app, refetched with conditional requests once the server's `max-age`
   runs out, and shown from disk when the server cannot be reached.
+
+## 2026-11-30: Topic Graph and global variables
+
+- foxglove_bridge 3.6.3 on ROS 2 answers the first subscriber to its connection graph
+  with an empty graph and sends the real one only when the ROS graph next changes;
+  later subscribers get it at once. So the app subscribes for the whole connection, and
+  an empty graph says why. If the bridge restarts its session on the same connection,
+  the graph is not asked for again yet.
+- Drawn as Foxglove draws them, the bench's 73 services made the graph 21,000 px wide,
+  so each node lists its services in its own box, and the graph runs left to right
+  (Foxglove's runs top to bottom), since a wide layer of topics is unreadable once
+  fitted into a panel. Placing each layer by least squares, after the layered layout
+  dagre does, cut the spread across by up to 38% (2,059 → 1,282 px).
+- Variables are substituted into a panel's message paths before the panel asks Rust,
+  so no processor changed, and only panels whose paths name a variable redraw when it
+  changes.
