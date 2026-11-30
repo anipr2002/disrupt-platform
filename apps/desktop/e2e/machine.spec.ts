@@ -5,7 +5,7 @@ import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { frameCount, plotSignals, signalOption } from "./helpers";
+import { chooseIn, frameCount, plotSignals, signalOption } from "./helpers";
 import { gofmtProblems, runGo, runPython } from "./sdk";
 
 /**
@@ -1580,7 +1580,9 @@ test.describe("parts that fail", () => {
 
     await page.keyboard.press("Escape");
     await place(page, "Agents").click();
-    await expect(page.getByTestId("sidebar-failing")).toHaveText("2 failing");
+    await expect(page.getByTestId("sidebar-failing")).toHaveText("2 failing", {
+      useInnerText: true,
+    });
   });
 
   test("mark where a part failed on the timeline, in red", async ({ page }) => {
@@ -1645,7 +1647,9 @@ test.describe("parts that fail", () => {
     });
     // Its reason goes with the failure.
     await expect(motor.locator("p")).toHaveCount(0);
-    await expect(page.getByTestId("sidebar-failing")).toHaveText("1 failing");
+    await expect(page.getByTestId("sidebar-failing")).toHaveText("1 failing", {
+      useInnerText: true,
+    });
     await place(page, "Timeline").click();
     await expect(
       page.getByTestId("health-marks").locator('[data-failed="false"]').first(),
@@ -1851,7 +1855,7 @@ test.describe("machines Disrupt makes", () => {
     await panel.getByRole("button", { name: "Add component" }).click();
     const form = panel.getByRole("form", { name: "Add component" });
     await expect(form.getByLabel("Kind")).toBeFocused();
-    await form.getByLabel("Kind").selectOption("servo");
+    await chooseIn(form.getByLabel("Kind"), "servo");
     // Ready to add as it is: viam-server's fake, named for its kind.
     await expect(form.getByLabel("Model")).toHaveValue("fake");
     await expect(form.getByLabel("Name")).toHaveValue("servo-1");
@@ -1922,7 +1926,7 @@ test.describe("machines Disrupt makes", () => {
     const panel = configuration(page);
     await panel.getByRole("button", { name: "Add component" }).click();
     const form = panel.getByRole("form", { name: "Add component" });
-    await form.getByLabel("Kind").selectOption("servo");
+    await chooseIn(form.getByLabel("Kind"), "servo");
     await form.getByRole("button", { name: "Add", exact: true }).click();
     await panel.getByRole("button", { name: "Save", exact: true }).click();
     await expect(place(page, "Control")).toBeVisible({ timeout: 20_000 });
@@ -2068,7 +2072,7 @@ test.describe("machines started elsewhere, with Disrupt's access service", () =>
 
     await panel.getByRole("button", { name: "Add component" }).click();
     const form = panel.getByRole("form", { name: "Add component" });
-    await form.getByLabel("Kind").selectOption("servo");
+    await chooseIn(form.getByLabel("Kind"), "servo");
     await form.getByRole("button", { name: "Add", exact: true }).click();
     await panel.getByRole("button", { name: "Save", exact: true }).click();
 

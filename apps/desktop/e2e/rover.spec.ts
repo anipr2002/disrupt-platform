@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { frameRow, sceneAt, treeRow } from "./helpers";
+import { chooseIn, frameRow, sceneAt, treeRow } from "./helpers";
 
 /**
  * A rover driven from Control and seen moving in the Scene: its frame, what is mounted
@@ -241,7 +241,7 @@ test("drives the rover from Control and sees it, what is on it and its path move
   await expect(page.getByTestId("scene")).toBeVisible({ timeout: 30_000 });
   await frameRow(page, "rover").click();
   const placed = page.getByTestId("scene-placed-by");
-  await expect(placed.getByRole("combobox", { name: "Placed by" })).toHaveValue(
+  await expect(placed.getByRole("combobox", { name: "Placed by" })).toHaveText(
     "odometry",
     { timeout: 30_000 },
   );
@@ -340,9 +340,9 @@ test("asks which source places a base when nothing says, and remembers the choic
     "Nothing says where it has driven, so it stays where it started.",
     { timeout: 30_000 },
   );
-  await expect(choose).toHaveValue("\u0000nothing");
+  await expect(choose).toHaveText("nothing");
 
-  await choose.selectOption("gps");
+  await chooseIn(choose, "gps");
 
   await expect(page.getByTestId("scene-placed-why")).toHaveText(
     "Chosen here, for this machine.",
@@ -362,7 +362,7 @@ test("asks which source places a base when nothing says, and remembers the choic
   await connectTo(CHOICE);
   await expect(frameRow(page, "rover")).toBeVisible({ timeout: 30_000 });
   await frameRow(page, "rover").click();
-  await expect(choose).toHaveValue("gps", { timeout: 30_000 });
+  await expect(choose).toHaveText("gps", { timeout: 30_000 });
   await expect(page.getByTestId("scene-placed-why")).toHaveText(
     "Chosen here, for this machine.",
   );

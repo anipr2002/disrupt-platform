@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { frameCount, plots, signalOption } from "./helpers";
+import { chooseIn, frameCount, pickIn, plots, signalOption } from "./helpers";
 
 /**
  * Recording a real viam-server with fake components (`e2e/fixtures/`) and playing it
@@ -576,8 +576,8 @@ test.describe("finding in recordings", () => {
 
   async function find(page: Page, side: "above" | "below", value: string) {
     const section = findSection(page);
-    await section.getByLabel("Signal to look in").selectOption(SIGNAL);
-    await section.getByLabel("Side of the value").selectOption(side);
+    await pickIn(section.getByLabel("Signal to look in"), SIGNAL);
+    await chooseIn(section.getByLabel("Side of the value"), side);
     await section.getByLabel("Value", { exact: true }).fill(value);
     await section.getByLabel("Value", { exact: true }).press("Enter");
   }
@@ -803,8 +803,8 @@ test.describe("alerts", () => {
 
   async function watch(page: Page, side: "above" | "below", value: string) {
     const section = findSection(page);
-    await section.getByLabel("Signal to look in").selectOption(SIGNAL);
-    await section.getByLabel("Side of the value").selectOption(side);
+    await pickIn(section.getByLabel("Signal to look in"), SIGNAL);
+    await chooseIn(section.getByLabel("Side of the value"), side);
     await section.getByLabel("Value", { exact: true }).fill(value);
     await section.getByRole("button", { name: "Watch", exact: true }).click();
     await expect(alertRows(page)).toHaveCount(1);

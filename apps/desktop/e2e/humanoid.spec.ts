@@ -284,6 +284,8 @@ test("the Scene offers plans for the arms and none for the body", async ({
   await expect(page.getByTestId("scene")).toBeVisible({ timeout: 30_000 });
   await page.getByTestId("plan-a-move").click();
   const arms = page.getByRole("combobox", { name: "Arm" });
-  await expect(arms.locator("option")).toHaveText(["left-arm", "right-arm"]);
+  await arms.click();
+  await expect(page.getByRole("option")).toHaveText(["left-arm", "right-arm"]);
+  await page.keyboard.press("Escape");
   await page.screenshot({ path: "test-results/humanoid-scene.png" });
 });

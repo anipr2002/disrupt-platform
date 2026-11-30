@@ -220,3 +220,30 @@ export const frameRow = (page: Page, name: string) =>
   page
     .getByTestId("scene-frames")
     .locator(`[role="treeitem"][data-id="f:${name}"]`);
+
+/**
+ * Chooses `name` in one of the app's dropdowns (shadcn's Select on Base UI), which has
+ * no native `<select>` to `selectOption` on: opens it from its trigger and clicks the
+ * option.
+ */
+export async function chooseIn(trigger: Locator, name: string) {
+  await trigger.click();
+  await trigger.page().getByRole("option", { name, exact: true }).click();
+  await expect(trigger).toContainText(name);
+}
+
+/**
+ * Chooses `name` in one of the app's comboboxes by typing it and taking the option.
+ * Typed again if the list shuts before the option is taken: the find section's list of
+ * signals has been seen to shut as the signals it offers are refreshed.
+ */
+export async function pickIn(input: Locator, name: string) {
+  await expect(async () => {
+    await input.fill(name);
+    await input
+      .page()
+      .getByRole("option", { name, exact: true })
+      .click({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(input).toHaveValue(name);
+}

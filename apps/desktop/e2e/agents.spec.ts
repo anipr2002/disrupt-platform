@@ -249,7 +249,7 @@ test("let moves go ahead without asking once the operator allows them", async ({
   page,
 }) => {
   await page.getByTestId("agents").click();
-  const moves = page.getByRole("group", { name: "Move components" });
+  const moves = page.getByRole("group", { name: "Move its components" });
   await moves.getByText("Allow", { exact: true }).click();
   await expect(moves.getByRole("radio", { name: "Allow" })).toBeChecked();
   await page.keyboard.press("Escape");
@@ -265,7 +265,7 @@ test("refuse a group the operator refuses, without asking", async ({
 }) => {
   await page.getByTestId("agents").click();
   await page
-    .getByRole("group", { name: "Move components" })
+    .getByRole("group", { name: "Move its components" })
     .getByText("Refuse", { exact: true })
     .click();
   await page.keyboard.press("Escape");

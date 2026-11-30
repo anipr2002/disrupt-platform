@@ -454,6 +454,9 @@ test.describe("plots that are off screen", () => {
 });
 
 test.describe("the signal list's motion", () => {
+  // The suite asks for less motion (playwright.config.ts); these tests are of the motion.
+  test.use({ contextOptions: { reducedMotion: "no-preference" } });
+
   const panel = (page: Page) => page.locator('[data-panel="signals"]');
   const duration = (page: Page) =>
     panel(page).evaluate((node) => getComputedStyle(node).transitionDuration);

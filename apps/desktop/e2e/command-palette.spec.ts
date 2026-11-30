@@ -12,7 +12,7 @@ const palette = (page: Page) =>
   page.getByRole("dialog", { name: "Search or run" });
 const search = (page: Page) =>
   palette(page).getByRole("combobox", {
-    name: "Search signals, components and actions",
+    name: "Search topics, panels and actions",
   });
 const highlighted = (page: Page) =>
   palette(page).getByRole("option", { selected: true });
@@ -204,7 +204,7 @@ test("gives the keyboard back to its button when opened from it", async ({
 });
 
 test("goes to the machines, ready to type an address", async ({ page }) => {
-  await runFromPalette(page, "connect", "Connect to a machine…");
+  await runFromPalette(page, "connect viam", "Connect to a viam-server…");
 
   await expect(
     page.getByRole("heading", { name: "Machines", level: 1 }),

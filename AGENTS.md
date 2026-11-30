@@ -390,7 +390,7 @@ The references and house style:
   (`live.spec.ts`) run apart from the rest, with `pnpm --filter @disrupt/desktop
   test:live` (`playwright.live.config.ts`): an engine of their own
   (`?port=4810&token=live`) that keeps dashboards in a folder made fresh for each run, a
-  dev server on 3240, and foxglove_bridge on ROS 2 in the containers of `scripts/ros/`. The tests
+  dev server on 3240, and foxglove_bridge on ROS 2 in the containers of `scripts/ros/`; with them run `live-bridge.spec.ts`, whose tests each reach the bridge through a TCP proxy of their own so they can cut and restore it, and `live-recording.spec.ts`, on a recording `e2e/fixtures/make_recording.py` writes each run (through `uv` with `mcap`, which needs the internet the first time). The engine keeps one dashboard per address, so each of these tests uses its own proxy port or copy of the recording. The tests
   of a machine with a remote part start their own
   viam-server for it on 18090, since a Stop on the main part stops the remote's
   motors too, and the tests of Disrupt's sampler start one with the module on 18091. They also run two real viam-servers with fake
@@ -408,6 +408,8 @@ The references and house style:
   nodes publish. A test that needs a new kind of message adds it to both fixture nodes.
 - Rust tests that need a machine start their own viam-server with fake components
   (`crates/machine/tests/support/`), on a free port, and stop it when they end.
+- The suite runs with reduced motion (`playwright.config.ts`): a test of motion asks for
+  it back. A test that routes requests (`page.route`) unroutes them before it ends.
 - Check that a test can fail. Break the code it covers on purpose once, see the test
   fail, and restore it. Coverage numbers do not tell you this.
 - The "?" sheet (`src/lib/workbench/shortcuts.ts`) is tested against the code that acts
