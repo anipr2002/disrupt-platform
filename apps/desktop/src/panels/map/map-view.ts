@@ -32,8 +32,9 @@ import {
   type DrawnTopic,
   type Frame,
   type Geometry,
+  geometrySteps,
   historyPaths,
-  paintGeometry,
+  type LayerStep,
   paintOverlay,
   paintTiles,
   shapePath,
@@ -60,6 +61,11 @@ const LAYER_MARGIN = 0.5;
 const MOST_LAYER_PIXELS = 8_000_000;
 /** How long a zoom must hold before the geometry layer is drawn again at it. */
 const LAYER_SETTLE_MS = 150;
+/**
+ * Roughly how many points of history are stroked into the layer each frame while it is
+ * drawn again: about ten milliseconds of WebKit's rasterising, measured.
+ */
+const LAYER_POINTS_PER_FRAME = 10_000;
 
 /** What the settings say, as the view needs it. */
 export interface ViewSettings {
@@ -107,6 +113,17 @@ interface Held extends TopicState {
   bounds: [number, number, number, number] | null;
 }
 
+/** Where a geometry layer lies: its top-left corner in world pixels at `zoom`, and its size. */
+interface LayerPlace {
+  zoom: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  ratio: number;
+  version: number;
+}
+
 type Restartable = PanelData & {
   onRestart?: (listener: () => void) => () => void;
 };
@@ -119,6 +136,14 @@ function onScreen(element: HTMLElement): boolean {
 }
 
 export class MapView {
+  private static layerCanvas(): {
+    canvas: HTMLCanvasElement;
+    context: CanvasRenderingContext2D | null;
+  } {
+    const canvas = document.createElement("canvas");
+    return { canvas, context: canvas.getContext("2d") };
+  }
+
   private view: View | null = null;
   private settings: ViewSettings;
   private held = new Map<string, Held>();
@@ -140,17 +165,17 @@ export class MapView {
   private momentTimer: ReturnType<typeof setInterval> | null = null;
   private drag: { id: number; x: number; y: number } | null = null;
   private tileZoom = -1;
-  /** Histories and shapes, drawn once and moved as the map pans. */
-  private readonly layer = document.createElement("canvas");
-  private readonly layerContext = this.layer.getContext("2d");
-  private layerAt: {
-    zoom: number;
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-    ratio: number;
-    version: number;
+  /**
+   * Histories and shapes, drawn once and moved as the map pans: the layer shown, and the
+   * one being drawn behind it a few steps a frame, which takes its place when done.
+   */
+  private front = MapView.layerCanvas();
+  private back = MapView.layerCanvas();
+  private frontAt: LayerPlace | null = null;
+  private job: {
+    steps: LayerStep[];
+    next: number;
+    at: LayerPlace;
   } | null = null;
   /** Counts every change to what the layer shows. */
   private geometryVersion = 0;
@@ -740,17 +765,15 @@ export class MapView {
   }
 
   /**
-   * Puts the geometry layer on the map, drawing it again first when what it shows
-   * changed, the view left it, or a zoom has held for a moment; while a zoom goes on,
-   * the layer is scaled.
+   * Puts the geometry layer on the map. It is drawn again behind the one shown when what
+   * it shows changed, the view left it, or a zoom has held for a moment, a few steps a
+   * frame so no frame waits for a long stroke; the first is drawn at once. While a zoom
+   * goes on, the layer shown is scaled.
    */
   private drawLayer(context: CanvasRenderingContext2D, frame: Frame): void {
-    const layerContext = this.layerContext;
-    if (!layerContext) return;
     const { width, height, ratio, view } = frame;
-    const at = this.layerAt;
     const world = worldPixels(view.zoom);
-    const placed = (where: NonNullable<typeof at>) => {
+    const placed = (where: LayerPlace) => {
       const scale = 2 ** (view.zoom - where.zoom);
       return {
         x: where.left * scale - (view.x * world - width / 2),
@@ -761,25 +784,27 @@ export class MapView {
     };
     const now = performance.now();
     const zoomSettled = now - this.zoomedAt >= LAYER_SETTLE_MS;
-    let redraw = !at || at.version !== this.geometryVersion;
-    if (at && !redraw) {
-      const p = placed(at);
+    // What the newest layer, finished or being drawn, was made for.
+    const newest = this.job?.at ?? this.frontAt;
+    let start = !newest || newest.version !== this.geometryVersion;
+    if (newest && !start) {
+      const p = placed(newest);
       const covers =
         p.x <= 0.5 &&
         p.y <= 0.5 &&
         p.x + p.w >= width - 0.5 &&
         p.y + p.h >= height - 0.5;
-      const zoomed = Math.abs(at.zoom - view.zoom) > 1e-9;
+      const zoomed = Math.abs(newest.zoom - view.zoom) > 1e-9;
       // Leaving the layer means leaving the region asked for, whose answer redraws it:
       // drawing it now with the old geometry would cost a second time for nothing.
-      redraw = (!covers && !this.askingNow) || (zoomed && zoomSettled);
+      start = (!covers && !this.askingNow) || (zoomed && zoomSettled);
       if (zoomed && !zoomSettled)
         this.later(
           () => this.requestDraw(),
           LAYER_SETTLE_MS - (now - this.zoomedAt),
         );
     }
-    if (redraw) {
+    if (start) {
       const margin = Math.round(Math.max(width, height) * LAYER_MARGIN);
       const lw = width + 2 * margin;
       const lh = height + 2 * margin;
@@ -789,29 +814,53 @@ export class MapView {
       );
       const pw = Math.max(1, Math.round(lw * layerRatio));
       const ph = Math.max(1, Math.round(lh * layerRatio));
-      if (this.layer.width !== pw) this.layer.width = pw;
-      if (this.layer.height !== ph) this.layer.height = ph;
-      paintGeometry(layerContext, {
-        width: lw,
-        height: lh,
-        ratio: layerRatio,
-        view,
-        topics: frame.topics,
-      });
-      this.layerAt = {
-        zoom: view.zoom,
-        left: view.x * world - lw / 2,
-        top: view.y * world - lh / 2,
-        width: lw,
-        height: lh,
-        ratio: layerRatio,
-        version: this.geometryVersion,
+      if (this.back.canvas.width !== pw) this.back.canvas.width = pw;
+      if (this.back.canvas.height !== ph) this.back.canvas.height = ph;
+      this.job = {
+        steps: geometrySteps({
+          width: lw,
+          height: lh,
+          ratio: layerRatio,
+          view,
+          topics: frame.topics,
+        }),
+        next: 0,
+        at: {
+          zoom: view.zoom,
+          left: view.x * world - lw / 2,
+          top: view.y * world - lh / 2,
+          width: lw,
+          height: lh,
+          ratio: layerRatio,
+          version: this.geometryVersion,
+        },
       };
     }
-    const where = this.layerAt;
+    const job = this.job;
+    const backContext = this.back.context;
+    if (job && backContext) {
+      // With nothing shown yet, the whole layer at once.
+      const budget = this.frontAt
+        ? LAYER_POINTS_PER_FRAME
+        : Number.POSITIVE_INFINITY;
+      let spent = 0;
+      while (job.next < job.steps.length && spent < budget) {
+        const step = job.steps[job.next++];
+        step.run(backContext);
+        spent += step.cost;
+      }
+      if (job.next >= job.steps.length) {
+        [this.front, this.back] = [this.back, this.front];
+        this.frontAt = job.at;
+        this.job = null;
+      } else {
+        this.requestDraw();
+      }
+    }
+    const where = this.frontAt;
     if (!where) return;
     const p = placed(where);
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.drawImage(this.layer, p.x, p.y, p.w, p.h);
+    context.drawImage(this.front.canvas, p.x, p.y, p.w, p.h);
   }
 }

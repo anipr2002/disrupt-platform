@@ -26,7 +26,8 @@ export interface Geometry {
   origin: [number, number];
   /** Points of the history sent, breaks included. */
   count: number;
-  history: Path2D | null;
+  /** The history in pieces of at most `CHUNK` points, drawn a few at a time. */
+  history: Path2D[];
   /** Each fix as a dot, when every fix in the region was sent and they are few. */
   dots: Path2D | null;
   shapes: { shape: Shape; path: Path2D | null; points: Float32Array | null }[];
@@ -66,30 +67,47 @@ function withAlpha(colour: string, alpha: number): string {
   return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
 }
 
-/** The paths of a history sent as x, y pairs. */
+/** The most points of history in one piece of its path. */
+export const CHUNK = 5000;
+
+/** The paths of a history sent as x, y pairs, in pieces that join end to end. */
 export function historyPaths(
   points: Float32Array,
   total: number,
-): { history: Path2D | null; dots: Path2D | null } {
+): { history: Path2D[]; dots: Path2D | null } {
   const count = points.length / 2;
-  if (count === 0) return { history: null, dots: null };
-  const history = new Path2D();
+  if (count === 0) return { history: [], dots: null };
+  const history: Path2D[] = [];
+  let path = new Path2D();
+  let inPath = 0;
   // A NaN pair breaks the line: where it came back over what it drew before.
   let starting = true;
+  let lastX = 0;
+  let lastY = 0;
   for (let i = 0; i < points.length; i += 2) {
     const x = points[i];
     const y = points[i + 1];
     if (Number.isNaN(x)) {
       starting = true;
-    } else if (starting) {
-      history.moveTo(x, y);
-      starting = false;
-    } else {
-      history.lineTo(x, y);
+      continue;
     }
+    if (inPath >= CHUNK) {
+      history.push(path);
+      path = new Path2D();
+      inPath = 0;
+      // The next piece starts where this one ended, unless the line broke there.
+      if (!starting) path.moveTo(lastX, lastY);
+    }
+    if (starting) path.moveTo(x, y);
+    else path.lineTo(x, y);
+    starting = false;
+    lastX = x;
+    lastY = y;
+    inPath++;
   }
   // A lone fix still shows as a dot of its line.
-  if (count === 1) history.lineTo(points[0] + 0.01, points[1]);
+  if (count === 1) path.lineTo(points[0] + 0.01, points[1]);
+  history.push(path);
   let dots: Path2D | null = null;
   if (count === total && count <= MOST_DOTS) {
     dots = new Path2D();
@@ -184,97 +202,157 @@ export interface LayerFrame {
   topics: readonly DrawnTopic[];
 }
 
+/** One step of drawing the geometry layer, and roughly what it costs, in points. */
+export interface LayerStep {
+  cost: number;
+  run: (context: CanvasRenderingContext2D) => void;
+}
+
 /**
- * Draws every topic's GeoJSON and history onto a cleared layer. This is the costly part
- * (a browser may stroke a long path slowly), so the panel draws it into a canvas of its
- * own once per answer, settled zoom or change of settings, and pans by moving that.
+ * The steps that draw every topic's GeoJSON and history onto a cleared layer. Stroking a
+ * long path is the costly part (WebKit rasterises after the call returns, so its cost
+ * lands on the next frame), so the panel draws the layer into a canvas of its own a few
+ * steps a frame, once per answer, settled zoom or change of settings, and pans by moving
+ * the layer it last finished.
  */
-export function paintGeometry(
-  context: CanvasRenderingContext2D,
-  frame: LayerFrame,
-): void {
+export function geometrySteps(frame: LayerFrame): LayerStep[] {
   const { width, height, ratio, view } = frame;
-  context.setTransform(1, 0, 0, 1, 0, 0);
-  context.clearRect(0, 0, context.canvas.width, context.canvas.height);
   const world = worldPixels(view.zoom);
   const left = view.x * world - width / 2;
   const top = view.y * world - height / 2;
-  context.lineJoin = "round";
-  context.lineCap = "round";
+  const steps: LayerStep[] = [
+    {
+      cost: 0,
+      run: (context) => {
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.clearRect(0, 0, context.canvas.width, context.canvas.height);
+      },
+    },
+  ];
+  const space = (geometry: Geometry) => {
+    const k = 2 ** (view.zoom - geometry.zoom);
+    return {
+      k,
+      ox: geometry.origin[0] * k - left,
+      oy: geometry.origin[1] * k - top,
+    };
+  };
 
   // GeoJSON under the fixes.
   for (const topic of frame.topics) {
     const geometry = topic.geometry;
     if (!geometry || geometry.shapes.length === 0) continue;
-    const k = 2 ** (view.zoom - geometry.zoom);
-    const ox = geometry.origin[0] * k - left;
-    const oy = geometry.origin[1] * k - top;
+    const { k, ox, oy } = space(geometry);
     for (const { shape, path, points } of geometry.shapes) {
       const style: ShapeStyle = shape.style ?? {};
       const colour = style.color ?? topic.colour;
       const opacity = style.opacity ?? 1;
+      const cost = shape.rings.reduce((sum, ring) => sum + ring.length / 2, 0);
       if (shape.kind === "points" && points) {
-        context.setTransform(ratio, 0, 0, ratio, 0, 0);
-        context.fillStyle = withAlpha(colour, opacity);
-        context.strokeStyle = "white";
-        context.lineWidth = 1.5;
-        context.beginPath();
-        for (let i = 0; i < points.length; i += 2) {
-          const x = points[i] * k + ox;
-          const y = points[i + 1] * k + oy;
-          context.moveTo(x + 4, y);
-          context.arc(x, y, 4, 0, Math.PI * 2);
-        }
-        context.fill();
-        context.stroke();
+        steps.push({
+          cost,
+          run: (context) => {
+            context.setTransform(ratio, 0, 0, ratio, 0, 0);
+            context.fillStyle = withAlpha(colour, opacity);
+            context.strokeStyle = "white";
+            context.lineWidth = 1.5;
+            context.beginPath();
+            for (let i = 0; i < points.length; i += 2) {
+              const x = points[i] * k + ox;
+              const y = points[i + 1] * k + oy;
+              context.moveTo(x + 4, y);
+              context.arc(x, y, 4, 0, Math.PI * 2);
+            }
+            context.fill();
+            context.stroke();
+          },
+        });
         continue;
       }
       if (!path) continue;
-      context.setTransform(ratio * k, 0, 0, ratio * k, ratio * ox, ratio * oy);
-      if (shape.kind === "polygon") {
-        context.fillStyle = withAlpha(
-          style.fillColor ?? colour,
-          style.fillOpacity ?? 0.2,
-        );
-        context.fill(path, "evenodd");
-      }
-      context.strokeStyle = withAlpha(colour, opacity);
-      context.lineWidth = (style.weight ?? 2) / k;
-      context.stroke(path);
+      steps.push({
+        cost,
+        run: (context) => {
+          context.setTransform(
+            ratio * k,
+            0,
+            0,
+            ratio * k,
+            ratio * ox,
+            ratio * oy,
+          );
+          context.lineJoin = "round";
+          context.lineCap = "round";
+          if (shape.kind === "polygon") {
+            context.fillStyle = withAlpha(
+              style.fillColor ?? colour,
+              style.fillOpacity ?? 0.2,
+            );
+            context.fill(path, "evenodd");
+          }
+          context.strokeStyle = withAlpha(colour, opacity);
+          context.lineWidth = (style.weight ?? 2) / k;
+          context.stroke(path);
+        },
+      });
     }
   }
 
   // Histories, with bevelled joins and square ends: as round ones at two pixels wide, and
   // much quicker for a browser to stroke over a long line.
-  context.lineJoin = "bevel";
-  context.lineCap = "butt";
   for (const topic of frame.topics) {
     const geometry = topic.geometry;
-    if (!topic.history || !geometry?.history) continue;
-    const k = 2 ** (view.zoom - geometry.zoom);
-    const ox = geometry.origin[0] * k - left;
-    const oy = geometry.origin[1] * k - top;
-    context.setTransform(ratio * k, 0, 0, ratio * k, ratio * ox, ratio * oy);
+    if (!topic.history || !geometry || geometry.history.length === 0) continue;
+    const { k, ox, oy } = space(geometry);
     // A pale edge makes a line read on any tile; a dense history is a band without one.
-    if (geometry.count <= MOST_EDGED) {
-      context.strokeStyle = "rgba(255, 255, 255, 0.85)";
-      context.lineWidth = 4 / k;
-      context.stroke(geometry.history);
+    const edged = geometry.count <= MOST_EDGED;
+    for (const piece of geometry.history) {
+      steps.push({
+        cost: edged ? CHUNK * 2 : CHUNK,
+        run: (context) => {
+          context.setTransform(
+            ratio * k,
+            0,
+            0,
+            ratio * k,
+            ratio * ox,
+            ratio * oy,
+          );
+          context.lineJoin = "bevel";
+          context.lineCap = "butt";
+          if (edged) {
+            context.strokeStyle = "rgba(255, 255, 255, 0.85)";
+            context.lineWidth = 4 / k;
+            context.stroke(piece);
+          }
+          context.strokeStyle = topic.colour;
+          context.lineWidth = 2 / k;
+          context.stroke(piece);
+        },
+      });
     }
-    context.strokeStyle = topic.colour;
-    context.lineWidth = 2 / k;
-    context.stroke(geometry.history);
-    if (geometry.dots && k >= 0.5) {
-      context.fillStyle = topic.colour;
-      context.save();
-      // Dots keep their size in pixels whatever the zoom since the answer.
-      context.setTransform(ratio * k, 0, 0, ratio * k, ratio * ox, ratio * oy);
-      context.lineWidth = 3 / k;
-      context.strokeStyle = topic.colour;
-      context.stroke(geometry.dots);
-      context.restore();
+    const dots = geometry.dots;
+    if (dots && k >= 0.5) {
+      steps.push({
+        cost: geometry.count,
+        run: (context) => {
+          // Dots keep their size in pixels whatever the zoom since the answer.
+          context.setTransform(
+            ratio * k,
+            0,
+            0,
+            ratio * k,
+            ratio * ox,
+            ratio * oy,
+          );
+          context.lineWidth = 3 / k;
+          context.strokeStyle = topic.colour;
+          context.stroke(dots);
+        },
+      });
     }
   }
+  return steps;
 }
 
 /** Draws each topic's latest fix with its covariance, and the scale bar, over the rest. */
