@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { sceneKey } from "@/lib/scene/tools";
 import { isPaletteKey } from "./command-palette";
+import { isSaveKey } from "./config";
 import { isStopKey } from "./machine";
 import { isShellKey } from "./shell";
 import { isShortcutsKey, shortcutGroups } from "./shortcuts";
@@ -37,6 +39,7 @@ describe("shortcutGroups", () => {
     expect(shortcutGroups(true).map((group) => group.title)).toEqual([
       "Everywhere",
       "Dashboards",
+      "Machines",
       "Recordings",
     ]);
   });
@@ -97,6 +100,18 @@ describe("shortcutGroups", () => {
         pressOf(keysFor(mac, "Show or hide the shell on the machine")),
       ),
     ).toBe(true);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the keys a configuration and build mode save with (Mac: %s)", (mac) => {
+    const press = pressOf(
+      keysFor(mac, "Save the configuration, or the Scene's build changes"),
+    );
+    // The configuration editor and the Scene page's build mode both take it here.
+    expect(isSaveKey(press, mac)).toBe(true);
+    expect(sceneKey(press, mac)).toEqual({ kind: "save" });
   });
 
   it("should list the key this sheet opens with", () => {
