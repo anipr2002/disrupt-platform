@@ -12,9 +12,11 @@ import { defineConfig, devices } from "@playwright/test";
  * full suite starts thirty-five servers. Run with
  * `pnpm --filter @disrupt/desktop test:live`, under `scripts/agents/slot.sh e2e`.
  *
- * `DISRUPT_LIVE_PORT` picks another port for the dev server.
+ * `DISRUPT_LIVE_PORT` picks another port for the dev server, and
+ * `DISRUPT_LIVE_ENGINE_PORT` another for the engine, so two checkouts can run them at once.
  */
 const PORT = Number(process.env.DISRUPT_LIVE_PORT ?? 3240);
+process.env.DISRUPT_LIVE_ENGINE_PORT ??= "4810";
 
 process.env.DISRUPT_E2E_LIVE_DASHBOARDS ??= mkdtempSync(
   path.join(tmpdir(), "disrupt-e2e-live-dashboards-"),
@@ -41,7 +43,7 @@ export default defineConfig({
     {
       command: "cargo run -p disrupt-datalink --bin disrupt-headless",
       env: {
-        DISRUPT_PORT: "4810",
+        DISRUPT_PORT: process.env.DISRUPT_LIVE_ENGINE_PORT,
         DISRUPT_TOKEN: "live",
         DISRUPT_SIGNALS: "1",
         DISRUPT_HISTORY_S: "10",

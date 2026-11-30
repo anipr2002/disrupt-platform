@@ -215,6 +215,73 @@ test("zooming keeps the playhead where it is, and the playback bar shows the str
   await expect(page.getByTestId("playback-shown")).toBeHidden();
 });
 
+/** The row of `topic` on the timeline. */
+function row(page: Page, topic: string): Locator {
+  return page.locator(`[data-testid="timeline-row"][data-topic="${topic}"]`);
+}
+
+test("a track is selected by its name and the arrows, and its menu pins, hides and opens it", async ({
+  page,
+}) => {
+  await openTimeline(page, "rows-menu");
+  const names = page.getByTestId("timeline-names");
+
+  await row(page, "/lane/1").click();
+  await expect(row(page, "/lane/1")).toHaveAttribute("aria-selected", "true");
+  await expect(names).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(row(page, "/lane/10")).toHaveAttribute("aria-selected", "true");
+  await expect(row(page, "/lane/1")).toHaveAttribute("aria-selected", "false");
+  await page.screenshot({ path: "test-results/timeline-selected.png" });
+
+  // Enter opens what can be done with it; pinned, it goes to the top.
+  await page.keyboard.press("Enter");
+  const menu = page.getByTestId("timeline-menu");
+  await expect(menu).toBeVisible();
+  await expect(page.getByTestId("timeline-row-open")).toHaveText(
+    "Open in Raw Messages",
+  );
+  await page.screenshot({ path: "test-results/timeline-row-menu.png" });
+  await page.getByTestId("timeline-row-pin").click();
+  await expect(page.getByTestId("timeline-row").first()).toHaveAttribute(
+    "data-topic",
+    "/lane/10",
+  );
+  await expect(row(page, "/lane/10")).toHaveAttribute("data-pinned", "true");
+
+  // Hidden, it leaves the list, and the header offers it back.
+  await row(page, "/lane/0").click({ button: "right" });
+  await page.getByTestId("timeline-row-hide").click();
+  await expect(row(page, "/lane/0")).toHaveCount(0);
+  const hidden = page.getByTestId("timeline-show-hidden");
+  await expect(hidden).toHaveText("1 hidden");
+
+  // Kept for this recording, opened again.
+  await page.reload();
+  await openTimeline(page, "rows-menu");
+  await expect(page.getByTestId("timeline-row").first()).toHaveAttribute(
+    "data-topic",
+    "/lane/10",
+  );
+  await expect(row(page, "/lane/0")).toHaveCount(0);
+  await page.getByTestId("timeline-show-hidden").click();
+  await expect(row(page, "/lane/0")).toHaveCount(1);
+  await expect(page.getByTestId("timeline-show-hidden")).toHaveCount(0);
+
+  // Opened in the panel its schema suits, showing it: the row out of view is reached
+  // by the keyboard, which scrolls it in.
+  await names.focus();
+  await page.keyboard.press("End");
+  await expect(row(page, "/steady")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowUp");
+  await expect(row(page, "/slow")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("timeline-row-open").click();
+  const raw = page.getByTestId("raw-messages");
+  await expect(raw).toHaveCount(1);
+  await expect(raw).toContainText("at_ms");
+});
+
 test("the timeline is summoned and put away with Cmd J, and keeps its height", async ({
   page,
 }) => {

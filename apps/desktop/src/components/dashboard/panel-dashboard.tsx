@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { panelForDropped } from "@/lib/dashboard/dropped";
 import {
   activatePage,
   addPage,
@@ -40,7 +41,6 @@ import type { DataLink } from "@/lib/datalink/client";
 import { actFor } from "@/lib/live/panel-act";
 import type { PanelData, PanelMoment, Source, Topic } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
-import { panelTypeFor } from "@/panels/hooks";
 import { type PanelEnvironment, RegistryPanel } from "@/panels/host";
 import { PANELS } from "@/panels/list";
 import { foxgloveName } from "@/panels/names";
@@ -82,6 +82,11 @@ export interface PanelDashboardHandle {
   openMenu(anchor: Element | null, instant: boolean): void;
   /** Puts `next` in place, to be undone like any other change, and focuses `focus`. */
   change(next: Node | null, focus: string | null): void;
+  /**
+   * A new panel showing `dropped`, the one its schema suits (as a topic dropped on
+   * empty space makes), beside the largest panel.
+   */
+  openDropped(dropped: Dropped): void;
 }
 
 interface Props
@@ -333,6 +338,7 @@ export function PanelDashboard({
     handle,
     () => ({
       openMenu: (anchor, instant) => setMenu({ anchor, near: null, instant }),
+      openDropped: (dropped) => openDroppedNow.current(dropped),
       change: (next, focus) => {
         change(next);
         if (focus) onFocus(focus);
@@ -377,15 +383,7 @@ export function PanelDashboard({
   // ── Topics and paths dragged in ─────────────────────────────────────────────────
   /** A new panel for what was dropped: the one its schema suits (`panelTypeFor`). */
   const panelFromDrop = (dropped: Dropped): NewPanel => {
-    const suited = findDefinition(PANELS, panelTypeFor(dropped));
-    const type =
-      suited?.sources.includes(source.kind) === true
-        ? suited.type
-        : "RawMessages";
-    const config =
-      dropOnto(PANELS, type, {}, dropped) ??
-      (findDefinition(PANELS, type)?.defaultConfig as Config | undefined) ??
-      {};
+    const { type, config } = panelForDropped(dropped, source.kind);
     return { kind: "panel", type, config };
   };
   const dragTopic = (event: PointerEvent, dropped: Dropped) => {
@@ -408,6 +406,10 @@ export function PanelDashboard({
       },
     });
   };
+  const openDroppedNow = useRef((dropped: Dropped) =>
+    add(panelFromDrop(dropped), null),
+  );
+  openDroppedNow.current = (dropped) => add(panelFromDrop(dropped), null);
   const dragTopicNow = useRef(dragTopic);
   dragTopicNow.current = dragTopic;
   useEffect(

@@ -49,6 +49,8 @@ export interface DrawnTrack {
   lastMs: number;
   /** Whether its messages are taken from the source; a live topic no panel shows is not. */
   taken: boolean;
+  /** Whether it is the track selected, outlined in indigo. */
+  selected: boolean;
 }
 
 /** What one answer of counts covered, kept to draw from while the view moves. */
@@ -133,6 +135,11 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
     const y = rulerHeight + track.top - s.scrollTop;
     if (y + track.height < rulerHeight || y > height) continue;
     drawTrack(ctx, s, track, y, index.get(track.topic));
+    if (track.selected) {
+      ctx.strokeStyle = INDIGO;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, y + 0.5, width - 1, track.height - 1);
+    }
   }
   ctx.restore();
 

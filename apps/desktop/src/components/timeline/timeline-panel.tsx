@@ -3,6 +3,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { panelForDropped } from "@/lib/dashboard/dropped";
 import type { SourcePanelData, SourceSession } from "@/lib/live/panel-data";
 import {
   clockText,
@@ -12,7 +13,24 @@ import {
 } from "@/lib/live/playback-time";
 import { readDensity } from "@/lib/timeline/density";
 import { zoomKey } from "@/lib/timeline/keys";
-import { type Listing, readListing, sameRows } from "@/lib/timeline/listing";
+import {
+  type Listing,
+  readListing,
+  sameRows,
+  type TrackInfo,
+} from "@/lib/timeline/listing";
+import {
+  type Arrangement,
+  arrange,
+  hiddenCount,
+  hide,
+  moveSelection,
+  ROWS_KEY,
+  readArrangement,
+  showAll,
+  togglePin,
+  writeArrangement,
+} from "@/lib/timeline/rows";
 import { elapsedLabel, rulerTicks, tickLabel } from "@/lib/timeline/ruler";
 import { askFor, msOf, nsOf, stillGood } from "@/lib/timeline/tracks";
 import {
@@ -27,8 +45,18 @@ import {
   wheelGesture,
   zoomAround,
 } from "@/lib/timeline/view";
+import type { SourceKind } from "@/panels/context";
+import type { Dropped } from "@/panels/describe";
+import { MoreIcon } from "../icons/bulk.generated";
 import type { View as PlotView } from "../trace-panel/view";
-import { FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu";
+import { FOCUS, ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 import { type DrawnTrack, draw, type Held, hold } from "./draw";
 
 /** One track's row. */
@@ -60,6 +88,11 @@ export interface Shown {
  * and End or "Back to live" returns. Cmd or Ctrl and scroll, or a pinch, zooms around
  * the pointer; a sideways swipe pans; = and - zoom around the playhead, 0 shows it all.
  *
+ * Pressing a track's name selects it, outlined in indigo across the tracks; the arrows
+ * move the selection, and Enter, a right click or the row's button opens what can be
+ * done with it: open it in the panel its schema suits, pin it to the top, hide it.
+ * Pinned and hidden rows are kept per source in this browser.
+ *
  * Drawn on one canvas outside React, every frame; the names are page elements over a
  * virtual list, and only the tracks in view are asked for, at one column a pixel.
  */
@@ -73,6 +106,8 @@ export function TimelinePanel({
   height,
   onHeight,
   onError,
+  panelSource,
+  onOpen,
 }: {
   session: SourceSession;
   /** Changes when another source is opened, so its tracks are asked for afresh. */
@@ -87,6 +122,10 @@ export function TimelinePanel({
   height: number;
   onHeight: (height: number) => void;
   onError: (message: string) => void;
+  /** The kind of source, as panels know it: which panel a topic opens in. */
+  panelSource: SourceKind;
+  /** Opens a new panel showing a topic, as one dropped on the dashboard would. */
+  onOpen: (dropped: Dropped) => void;
 }) {
   const data = useMemo<SourcePanelData>(
     () => session.panel("timeline"),
@@ -130,9 +169,27 @@ export function TimelinePanel({
     };
   }, [data, sourceKey, live, onError]);
 
-  // ── Rows ──────────────────────────────────────────────────────────────────────
+  // ── Rows: pinned, hidden, selected ────────────────────────────────────────────
+  const [arrangement, setArrangement] = useState<Arrangement>(() =>
+    readKept(sourceKey),
+  );
+  useEffect(() => setArrangement(readKept(sourceKey)), [sourceKey]);
+  const arrangeRows = (change: (was: Arrangement) => Arrangement) =>
+    setArrangement((was) => {
+      const next = change(was);
+      keep(sourceKey, next);
+      return next;
+    });
+  const [selected, setSelected] = useState<string | null>(null);
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selected;
+  const [menuFor, setMenuFor] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const tracks = listing?.tracks ?? [];
+  const tracks = useMemo(
+    () => arrange(listing?.tracks ?? [], arrangement),
+    [listing, arrangement],
+  );
+  const hiddenRows = hiddenCount(listing?.tracks ?? [], arrangement);
   const rows = useVirtualizer({
     count: tracks.length,
     getScrollElement: () => scroller.current,
@@ -304,7 +361,7 @@ export function TimelinePanel({
   const tracksRef = useRef<DrawnTrack[]>([]);
   useEffect(() => {
     const origin = listing?.fromNs ?? null;
-    tracksRef.current = (listing?.tracks ?? []).map((t, i) => ({
+    tracksRef.current = tracks.map((t, i) => ({
       topic: t.topic,
       top: i * ROW_HEIGHT,
       height: ROW_HEIGHT,
@@ -318,8 +375,9 @@ export function TimelinePanel({
           ? Number.NaN
           : msOf(t.lastNs, originRef.current ?? origin),
       taken: t.taken,
+      selected: t.topic === selected,
     }));
-  }, [listing]);
+  }, [listing, tracks, selected]);
 
   const shape = useMemo(() => {
     if (!listing || listing.fromNs === null || listing.toNs === null)
@@ -510,6 +568,30 @@ export function TimelinePanel({
   const resizeFrom = useRef<{ y: number; height: number } | null>(null);
 
   const shownCount = listing?.tracks.length ?? 0;
+  const select = (topic: string) => {
+    setSelected(topic);
+    const index = tracks.findIndex((t) => t.topic === topic);
+    if (index >= 0) rows.scrollToIndex(index);
+  };
+  const onNamesKey = (event: React.KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "Enter" || (event.key === "F10" && event.shiftKey)) {
+      if (selected === null) return;
+      setMenuFor(selected);
+    } else if (event.key === "Escape" && selected !== null) {
+      setSelected(null);
+    } else {
+      const next = moveSelection(
+        tracks.map((t) => t.topic),
+        selected,
+        event.key,
+      );
+      if (next === null) return;
+      select(next);
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
   return (
     <section
       aria-label="Timeline"
@@ -571,32 +653,77 @@ export function TimelinePanel({
                 Back to live
               </button>
             )}
+            {hiddenRows > 0 && (
+              <button
+                type="button"
+                data-testid="timeline-show-hidden"
+                title="Show the hidden tracks again"
+                onClick={() => arrangeRows(showAll)}
+                className={`${live && behind ? "" : "ml-auto"} ${PILL_BUTTON} h-6 px-2 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900`}
+              >
+                <span className={`${NUMBER} text-zinc-900`}>{hiddenRows}</span>{" "}
+                hidden
+              </button>
+            )}
             {listing === null && <span className="ml-auto">Reading…</span>}
           </div>
           <div
             ref={scroller}
             data-testid="timeline-names"
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none]"
+            role="listbox"
+            aria-label="Tracks by topic: the arrows select one, Enter says what can be done with it"
+            aria-activedescendant={
+              selected === null ? undefined : rowId(selected)
+            }
+            tabIndex={0}
+            onKeyDown={onNamesKey}
+            className={`min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] ${FOCUS}`}
           >
             <div className="relative" style={{ height: rows.getTotalSize() }}>
               {visible.map((row) => {
                 const track = tracks[row.index];
                 if (!track) return null;
+                const isSelected = track.topic === selected;
                 return (
                   <div
                     key={track.topic}
+                    id={rowId(track.topic)}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={isSelected}
                     data-testid="timeline-row"
                     data-topic={track.topic}
                     data-count={track.count}
                     data-taken={track.taken}
+                    data-pinned={arrangement.pinned.includes(track.topic)}
                     title={`${track.topic}${track.schema ? `\n${track.schema}` : ""}`}
-                    className="absolute inset-x-0 flex items-center gap-2 px-4 text-[13px]"
+                    onMouseDown={(event) => {
+                      if (event.button !== 0) return;
+                      setSelected(track.topic);
+                      if ((event.target as Element).closest("button")) return;
+                      // The list, not the row, takes the keys that move the selection.
+                      event.preventDefault();
+                      scroller.current?.focus({ preventScroll: true });
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setSelected(track.topic);
+                      setMenuFor(track.topic);
+                    }}
+                    className={clsx(
+                      "group absolute inset-x-0 flex cursor-default items-center gap-2 pr-1 pl-4 text-[13px]",
+                      isSelected ? "bg-indigo-50/70" : "hover:bg-zinc-50",
+                    )}
                     style={{ height: ROW_HEIGHT, top: row.start }}
                   >
                     <span
                       className={clsx(
                         "min-w-0 shrink truncate",
-                        track.taken ? "text-zinc-900" : "text-zinc-400",
+                        isSelected
+                          ? "text-indigo-700"
+                          : track.taken
+                            ? "text-zinc-900"
+                            : "text-zinc-400",
                       )}
                     >
                       {track.topic}
@@ -609,6 +736,26 @@ export function TimelinePanel({
                     >
                       {track.count.toLocaleString("en-US")}
                     </span>
+                    <RowMenu
+                      track={track}
+                      open={menuFor === track.topic}
+                      onOpenChange={(open) =>
+                        setMenuFor(open ? track.topic : null)
+                      }
+                      shown={isSelected}
+                      pinned={arrangement.pinned.includes(track.topic)}
+                      panelSource={panelSource}
+                      onOpen={() =>
+                        onOpen({ topic: track.topic, schema: track.schema })
+                      }
+                      onPin={() =>
+                        arrangeRows((was) => togglePin(was, track.topic))
+                      }
+                      onHide={() => {
+                        arrangeRows((was) => hide(was, track.topic));
+                        if (isSelected) setSelected(null);
+                      }}
+                    />
                   </div>
                 );
               })}
@@ -648,6 +795,90 @@ export function TimelinePanel({
       </div>
     </section>
   );
+}
+
+/** What can be done with a track: the button at its row's end, and its menu. */
+function RowMenu({
+  track,
+  open,
+  onOpenChange,
+  shown,
+  pinned,
+  panelSource,
+  onOpen,
+  onPin,
+  onHide,
+}: {
+  track: TrackInfo;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Whether the button shows when the row is not hovered: its row is selected. */
+  shown: boolean;
+  pinned: boolean;
+  panelSource: SourceKind;
+  onOpen: () => void;
+  onPin: () => void;
+  onHide: () => void;
+}) {
+  const panel = panelForDropped(
+    { topic: track.topic, schema: track.schema },
+    panelSource,
+  );
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger
+        data-testid="timeline-row-menu"
+        aria-label={`What to do with ${track.topic}`}
+        className={clsx(
+          ICON_BUTTON,
+          "size-6 shrink-0",
+          shown || open
+            ? "opacity-100"
+            : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+        )}
+      >
+        <MoreIcon className="size-4" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" data-testid="timeline-menu">
+        <DropdownMenuItem data-testid="timeline-row-open" onClick={onOpen}>
+          Open in {panel.title}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem data-testid="timeline-row-pin" onClick={onPin}>
+          {pinned ? "Unpin" : "Pin to top"}
+        </DropdownMenuItem>
+        <DropdownMenuItem data-testid="timeline-row-hide" onClick={onHide}>
+          Hide
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** The page id of a track's row, for the list to say which is selected. */
+function rowId(topic: string): string {
+  return `timeline-row-${encodeURIComponent(topic)}`;
+}
+
+/** The arrangement kept for `source`, or none where the browser keeps nothing. */
+function readKept(source: string): Arrangement {
+  try {
+    return readArrangement(localStorage.getItem(ROWS_KEY), source);
+  } catch {
+    return readArrangement(null, source);
+  }
+}
+
+/** Keeps `arrangement` for `source`; a browser that keeps nothing forgets it. */
+function keep(source: string, arrangement: Arrangement) {
+  try {
+    localStorage.setItem(
+      ROWS_KEY,
+      writeArrangement(localStorage.getItem(ROWS_KEY), source, arrangement),
+    );
+  } catch {
+    // Nothing kept: the rows go back to the source's order next time.
+  }
 }
 
 /** The time of day at `ns`, in milliseconds since local midnight. */

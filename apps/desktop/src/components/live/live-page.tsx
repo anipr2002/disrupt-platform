@@ -487,6 +487,14 @@ export function LivePage({
                   }))
                 }
                 onError={onError}
+                panelSource={
+                  files
+                    ? "file"
+                    : status.kind === "rosbridge"
+                      ? "rosbridge"
+                      : "bridge"
+                }
+                onOpen={(dropped) => dashboard.current?.openDropped(dropped)}
               />
             )}
             {files && status.playback && (

@@ -41,6 +41,7 @@ import {
 import { LAYOUT_FILE, saveText } from "@/lib/save-text";
 import type { PlotCursor } from "@/lib/scene/moment";
 import type { SourceKind as PanelSourceKind } from "@/panels/context";
+import type { Dropped } from "@/panels/describe";
 import { PANELS } from "@/panels/list";
 import { findDefinition, titleOf } from "@/panels/registry";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
@@ -78,6 +79,8 @@ export interface SourceDashboardHandle {
    * or a new one of the registry's beside the panel last selected.
    */
   showTopic(topic: string): void;
+  /** A new panel suited to `dropped`, as a topic dropped on empty space makes. */
+  openDropped(dropped: Dropped): void;
 }
 
 /**
@@ -294,6 +297,9 @@ export const SourceDashboard = forwardRef<
         const spot = spotFor(placedRef.current, null);
         const next = showTopic(now, topic, spot.near, randomId, spot.zone);
         panelDashboard.current?.change(next.layout, next.id);
+      },
+      openDropped(dropped: Dropped) {
+        panelDashboard.current?.openDropped(dropped);
       },
     }),
     [],
