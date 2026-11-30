@@ -177,6 +177,8 @@ export class MapView {
     next: number;
     at: LayerPlace;
   } | null = null;
+  /** The view this map last kept in the settings, so its echo is not applied again. */
+  private kept: { lat: number; lon: number; zoom: number } | null = null;
   /** Counts every change to what the layer shows. */
   private geometryVersion = 0;
   /** When a person last zoomed. */
@@ -248,6 +250,17 @@ export class MapView {
     zoomLevel?: number;
   }): void {
     const { center, zoomLevel } = saved;
+    // The view this map kept a moment ago, come back through the settings: it may have
+    // moved on since.
+    const kept = this.kept;
+    if (
+      kept &&
+      center &&
+      Math.abs(center.lat - kept.lat) < 1e-9 &&
+      Math.abs(center.lon - kept.lon) < 1e-9 &&
+      zoomLevel === kept.zoom
+    )
+      return;
     const zoom =
       typeof zoomLevel === "number" && Number.isFinite(zoomLevel)
         ? zoomLevel
@@ -278,13 +291,21 @@ export class MapView {
     this.check();
   }
 
+  /** Keeps `view` in the settings, remembering it so the settings' echo is passed over. */
+  private keep(view: View): void {
+    const { lat, lon } = unproject(view.x, view.y);
+    const zoom = Math.round(view.zoom * 100) / 100;
+    this.kept = { lat, lon, zoom };
+    this.callbacks.moved({ ...view, zoom });
+  }
+
   /** Shows everything the topics hold. */
   showAll(): void {
     const bounds = this.allBounds();
     if (!bounds) return;
     const { width, height } = this.size();
     this.view = fitView(bounds, width, height, FIT_MARGIN, FIT_DEEPEST);
-    this.callbacks.moved(this.view);
+    this.keep(this.view);
     this.requestDraw();
     this.check();
   }
@@ -448,7 +469,7 @@ export class MapView {
     if (this.settings.follow && zoomOnly) this.follow();
     if (this.keepTimer) clearTimeout(this.keepTimer);
     this.keepTimer = setTimeout(() => {
-      if (this.view) this.callbacks.moved(this.view);
+      if (this.view) this.keep(this.view);
     }, KEEP_VIEW_MS);
     this.requestDraw();
     this.check();
