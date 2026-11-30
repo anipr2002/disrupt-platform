@@ -173,7 +173,7 @@ export function PathField({
           id="path-suggestions"
           role="listbox"
           aria-label="Suggestions"
-          className={`absolute top-9 right-0 left-0 z-10 max-h-56 overflow-y-auto rounded-xl bg-white p-1 ${FLOATING}`}
+          className={`absolute top-9 right-0 left-0 z-10 max-h-56 overflow-y-auto overscroll-contain rounded-2xl bg-white p-1 tracking-tight ${FLOATING}`}
         >
           {suggestions.map((suggestion, index) => (
             <div
@@ -190,8 +190,8 @@ export function PathField({
                 take(index);
               }}
               className={clsx(
-                "flex cursor-default items-baseline gap-2 rounded-lg px-2 py-1.5 text-[13px]",
-                index === highlighted ? "bg-zinc-100" : "hover:bg-zinc-50",
+                "flex min-h-8 cursor-default items-baseline gap-2 rounded-xl px-2.5 py-1.5 text-[13px] hover:bg-zinc-100",
+                index === highlighted && "bg-zinc-100",
               )}
             >
               <span className="truncate text-zinc-900">{suggestion.text}</span>
