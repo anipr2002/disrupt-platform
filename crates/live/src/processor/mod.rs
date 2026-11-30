@@ -78,8 +78,8 @@
 //! const { count } = (await data.ask("counts", { topic: "/odom" })) as { count: number };
 //! ```
 
-pub(crate) mod dispatch;
 mod diagnostics;
+pub(crate) mod dispatch;
 mod frames;
 mod image;
 mod log;
@@ -90,6 +90,7 @@ mod signals;
 mod states;
 mod three_d;
 mod values;
+mod video;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -132,6 +133,9 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("transform_tree", frames::make),
     // Map: GNSS fixes and GeoJSON thinned to the region shown, and map tiles kept on disk.
     ("map", map::make),
+    // Image, for compressed video: the frames since the latest keyframe, untouched, for
+    // the panel to decode.
+    ("video", video::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.
