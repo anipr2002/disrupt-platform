@@ -27,8 +27,8 @@ use std::sync::Arc;
 
 use disrupt_live::processor::Answer;
 use disrupt_live::{
-    Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction, Protocol, Sources, Status,
-    Stopped, TopicInfo, Viewer,
+    Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction, Protocol, ScriptMessage,
+    ScriptOutput, Sources, Status, Stopped, TopicInfo, Viewer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ use crate::protocol::Reply;
 pub(crate) const ANSWER_MAGIC: u32 = u32::from_le_bytes(*b"DPA1");
 
 /// Every request of this module, by `type`.
-const TYPES: [&str; 17] = [
+const TYPES: [&str; 19] = [
     "source_open",
     "source_close",
     "source",
@@ -57,6 +57,8 @@ const TYPES: [&str; 17] = [
     "source_set_parameters",
     "source_stop",
     "source_check_bridge",
+    "source_scripts",
+    "source_script_messages",
 ];
 
 /// A parameter, as it travels.
@@ -156,6 +158,26 @@ pub(crate) enum Request {
     SourceCheckBridge {
         id: u32,
     },
+    SourceScripts {
+        id: u32,
+        #[serde(default)]
+        outputs: Vec<ScriptOutput>,
+    },
+    SourceScriptMessages {
+        id: u32,
+        epoch: u64,
+        #[serde(default)]
+        messages: Vec<WireScriptMessage>,
+    },
+}
+
+/// What a user script returned, as it travels: the log time as a decimal string, since
+/// JavaScript's numbers cannot hold every nanosecond.
+#[derive(Debug, Deserialize)]
+pub(crate) struct WireScriptMessage {
+    topic: String,
+    log_time_ns: String,
+    message: Value,
 }
 
 /// The request in `text`, if it is one of this module's: `None` for any other.
@@ -494,6 +516,44 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
             Ok(()) => problems_reply(id, &sources.problems()),
             Err(e) => error(Some(id), e.to_string()),
         },
+        Request::SourceScripts { id, outputs } => {
+            let taken: Vec<Option<String>> = viewer
+                .set_scripts(&outputs)
+                .into_iter()
+                .map(Result::err)
+                .collect();
+            text(&json!({"type": "source_scripts", "id": id, "taken": taken}))
+        }
+        Request::SourceScriptMessages {
+            id,
+            epoch,
+            messages,
+        } => {
+            let mut read = Vec::with_capacity(messages.len());
+            for message in messages {
+                let Ok(log_time) = message.log_time_ns.parse::<u64>() else {
+                    return error(Some(id), "log_time_ns must be a whole number in a string");
+                };
+                read.push(ScriptMessage {
+                    topic: message.topic,
+                    log_time,
+                    message: message.message,
+                });
+            }
+            // Handing on is quick but takes locks the processors share, so it is done
+            // off the async threads.
+            let viewer = Arc::clone(&viewer);
+            let handed =
+                tokio::task::spawn_blocking(move || viewer.script_messages(epoch, read)).await;
+            match handed {
+                Ok(handed) => text(&json!({
+                    "type": "source_script_messages",
+                    "id": id,
+                    "handed": handed,
+                })),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
     }
 }
 
@@ -570,6 +630,65 @@ mod tests {
         assert_eq!(reply["problems"][1]["action"], "check_bridge");
         assert_eq!(reply["problems"][1]["checked_ns"], Value::Null);
         assert_eq!(reply["problems"][2]["action"], Value::Null);
+    }
+
+    #[test]
+    fn parse_should_take_a_scripts_outputs_and_what_it_returned() {
+        let outputs = parse(
+            r#"{"type":"source_scripts","id":5,"outputs":[{"topic":"/d","schema_name":"d","schema":"{}"}]}"#,
+        );
+        let returned = parse(
+            r#"{"type":"source_script_messages","id":6,"epoch":2,"messages":[{"topic":"/d","log_time_ns":"1764000000000000001","message":{"data":2}}]}"#,
+        );
+
+        assert!(matches!(
+            outputs,
+            Some(Ok(Request::SourceScripts { id: 5, ref outputs }))
+                if outputs[0].topic == "/d" && outputs[0].schema.as_deref() == Some("{}")
+        ));
+        assert!(matches!(
+            returned,
+            Some(Ok(Request::SourceScriptMessages { id: 6, epoch: 2, ref messages }))
+                if messages[0].log_time_ns == "1764000000000000001"
+        ));
+    }
+
+    #[tokio::test]
+    async fn script_output_should_be_taken_and_its_messages_handed_on() {
+        let sources =
+            Arc::new(Sources::new(Arc::new(disrupt_engine::Engine::new(10))).expect("starts"));
+        let viewer = Arc::new(sources.viewer());
+        viewer.want("plot", vec!["/d".into()]);
+        let ask = |request: &str| {
+            let Some(Ok(request)) = parse(request) else {
+                panic!("parses");
+            };
+            answer(Arc::clone(&sources), Arc::clone(&viewer), request)
+        };
+
+        let Reply::Text(taken) = ask(
+            r#"{"type":"source_scripts","id":1,"outputs":[{"topic":"/d","schema_name":"d"},{"topic":"/d","schema_name":"d"}]}"#,
+        )
+        .await
+        else {
+            panic!("text");
+        };
+        let Reply::Text(handed) = ask(&format!(
+            r#"{{"type":"source_script_messages","id":2,"epoch":{},"messages":[{{"topic":"/d","log_time_ns":"5","message":{{"data":2}}}}]}}"#,
+            sources.status().epoch
+        ))
+        .await
+        else {
+            panic!("text");
+        };
+
+        let taken: Value = serde_json::from_str(&taken).expect("JSON");
+        let handed: Value = serde_json::from_str(&handed).expect("JSON");
+        assert_eq!(
+            taken["taken"],
+            json!([null, "Output \"/d\" must be unique"])
+        );
+        assert_eq!(handed["handed"], 1);
     }
 
     #[test]

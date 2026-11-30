@@ -130,6 +130,14 @@ impl Ring {
         grown
     }
 
+    /// An empty ring of the same capacity, numbered on from this one, so a reader
+    /// following [`Ring::after`] is not handed old samples again.
+    pub(crate) fn cleared(&self) -> Self {
+        let mut cleared = Self::new(self.capacity_samples());
+        cleared.before = self.appended();
+        cleared
+    }
+
     /// How many samples it holds at most.
     pub(crate) fn capacity_samples(&self) -> usize {
         self.timestamps.len()

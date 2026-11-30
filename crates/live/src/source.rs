@@ -19,6 +19,7 @@ use bytes::Bytes;
 use crate::graph::{Graph, GraphHold, GraphState};
 use crate::processor::dispatch::Dispatch;
 use crate::processor::{Message, Restart, Why};
+use crate::scripts::Scripted;
 use crate::topic::Topic;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -50,6 +51,9 @@ struct Inner {
     assets: Option<disrupt_foxglove_ws::Client>,
     /// The live source's connection graph, for Topic Graph (`crate::graph`).
     graph: GraphHold,
+    /// User scripts' output topics, by name (`crate::scripts`). They belong to the
+    /// renderers whose scripts write them, so outlast a source opened.
+    scripts: BTreeMap<Arc<str>, Scripted>,
 }
 
 /// What every processor sees of the source open now.
@@ -79,14 +83,37 @@ impl SourceView {
         lock(&self.board.inner).name.clone()
     }
 
-    /// Every topic it offers, by name.
+    /// Every topic it offers, by name, with user scripts' output topics among them; a
+    /// topic the source offers itself is the source's.
     pub fn topics(&self) -> Vec<Arc<Topic>> {
-        lock(&self.board.inner).topics.values().cloned().collect()
+        let inner = lock(&self.board.inner);
+        let mut all = inner.topics.clone();
+        for (name, scripted) in &inner.scripts {
+            all.entry(Arc::clone(name))
+                .or_insert_with(|| Arc::clone(&scripted.topic));
+        }
+        all.into_values().collect()
     }
 
-    /// The topic called `name`, if it offers one.
+    /// The topic called `name`, if it offers one or a user script writes it.
     pub fn topic(&self, name: &str) -> Option<Arc<Topic>> {
-        lock(&self.board.inner).topics.get(name).cloned()
+        let inner = lock(&self.board.inner);
+        inner
+            .topics
+            .get(name)
+            .or_else(|| inner.scripts.get(name).map(|scripted| &scripted.topic))
+            .cloned()
+    }
+
+    /// The user scripts' output topics some panel wants now, by name.
+    pub fn scripted_wanted(&self) -> Vec<String> {
+        let inner = lock(&self.board.inner);
+        inner
+            .scripts
+            .keys()
+            .filter(|name| inner.wanted.contains(&***name) && !inner.topics.contains_key(*name))
+            .map(|name| name.to_string())
+            .collect()
     }
 
     /// The topics some panel wants now.
@@ -235,6 +262,16 @@ impl Feed {
 
     pub(crate) fn set_wanted(&self, wanted: BTreeSet<String>) {
         lock(&self.board.inner).wanted = wanted;
+    }
+
+    /// Runs `f` on the user scripts' output topics and the source's own topics.
+    pub(crate) fn with_scripts<T>(
+        &self,
+        f: impl FnOnce(&mut BTreeMap<Arc<str>, Scripted>, &BTreeMap<Arc<str>, Arc<Topic>>) -> T,
+    ) -> T {
+        let mut inner = lock(&self.board.inner);
+        let inner = &mut *inner;
+        f(&mut inner.scripts, &inner.topics)
     }
 
     /// Hands messages, in order, to every processor.
