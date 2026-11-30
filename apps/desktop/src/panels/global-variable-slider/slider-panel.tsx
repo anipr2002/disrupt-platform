@@ -48,10 +48,17 @@ export default function SliderPanel({ context }: PanelProps<SliderConfig>) {
 
   const track = useRef<HTMLDivElement>(null);
   const pending = useRef<number | null>(null);
+  // The value last asked for, until the variable shows it: keys pressed within one
+  // frame step on from it rather than from the value shown, so no step is lost.
+  const asked = useRef<number | null>(null);
+  useEffect(() => {
+    if (asked.current === value) asked.current = null;
+  }, [value]);
   const frame = useRef(0);
   const set = (next: number) => {
     if (!name) return;
     pending.current = snapped(next, bounds);
+    asked.current = pending.current;
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
@@ -135,7 +142,7 @@ export default function SliderPanel({ context }: PanelProps<SliderConfig>) {
             set(at(event.clientX));
         }}
         onKeyDown={(event) => {
-          const now = value ?? bounds.min;
+          const now = asked.current ?? value ?? bounds.min;
           const moves: Record<string, number> = {
             ArrowRight: now + bounds.step,
             ArrowUp: now + bounds.step,
