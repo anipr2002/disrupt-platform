@@ -162,7 +162,6 @@ export function CalibrationPanel({
   const [saving, setSaving] = useState<Saving>({ kind: "idle" });
   /** Where saving is reviewed and answered, brought into sight as either happens. */
   const saveSection = useRef<HTMLElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new step of saving is what brings it into sight
   useEffect(() => {
     if (saving.kind !== "idle" && saving.kind !== "saving") {
       saveSection.current?.scrollIntoView({ block: "nearest" });

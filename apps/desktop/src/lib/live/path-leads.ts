@@ -148,7 +148,12 @@ export function choiceRows(choices: readonly Choice[], text: string): Row[] {
     const t = c.text.toLowerCase();
     return t.startsWith(typed) || t.replace(/^\//, "").startsWith(bare);
   };
-  const kept = choices.filter((c) => c.text.toLowerCase().includes(typed));
+  // A leading slash is optional either way, as ROS 1 writes frames with one and ROS 2
+  // without.
+  const kept = choices.filter((c) => {
+    const t = c.text.toLowerCase();
+    return t.includes(typed) || t.replace(/^\//, "").includes(bare);
+  });
   return [...kept.filter(starts), ...kept.filter((c) => !starts(c))]
     .slice(0, 100)
     .map((c) => ({
@@ -193,6 +198,20 @@ export function taking(row: Row, wants: Wants, commit: boolean): Taken {
     case "other":
       return { text: row.next, done: commit && wants === "topic" };
   }
+}
+
+/**
+ * The row highlighted for `text`: the one the arrows moved to while that text was typed,
+ * if it can still be used, or else the first that can; -1 when none can.
+ */
+export function highlightedRow(
+  rows: readonly Row[],
+  chosen: { text: string; at: number } | null,
+  text: string,
+): number {
+  if (chosen && chosen.text === text && rows[chosen.at]?.usable)
+    return chosen.at;
+  return rows.findIndex((row) => row.usable);
 }
 
 /** The row after `from` that can be used, `step` at a time, round at either end. */

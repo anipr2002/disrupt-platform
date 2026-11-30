@@ -162,9 +162,10 @@ export function visibleTiles(
   const count = 2 ** tz;
   const out: { tile: TileId; left: number; top: number; size: number }[] = [];
   const firstX = Math.floor(left / size);
-  const lastX = Math.floor((left + width) / size);
+  // A map whose edge falls on a tile's edge shows none of the tile beyond it.
+  const lastX = Math.ceil((left + width) / size) - 1;
   const firstY = Math.max(0, Math.floor(top / size));
-  const lastY = Math.min(count - 1, Math.floor((top + height) / size));
+  const lastY = Math.min(count - 1, Math.ceil((top + height) / size) - 1);
   for (let ty = firstY; ty <= lastY; ty++) {
     for (let tx = firstX; tx <= lastX; tx++) {
       out.push({

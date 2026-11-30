@@ -14,9 +14,16 @@ describe("showTopic", () => {
     const { layout, id } = showTopic(null, "/fixture/pose", null, random);
 
     expect(findPanel(layout, id)).toEqual({
-      kind: "raw_messages",
-      id: "raw_messages",
-      topic: "/fixture/pose",
+      kind: "panel",
+      id: "rawmessages",
+      type: "RawMessages",
+      config: {
+        diffEnabled: false,
+        diffMethod: "custom",
+        diffTopicPath: "",
+        showFullMessageForDiff: false,
+        topicPath: "/fixture/pose",
+      },
     });
   });
 

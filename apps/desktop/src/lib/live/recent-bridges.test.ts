@@ -10,6 +10,7 @@ import {
   rememberBridge,
   seenBridge,
   serializeRecentBridges,
+  sourceTitle,
 } from "./recent-bridges";
 
 const bridge = (url: string, seenAt = 1): RecentBridge => ({
@@ -80,14 +81,56 @@ describe("parseRecentBridges", () => {
     expect(parseRecentBridges(null)).toEqual([]);
     expect(parseRecentBridges('{"url":"x"}')).toEqual([]);
     expect(parseRecentBridges('[{"url":""},{"url":"ws://a:1"},7]')).toEqual([
-      { url: "ws://a:1", seenAt: 0, rosDistro: null, topics: 0 },
+      {
+        kind: "foxglove",
+        url: "ws://a:1",
+        seenAt: 0,
+        rosDistro: null,
+        topics: 0,
+      },
     ]);
   });
 });
 
+describe("parseRecentBridges, by kind", () => {
+  it("should keep rosbridges and recordings as what they are", () => {
+    const saved = JSON.stringify([
+      { kind: "rosbridge", url: "ws://r:9090" },
+      { kind: "files", url: "/a.mcap\n/b.mcap" },
+    ]);
+
+    expect(parseRecentBridges(saved).map((b) => b.kind)).toEqual([
+      "rosbridge",
+      "files",
+    ]);
+  });
+
+  it("should read a kind it does not know as a ROS bridge", () => {
+    const saved = JSON.stringify([{ kind: "carrier-pigeon", url: "ws://a:1" }]);
+
+    expect(parseRecentBridges(saved)[0]?.kind).toBe("foxglove");
+  });
+});
+
 describe("seenBridge", () => {
+  it("should remember recordings by their paths, one per line", () => {
+    const files = status({
+      kind: "files",
+      url: null,
+      paths: ["/runs/a.mcap", "/runs/b.mcap"],
+      server: null,
+    });
+
+    expect(seenBridge(files, NOW)).toMatchObject({
+      kind: "files",
+      url: "/runs/a.mcap\n/runs/b.mcap",
+      rosDistro: null,
+    });
+  });
+
   it("should remember a bridge only once it is connected", () => {
     expect(seenBridge(status({}), NOW)).toEqual({
+      kind: "foxglove",
       url: "ws://localhost:8765",
       seenAt: NOW,
       rosDistro: "jazzy",
@@ -103,6 +146,7 @@ describe("bridgeRows", () => {
 
     expect(rows).toEqual([
       {
+        kind: "foxglove",
         url: "ws://a:1",
         title: "a:1",
         detail: "ROS bridge, jazzy, 7 topics",
@@ -142,6 +186,40 @@ describe("bridgeRows", () => {
     expect(bridgeRows([], status({ state: "idle", url: null }), NOW)).toEqual(
       [],
     );
+  });
+});
+
+describe("sourceTitle", () => {
+  it("should name one recording by its file's name", () => {
+    expect(sourceTitle("files", "/runs/day 1/a.mcap")).toBe("a.mcap");
+  });
+
+  it("should name several recordings by the first and how many more", () => {
+    expect(sourceTitle("files", "/a.mcap\nC:\\runs\\b.bag\n/c.db3")).toBe(
+      "a.mcap and 2 more",
+    );
+  });
+
+  it("should name a rosbridge by its address without the ws://", () => {
+    expect(sourceTitle("rosbridge", "ws://r:9090")).toBe("r:9090");
+  });
+});
+
+describe("bridgeRows, by kind", () => {
+  it("should call a recording a recording and a rosbridge a rosbridge", () => {
+    const rows = bridgeRows(
+      [
+        { ...bridge("/a.mcap"), kind: "files", rosDistro: null, topics: 1 },
+        { ...bridge("ws://r:9090"), kind: "rosbridge", rosDistro: "noetic" },
+      ],
+      null,
+      NOW,
+    );
+
+    expect(rows.map((r) => r.detail)).toEqual([
+      "Recording, 1 topic",
+      "rosbridge, noetic, 7 topics",
+    ]);
   });
 });
 
