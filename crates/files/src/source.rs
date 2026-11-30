@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
-use std::ops::RangeBounds;
+use std::ops::{Range, RangeBounds};
 use std::path::Path;
 
 use crate::{FileError, Message, Messages, READ_AHEAD, Recording, Summary, Times, Topics};
@@ -102,7 +102,100 @@ impl Source {
         }
         Ok(times)
     }
+
+    /// When every message on each topic was logged, as [`Source::times`] says, handed to
+    /// `each` a part at a time so they need not all be held at once: each topic's times
+    /// in a part are in order, and every time handed over comes at or after every time
+    /// of its topic handed over before. Blocks are read `batch` at a time
+    /// ([`TIMES_BATCH`] is a good number), in order of their earliest message, across
+    /// cores; times a later block could still
+    /// come before are held back until it is read, so a file whose blocks overlap in time
+    /// costs only what they overlap by. `each` returns false to stop. Blocks.
+    pub fn times_in_order(
+        &self,
+        batch: usize,
+        mut each: impl FnMut(Times) -> bool,
+    ) -> Result<(), FileError> {
+        let batch = batch.max(1);
+        let mut blocks: Vec<(u64, usize, usize)> = self
+            .recordings
+            .iter()
+            .enumerate()
+            .flat_map(|(r, recording)| {
+                recording
+                    .reader()
+                    .index
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .map(move |(b, block)| (block.start, r, b))
+            })
+            .collect();
+        blocks.sort_unstable();
+        let mut held = Times::new();
+        for (at, part) in blocks.chunks(batch).enumerate() {
+            for (r, recording) in self.recordings.iter().enumerate() {
+                let mine: Vec<usize> = part
+                    .iter()
+                    .filter(|(_, of, _)| *of == r)
+                    .map(|&(_, _, b)| b)
+                    .collect();
+                if !mine.is_empty() {
+                    crate::times::merge(&mut held, recording.reader().times_of(&mine)?);
+                }
+            }
+            // Nothing yet to read starts before this.
+            let bound = blocks
+                .get((at + 1) * batch)
+                .map_or(u64::MAX, |&(start, _, _)| start);
+            let mut ready = Times::new();
+            for (topic, list) in &mut held {
+                let cut = list.partition_point(|&t| t < bound);
+                if cut > 0 {
+                    ready.insert(topic.clone(), list.drain(..cut).collect());
+                }
+            }
+            held.retain(|_, list| !list.is_empty());
+            if !ready.is_empty() && !each(ready) {
+                return Ok(());
+            }
+        }
+        if !held.is_empty() {
+            each(held);
+        }
+        Ok(())
+    }
+
+    /// When every message of `topics` logged in `range` was, by topic, in order, reading
+    /// only the blocks that can hold them. Blocks.
+    pub fn times_between(&self, topics: &Topics, range: Range<u64>) -> Result<Times, FileError> {
+        let mut times = Times::new();
+        for recording in &self.recordings {
+            let reader = recording.reader();
+            let keys = reader.index.keys(topics);
+            let blocks: Vec<usize> = reader
+                .index
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.start < range.end && b.end >= range.start)
+                .filter(|(_, b)| b.may_hold(keys.as_ref()))
+                .map(|(i, _)| i)
+                .collect();
+            let mut found = reader.times_of(&blocks)?;
+            found.retain(|topic, list| {
+                list.retain(|t| range.contains(t));
+                topics.wants(topic) && !list.is_empty()
+            });
+            crate::times::merge(&mut times, found);
+        }
+        Ok(times)
+    }
 }
+
+/// How many blocks [`Source::times_in_order`] is best told to read at once: enough to keep
+/// every core busy, few enough that what is held back stays small.
+pub const TIMES_BATCH: usize = 64;
 
 impl From<Vec<Recording>> for Source {
     fn from(recordings: Vec<Recording>) -> Self {

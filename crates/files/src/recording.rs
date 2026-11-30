@@ -126,4 +126,9 @@ impl Recording {
     pub fn times(&self) -> Result<Times, FileError> {
         self.reader.times()
     }
+
+    /// Its reader, for reading across several recordings at once.
+    pub(crate) fn reader(&self) -> &Reader {
+        &self.reader
+    }
 }
