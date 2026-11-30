@@ -61,6 +61,8 @@ pub const DEEPEST: usize = 8;
 pub const MOST_SIGNALS: usize = 8;
 /// The version of the file's layout, written into every file.
 pub const VERSION: u32 = 1;
+/// The most room a dashboard's variables may take, as JSON.
+pub const LARGEST_VARIABLES: usize = 64 * 1024;
 
 /// One dashboard: a name and an arrangement of panels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -71,6 +73,16 @@ pub struct Dashboard {
     pub name: String,
     /// How its panels are arranged; null for a dashboard with none yet.
     pub layout: Option<Node>,
+    /// Its variables, by name, as Foxglove keeps a layout's: any JSON value (a number,
+    /// text, a boolean, an array, an object), read by message paths that name them as
+    /// `$name` and set by a Variable Slider or by hand. Kept under Foxglove's key, so a
+    /// layout's open with it and save back.
+    #[serde(
+        rename = "globalVariables",
+        default,
+        skip_serializing_if = "serde_json::Map::is_empty"
+    )]
+    pub global_variables: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Part of a dashboard: a split of its room, or a stack of panels shown as tabs.
@@ -593,6 +605,20 @@ pub fn check(mut dashboard: Dashboard) -> Result<Dashboard, DashboardError> {
         let mut ids = Vec::new();
         check_node(layout, 1, &mut ids)?;
     }
+    if dashboard
+        .global_variables
+        .keys()
+        .any(|name| name.is_empty())
+    {
+        return Err(invalid("a variable needs a name"));
+    }
+    let room = serde_json::to_string(&dashboard.global_variables).map_or(0, |text| text.len());
+    if room > LARGEST_VARIABLES {
+        return Err(invalid(format!(
+            "a dashboard's variables may take at most {} KiB",
+            LARGEST_VARIABLES / 1024
+        )));
+    }
     Ok(dashboard)
 }
 
@@ -807,6 +833,7 @@ mod tests {
             id: id.to_owned(),
             name: "Bench".to_owned(),
             layout,
+            global_variables: serde_json::Map::new(),
         }
     }
 

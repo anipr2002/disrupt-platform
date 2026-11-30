@@ -671,10 +671,19 @@ fn write_dashboard(
         (None, None) => None,
     };
     let made = asked.id.is_none();
+    let id = asked.id.unwrap_or_else(|| format!("agent-{now_ns}"));
+    // A dashboard rewritten keeps its variables, which an agent does not write.
+    let global_variables = kept
+        .of(machine)
+        .ok()
+        .and_then(|now| now.dashboards.into_iter().find(|d| d.id == id))
+        .map(|d| d.global_variables)
+        .unwrap_or_default();
     let dashboard = Dashboard {
-        id: asked.id.unwrap_or_else(|| format!("agent-{now_ns}")),
+        id,
         name: asked.name,
         layout,
+        global_variables,
     };
     let id = dashboard.id.clone();
     let show = asked.show.unwrap_or(true);

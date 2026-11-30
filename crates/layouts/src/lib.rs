@@ -11,7 +11,8 @@
 //!   with their titled tabs, and every other panel into a panel of its type with
 //!   Foxglove's settings for it, whole. It says, in [`Unshown`], what the dashboard does
 //!   not show: panels it cannot hold (settings that are not an object, a Tab panel that
-//!   holds itself, past 100 panels), variables, user scripts, playback settings. Which
+//!   holds itself, past 100 panels), user scripts, playback settings. Its variables
+//!   (`globalVariables`) open with it, and [`save`] writes them back. Which
 //!   panel types the app draws is the UI's registry's to say; a type it does not draw yet
 //!   keeps its tile and settings.
 //! - [`save`] writes a dashboard back into the layout it was opened from, changing only

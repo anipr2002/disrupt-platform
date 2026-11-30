@@ -218,12 +218,20 @@ pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projectio
         .iter()
         .map(|s| (s.dashboard.as_str(), &s.panel))
         .collect();
+    let global_variables = match layout.json().get("globalVariables") {
+        Some(variables @ Value::Object(_)) => match crate::convert::to_serde(variables) {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        },
+        _ => serde_json::Map::new(),
+    };
     let dashboard = disrupt_dashboards::check(Dashboard {
         id: id.to_owned(),
         name: name.to_owned(),
         layout: made
             .as_ref()
             .map(|made| node_of(made, &panels, &builder.pages)),
+        global_variables,
     })?;
     // A Tab panel is shown as what its tabs came to hold.
     let mut shown = builder.shown;
@@ -697,14 +705,7 @@ impl<'a> Builder<'a> {
     fn whole_layout(&mut self) {
         let layout = self.layout;
         let root = layout.json();
-        let variables: Vec<String> = layout
-            .variables()
-            .into_iter()
-            .map(|(name, _)| name.to_owned())
-            .collect();
-        if !variables.is_empty() {
-            self.unshown.push(Unshown::Variables { names: variables });
-        }
+        // Variables open with the dashboard (`globalVariables`), so are shown.
         let scripts: Vec<String> = layout
             .user_scripts()
             .into_iter()

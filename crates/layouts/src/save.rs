@@ -40,6 +40,7 @@ pub fn save(dashboard: &Dashboard, original: Option<&Layout>) -> Result<Layout, 
     let projection = open::project(base, &dashboard.id, &dashboard.name)?;
     let mut saver = Saver::new(base, &projection);
     saver.settings(&dashboard);
+    saver.variables(&dashboard);
     let top = dashboard.layout.as_ref().map(|node| saver.emit(node));
     saver.write_tabs();
     let top = saver.keep_groups(top);
@@ -164,6 +165,18 @@ impl<'a> Saver<'a> {
 
     /// Gives each panel of `dashboard` its id in the file, and writes the settings of
     /// those that are new or changed.
+    /// The dashboard's variables, as `globalVariables`: as the file wrote them where they
+    /// did not change. A layout with no variables gets none written unless it has some.
+    fn variables(&mut self, dashboard: &Dashboard) {
+        let before = self.base.json().get("globalVariables");
+        if dashboard.global_variables.is_empty() && before.is_none() {
+            return;
+        }
+        let value = serde_json::Value::Object(dashboard.global_variables.clone());
+        let written = crate::convert::merged(&value, before);
+        self.work.insert("globalVariables", written);
+    }
+
     fn settings(&mut self, dashboard: &Dashboard) {
         let panels = dashboard
             .layout
@@ -1102,6 +1115,7 @@ mod tests {
         let dashboard = Dashboard {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
+            global_variables: serde_json::Map::new(),
             layout: Some(tabs(vec![log("l"), scene("n")], 0)),
         };
 
@@ -1435,6 +1449,7 @@ mod tests {
         let dashboard = Dashboard {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
+            global_variables: serde_json::Map::new(),
             layout: Some(Node::Split {
                 direction: Direction::Row,
                 children: vec![
@@ -1465,6 +1480,7 @@ mod tests {
         let dashboard = Dashboard {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
+            global_variables: serde_json::Map::new(),
             layout: Some(tabs(vec![scene("a")], 0)),
         };
 
@@ -1503,6 +1519,7 @@ mod tests {
         let dashboard = Dashboard {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
+            global_variables: serde_json::Map::new(),
             layout: Some(tabs(vec![scene("a"), scene("a")], 0)),
         };
 
@@ -1549,6 +1566,7 @@ mod tests {
         let dashboard = Dashboard {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
+            global_variables: serde_json::Map::new(),
             layout: Some(tabs(
                 vec![Panel::Tab {
                     id: "t".to_owned(),

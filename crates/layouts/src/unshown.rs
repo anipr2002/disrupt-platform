@@ -64,7 +64,8 @@ pub enum Unshown {
         /// The tabs' titles.
         titles: Vec<String>,
     },
-    /// The layout's variables.
+    /// The layout's variables. Not said any more: a dashboard opens with them
+    /// (`globalVariables`). Kept so callers naming it still build.
     Variables {
         /// Their names.
         names: Vec<String>,
