@@ -52,10 +52,11 @@ export const DROPDOWN_POPUP = `max-h-[min(24rem,var(--available-height))] min-w-
 
 /**
  * One row of a dropdown. The row the pointer or the arrows are on is shaded; the one
- * chosen is indigo and ticked; the rest are grey.
+ * chosen is indigo and ticked (a menu's radio row adds `data-checked:text-indigo-600`);
+ * the rest are grey. A row ticked among several, as a checkbox, keeps grey words.
  */
 export const DROPDOWN_ITEM =
-  "relative flex min-h-8 cursor-default items-center gap-2 rounded-xl px-2.5 py-1.5 outline-none select-none data-highlighted:bg-zinc-100 data-highlighted:text-zinc-900 data-disabled:pointer-events-none data-disabled:opacity-40 data-selected:text-indigo-600 data-checked:text-indigo-600";
+  "relative flex min-h-8 cursor-default items-center gap-2 rounded-xl px-2.5 py-1.5 outline-none select-none data-highlighted:bg-zinc-100 data-highlighted:text-zinc-900 data-disabled:pointer-events-none data-disabled:opacity-40 data-selected:text-indigo-600";
 
 /** A quiet heading over a group of rows. */
 export const DROPDOWN_LABEL =

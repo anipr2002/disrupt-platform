@@ -156,7 +156,11 @@ export function DropdownMenuRadioItem({
   return (
     <Base.RadioItem
       {...props}
-      className={clsx(DROPDOWN_ITEM, "pr-7", className)}
+      className={clsx(
+        DROPDOWN_ITEM,
+        "pr-7 data-checked:text-indigo-600",
+        className,
+      )}
     >
       {children}
       <Base.RadioItemIndicator className="absolute right-2 flex text-indigo-500">

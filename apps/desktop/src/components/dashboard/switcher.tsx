@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { type Dashboard, LONGEST_NAME } from "@/lib/dashboard/layout";
 import { ArrowDown2Icon } from "../icons/bulk.generated";
 import {
@@ -42,6 +42,11 @@ export function DashboardSwitcher({
 }) {
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState("");
+  // Rename is chosen in the menu, but the field takes the button's place only once the
+  // menu has shut and given focus back, or the field would lose it at once.
+  const renameNext = useRef(false);
+  // Nor may the menu hand focus back to where it was once the field has it.
+  const keepFocus = useRef(false);
 
   if (renaming && shown) {
     const keep = () => {
@@ -84,7 +89,17 @@ export function DashboardSwitcher({
   }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) keepFocus.current = false;
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open && renameNext.current) {
+          renameNext.current = false;
+          setRenaming(true);
+        }
+      }}
+    >
       <DropdownMenuTrigger
         data-testid="dashboard-switcher"
         className={clsx(
@@ -97,7 +112,11 @@ export function DashboardSwitcher({
         <span className="text-zinc-400 tabular-nums">{dashboards.length}</span>
         <ArrowDown2Icon aria-hidden className="size-3.5 text-zinc-400" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent data-testid="dashboard-list" className="w-64">
+      <DropdownMenuContent
+        data-testid="dashboard-list"
+        className="w-64"
+        finalFocus={() => !keepFocus.current}
+      >
         <DropdownMenuRadioGroup
           value={shown?.id ?? null}
           onValueChange={(id: string) => onShow(id)}
@@ -122,7 +141,8 @@ export function DashboardSwitcher({
             <DropdownMenuItem
               onClick={() => {
                 setName(shown.name);
-                setRenaming(true);
+                renameNext.current = true;
+                keepFocus.current = true;
               }}
             >
               Rename

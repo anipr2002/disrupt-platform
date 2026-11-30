@@ -166,7 +166,7 @@ export function SelectContent({
             clsx(
               DROPDOWN_POPUP,
               "scroll-py-1",
-              byKeyboard?.current && "transition-none",
+              byKeyboard?.current && "transition-none!",
               className,
             )
           }
