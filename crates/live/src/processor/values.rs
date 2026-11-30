@@ -544,6 +544,24 @@ mod tests {
     }
 
     #[test]
+    fn path_should_be_checked_again_against_a_topic_offered_anew() {
+        let (feed, values) = values();
+        let first = one(&*values, "/battery.percentage");
+        let anew = testing::ros1_topic("/battery", "pkg/Battery", "float32 voltage\n");
+        feed.set_topics([anew]);
+
+        let again = one(&*values, "/battery.percentage");
+
+        assert_eq!(first["problem"], Json::Null);
+        assert!(
+            again["problem"]
+                .as_str()
+                .is_some_and(|p| p.contains("percentage")),
+            "{again}"
+        );
+    }
+
+    #[test]
     fn more_paths_than_the_most_should_be_refused() {
         let (_feed, values) = values();
         let paths: Vec<String> = (0..65).map(|i| format!("/t{i}.x")).collect();
