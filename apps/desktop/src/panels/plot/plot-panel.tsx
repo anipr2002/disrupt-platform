@@ -28,6 +28,7 @@ import { decodeFrame, type Frame } from "@/lib/datalink/frame";
 import { topicOfPath } from "@/lib/live/panel-data";
 import { rgb } from "@/lib/workbench/palette";
 import type { PanelProps } from "../context";
+import { useResolvedPaths } from "../variables";
 import {
   extentOf,
   fixedRange,
@@ -102,7 +103,16 @@ const readingOf = (wire: WireReading): Reading => ({
  */
 export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
   const { config, data, moment, id } = context;
-  const series = useMemo(() => shownSeries(config), [config]);
+  const typed = useMemo(() => shownSeries(config), [config]);
+  // Read with the dashboard's variables in place; labelled as typed.
+  const resolved = useResolvedPaths(
+    context.variables,
+    typed.map((s) => s.path),
+  );
+  const series = useMemo(
+    () => typed.map((s, i) => ({ ...s, path: resolved[i] ?? s.path })),
+    [typed, resolved],
+  );
   const seriesKey = JSON.stringify(series);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when they changed
   const paths = useMemo(() => series.map((s) => s.path), [seriesKey]);

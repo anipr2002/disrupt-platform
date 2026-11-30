@@ -5,6 +5,7 @@ import { clockTime } from "@/components/trace-panel/axis";
 import { NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { topicOfPath } from "../gauge/values";
+import { useResolvedPaths } from "../variables";
 import {
   DEFAULT_RANGE_S,
   type RunsAnswer,
@@ -40,7 +41,16 @@ export default function StateTransitionsPanel({
   context,
 }: PanelProps<StateTransitionsConfig>) {
   const { config, data, moment } = context;
-  const paths = useMemo(() => shownPaths(config), [config]);
+  const typed = useMemo(() => shownPaths(config), [config]);
+  const resolved = useResolvedPaths(
+    context.variables,
+    typed.map((path) => path.value),
+  );
+  const paths = useMemo(
+    () =>
+      typed.map((path, i) => ({ ...path, value: resolved[i] ?? path.value })),
+    [typed, resolved],
+  );
   const rangeS =
     typeof config.xAxisRange === "number" && config.xAxisRange > 0
       ? config.xAxisRange

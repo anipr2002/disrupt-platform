@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { FOCUS, NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { useValues, valueText } from "../gauge/values";
+import { useResolvedPath } from "../variables";
 import type { TableConfig } from ".";
 import { closedWords, opens, shapeOf, sorted } from "./shape";
 
@@ -18,7 +19,7 @@ const MOST = 500;
  */
 export default function TablePanel({ context }: PanelProps<TableConfig>) {
   const { config, data } = context;
-  const path = config.topicPath.trim();
+  const path = useResolvedPath(context.variables, config.topicPath.trim());
   const { values, problem } = useValues(data, path ? [path] : [], MOST);
   const found = values?.[0];
   const shownProblem = problem ?? found?.problem ?? null;

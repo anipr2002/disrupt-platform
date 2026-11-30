@@ -13,6 +13,7 @@ import {
 import { clockText } from "@/lib/live/topics";
 import { openedFor } from "@/lib/live/tree";
 import type { PanelProps } from "../context";
+import { useResolvedPath } from "../variables";
 import type { RawMessagesConfig } from ".";
 import { hasRows, labelOf, openedForSteps, partOf, readPath } from "./path";
 
@@ -44,8 +45,10 @@ export default function RawMessagesPanel({
   context,
 }: PanelProps<RawMessagesConfig>) {
   const { config, data, setConfig } = context;
-  const topicPath =
-    typeof config.topicPath === "string" ? config.topicPath : "";
+  const topicPath = useResolvedPath(
+    context.variables,
+    typeof config.topicPath === "string" ? config.topicPath : "",
+  );
   const asked = useMemo(() => readPath(topicPath), [topicPath]);
   const stepsKey = JSON.stringify(asked.steps);
 

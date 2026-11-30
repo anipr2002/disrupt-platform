@@ -130,6 +130,29 @@ export interface PanelAct {
   onStop(listener: () => void): () => void;
 }
 
+/**
+ * The dashboard's variables (`src/lib/dashboard/variables.ts`): named JSON values that
+ * message paths read as `$name`, kept with the dashboard. They change when a person
+ * changes them, by hand or with a Variable Slider, which may be many times a second, so
+ * they come as something to read and subscribe to rather than as a prop: only a panel
+ * whose paths name a variable that changed draws again (`src/panels/variables.ts`).
+ */
+export interface PanelVariables {
+  /** Every variable now, by name. */
+  get(): Readonly<Record<string, unknown>>;
+  /** Sets those named, keeping the rest; `undefined` takes one away. */
+  set(patch: Readonly<Record<string, unknown>>): void;
+  /** Calls `listener` on each change; gives back how to stop. */
+  subscribe(listener: () => void): () => void;
+}
+
+/** Variables where a dashboard has none to give: none set, and none can be. */
+export const NO_VARIABLES: PanelVariables = {
+  get: () => ({}),
+  set: () => {},
+  subscribe: () => () => {},
+};
+
 /** Everything a panel is given. */
 export interface PanelContext<Config extends object = Record<string, unknown>> {
   /** The panel's id in the dashboard. */
@@ -151,6 +174,8 @@ export interface PanelContext<Config extends object = Record<string, unknown>> {
   data: PanelData;
   /** How it acts on the source; absent where the source cannot act, such as files. */
   act?: PanelAct;
+  /** The dashboard's variables, which its message paths read as `$name`. */
+  variables: PanelVariables;
 }
 
 /** What a panel's component is given. */

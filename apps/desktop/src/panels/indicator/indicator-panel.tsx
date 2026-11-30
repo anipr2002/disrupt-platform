@@ -3,6 +3,7 @@
 import { NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { useValues, valueText } from "../gauge/values";
+import { useResolvedPath } from "../variables";
 import type { IndicatorConfig } from ".";
 import { matchingRule, textOn } from "./rules";
 
@@ -14,7 +15,7 @@ export default function IndicatorPanel({
   context,
 }: PanelProps<IndicatorConfig>) {
   const { config, data } = context;
-  const path = config.path.trim();
+  const path = useResolvedPath(context.variables, config.path.trim());
   const { values, problem } = useValues(data, path ? [path] : [], 16);
   const found = values?.[0];
   const value = found?.found ? found.value : undefined;

@@ -16,6 +16,7 @@ import type {
   PanelData,
   PanelMoment,
   PanelProps,
+  PanelVariables,
   Source,
   Topic,
 } from "./context";
@@ -32,6 +33,8 @@ export interface PanelEnvironment {
   data: (id: string) => PanelData;
   /** How panels act on the source; absent where it cannot act. */
   act?: PanelAct;
+  /** The dashboard's variables. */
+  variables: PanelVariables;
 }
 
 /** Each panel's component, fetched the first time a dashboard shows one of its type. */
@@ -92,6 +95,7 @@ export function RegistryPanel({
       moment: environment.moment,
       data,
       act: environment.act,
+      variables: environment.variables,
     }),
     [
       panel.id,
@@ -102,6 +106,7 @@ export function RegistryPanel({
       environment.moment,
       data,
       environment.act,
+      environment.variables,
     ],
   );
 

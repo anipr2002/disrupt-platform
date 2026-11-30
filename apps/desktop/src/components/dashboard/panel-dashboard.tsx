@@ -27,6 +27,7 @@ import {
   type TabPanel,
 } from "@/lib/dashboard/layout";
 import { freshPanelId, panelTitle } from "@/lib/dashboard/panels";
+import { VariableStore, type Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import { actFor } from "@/lib/live/panel-act";
 import type { PanelData, PanelMoment, Source, Topic } from "@/panels/context";
@@ -44,6 +45,8 @@ import {
   type NewPanel,
   PanelMenu,
 } from "./panel-menu";
+
+const NONE: Variables = {};
 
 /** The most arrangements kept to undo. */
 const MOST_UNDO = 100;
@@ -92,6 +95,10 @@ interface Props
   empty?: ReactNode;
   /** For the page around it: its "Add panel" menu, and changes made from outside. */
   handle?: Ref<PanelDashboardHandle>;
+  /** The dashboard's variables, which panels' message paths read as `$name`. */
+  variables?: Variables;
+  /** Keeps variables a panel or a person changed with the dashboard. */
+  onVariables?: (next: Variables) => void;
 }
 
 /**
@@ -123,6 +130,8 @@ export function PanelDashboard({
   renderPanel,
   mac,
   handle,
+  variables = NONE,
+  onVariables,
   ...grid
 }: Props) {
   // ── Changes, undone and done again ──────────────────────────────────────────────
@@ -264,6 +273,15 @@ export function PanelDashboard({
     };
   }, [link, wantsTopics]);
   const act = useMemo(() => actFor(link, source.kind), [link, source.kind]);
+  // Panels read the variables from one store, which is told what the dashboard holds
+  // and tells the dashboard what a panel set.
+  const [variableStore] = useState(() => {
+    const made = new VariableStore();
+    made.replace(variables);
+    return made;
+  });
+  variableStore.onChange = onVariables ?? (() => {});
+  useEffect(() => variableStore.replace(variables), [variableStore, variables]);
   const environment = useMemo<PanelEnvironment>(
     () => ({
       panels: PANELS,
@@ -272,8 +290,9 @@ export function PanelDashboard({
       moment,
       data,
       act,
+      variables: variableStore,
     }),
-    [source, topics, moment, data, act],
+    [source, topics, moment, data, act, variableStore],
   );
 
   // ── Adding panels ───────────────────────────────────────────────────────────────

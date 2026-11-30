@@ -14,6 +14,8 @@
  * name a panel, and the tree finds its stack.
  */
 
+import { readVariables } from "./variables";
+
 /** A panel's settings, as Foxglove keeps them for its type: any JSON object. */
 export type Config = Record<string, unknown>;
 
@@ -93,6 +95,11 @@ export interface Dashboard {
   name: string;
   /** Null for a dashboard with no panels yet. */
   layout: Node | null;
+  /**
+   * Its variables, by name, as Foxglove keeps a layout's (`variables.ts`); left out
+   * when it has none.
+   */
+  globalVariables?: Record<string, unknown>;
 }
 
 /** Where on a panel something is dropped: one of its edges, or its middle. */
@@ -1445,10 +1452,12 @@ export function loadDashboard(value: unknown): Dashboard | null {
     typeof value.name === "string" && value.name.trim()
       ? value.name.trim().slice(0, LONGEST_NAME)
       : "Dashboard";
+  const globalVariables = readVariables(value.globalVariables);
   return {
     id: value.id,
     name,
     layout: readNode(value.layout, 1, new Set()),
+    ...(Object.keys(globalVariables).length > 0 ? { globalVariables } : {}),
   };
 }
 

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
+import { useResolvedPath } from "../variables";
 import {
   arcPath,
   dialNumber,
@@ -49,7 +50,7 @@ function colourAt(stops: readonly string[], fraction: number): string {
  */
 export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
   const { config, data } = context;
-  const path = config.path.trim();
+  const path = useResolvedPath(context.variables, config.path.trim());
   const needle = useRef<SVGGElement>(null);
   const reading = useRef<HTMLSpanElement>(null);
   const [problem, setProblem] = useState<string | null>(null);

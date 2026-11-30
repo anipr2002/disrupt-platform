@@ -23,6 +23,7 @@ import {
   removePanel,
 } from "@/lib/dashboard/layout";
 import { DashboardStore } from "@/lib/dashboard/store";
+import type { Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeTopic, PlotStatus, SourceKind } from "@/lib/live/bridge";
 import {
@@ -48,6 +49,8 @@ import { PanelDashboard, type PanelDashboardHandle } from "./panel-dashboard";
 import { BRIDGE_PANELS } from "./panel-menu";
 import { PlotPanel, Plots, PlotsLayer } from "./plots";
 import { DashboardSwitcher } from "./switcher";
+
+const NO_VARIABLES: Variables = {};
 
 /** How often the engine is asked whether a dashboard changed. */
 const ASK_EVERY_MS = 1000;
@@ -244,6 +247,18 @@ export const SourceDashboard = forwardRef<
     if (maximised && !findPanel(layout, maximised)) setMaximised(null);
   }, [layout, focused, maximised]);
 
+  const changeVariables = useCallback(
+    (next: Variables) => {
+      if (!shownId) return;
+      store.change(shownId, (d) => {
+        const { globalVariables: _, ...rest } = d;
+        return Object.keys(next).length > 0
+          ? { ...rest, globalVariables: { ...next } }
+          : rest;
+      });
+    },
+    [store, shownId],
+  );
   const changeLayout = useCallback(
     (next: Node | null) => {
       if (!shownId) return;
@@ -436,6 +451,8 @@ export const SourceDashboard = forwardRef<
           extra={BRIDGE_PANELS}
           layout={layout}
           onLayout={changeLayout}
+          variables={shown?.globalVariables ?? NO_VARIABLES}
+          onVariables={changeVariables}
           focused={focused}
           onFocus={setFocused}
           maximised={maximised}
