@@ -22,6 +22,7 @@ import {
   panelsOf,
   removePanel,
 } from "@/lib/dashboard/layout";
+import { spotFor } from "@/lib/dashboard/placement";
 import { DashboardStore } from "@/lib/dashboard/store";
 import type { Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
@@ -271,8 +272,6 @@ export const SourceDashboard = forwardRef<
   );
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
-  const focusedRef = useRef(focused);
-  focusedRef.current = focused;
 
   const placedRef = useRef<Placed | null>(null);
   const cursorRef = useRef<PlotCursor | null>(null);
@@ -288,14 +287,9 @@ export const SourceDashboard = forwardRef<
     () => ({
       showTopic(topic: string) {
         const now = layoutRef.current;
-        const near =
-          focusedRef.current && findPanel(now, focusedRef.current)
-            ? focusedRef.current
-            : null;
-        // Along the longer side of the panel it goes beside, as "Add panel" places one.
-        const rect = near ? placedRef.current?.panels.get(near) : undefined;
-        const zone = rect && rect.height > rect.width ? "bottom" : "right";
-        const next = showTopic(now, topic, near, randomId, zone);
+        // Where "Add panel" puts one: beside the largest panel.
+        const spot = spotFor(placedRef.current, null);
+        const next = showTopic(now, topic, spot.near, randomId, spot.zone);
         panelDashboard.current?.change(next.layout, next.id);
       },
     }),

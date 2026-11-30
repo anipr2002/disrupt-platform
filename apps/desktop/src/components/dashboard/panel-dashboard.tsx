@@ -27,6 +27,7 @@ import {
   type TabPanel,
 } from "@/lib/dashboard/layout";
 import { freshPanelId, panelTitle } from "@/lib/dashboard/panels";
+import { spotFor } from "@/lib/dashboard/placement";
 import { VariableStore, type Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import { actFor } from "@/lib/live/panel-act";
@@ -329,15 +330,13 @@ export function PanelDashboard({
   const add = (made: NewPanel, near: string | null) => {
     const now = layoutRef.current;
     const panel = withId(made);
-    const at = near && findPanel(now, near) ? near : focusedRef.current;
-    const rect = at ? placedRef.current?.panels.get(at) : undefined;
-    const zone = rect && rect.height > rect.width ? "bottom" : "right";
-    const next = addPanel(
-      now,
-      panel,
-      at && findPanel(now, at) ? at : null,
-      zone,
+    // Beside the panel whose "+" was pressed; from the bar, beside the largest, so
+    // panels added one after another do not each halve the last.
+    const spot = spotFor(
+      placedRef.current,
+      near && findPanel(now, near) ? near : null,
     );
+    const next = addPanel(now, panel, spot.near, spot.zone);
     if (next === now) return;
     change(next);
     onFocus(panel.id);
