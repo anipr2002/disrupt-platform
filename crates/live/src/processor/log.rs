@@ -270,9 +270,7 @@ impl Processor for Log {
             let read = decoder
                 .decode(&message.data)
                 .map_err(|error| error.to_string())
-                .and_then(|value| {
-                    row_of(&value, &message.topic.schema, message.log_time, seq)
-                });
+                .and_then(|value| row_of(&value, &message.topic.schema, message.log_time, seq));
             let kept = state
                 .topics
                 .entry(Arc::clone(&message.topic.name))
@@ -354,7 +352,10 @@ impl Processor for Log {
             (
                 total,
                 start,
-                matched[start..end].iter().map(|row| row_json(row)).collect(),
+                matched[start..end]
+                    .iter()
+                    .map(|row| row_json(row))
+                    .collect(),
             )
         } else {
             let total = kept.rows.len();
@@ -414,5 +415,313 @@ impl Processor for Log {
                 until_ns: None,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{self, Ros1};
+    use crate::topic::Topic;
+
+    /// `rosgraph_msgs/Log` as ROS 1 defines it.
+    const ROS1_LOG: &str = "byte DEBUG=1\nbyte INFO=2\nbyte WARN=4\nbyte ERROR=8\nbyte FATAL=16\n\
+        Header header\nbyte level\nstring name\nstring msg\nstring file\nstring function\n\
+        uint32 line\nstring[] topics\n\
+        ================================================================================\n\
+        MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n";
+
+    fn rosout() -> Arc<Topic> {
+        testing::ros1_topic("/rosout", "rosgraph_msgs/Log", ROS1_LOG)
+    }
+
+    /// A ROS 1 log message stamped `stamp_ns`.
+    fn ros1_log(stamp_ns: u64, level: i8, name: &str, msg: &str) -> Vec<u8> {
+        Ros1::default()
+            .u32(0)
+            .time(stamp_ns)
+            .string("")
+            .i8(level)
+            .string(name)
+            .string(msg)
+            .string("arm.py")
+            .string("move")
+            .u32(42)
+            .len(0)
+            .done()
+    }
+
+    fn log() -> Arc<dyn Processor> {
+        make(&testing::context(&testing::feed()))
+    }
+
+    /// `/rosout` with messages from `/arm` and `/camera` at each level.
+    fn filled() -> Arc<dyn Processor> {
+        let log = log();
+        let topic = rosout();
+        let rows = [
+            (1, "/arm", "starting"),
+            (2, "/arm", "moving to pick"),
+            (4, "/camera", "frame dropped"),
+            (8, "/arm", "Joint limit reached"),
+            (16, "/camera", "device lost"),
+        ];
+        let messages: Vec<Message> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (level, name, msg))| {
+                let t = 1_000_000_000 * (i as u64 + 1);
+                testing::message(&topic, t, ros1_log(t + 5, *level, name, msg))
+            })
+            .collect();
+        log.take(&messages);
+        log
+    }
+
+    fn texts(answer: &Json) -> Vec<&str> {
+        answer["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["msg"].as_str().expect("msg"))
+            .collect()
+    }
+
+    #[test]
+    fn ros1_message_should_become_a_row_on_foxgloves_scale() {
+        let log = filled();
+
+        let answer = testing::ask_json(&*log, json!({"topic": "/rosout"}));
+
+        let levels: Vec<u64> = answer["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["level"].as_u64().expect("a level"))
+            .collect();
+        assert_eq!(levels, [1, 2, 3, 4, 5]);
+        let first = &answer["rows"][0];
+        assert_eq!(first["name"], "/arm");
+        assert_eq!(first["stamp_ns"], "1000000005");
+        assert_eq!(
+            (
+                first["file"].clone(),
+                first["function"].clone(),
+                first["line"].clone()
+            ),
+            (json!("arm.py"), json!("move"), json!(42))
+        );
+        assert_eq!(answer["total"], 5);
+        assert_eq!(answer["kept"], 5);
+        assert_eq!(
+            answer["names"],
+            json!([{"name": "/arm", "count": 3}, {"name": "/camera", "count": 2}])
+        );
+    }
+
+    #[test]
+    fn ros2_and_foxglove_levels_should_be_put_on_one_scale() {
+        assert_eq!(normalised(10, "rcl_interfaces/msg/Log"), 1);
+        assert_eq!(normalised(30, "rcl_interfaces/msg/Log"), 3);
+        assert_eq!(normalised(50, "rcl_interfaces/msg/Log"), 5);
+        assert_eq!(normalised(4, "foxglove.Log"), 4);
+        assert_eq!(normalised(3, "rosgraph_msgs/Log"), 2);
+        assert_eq!(normalised(40, "my/Log"), 4);
+        assert_eq!(normalised(8, "my/Log"), 4);
+    }
+
+    #[test]
+    fn foxglove_log_should_be_read_by_its_fields() {
+        let log = log();
+        let topic = testing::json_topic("/log", "foxglove.Log");
+        let message = json!({
+            "timestamp": {"sec": 3, "nsec": 4},
+            "level": 4,
+            "message": "gripper stalled",
+            "name": "gripper",
+            "file": "g.cpp",
+            "line": 7,
+        });
+        log.take(&[testing::message(
+            &topic,
+            1,
+            message.to_string().into_bytes(),
+        )]);
+
+        let answer = testing::ask_json(&*log, json!({"topic": "/log"}));
+
+        let row = &answer["rows"][0];
+        assert_eq!(row["msg"], "gripper stalled");
+        assert_eq!(row["level"], 4);
+        assert_eq!(row["stamp_ns"], "3000000004");
+    }
+
+    #[test]
+    fn message_without_a_stamp_should_be_stamped_with_its_log_time() {
+        let log = log();
+        let topic = testing::json_topic("/log", "foxglove.Log");
+        let message = json!({"level": 2, "message": "hi"});
+        log.take(&[testing::message(
+            &topic,
+            77,
+            message.to_string().into_bytes(),
+        )]);
+
+        let answer = testing::ask_json(&*log, json!({"topic": "/log"}));
+
+        assert_eq!(answer["rows"][0]["stamp_ns"], "77");
+    }
+
+    #[test]
+    fn filter_should_keep_rows_at_the_level_from_shown_nodes_with_a_term_in_any_case() {
+        let log = filled();
+
+        let warn = testing::ask_json(&*log, json!({"topic": "/rosout", "min_level": 3}));
+        let arm = testing::ask_json(&*log, json!({"topic": "/rosout", "hidden": ["/camera"]}));
+        let joint = testing::ask_json(&*log, json!({"topic": "/rosout", "terms": ["JOINT", " "]}));
+        let by_name = testing::ask_json(&*log, json!({"topic": "/rosout", "terms": ["camera"]}));
+
+        assert_eq!(
+            texts(&warn),
+            ["frame dropped", "Joint limit reached", "device lost"]
+        );
+        assert_eq!(
+            texts(&arm),
+            ["starting", "moving to pick", "Joint limit reached"]
+        );
+        assert_eq!(texts(&joint), ["Joint limit reached"]);
+        assert_eq!(texts(&by_name), ["frame dropped", "device lost"]);
+        assert_eq!(warn["total"], 3);
+    }
+
+    #[test]
+    fn panel_following_the_newest_should_be_sent_the_last_rows() {
+        let log = filled();
+
+        let last = testing::ask_json(&*log, json!({"topic": "/rosout", "count": 2}));
+        let scrolled =
+            testing::ask_json(&*log, json!({"topic": "/rosout", "start": 1, "count": 2}));
+        let filtered = testing::ask_json(
+            &*log,
+            json!({"topic": "/rosout", "min_level": 2, "start": 1, "count": 2}),
+        );
+
+        assert_eq!(texts(&last), ["Joint limit reached", "device lost"]);
+        assert_eq!(last["start"], 3);
+        assert_eq!(texts(&scrolled), ["moving to pick", "frame dropped"]);
+        assert_eq!(texts(&filtered), ["frame dropped", "Joint limit reached"]);
+    }
+
+    #[test]
+    fn rows_past_the_most_kept_should_let_the_oldest_go_and_count_them() {
+        let log = log();
+        let topic = testing::json_topic("/log", "foxglove.Log");
+        let messages: Vec<Message> = (0..=MOST_ROWS as u64)
+            .map(|i| {
+                let message = json!({"level": 2, "message": i.to_string()});
+                testing::message(&topic, i, message.to_string().into_bytes())
+            })
+            .collect();
+        log.take(&messages);
+
+        let answer = testing::ask_json(&*log, json!({"topic": "/log", "start": 0, "count": 1}));
+
+        assert_eq!(answer["kept"], MOST_ROWS);
+        assert_eq!(answer["dropped"], 1);
+        assert_eq!(texts(&answer), ["1"]);
+    }
+
+    #[test]
+    fn answer_should_carry_at_most_the_most_sent() {
+        let log = log();
+        let topic = testing::json_topic("/log", "foxglove.Log");
+        let messages: Vec<Message> = (0..MOST_SENT as u64 + 10)
+            .map(|i| {
+                let message = json!({"level": 2, "message": i.to_string()});
+                testing::message(&topic, i, message.to_string().into_bytes())
+            })
+            .collect();
+        log.take(&messages);
+
+        let answer = testing::ask_json(&*log, json!({"topic": "/log", "count": 100_000}));
+
+        assert_eq!(answer["rows"].as_array().map(Vec::len), Some(MOST_SENT));
+    }
+
+    #[test]
+    fn panel_with_the_newest_row_should_be_told_nothing_changed_after_waiting() {
+        let log = filled();
+        let seq = testing::ask_json(&*log, json!({"topic": "/rosout"}))["seq"].clone();
+        let started = Instant::now();
+
+        let answer = testing::ask_json(&*log, json!({"topic": "/rosout", "after": seq}));
+
+        assert!(started.elapsed() >= NEWER_WAIT - Duration::from_millis(50));
+        assert_eq!(answer, json!({"seq": seq, "unchanged": true}));
+    }
+
+    #[test]
+    fn panel_waiting_for_a_newer_row_should_be_answered_as_soon_as_one_comes() {
+        let log = filled();
+        let seq = testing::ask_json(&*log, json!({"topic": "/rosout"}))["seq"].clone();
+        let later = Arc::clone(&log);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let message = testing::message(&rosout(), 9, ros1_log(9, 2, "/arm", "done"));
+            later.take(&[message]);
+        });
+        let started = Instant::now();
+
+        let answer = testing::ask_json(&*log, json!({"topic": "/rosout", "after": seq}));
+
+        sender.join().expect("sent");
+        assert!(started.elapsed() < NEWER_WAIT);
+        assert_eq!(answer["total"], 6);
+    }
+
+    #[test]
+    fn restart_should_forget_every_row() {
+        let log = filled();
+
+        log.restart(&Restart {
+            why: crate::processor::Why::Seek,
+            at_ns: Some(0),
+            epoch: 2,
+        });
+        let answer = testing::ask_json(&*log, json!({"topic": "/rosout"}));
+
+        assert_eq!(answer["total"], 0);
+        assert_eq!(answer["rows"], json!([]));
+    }
+
+    #[test]
+    fn message_that_is_not_a_log_message_should_be_counted_in_problems() {
+        let log = log();
+        let topic = testing::json_topic("/log", "foxglove.Log");
+        log.take(&[
+            testing::message(&topic, 1, br#"{"message": "no level"}"#.to_vec()),
+            testing::message(&topic, 2, br#"{"level": 2}"#.to_vec()),
+        ]);
+
+        let problems = log.problems();
+
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].count, Some(2));
+        assert_eq!(
+            problems[0].message,
+            "2 messages on `/log` could not be shown in Log: it has no `msg` or `message` text"
+        );
+    }
+
+    #[test]
+    fn messages_of_other_types_should_be_passed_over_unread() {
+        let log = log();
+        let other = testing::json_topic("/odom", "nav_msgs/Odometry");
+        log.take(&[testing::message(&other, 1, b"{}".to_vec())]);
+
+        let answer = testing::ask_json(&*log, json!({"topic": "/odom"}));
+
+        assert_eq!(answer["total"], 0);
+        assert!(log.problems().is_empty());
     }
 }

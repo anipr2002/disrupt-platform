@@ -116,10 +116,7 @@ mod tests {
 
         assert_eq!(
             imported.unshown,
-            [
-                "The Teleop panel Teleop!t is not shown: its settings are not a JSON object.",
-                "The layout's variables are not used here yet: steer."
-            ]
+            ["The Teleop panel Teleop!t is not shown: its settings are not a JSON object."]
         );
     }
 
@@ -147,6 +144,39 @@ mod tests {
         let text = export(&store, "ws://b", &imported.kept.dashboards[0]);
 
         assert_eq!(text.as_deref(), Ok(LAYOUT));
+    }
+
+    #[test]
+    fn import_should_keep_the_layouts_variables_with_the_dashboard() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let store = kept_in(folder.path());
+
+        import(&store, "ws://b", "d1", "Bench", LAYOUT.to_owned(), true).expect("imported");
+
+        let kept = store.of("ws://b").expect("read");
+        assert_eq!(
+            kept.dashboards[0].global_variables.get("steer"),
+            Some(&serde_json::json!(1))
+        );
+    }
+
+    #[test]
+    fn export_should_write_a_variable_changed_since_the_import() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let store = kept_in(folder.path());
+        let imported =
+            import(&store, "ws://b", "d1", "Bench", LAYOUT.to_owned(), true).expect("imported");
+        let mut dashboard = imported.kept.dashboards[0].clone();
+        dashboard
+            .global_variables
+            .insert("steer".to_owned(), serde_json::json!(-0.5));
+
+        let text = export(&store, "ws://b", &dashboard);
+
+        assert_eq!(
+            text.as_deref(),
+            Ok(LAYOUT.replace("\"steer\": 1", "\"steer\": -0.5").as_str())
+        );
     }
 
     #[test]

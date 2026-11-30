@@ -412,3 +412,292 @@ fn write_colours(out: &mut Out, colours: &VertexColours) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::{Grid, Lines, Model, PointField, Points, Text, Triangles};
+    use disrupt_clouds::Time;
+
+    fn instance(n: f32, colour: [u8; 4]) -> Instance {
+        Instance {
+            position: [n, n + 0.5, -n],
+            orientation: [0.0, 0.0, 0.707_106_77, 0.707_106_77],
+            scale: [1.0, 2.0, 0.25],
+            colour: Rgba(colour),
+            owner: 1,
+            bottom: 0.5,
+            top: 1.0,
+        }
+    }
+
+    fn colours(n: usize) -> Vec<Rgba> {
+        (0..n)
+            .map(|i| Rgba([u8::try_from(i * 40).expect("fits"), 0, 255, 200]))
+            .collect()
+    }
+
+    /// A drawing with one of everything the layout can say: every tag, every flag set
+    /// and unset, every colour and cell format, strings and bytes whose lengths are not
+    /// multiples of four, text that is not ASCII, an empty group and problems. The
+    /// renderer's reader (`drawing.ts`) is tested against the same bytes.
+    fn everything() -> Drawing {
+        let mut group = Group::new(
+            "map",
+            Time {
+                sec: 1_763_000_000,
+                nsec: 123_456_789,
+            },
+        );
+        group.frame_locked = true;
+        group.pose = Pose {
+            position: [1.0, -2.0, 0.5],
+            orientation: [0.0, 0.0, 0.382_683_43, 0.923_879_5],
+        };
+        group.owners = vec!["arm/1".into(), "entité".into()];
+        group.cubes = vec![instance(1.0, [255, 0, 0, 255])];
+        group.spheres = vec![
+            instance(2.0, [0, 255, 0, 128]),
+            instance(3.0, [0, 0, 255, 255]),
+        ];
+        group.cylinders = vec![Instance {
+            top: 0.0,
+            ..instance(4.0, [10, 20, 30, 40])
+        }];
+        group.lines = vec![
+            Lines {
+                kind: LineKind::Strip,
+                owner: 0,
+                width: 2.0,
+                scale_invariant: true,
+                positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+                colours: VertexColours::One(Rgba([1, 2, 3, 4])),
+            },
+            Lines {
+                kind: LineKind::Loop,
+                owner: 1,
+                width: 0.05,
+                scale_invariant: false,
+                positions: vec![0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                colours: VertexColours::Each(colours(3)),
+            },
+            Lines {
+                kind: LineKind::List,
+                owner: 0,
+                width: 0.1,
+                scale_invariant: false,
+                positions: vec![0.0, 0.0, 2.0, 1.0, 0.0, 2.0],
+                colours: VertexColours::One(Rgba::WHITE),
+            },
+        ];
+        group.triangles = vec![
+            Triangles {
+                owner: 1,
+                positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                colours: VertexColours::One(Rgba([9, 8, 7, 6])),
+            },
+            Triangles {
+                owner: 0,
+                positions: vec![0.0, 0.0, 3.0, 1.0, 0.0, 3.0, 0.0, 1.0, 3.0],
+                colours: VertexColours::Each(colours(3)),
+            },
+        ];
+        group.texts = vec![
+            Text {
+                owner: 0,
+                position: [0.0, 0.0, 1.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: 12.0,
+                colour: Rgba::WHITE,
+                billboard: true,
+                scale_invariant: true,
+                text: "gripper".into(),
+            },
+            Text {
+                owner: 1,
+                position: [1.0, 0.0, 1.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: 0.2,
+                colour: Rgba([255, 255, 0, 255]),
+                billboard: false,
+                scale_invariant: false,
+                text: "Δx 0.5 m".into(),
+            },
+        ];
+        group.models = vec![
+            Model {
+                owner: 0,
+                position: [0.0, 0.0, 0.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+                colour: Rgba([200, 200, 200, 255]),
+                own_colours: true,
+                url: "package://robot/meshes/base.stl".into(),
+                media_type: String::new(),
+                data: Vec::new(),
+            },
+            Model {
+                owner: 1,
+                position: [0.0, 1.0, 0.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                scale: [0.001, 0.001, 0.001],
+                colour: Rgba([255, 0, 255, 255]),
+                own_colours: false,
+                url: String::new(),
+                media_type: "model/stl".into(),
+                data: vec![1, 2, 3, 4, 5],
+            },
+        ];
+        let fields = vec![
+            PointField {
+                name: "x".into(),
+                numeric_type: 7,
+            },
+            PointField {
+                name: "intensity".into(),
+                numeric_type: 7,
+            },
+        ];
+        group.points = vec![
+            Points {
+                owner: 0,
+                positions: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                colours: PointColours::Flat,
+                colour_field: String::new(),
+                fields: Vec::new(),
+                of: 2,
+                not_finite: 0,
+                voxel_m: 0.0,
+                size: 0.0,
+            },
+            Points {
+                owner: 1,
+                positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+                colours: PointColours::Values {
+                    values: vec![0.0, 50.5, 100.0],
+                    min: 0.0,
+                    max: 100.0,
+                },
+                colour_field: "intensity".into(),
+                fields: fields.clone(),
+                of: 10,
+                not_finite: 2,
+                voxel_m: 0.05,
+                size: 0.02,
+            },
+            Points {
+                owner: 0,
+                positions: vec![0.0, 0.0, 1.0],
+                colours: PointColours::Rgba(vec![255, 128, 0, 255]),
+                colour_field: "rgba".into(),
+                fields,
+                of: 1,
+                not_finite: 0,
+                voxel_m: 0.0,
+                size: 0.0,
+            },
+        ];
+        let grid = |cells: GridCells, field: &str| Grid {
+            owner: 0,
+            columns: 4,
+            rows: 3,
+            x: 1,
+            y: 0,
+            width: 3,
+            height: 1,
+            cell_size: [0.05, 0.1],
+            colour_field: field.into(),
+            cells,
+        };
+        let mut palette = Box::new([Rgba::default(); 256]);
+        for (i, colour) in palette.iter_mut().enumerate() {
+            let v = u8::try_from(i).expect("fits");
+            *colour = Rgba([v, v, v, if i == 255 { 0 } else { 255 }]);
+        }
+        group.grids = vec![
+            grid(GridCells::Flat, ""),
+            // Three cells: a byte each, then a zero to four.
+            grid(
+                GridCells::Occupancy {
+                    values: vec![0, 100, 255],
+                    palette,
+                },
+                "",
+            ),
+            grid(
+                GridCells::Values {
+                    values: vec![-1.0, 0.0, 2.5],
+                    min: -1.0,
+                    max: 2.5,
+                },
+                "elevation",
+            ),
+            grid(
+                GridCells::Rgba(vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 128]),
+                "colour",
+            ),
+        ];
+        let empty = Group::new("bäse", Time { sec: -1, nsec: 0 });
+        Drawing {
+            groups: vec![group, empty],
+            problems: vec![
+                "a line strip of one point".into(),
+                "marker 3 has an unknown type 42".into(),
+            ],
+        }
+    }
+
+    #[test]
+    fn encode_should_start_with_the_magic_version_and_counts() {
+        let bytes = encode(&everything());
+
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4"));
+        assert_eq!(
+            (word(0), word(4), word(8), word(12)),
+            (MAGIC, VERSION, 2, 2)
+        );
+        assert_eq!(bytes.len() % 4, 0);
+    }
+
+    #[test]
+    fn encode_placed_should_write_the_pose_given_in_place_of_the_groups_own() {
+        let drawing = everything();
+        let pose = Pose {
+            position: [7.0, 8.0, 9.0],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+        };
+        let mut moved = drawing.clone();
+        moved.groups[0].pose = pose;
+
+        let placed = encode_placed(
+            &[
+                (&drawing.groups[0], pose),
+                (&drawing.groups[1], drawing.groups[1].pose),
+            ],
+            &drawing.problems,
+        );
+
+        assert_eq!(placed, encode(&moved));
+    }
+
+    /// The two sides of the layout live in different languages, so neither compiler can
+    /// check that they agree. This file is what they are both held to: this test proves
+    /// the encoder still produces it, and the desktop app's `drawing.ts` tests prove the
+    /// reader still reads it.
+    ///
+    /// After a deliberate change to the layout, write it again with
+    /// `UPDATE_FIXTURES=1 cargo test -p disrupt-scene-data fixture`, and change the reader
+    /// and its expectations in the same change.
+    #[test]
+    fn encode_should_match_the_fixture_shared_with_the_reader() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/drawing.bin");
+        let bytes = encode(&everything());
+        if std::env::var_os("UPDATE_FIXTURES").is_some() {
+            std::fs::write(path, &bytes).expect("the fixture can be written");
+        }
+
+        let stored = std::fs::read(path).expect("the fixture exists");
+
+        assert_eq!(bytes, stored);
+    }
+}

@@ -135,9 +135,10 @@ impl Values {
         }
         let checked = (|| {
             let path = Path::parse(text.trim()).map_err(|error| error.message)?;
-            let decoder = topic.decoder.as_ref().map_err(|why| {
-                format!("`{}` cannot be read: {why}", topic.name)
-            })?;
+            let decoder = topic
+                .decoder
+                .as_ref()
+                .map_err(|why| format!("`{}` cannot be read: {why}", topic.name))?;
             path.check(decoder.definitions())
                 .map(Arc::new)
                 .map_err(|error| error.message)
@@ -182,9 +183,7 @@ impl Values {
 
     fn value_of(&self, text: &str, most: usize, variables: &Variables) -> Json {
         let topic_name = topic_of(text);
-        let fail = |problem: String| {
-            json!({ "path": text, "value": null, "found": false, "log_time_ns": null, "problem": problem })
-        };
+        let fail = |problem: String| json!({ "path": text, "value": null, "found": false, "log_time_ns": null, "problem": problem });
         if topic_name.is_empty() {
             return fail("a path starts with its topic, as `/odom.pose`".to_string());
         }
@@ -298,6 +297,275 @@ impl Processor for Values {
             .iter()
             .map(|text| self.value_of(text, most, &variables))
             .collect();
-        Ok(Answer::Json(json!({ "seq": seq.to_string(), "values": values })))
+        Ok(Answer::Json(
+            json!({ "seq": seq.to_string(), "values": values }),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::Feed;
+    use crate::testing::{self, Ros1};
+
+    const BATTERY: &str = "float64 percentage\nfloat64[] cells\nuint8[] raw\nstring name\n";
+
+    fn battery() -> Arc<Topic> {
+        testing::ros1_topic("/battery", "pkg/Battery", BATTERY)
+    }
+
+    fn reading(percentage: f64, cells: &[f64], raw: &[u8]) -> Vec<u8> {
+        let mut message = Ros1::default().f64(percentage).len(cells.len());
+        for cell in cells {
+            message = message.f64(*cell);
+        }
+        message.bytes(raw).string("main").done()
+    }
+
+    fn values() -> (Feed, Arc<dyn Processor>) {
+        let feed = testing::feed();
+        feed.open(Some("ws://robot:8765".into()), None, vec![battery()]);
+        let values = make(&testing::context(&feed));
+        (feed, values)
+    }
+
+    fn one(values: &dyn Processor, path: &str) -> Json {
+        testing::ask_json(values, json!({"paths": [path]}))["values"][0].clone()
+    }
+
+    #[test]
+    fn path_should_read_the_topics_latest_message() {
+        let (_feed, values) = values();
+        values.take(&[
+            testing::message(&battery(), 10, reading(80.0, &[], &[])),
+            testing::message(&battery(), 20, reading(79.5, &[], &[])),
+        ]);
+
+        let value = one(&*values, "/battery.percentage");
+
+        assert_eq!(
+            value,
+            json!({"path": "/battery.percentage", "value": 79.5, "found": true,
+                   "log_time_ns": "20", "problem": null})
+        );
+    }
+
+    #[test]
+    fn path_with_a_slice_should_give_a_list() {
+        let (_feed, values) = values();
+        values.take(&[testing::message(
+            &battery(),
+            1,
+            reading(1.0, &[3.9, 4.0, 4.1], &[]),
+        )]);
+
+        let value = one(&*values, "/battery.cells[:]");
+
+        assert_eq!(value["value"], json!([3.9, 4.0, 4.1]));
+        assert_eq!(value["found"], true);
+    }
+
+    #[test]
+    fn list_longer_than_the_most_should_be_cut_to_its_first_items() {
+        let (_feed, values) = values();
+        let raw: Vec<u8> = (0..10).collect();
+        values.take(&[testing::message(
+            &battery(),
+            1,
+            reading(1.0, &[1.0, 2.0, 3.0], &raw),
+        )]);
+
+        let answer = testing::ask_json(
+            &*values,
+            json!({"paths": ["/battery.raw", "/battery.cells"], "most": 2}),
+        );
+
+        assert_eq!(
+            answer["values"][0]["value"],
+            json!({"$cut": true, "items": [0, 1], "length": 10})
+        );
+        assert_eq!(
+            answer["values"][1]["value"],
+            json!({"$cut": true, "items": [1.0, 2.0], "length": 3})
+        );
+    }
+
+    #[test]
+    fn whole_message_should_be_sent_with_its_lists_cut() {
+        let raw: Vec<u8> = (0..5).collect();
+        let topic = battery();
+        let decoded = topic
+            .decoder
+            .as_ref()
+            .expect("reads")
+            .decode(&reading(1.0, &[], &raw))
+            .expect("decodes");
+
+        let json = shown(&decoded, 3);
+
+        assert_eq!(
+            json["raw"],
+            json!({"$cut": true, "items": [0, 1, 2], "length": 5})
+        );
+        assert_eq!(json["name"], "main");
+    }
+
+    #[test]
+    fn number_json_cannot_hold_should_be_sent_as_its_name() {
+        let (_feed, values) = values();
+        values.take(&[testing::message(
+            &battery(),
+            1,
+            reading(f64::NAN, &[f64::INFINITY], &[]),
+        )]);
+
+        let answer = testing::ask_json(
+            &*values,
+            json!({"paths": ["/battery.percentage", "/battery.cells[0]"]}),
+        );
+
+        assert_eq!(answer["values"][0]["value"], "NaN");
+        // As Rust names it, which is how `Value::to_json` writes every non-finite number.
+        assert_eq!(answer["values"][1]["value"], "inf");
+    }
+
+    #[test]
+    fn path_the_message_has_nothing_at_should_not_be_found() {
+        let (_feed, values) = values();
+        values.take(&[testing::message(&battery(), 1, reading(1.0, &[4.0], &[]))]);
+
+        let value = one(&*values, "/battery.cells[5]");
+
+        assert_eq!(
+            (value["found"].clone(), value["value"].clone()),
+            (json!(false), Json::Null)
+        );
+        assert_eq!(value["problem"], Json::Null);
+    }
+
+    #[test]
+    fn topic_that_has_sent_nothing_should_have_no_value_and_no_problem() {
+        let (_feed, values) = values();
+
+        let value = one(&*values, "/battery.percentage");
+
+        assert_eq!(value["value"], Json::Null);
+        assert_eq!(value["found"], false);
+        assert_eq!(value["problem"], Json::Null);
+    }
+
+    #[test]
+    fn path_that_cannot_be_read_should_say_why() {
+        let (_feed, values) = values();
+
+        let missing = one(&*values, "/odom.pose");
+        let unfit = one(&*values, "/battery.voltage");
+        let bare = one(&*values, ".percentage");
+
+        assert_eq!(missing["problem"], "The source offers no topic `/odom` now");
+        assert!(
+            unfit["problem"]
+                .as_str()
+                .is_some_and(|p| p.contains("voltage")),
+            "{unfit}"
+        );
+        assert_eq!(
+            bare["problem"],
+            "a path starts with its topic, as `/odom.pose`"
+        );
+    }
+
+    #[test]
+    fn panel_with_the_latest_should_be_told_nothing_changed_after_waiting() {
+        let (_feed, values) = values();
+        values.take(&[testing::message(&battery(), 1, reading(1.0, &[], &[]))]);
+        let seq =
+            testing::ask_json(&*values, json!({"paths": ["/battery.percentage"]}))["seq"].clone();
+        let started = Instant::now();
+
+        let answer = testing::ask_json(
+            &*values,
+            json!({"paths": ["/battery.percentage"], "after": seq}),
+        );
+
+        assert!(started.elapsed() >= NEWER_WAIT - Duration::from_millis(50));
+        assert_eq!(answer, json!({"seq": seq, "unchanged": true}));
+    }
+
+    #[test]
+    fn panel_waiting_should_be_answered_as_soon_as_a_newer_message_comes() {
+        let (_feed, values) = values();
+        values.take(&[testing::message(&battery(), 1, reading(1.0, &[], &[]))]);
+        let seq =
+            testing::ask_json(&*values, json!({"paths": ["/battery.percentage"]}))["seq"].clone();
+        let later = Arc::clone(&values);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            later.take(&[testing::message(&battery(), 2, reading(2.0, &[], &[]))]);
+        });
+        let started = Instant::now();
+
+        let answer = testing::ask_json(
+            &*values,
+            json!({"paths": ["/battery.percentage"], "after": seq}),
+        );
+
+        sender.join().expect("sent");
+        assert!(started.elapsed() < NEWER_WAIT);
+        assert_eq!(answer["values"][0]["value"], 2.0);
+    }
+
+    #[test]
+    fn restart_should_forget_every_message() {
+        let (_feed, values) = values();
+        values.take(&[testing::message(&battery(), 1, reading(1.0, &[], &[]))]);
+
+        values.restart(&Restart {
+            why: crate::processor::Why::Seek,
+            at_ns: Some(0),
+            epoch: 2,
+        });
+
+        assert_eq!(one(&*values, "/battery.percentage")["found"], false);
+    }
+
+    #[test]
+    fn topic_offered_anew_should_be_read_by_its_new_definition() {
+        let (feed, values) = values();
+        let _ = one(&*values, "/battery.percentage");
+        let anew = testing::ros1_topic("/battery", "pkg/Battery", "float32 percentage\n");
+        feed.set_topics([Arc::clone(&anew)]);
+        values.take(&[testing::message(&anew, 1, 0.5f32.to_le_bytes().to_vec())]);
+
+        let value = one(&*values, "/battery.percentage");
+
+        assert_eq!(value["value"], 0.5);
+    }
+
+    #[test]
+    fn path_should_be_checked_again_against_a_topic_offered_anew() {
+        let (feed, values) = values();
+        let first = one(&*values, "/battery.percentage");
+        let anew = testing::ros1_topic("/battery", "pkg/Battery", "float32 voltage\n");
+        feed.set_topics([anew]);
+
+        let again = one(&*values, "/battery.percentage");
+
+        assert_eq!(first["problem"], Json::Null);
+        assert!(
+            again["problem"]
+                .as_str()
+                .is_some_and(|p| p.contains("percentage")),
+            "{again}"
+        );
+    }
+
+    #[test]
+    fn more_paths_than_the_most_should_be_refused() {
+        let (_feed, values) = values();
+        let paths: Vec<String> = (0..65).map(|i| format!("/t{i}.x")).collect();
+
+        assert!(testing::ask(&*values, json!({"paths": paths})).is_err());
     }
 }

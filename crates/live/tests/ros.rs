@@ -25,6 +25,16 @@ use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(30);
 
+/// Held shared for the first seconds of each connection, and alone by a test measuring
+/// a rate. On connecting this app asks the bridge how many messages it keeps
+/// (`qos::check`), and foxglove_bridge on Jazzy sends nothing to any client for about a
+/// second while it answers; the tests here connect at once, so a rate is measured only
+/// while no connection is that new.
+static QUIET: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// How long a connection is new.
+const SETTLING: Duration = Duration::from_secs(3);
+
 /// One of the bridges in the containers, and how its ROS names things.
 #[derive(Clone, Copy)]
 struct Bridge {
@@ -119,6 +129,11 @@ fn field<'a>(message: &'a Value, path: &[&str]) -> &'a Value {
 
 /// Connects, and waits until both fixture topics are listed; says how long that took.
 async fn connected(bridge: Bridge, engine: Arc<Engine>) -> (Sources, Duration) {
+    let new = QUIET.read().await;
+    tokio::spawn(async move {
+        tokio::time::sleep(SETTLING).await;
+        drop(new);
+    });
     let sources = Sources::new(engine).expect("the processors start");
     let started = Instant::now();
     sources
@@ -420,6 +435,10 @@ async fn ros2_bridge_should_plot_a_path_at_the_topics_rate() {
     .await;
 
     plots(JAZZY).await;
+    // A rate counts every arrival of the last five seconds, so it is read once five
+    // seconds have passed with no connection new (`QUIET`).
+    let _quiet = QUIET.write().await;
+    tokio::time::sleep(Duration::from_millis(5500)).await;
     let rate = until("a rate while plotted", || {
         sources
             .topics()
@@ -462,6 +481,9 @@ async fn ros2_rosout_history_replayed_on_subscribing_should_not_count_toward_its
     }
     let (sources, _) = connected(JAZZY, Arc::new(Engine::new(100))).await;
     let viewer = sources.viewer();
+    // With no connection new (`QUIET`), which would hold the history back beyond the time
+    // a rate leaves out after subscribing.
+    let _quiet = QUIET.write().await;
 
     viewer.want("log", vec!["/rosout".into()]);
     // `/rosout` keeps a thousand messages for late subscribers, sent at once.
@@ -652,4 +674,69 @@ async fn ros1_rosbridge_should_set_a_parameter_and_read_it_back() {
         return;
     }
     sets_and_reads_the_parameter(NOETIC_ROSBRIDGE).await;
+}
+
+/// Topic Graph's graph of the bridge, once it shows the fixture node publishing its
+/// greeting and answering its service.
+async fn graph_of(bridge: Bridge) -> Value {
+    let (sources, _) = connected(bridge, Arc::new(Engine::new(100))).await;
+    let viewer = sources.viewer();
+    // Subscribing makes the bridge's own node change the ROS graph, which foxglove_bridge
+    // must see before it sends more than the empty graph it first answers with.
+    viewer.want("raw", vec!["/fixture/greeting".into()]);
+    let mut last = Value::Null;
+    let found = tokio::time::timeout(WAIT, async {
+        loop {
+            let answer = ask(&viewer, "graph", "topic_graph", json!({})).await;
+            let has = |list: &str, name: &str, ends: &str| {
+                answer[list].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["name"] == name
+                            && item[ends]
+                                .as_array()
+                                .is_some_and(|ids| ids.iter().any(|id| id == "/fixture"))
+                    })
+                })
+            };
+            if answer["state"] == "graph"
+                && has("topics", "/fixture/greeting", "publishers")
+                && has("services", "/fixture/set_flag", "providers")
+            {
+                return answer;
+            }
+            last = answer;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    found.unwrap_or_else(|_| panic!("no graph with the fixture node within {WAIT:?}: {last}"))
+}
+
+#[tokio::test]
+async fn ros2_bridge_should_give_the_connection_graph_of_its_nodes() {
+    if ros(JAZZY) {
+        let graph = graph_of(JAZZY).await;
+        assert!(graph["revision"].as_u64().is_some_and(|r| r >= 1));
+    }
+}
+
+#[tokio::test]
+async fn ros1_bridge_should_give_the_connection_graph_of_its_nodes() {
+    if ros(NOETIC) {
+        graph_of(NOETIC).await;
+    }
+}
+
+#[tokio::test]
+async fn ros2_rosbridge_should_give_the_graph_rosapi_gives() {
+    if ros(JAZZY_ROSBRIDGE) {
+        graph_of(JAZZY_ROSBRIDGE).await;
+    }
+}
+
+#[tokio::test]
+async fn ros1_rosbridge_should_give_the_graph_rosapi_gives() {
+    if ros(NOETIC_ROSBRIDGE) {
+        graph_of(NOETIC_ROSBRIDGE).await;
+    }
 }

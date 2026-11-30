@@ -1403,3 +1403,228 @@ impl Processor for ThreeD {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{self, Ros1};
+
+    /// `sensor_msgs/LaserScan` as ROS 1 defines it.
+    const SCAN: &str = "Header header\nfloat32 angle_min\nfloat32 angle_max\n\
+        float32 angle_increment\nfloat32 time_increment\nfloat32 scan_time\n\
+        float32 range_min\nfloat32 range_max\nfloat32[] ranges\nfloat32[] intensities\n\
+        ================================================================================\n\
+        MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n";
+
+    const TF: &str = "geometry_msgs/TransformStamped[] transforms\n\
+        ================================================================================\n\
+        MSG: geometry_msgs/TransformStamped\nHeader header\nstring child_frame_id\nTransform transform\n\
+        ================================================================================\n\
+        MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n\
+        ================================================================================\n\
+        MSG: geometry_msgs/Transform\nVector3 translation\nQuaternion rotation\n\
+        ================================================================================\n\
+        MSG: geometry_msgs/Vector3\nfloat64 x\nfloat64 y\nfloat64 z\n\
+        ================================================================================\n\
+        MSG: geometry_msgs/Quaternion\nfloat64 x\nfloat64 y\nfloat64 z\nfloat64 w\n";
+
+    fn scan_topic(name: &str) -> Arc<Topic> {
+        testing::ros1_topic(name, "sensor_msgs/LaserScan", SCAN)
+    }
+
+    fn tf_topic() -> Arc<Topic> {
+        testing::ros1_topic("/tf", "tf2_msgs/TFMessage", TF)
+    }
+
+    /// A scan of three ranges of 1 m in `frame`.
+    fn scan(topic: &str, frame: &str) -> Message {
+        let mut message = Ros1::default()
+            .u32(0)
+            .time(1_000_000_000)
+            .string(frame)
+            .f32(-0.1)
+            .f32(0.1)
+            .f32(0.1)
+            .f32(0.0)
+            .f32(0.1)
+            .f32(0.0)
+            .f32(10.0)
+            .len(3);
+        for _ in 0..3 {
+            message = message.f32(1.0);
+        }
+        testing::message(&scan_topic(topic), 1_000_000_000, message.len(0).done())
+    }
+
+    /// `parent` placing `child` 2 m along x.
+    fn transform(parent: &str, child: &str) -> Message {
+        let data = Ros1::default()
+            .len(1)
+            .u32(0)
+            .time(1_000_000_000)
+            .string(parent)
+            .string(child)
+            .f64(2.0)
+            .f64(0.0)
+            .f64(0.0)
+            .f64(0.0)
+            .f64(0.0)
+            .f64(0.0)
+            .f64(1.0)
+            .done();
+        testing::message(&tf_topic(), 1_000_000_000, data)
+    }
+
+    fn three_d() -> (crate::source::Feed, Arc<dyn Processor>) {
+        let feed = testing::feed();
+        feed.open(
+            Some("ws://robot:8765".into()),
+            None,
+            vec![scan_topic("/scan"), scan_topic("/sonar"), tf_topic()],
+        );
+        let three_d = make(&testing::context(&feed));
+        (feed, three_d)
+    }
+
+    /// A drawing read back as `D3D2` lays it out: its JSON, and each group's place.
+    fn drawing(three_d: &dyn Processor, body: Json) -> (Json, Vec<[f32; 7]>) {
+        let bytes = testing::ask_binary(three_d, body);
+        assert_eq!(&bytes[..4], MAGIC);
+        let length = u32::from_le_bytes(bytes[4..8].try_into().expect("4")) as usize;
+        let head: Json = serde_json::from_slice(&bytes[8..8 + length]).expect("JSON");
+        let mut at = (8 + length).next_multiple_of(4);
+        let mut poses = Vec::new();
+        for list in 0..2 {
+            let count = u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4")) as usize;
+            at += 4;
+            for _ in 0..count {
+                let mut pose = [0f32; 7];
+                for (i, v) in pose.iter_mut().enumerate() {
+                    let from = at + i * 4;
+                    *v = f32::from_le_bytes(bytes[from..from + 4].try_into().expect("4"));
+                }
+                if list == 1 {
+                    poses.push(pose);
+                }
+                at += 28;
+            }
+        }
+        (head, poses)
+    }
+
+    fn asking(topics: &[&str]) -> Json {
+        let topics: serde_json::Map<String, Json> = topics
+            .iter()
+            .map(|t| (t.to_string(), json!({"visible": true})))
+            .collect();
+        json!({"topics": topics, "urdf": {"visible": false}})
+    }
+
+    #[test]
+    fn scan_with_no_transforms_should_be_drawn_in_its_own_frame() {
+        let (_feed, three_d) = three_d();
+        three_d.take(&[scan("/scan", "laser")]);
+
+        let (head, poses) = drawing(&*three_d, asking(&["/scan"]));
+
+        assert_eq!(head["noTransforms"], true);
+        assert_eq!(head["fixedFrame"], "laser");
+        assert_eq!(head["displayFrame"], "laser");
+        assert_eq!(head["missing"], json!([]));
+        assert_eq!(poses.len(), 1);
+        assert_eq!(poses[0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn first_messages_frame_should_be_kept_when_another_topic_is_drawn() {
+        let (_feed, three_d) = three_d();
+        three_d.take(&[scan("/sonar", "sonar"), scan("/scan", "laser")]);
+        let _ = drawing(&*three_d, asking(&["/sonar"]));
+
+        let (head, poses) = drawing(&*three_d, asking(&["/scan", "/sonar"]));
+
+        assert_eq!(head["fixedFrame"], "sonar");
+        // `/scan` is in a frame nothing joins to `sonar`.
+        assert!(poses[0][0].is_nan());
+        assert_eq!(head["missing"][0]["topic"], "/scan");
+        assert_eq!(head["missing"][0]["frame"], "laser");
+    }
+
+    #[test]
+    fn transform_naming_a_frame_should_end_the_fallback() {
+        let (_feed, three_d) = three_d();
+        three_d.take(&[scan("/scan", "laser")]);
+        let _ = drawing(&*three_d, asking(&["/scan"]));
+
+        three_d.take(&[transform("map", "laser")]);
+        let (head, poses) = drawing(&*three_d, asking(&["/scan"]));
+
+        assert_eq!(head["noTransforms"], false);
+        assert_eq!(head["fixedFrame"], "map");
+        assert_eq!(poses[0][0], 2.0);
+    }
+
+    #[test]
+    fn display_frame_chosen_that_no_transform_names_should_say_so_without_falling_back() {
+        let (_feed, three_d) = three_d();
+        three_d.take(&[scan("/scan", "laser")]);
+        let mut asked = asking(&["/scan"]);
+        asked["displayFrame"] = json!("base_link");
+
+        let (head, _) = drawing(&*three_d, asked);
+
+        assert_eq!(head["noTransforms"], false);
+        assert_eq!(head["fixedFrame"], Json::Null);
+        assert_eq!(head["displayFrame"], "base_link");
+        assert_eq!(
+            head["missing"][0],
+            json!({"topic": null, "frame": "base_link", "why": "no transform has named a frame \"base_link\""})
+        );
+    }
+
+    #[test]
+    fn nothing_drawn_should_have_no_frame_and_no_fallback() {
+        let (_feed, three_d) = three_d();
+
+        let (head, _) = drawing(&*three_d, asking(&["/scan"]));
+
+        assert_eq!(head["noTransforms"], false);
+        assert_eq!(head["fixedFrame"], Json::Null);
+    }
+
+    #[test]
+    fn another_source_should_forget_the_fallback_frame() {
+        let (_feed, three_d) = three_d();
+        three_d.take(&[scan("/scan", "laser")]);
+        let _ = drawing(&*three_d, asking(&["/scan"]));
+
+        three_d.restart(&Restart {
+            why: Why::Opened,
+            at_ns: None,
+            epoch: 2,
+        });
+        three_d.take(&[scan("/sonar", "sonar")]);
+        let (head, _) = drawing(&*three_d, asking(&["/sonar"]));
+
+        assert_eq!(head["fixedFrame"], "sonar");
+    }
+
+    /// A drawing answer with a frame tree, a topic placed through it, one that nothing
+    /// places, and the robot hidden. The desktop app's reader is tested against the
+    /// same bytes; after a deliberate change to the layout, write it again with
+    /// `UPDATE_FIXTURES=1 cargo test -p disrupt-live fixture`.
+    #[test]
+    fn drawing_should_match_the_fixture_shared_with_the_reader() {
+        let (_feed, three_d) = three_d();
+        three_d.take(&[
+            transform("map", "odom"),
+            transform("odom", "laser"),
+            scan("/scan", "laser"),
+            scan("/sonar", "sonar"),
+        ]);
+
+        let bytes = testing::ask_binary(&*three_d, asking(&["/scan", "/sonar"]));
+
+        testing::fixture("answers/three_d.bin", &bytes);
+    }
+}

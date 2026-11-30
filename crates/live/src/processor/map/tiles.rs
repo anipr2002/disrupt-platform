@@ -455,3 +455,348 @@ fn prune(folder: &Path, most: u64) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// A request the tile server heard: its path and headers, names in lower case.
+    #[derive(Debug, Clone)]
+    struct Heard {
+        path: String,
+        headers: Vec<(String, String)>,
+    }
+
+    impl Heard {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+        }
+    }
+
+    /// What the server answers next: status, extra headers, body.
+    type Reply = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);
+
+    /// A tile server on loopback answering each request with the next reply given, and
+    /// the last one again once they run out.
+    struct Server {
+        port: u16,
+        heard: Arc<Mutex<Vec<Heard>>>,
+    }
+
+    impl Server {
+        fn start(replies: Vec<Reply>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+            let port = listener.local_addr().expect("an address").port();
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&heard);
+            std::thread::spawn(move || {
+                let mut replies = replies.into_iter();
+                let mut last: Option<Reply> = None;
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { return };
+                    let mut reader = BufReader::new(stream.try_clone().expect("clones"));
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("a request line");
+                    let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                    let mut headers = Vec::new();
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).expect("a header");
+                        let header = header.trim_end();
+                        if header.is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = header.split_once(':') {
+                            headers
+                                .push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+                        }
+                    }
+                    log.lock().expect("a log").push(Heard { path, headers });
+                    let reply = replies.next().or_else(|| last.clone()).expect("a reply");
+                    last = Some(reply.clone());
+                    let (status, extra, body) = reply;
+                    let mut head = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        body.len()
+                    );
+                    for (name, value) in extra {
+                        head.push_str(&format!("{name}: {value}\r\n"));
+                    }
+                    head.push_str("\r\n");
+                    stream.write_all(head.as_bytes()).expect("written");
+                    stream.write_all(&body).expect("written");
+                }
+            });
+            Self { port, heard }
+        }
+
+        fn ask(&self, z: u8, x: u32, y: u32) -> TileAsk {
+            TileAsk {
+                z,
+                x,
+                y,
+                layer: Some("custom".into()),
+                url: Some(format!(
+                    "http://127.0.0.1:{}/{{z}}/{{x}}/{{y}}.png",
+                    self.port
+                )),
+            }
+        }
+
+        fn heard(&self) -> Vec<Heard> {
+            self.heard.lock().expect("a log").clone()
+        }
+    }
+
+    fn png(byte: u8) -> Vec<u8> {
+        vec![0x89, b'P', b'N', b'G', byte]
+    }
+
+    #[test]
+    fn custom_template_should_hold_only_x_y_and_z_over_http() {
+        assert_eq!(template_problem("https://t.example/{z}/{x}/{y}.png"), None);
+        assert_eq!(template_problem("http://t.example/{z}/{x}/{y}"), None);
+        let refused = [
+            (
+                "",
+                "Give the custom layer a URL, such as https://…/{z}/{x}/{y}.png",
+            ),
+            (
+                "ftp://t/{z}/{x}/{y}",
+                "A tile URL starts with https:// or http://",
+            ),
+            (
+                "https://t/{z}/{x}/{y",
+                "A `{` in the tile URL is never closed",
+            ),
+            (
+                "https://t/{s}/{z}/{x}/{y}",
+                "The tile URL may hold only {x}, {y} and {z}, not {s}",
+            ),
+            ("https://t/{z}/{x}", "The tile URL needs {y}"),
+        ];
+        for (template, why) in refused {
+            assert_eq!(
+                template_problem(template).as_deref(),
+                Some(why),
+                "{template}"
+            );
+        }
+    }
+
+    #[test]
+    fn built_in_layers_should_be_openstreetmap_and_esri() {
+        let ask = |layer: &str| TileAsk {
+            z: 1,
+            x: 0,
+            y: 0,
+            layer: Some(layer.into()),
+            url: None,
+        };
+
+        assert_eq!(
+            ask("map").template(),
+            Ok((OPENSTREETMAP.into(), BUILT_IN_DEEPEST))
+        );
+        assert_eq!(
+            ask("satellite").template(),
+            Ok((SATELLITE.into(), BUILT_IN_DEEPEST))
+        );
+        assert_eq!(
+            ask("terrain").template(),
+            Err("there is no tile layer `terrain`".into())
+        );
+        assert_eq!(
+            fill(SATELLITE, 3, 1, 2)
+                .rsplit('/')
+                .take(3)
+                .collect::<Vec<_>>(),
+            ["1", "2", "3"]
+        );
+    }
+
+    #[test]
+    fn tile_outside_its_level_or_deeper_than_the_layer_should_be_refused() {
+        let tiles = Tiles::at(None);
+        let ask = |z, x, y| TileAsk {
+            z,
+            x,
+            y,
+            layer: None,
+            url: None,
+        };
+
+        assert_eq!(
+            tiles.get(&ask(20, 0, 0)),
+            Err("this layer has no tiles deeper than level 19".into())
+        );
+        assert_eq!(
+            tiles.get(&ask(2, 4, 0)),
+            Err("level 2 has no tile 4/0".into())
+        );
+    }
+
+    #[test]
+    fn keeping_should_follow_max_age_and_ask_again_each_time_for_no_cache() {
+        assert_eq!(keep_for(None), DEFAULT_KEEP);
+        assert_eq!(
+            keep_for(Some("public, max-age=600")),
+            Duration::from_secs(600)
+        );
+        assert_eq!(keep_for(Some("max-age=600, no-cache")), Duration::ZERO);
+        assert_eq!(keep_for(Some("no-store")), Duration::ZERO);
+        assert_eq!(keep_for(Some("public")), DEFAULT_KEEP);
+    }
+
+    #[test]
+    fn tile_should_be_fetched_naming_this_app_and_kept_on_disk() {
+        let server = Server::start(vec![(200, vec![("Cache-Control", "max-age=600")], png(1))]);
+        let folder = tempfile::tempdir().expect("a folder");
+        let tiles = Tiles::at(Some(folder.path().to_path_buf()));
+
+        let image = tiles.get(&server.ask(3, 2, 1)).expect("fetched");
+
+        assert_eq!(image, png(1));
+        let heard = server.heard();
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0].path, "/3/2/1.png");
+        let agent = heard[0].header("user-agent").expect("a User-Agent");
+        assert!(agent.starts_with("Disrupt/"), "{agent}");
+        assert_eq!(heard[0].header("if-none-match"), None);
+        assert_eq!(heard[0].header("cache-control"), None);
+        let template = format!("http://127.0.0.1:{}/{{z}}/{{x}}/{{y}}.png", server.port);
+        let file = folder
+            .path()
+            .join(format!("{:016x}", hash(&template)))
+            .join("3/2/1");
+        assert_eq!(read_kept(&file).map(|kept| kept.body), Some(png(1)));
+    }
+
+    #[test]
+    fn tile_kept_and_not_expired_should_not_be_fetched_again() {
+        let server = Server::start(vec![(200, vec![("Cache-Control", "max-age=600")], png(1))]);
+        let folder = tempfile::tempdir().expect("a folder");
+        let tiles = Tiles::at(Some(folder.path().to_path_buf()));
+        tiles.get(&server.ask(3, 2, 1)).expect("fetched");
+
+        let again = Tiles::at(Some(folder.path().to_path_buf())).get(&server.ask(3, 2, 1));
+
+        assert_eq!(again, Ok(png(1)));
+        assert_eq!(server.heard().len(), 1);
+    }
+
+    #[test]
+    fn expired_tile_should_be_asked_for_again_conditionally_and_kept_when_unchanged() {
+        let server = Server::start(vec![
+            (
+                200,
+                vec![
+                    ("Cache-Control", "max-age=0"),
+                    ("ETag", "\"v1\""),
+                    ("Last-Modified", "Mon, 30 Nov 2026 10:00:00 GMT"),
+                ],
+                png(1),
+            ),
+            (304, vec![("Cache-Control", "max-age=600")], Vec::new()),
+        ]);
+        let folder = tempfile::tempdir().expect("a folder");
+        let tiles = Tiles::at(Some(folder.path().to_path_buf()));
+        tiles.get(&server.ask(3, 2, 1)).expect("fetched");
+
+        let again = tiles.get(&server.ask(3, 2, 1));
+        let third = tiles.get(&server.ask(3, 2, 1));
+
+        assert_eq!(again, Ok(png(1)));
+        assert_eq!(third, Ok(png(1)));
+        let heard = server.heard();
+        // The third was kept fresh by the 304's max-age.
+        assert_eq!(heard.len(), 2);
+        assert_eq!(heard[1].header("if-none-match"), Some("\"v1\""));
+        assert_eq!(
+            heard[1].header("if-modified-since"),
+            Some("Mon, 30 Nov 2026 10:00:00 GMT")
+        );
+    }
+
+    #[test]
+    fn expired_tile_that_changed_should_be_replaced() {
+        let server = Server::start(vec![
+            (200, vec![("Cache-Control", "no-cache")], png(1)),
+            (200, vec![("Cache-Control", "max-age=600")], png(2)),
+        ]);
+        let folder = tempfile::tempdir().expect("a folder");
+        let tiles = Tiles::at(Some(folder.path().to_path_buf()));
+        tiles.get(&server.ask(3, 2, 1)).expect("fetched");
+
+        let changed = tiles.get(&server.ask(3, 2, 1));
+        let kept = tiles.get(&server.ask(3, 2, 1));
+
+        assert_eq!((changed, kept), (Ok(png(2)), Ok(png(2))));
+    }
+
+    #[test]
+    fn tile_that_cannot_be_fetched_again_should_be_shown_from_the_copy_kept() {
+        let server = Server::start(vec![
+            (200, vec![("Cache-Control", "max-age=0")], png(1)),
+            (503, Vec::new(), b"busy".to_vec()),
+        ]);
+        let folder = tempfile::tempdir().expect("a folder");
+        let tiles = Tiles::at(Some(folder.path().to_path_buf()));
+        tiles.get(&server.ask(3, 2, 1)).expect("fetched");
+
+        assert_eq!(tiles.get(&server.ask(3, 2, 1)), Ok(png(1)));
+    }
+
+    #[test]
+    fn tile_never_fetched_should_say_why_it_could_not_be() {
+        let server = Server::start(vec![(404, Vec::new(), b"none".to_vec())]);
+        let empty = Server::start(vec![(200, Vec::new(), Vec::new())]);
+        let tiles = Tiles::at(None);
+
+        let missing = tiles.get(&server.ask(3, 2, 1)).expect_err("refused");
+        let blank = tiles.get(&empty.ask(3, 2, 1)).expect_err("refused");
+
+        assert!(missing.contains("could not be fetched"), "{missing}");
+        assert!(blank.ends_with("sent no image"), "{blank}");
+    }
+
+    #[test]
+    fn folder_past_its_most_should_lose_its_oldest_tiles_to_three_quarters() {
+        let folder = tempfile::tempdir().expect("a folder");
+        for i in 0..8u8 {
+            let path = folder.path().join(format!("a/{i}"));
+            write_kept(
+                &path,
+                &Kept {
+                    header: Header::default(),
+                    body: vec![i; 1000],
+                },
+            )
+            .expect("kept");
+            let at = UNIX_EPOCH + Duration::from_secs(1_000_000 + u64::from(i));
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(at))
+                .expect("dated");
+        }
+        let size = std::fs::metadata(folder.path().join("a/0"))
+            .expect("there")
+            .len();
+
+        prune(folder.path(), size * 6);
+
+        let left: Vec<bool> = (0..8)
+            .map(|i| folder.path().join(format!("a/{i}")).exists())
+            .collect();
+        // Eight past six: down to four and a half, so the oldest four go.
+        assert_eq!(left, [false, false, false, false, true, true, true, true]);
+    }
+}

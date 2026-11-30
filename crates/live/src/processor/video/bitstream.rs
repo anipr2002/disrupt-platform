@@ -333,3 +333,251 @@ fn av1_codec(header: &[u8]) -> String {
         if tier == 1 { 'H' } else { 'M' }
     )
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A file of `fixtures/video/`, made by real encoders (`make.sh` there).
+    pub(crate) fn fixture(name: &str) -> Vec<u8> {
+        let path = format!("{}/fixtures/video/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// An Annex B stream cut into access units, each starting at its access unit
+    /// delimiter (H.264's NAL type 9, H.265's 35), start code included.
+    pub(crate) fn access_units(stream: &[u8], h265: bool) -> Vec<Vec<u8>> {
+        let mut starts = Vec::new();
+        let mut i = 0;
+        while i + 4 <= stream.len() {
+            if stream[i..i + 3] == [0, 0, 1] {
+                let header = stream[i + 3];
+                let aud = if h265 {
+                    (header >> 1) & 0x3f == 35
+                } else {
+                    header & 0x1f == 9
+                };
+                if aud {
+                    // A four-byte start code belongs to this unit.
+                    starts.push(if i > 0 && stream[i - 1] == 0 {
+                        i - 1
+                    } else {
+                        i
+                    });
+                }
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        starts
+            .iter()
+            .zip(starts.iter().skip(1).copied().chain([stream.len()]))
+            .map(|(&from, to)| stream[from..to].to_vec())
+            .collect()
+    }
+
+    /// The frames of an IVF file.
+    pub(crate) fn ivf_frames(file: &[u8]) -> Vec<Vec<u8>> {
+        let mut at = usize::from(u16::from_le_bytes([file[6], file[7]]));
+        let mut frames = Vec::new();
+        while at + 12 <= file.len() {
+            let size = u32::from_le_bytes(file[at..at + 4].try_into().expect("four bytes"));
+            let size = usize::try_from(size).expect("fits");
+            frames.push(file[at + 12..at + 12 + size].to_vec());
+            at += 12 + size;
+        }
+        frames
+    }
+
+    /// Which frames read as keyframes, and the codec string of each.
+    fn kinds(format: Format, frames: &[Vec<u8>]) -> Vec<(usize, Option<String>)> {
+        frames
+            .iter()
+            .enumerate()
+            .map(|(i, frame)| (i, read(format, frame)))
+            .filter(|(_, kind)| kind.key)
+            .map(|(i, kind)| (i, kind.codec))
+            .collect()
+    }
+
+    fn keyframes_with(codec: &str) -> Vec<(usize, Option<String>)> {
+        vec![(0, Some(codec.to_string())), (5, Some(codec.to_string()))]
+    }
+
+    #[test]
+    fn format_should_be_read_from_foxgloves_names_in_any_case() {
+        assert_eq!(Format::of("h264"), Some(Format::H264));
+        assert_eq!(Format::of(" H265 "), Some(Format::H265));
+        assert_eq!(Format::of("hevc"), Some(Format::H265));
+        assert_eq!(Format::of("VP9"), Some(Format::Vp9));
+        assert_eq!(Format::of("av1"), Some(Format::Av1));
+        assert_eq!(Format::of("mjpeg"), None);
+    }
+
+    #[test]
+    fn h264_from_x264_should_find_each_idr_and_its_profile_and_level() {
+        let frames = access_units(&fixture("h264-x264.h264"), false);
+
+        assert_eq!(frames.len(), 10);
+        // Constrained Baseline (66, constraint sets 0 and 1) at level 1.3, as ffprobe says.
+        assert_eq!(kinds(Format::H264, &frames), keyframes_with("avc1.42c00d"));
+    }
+
+    #[test]
+    fn h264_from_videotoolbox_should_find_each_idr_and_its_profile_and_level() {
+        let main = access_units(&fixture("h264-videotoolbox.h264"), false);
+        let high = access_units(&fixture("h264-videotoolbox-vui.h264"), false);
+
+        assert_eq!(kinds(Format::H264, &main), keyframes_with("avc1.4d000d"));
+        assert_eq!(kinds(Format::H264, &high), keyframes_with("avc1.64000d"));
+    }
+
+    #[test]
+    fn h265_from_x265_should_find_each_irap_and_its_codec_string() {
+        let frames = access_units(&fixture("h265-x265.hevc"), true);
+
+        assert_eq!(frames.len(), 10);
+        // Main (1, compatible with 1 and 2), Main tier, level 2 (60), progressive and
+        // frame only (0x90), as the SPS's profile_tier_level says.
+        assert_eq!(
+            kinds(Format::H265, &frames),
+            keyframes_with("hev1.1.6.L60.90")
+        );
+    }
+
+    #[test]
+    fn vp9_from_libvpx_should_find_each_keyframe_and_its_profile_and_depth() {
+        let frames = ivf_frames(&fixture("vp9.ivf"));
+
+        assert_eq!(frames.len(), 10);
+        assert_eq!(kinds(Format::Vp9, &frames), keyframes_with("vp09.00.10.08"));
+    }
+
+    #[test]
+    fn av1_from_svt_should_find_each_sequence_header_and_its_level() {
+        let frames = ivf_frames(&fixture("av1.ivf"));
+
+        assert_eq!(frames.len(), 10);
+        // Main profile, seq_level_idx 0, Main tier, 8 bits, as the sequence header says.
+        assert_eq!(kinds(Format::Av1, &frames), keyframes_with("av01.0.00M.08"));
+    }
+
+    #[test]
+    fn frame_that_is_not_the_format_named_should_not_be_a_keyframe() {
+        let vp9 = ivf_frames(&fixture("vp9.ivf"));
+
+        assert!(!read(Format::H264, &vp9[0]).key);
+        assert!(!read(Format::Av1, &[]).key);
+        assert!(!read(Format::Vp9, &[]).key);
+    }
+
+    /// The SPS of an access unit, header byte first, emulation prevention bytes in.
+    pub(crate) fn sps(unit: &[u8]) -> Vec<u8> {
+        nal_units(unit)
+            .find(|nal| nal[0] & 0x1f == 7)
+            .expect("an SPS")
+            .to_vec()
+    }
+
+    /// What the bitstream restriction of an SPS that has one says: max_num_reorder_frames
+    /// and max_dec_frame_buffering. Read by skipping the fields `restriction_at` read
+    /// before it, from where it says the flag is in the SPS before the rewrite.
+    fn restriction(rewritten_rbsp: &[u8], flag_at: usize) -> (u64, u64) {
+        let mut bits = Bits::new(rewritten_rbsp);
+        bits.skip(flag_at);
+        assert_eq!(bits.bit(), Some(1), "bitstream_restriction_flag");
+        bits.skip(1);
+        for _ in 0..4 {
+            bits.ue().expect("a number");
+        }
+        (bits.ue().expect("reorder"), bits.ue().expect("buffering"))
+    }
+
+    #[test]
+    fn sps_from_videotoolbox_without_a_vui_should_be_given_one_saying_nothing_is_reordered() {
+        let units = access_units(&fixture("h264-videotoolbox.h264"), false);
+        let before = unescape(&sps(&units[0])[1..]);
+        let (vui_at, had_vui, references) = reorder::restriction_at(&before).expect("read");
+
+        let rewritten = no_reordering(&units[0]).expect("rewritten");
+        let after = unescape(&sps(&rewritten)[1..]);
+
+        assert!(!had_vui);
+        // ffmpeg's trace_headers: max_num_ref_frames 1, vui_parameters_present_flag at bit
+        // 63 of the NAL unit, so 55 of its payload.
+        assert_eq!((vui_at, references), (55, 1));
+        let same = |rbsp: &[u8]| {
+            let mut bits = Bits::new(rbsp);
+            bits.bits(u32::try_from(vui_at).expect("fits"))
+        };
+        assert_eq!(same(&after), same(&before));
+        // A VUI saying nothing but the restriction: the flag, eight absent parts, then it.
+        let mut bits = Bits::new(&after);
+        bits.skip(vui_at);
+        assert_eq!(bits.bits(9), Some(0b1_0000_0000));
+        assert_eq!(restriction(&after, vui_at + 9), (0, 1));
+        assert_eq!(reorder::restriction_at(&after), None);
+    }
+
+    #[test]
+    fn sps_from_videotoolbox_with_a_vui_should_have_the_restriction_added_after_it() {
+        let units = access_units(&fixture("h264-videotoolbox-vui.h264"), false);
+        let before = unescape(&sps(&units[0])[1..]);
+        let (flag_at, had_vui, references) = reorder::restriction_at(&before).expect("read");
+
+        let rewritten = no_reordering(&units[0]).expect("rewritten");
+        let after = unescape(&sps(&rewritten)[1..]);
+
+        assert!(had_vui);
+        // ffmpeg's trace_headers: bitstream_restriction_flag at bit 108 of the NAL unit.
+        assert_eq!((flag_at, references), (100, 1));
+        let mut was = Bits::new(&before);
+        let mut is = Bits::new(&after);
+        let n = u32::try_from(flag_at).expect("fits");
+        assert_eq!(is.bits(n), was.bits(n));
+        assert_eq!(restriction(&after, flag_at), (0, 1));
+    }
+
+    #[test]
+    fn rewrite_should_change_only_the_sps_of_the_access_unit() {
+        let units = access_units(&fixture("h264-videotoolbox.h264"), false);
+
+        let rewritten = no_reordering(&units[0]).expect("rewritten");
+
+        let others = |unit: &[u8]| -> Vec<Vec<u8>> {
+            nal_units(unit)
+                .filter(|nal| nal[0] & 0x1f != 7)
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
+        assert_eq!(others(&rewritten), others(&units[0]));
+        assert_eq!(
+            read(Format::H264, &rewritten),
+            read(Format::H264, &units[0])
+        );
+    }
+
+    #[test]
+    fn sps_that_already_says_how_many_frames_are_reordered_should_be_left_alone() {
+        let units = access_units(&fixture("h264-x264.h264"), false);
+
+        assert_eq!(no_reordering(&units[0]), None);
+    }
+
+    #[test]
+    fn frame_without_an_sps_should_be_left_alone() {
+        let units = access_units(&fixture("h264-videotoolbox.h264"), false);
+
+        assert_eq!(no_reordering(&units[1]), None);
+    }
+
+    #[test]
+    fn rewritten_sps_should_not_be_rewritten_again() {
+        let units = access_units(&fixture("h264-videotoolbox-vui.h264"), false);
+
+        let once = no_reordering(&units[0]).expect("rewritten");
+
+        assert_eq!(no_reordering(&once), None);
+    }
+}

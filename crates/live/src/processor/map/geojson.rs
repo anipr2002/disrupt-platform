@@ -156,3 +156,91 @@ fn geometry_shapes(geometry: &Json, shapes: &mut Vec<Shape>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(shapes: &[Shape]) -> Vec<(ShapeKind, Vec<usize>)> {
+        shapes
+            .iter()
+            .map(|shape| (shape.kind, shape.rings.iter().map(Vec::len).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn every_geometry_type_should_become_its_shapes() {
+        let text = r#"{"type": "GeometryCollection", "geometries": [
+            {"type": "Point", "coordinates": [1, 2]},
+            {"type": "MultiPoint", "coordinates": [[1, 2], [3, 4]]},
+            {"type": "LineString", "coordinates": [[1, 2], [3, 4], [5, 6]]},
+            {"type": "MultiLineString", "coordinates": [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]},
+            {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]], [[0.2, 0.2], [0.3, 0.2], [0.2, 0.3], [0.2, 0.2]]]},
+            {"type": "MultiPolygon", "coordinates": [[[[0, 0], [1, 0], [0, 1], [0, 0]]], [[[5, 5], [6, 5], [5, 6], [5, 5]]]]}
+        ]}"#;
+
+        let shapes = parse(text).expect("parses");
+
+        assert_eq!(
+            kinds(&shapes),
+            [
+                (ShapeKind::Points, vec![1]),
+                (ShapeKind::Points, vec![2]),
+                (ShapeKind::Line, vec![3]),
+                (ShapeKind::Line, vec![2, 2]),
+                (ShapeKind::Polygon, vec![4, 4]),
+                (ShapeKind::Polygon, vec![4]),
+                (ShapeKind::Polygon, vec![4]),
+            ]
+        );
+    }
+
+    #[test]
+    fn coordinates_should_be_longitude_then_latitude_in_web_mercator() {
+        let shapes = parse(r#"{"type": "Point", "coordinates": [90, 0]}"#).expect("parses");
+
+        assert_eq!(shapes[0].rings[0][0], [0.75, 0.5]);
+    }
+
+    #[test]
+    fn feature_should_give_its_style_and_name_to_each_of_its_shapes() {
+        let text = r##"[{"type": "Feature",
+            "properties": {"name": "lot", "style": {"color": "#00f", "weight": 2}},
+            "geometry": {"type": "MultiLineString", "coordinates": [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]}},
+            {"type": "Feature", "properties": {"style": "red"},
+            "geometry": {"type": "Point", "coordinates": [1, 2]}}]"##;
+
+        let shapes = parse(text).expect("parses");
+
+        assert_eq!(shapes[0].name.as_deref(), Some("lot"));
+        assert_eq!(
+            shapes[0].style,
+            Some(serde_json::json!({"color": "#00f", "weight": 2}))
+        );
+        // A style that is not an object is not Leaflet's and is left out.
+        assert_eq!(shapes[1].style, None);
+    }
+
+    #[test]
+    fn points_that_are_not_numbers_and_rings_left_empty_should_be_left_out() {
+        let text =
+            r#"{"type": "MultiLineString", "coordinates": [[[1, 2], ["a", 4]], [["b", 1]]]}"#;
+
+        let shapes = parse(text).expect("parses");
+
+        assert_eq!(kinds(&shapes), [(ShapeKind::Line, vec![1])]);
+        assert!(
+            parse(r#"{"type": "Point", "coordinates": []}"#)
+                .expect("parses")
+                .is_empty()
+        );
+        assert!(parse(r#"{"type": "Circle"}"#).expect("parses").is_empty());
+    }
+
+    #[test]
+    fn text_that_is_not_json_should_say_so() {
+        let why = parse("{").expect_err("refused");
+
+        assert!(why.starts_with("its GeoJSON does not parse: "), "{why}");
+    }
+}

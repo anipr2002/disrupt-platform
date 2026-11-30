@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import { isPaletteKey } from "./command-palette";
+import { isStopKey } from "./machine";
+import { isShellKey } from "./shell";
+import { isShortcutsKey, shortcutGroups } from "./shortcuts";
+import { isToggleListKey, type KeyPress } from "./signal-list-toggle";
+
+/** The key press a shortcut's keys, as the sheet shows them, stand for. */
+function pressOf(keys: readonly string[]): KeyPress {
+  const press = {
+    key: "",
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+  };
+  for (const key of keys) {
+    if (key === "⌘") press.metaKey = true;
+    else if (key === "⌃" || key === "Ctrl") press.ctrlKey = true;
+    else if (key === "⌥" || key === "Alt") press.altKey = true;
+    else if (key === "⇧" || key === "Shift") press.shiftKey = true;
+    else press.key = key;
+  }
+  return press;
+}
+
+const keysFor = (mac: boolean, does: string) => {
+  const shortcut = shortcutGroups(mac)
+    .flatMap((group) => group.shortcuts)
+    .find((s) => s.does === does);
+  if (!shortcut) throw new Error(`no shortcut that does "${does}"`);
+  return shortcut.keys;
+};
+
+describe("shortcutGroups", () => {
+  it("should group the shortcuts by where they work", () => {
+    expect(shortcutGroups(true).map((group) => group.title)).toEqual([
+      "Everywhere",
+      "Dashboards",
+      "Recordings",
+    ]);
+  });
+
+  it("should write the keys with symbols on a Mac and in words elsewhere", () => {
+    expect(keysFor(true, "Redo it")).toEqual(["⇧", "⌘", "Z"]);
+    expect(keysFor(false, "Redo it")).toEqual(["Shift", "Ctrl", "Z"]);
+    expect(keysFor(true, "Step 500 ms")).toEqual(["⌥", "←→"]);
+    expect(keysFor(false, "Step 500 ms")).toEqual(["Alt", "←→"]);
+  });
+
+  it("should give every shortcut keys and words, once each", () => {
+    for (const mac of [true, false]) {
+      const all = shortcutGroups(mac).flatMap((group) => group.shortcuts);
+      for (const shortcut of all) {
+        expect(shortcut.keys.length).toBeGreaterThan(0);
+        expect(shortcut.does.trim()).not.toBe("");
+      }
+      expect(new Set(all.map((s) => s.does)).size).toBe(all.length);
+    }
+  });
+
+  // The sheet must say what the handlers do: each key it lists, pressed, is the key
+  // the code that acts on it takes.
+  it.each([true, false])("should list the keys Stop takes (Mac: %s)", (mac) => {
+    expect(
+      isStopKey(pressOf(keysFor(mac, "Stop everything that can move")), mac),
+    ).toBe(true);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the keys the palette opens with (Mac: %s)", (mac) => {
+    expect(
+      isPaletteKey(pressOf(keysFor(mac, "Search or run anything")), mac),
+    ).toBe(true);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the keys the topics or signals toggle with (Mac: %s)", (mac) => {
+    expect(
+      isToggleListKey(
+        pressOf(keysFor(mac, "Show or hide the topics or signals")),
+        mac,
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the key the shell shows with (Mac: %s)", (mac) => {
+    expect(
+      isShellKey(
+        pressOf(keysFor(mac, "Show or hide the shell on the machine")),
+      ),
+    ).toBe(true);
+  });
+
+  it("should list the key this sheet opens with", () => {
+    expect(isShortcutsKey(pressOf(keysFor(true, "Show these shortcuts")))).toBe(
+      true,
+    );
+  });
+});
+
+describe("isShortcutsKey", () => {
+  const press = (change: Partial<KeyPress>): KeyPress => ({
+    key: "?",
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: true,
+    ...change,
+  });
+
+  it("should open the sheet on ?, which Shift types", () => {
+    expect(isShortcutsKey(press({}))).toBe(true);
+  });
+
+  it("should leave ? with Command, Control or Option to others", () => {
+    expect(isShortcutsKey(press({ metaKey: true }))).toBe(false);
+    expect(isShortcutsKey(press({ ctrlKey: true }))).toBe(false);
+    expect(isShortcutsKey(press({ altKey: true }))).toBe(false);
+  });
+
+  it("should not open on other keys", () => {
+    expect(isShortcutsKey(press({ key: "/" }))).toBe(false);
+  });
+});

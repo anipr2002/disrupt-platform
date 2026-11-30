@@ -180,19 +180,19 @@ async fn renderer_should_connect_list_read_and_plot_a_bridge_through_the_data_li
 
     let connecting = ask(
         &mut socket,
-        json!({"type": "bridge_connect", "id": 1, "url": bench.url.trim_start_matches("ws://")}),
+        json!({"type": "source_open", "id": 1, "kind": "foxglove", "url": bench.url.trim_start_matches("ws://")}),
     )
     .await;
-    assert_eq!(connecting["type"], "bridge");
+    assert_eq!(connecting["type"], "source");
     assert_eq!(connecting["url"], bench.url.as_str());
-    until(&mut socket, 100, json!({"type": "bridge"}), |reply| {
+    until(&mut socket, 100, json!({"type": "source"}), |reply| {
         (reply["state"] == "connected").then_some(())
     })
     .await;
     let topics = until(
         &mut socket,
         200,
-        json!({"type": "bridge_topics"}),
+        json!({"type": "source_topics"}),
         |reply| {
             let topics = reply["topics"].as_array()?;
             (!topics.is_empty()).then(|| topics.clone())
@@ -204,17 +204,25 @@ async fn renderer_should_connect_list_read_and_plot_a_bridge_through_the_data_li
     assert_eq!(topics[0]["encoding"], "cdr");
     assert_eq!(topics[0]["problem"], Value::Null);
 
-    let wanted = ask(
+    ask(
         &mut socket,
-        json!({"type": "bridge_wants", "id": 2, "topics": ["/pose"], "paths": ["/pose.pose.position.x"]}),
+        json!({"type": "source_want", "id": 2, "panel": "plot", "topics": ["/pose"]}),
     )
     .await;
-    let signal = wanted["plots"][0]["signal"].as_u64().expect("plotted") as u32;
+    let wanted = ask(
+        &mut socket,
+        json!({"type": "source_ask", "id": 3, "panel": "plot", "processor": "plot",
+               "body": {"paths": ["/pose.pose.position.x"]}}),
+    )
+    .await;
+    let signal = wanted["body"]["plots"][0]["signal"]
+        .as_u64()
+        .expect("plotted") as u32;
     // Messages logged with known times once the subscription is in.
     until(
         &mut socket,
         300,
-        json!({"type": "bridge_topics"}),
+        json!({"type": "source_topics"}),
         |reply| reply["topics"][0]["subscribed"].as_bool()?.then_some(()),
     )
     .await;
@@ -227,8 +235,8 @@ async fn renderer_should_connect_list_read_and_plot_a_bridge_through_the_data_li
     let latest = until(
         &mut socket,
         400,
-        json!({"type": "bridge_latest", "topic": "/pose"}),
-        |reply| (reply["message"] != Value::Null).then(|| reply.clone()),
+        json!({"type": "source_ask", "panel": "plot", "processor": "raw_messages", "body": {"topic": "/pose"}}),
+        |reply| (reply["body"]["message"] != Value::Null).then(|| reply["body"].clone()),
     )
     .await;
     let read = until(
@@ -276,46 +284,49 @@ async fn path_being_typed_should_be_checked_and_completed_through_the_data_link(
     let (mut socket, _, _) = link().await;
     ask(
         &mut socket,
-        json!({"type": "bridge_connect", "id": 1, "url": bench.url}),
+        json!({"type": "source_open", "id": 1, "kind": "foxglove", "url": bench.url}),
     )
     .await;
     until(
         &mut socket,
         100,
-        json!({"type": "bridge_topics"}),
+        json!({"type": "source_topics"}),
         |reply| (!reply["topics"].as_array()?.is_empty()).then_some(()),
     )
     .await;
 
     let topic = ask(
         &mut socket,
-        json!({"type": "bridge_path", "id": 2, "text": "/po"}),
+        json!({"type": "source_ask", "id": 2, "panel": "plot", "processor": "plot", "body": {"check": "/po"}}),
     )
     .await;
     let fields = ask(
         &mut socket,
-        json!({"type": "bridge_path", "id": 3, "text": "/pose.pose.position."}),
+        json!({"type": "source_ask", "id": 3, "panel": "plot", "processor": "plot", "body": {"check": "/pose.pose.position."}}),
     )
     .await;
     let fine = ask(
         &mut socket,
-        json!({"type": "bridge_path", "id": 4, "text": "/pose.pose.position.x"}),
+        json!({"type": "source_ask", "id": 4, "panel": "plot", "processor": "plot", "body": {"check": "/pose.pose.position.x"}}),
     )
     .await;
     let wrong = ask(
         &mut socket,
-        json!({"type": "bridge_path", "id": 5, "text": "/pose.header.frame_id"}),
+        json!({"type": "source_ask", "id": 5, "panel": "plot", "processor": "plot", "body": {"check": "/pose.header.frame_id"}}),
     )
     .await;
 
-    assert_eq!(topic["suggestions"][0]["text"], "/pose");
-    assert_eq!(topic["replace"], json!([0, 3]));
-    assert_eq!(fields["suggestions"].as_array().map(Vec::len), Some(3));
-    assert_eq!(fields["replace"], json!([20, 20]));
-    assert_eq!(fine["problem"], Value::Null);
-    assert_eq!(fine["type_name"], "float64");
+    assert_eq!(topic["body"]["suggestions"][0]["text"], "/pose");
+    assert_eq!(topic["body"]["replace"], json!([0, 3]));
+    assert_eq!(
+        fields["body"]["suggestions"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(fields["body"]["replace"], json!([20, 20]));
+    assert_eq!(fine["body"]["problem"], Value::Null);
+    assert_eq!(fine["body"]["type_name"], "float64");
     assert!(
-        wrong["problem"]["message"]
+        wrong["body"]["problem"]["message"]
             .as_str()
             .is_some_and(|m| m.contains("a plot needs a number"))
     );
@@ -327,23 +338,23 @@ async fn renderer_that_goes_should_take_its_wants_with_it() {
     let (mut first, _, port) = link().await;
     ask(
         &mut first,
-        json!({"type": "bridge_connect", "id": 1, "url": bench.url}),
+        json!({"type": "source_open", "id": 1, "kind": "foxglove", "url": bench.url}),
     )
     .await;
-    until(&mut first, 100, json!({"type": "bridge_topics"}), |reply| {
+    until(&mut first, 100, json!({"type": "source_topics"}), |reply| {
         (!reply["topics"].as_array()?.is_empty()).then_some(())
     })
     .await;
     ask(
         &mut first,
-        json!({"type": "bridge_wants", "id": 2, "topics": ["/pose"]}),
+        json!({"type": "source_want", "id": 2, "panel": "raw", "topics": ["/pose"]}),
     )
     .await;
     let mut second = renderer(port).await;
     until(
         &mut second,
         200,
-        json!({"type": "bridge_topics"}),
+        json!({"type": "source_topics"}),
         |reply| reply["topics"][0]["subscribed"].as_bool()?.then_some(()),
     )
     .await;
@@ -353,12 +364,12 @@ async fn renderer_that_goes_should_take_its_wants_with_it() {
     until(
         &mut second,
         300,
-        json!({"type": "bridge_topics"}),
+        json!({"type": "source_topics"}),
         |reply| (!reply["topics"][0]["subscribed"].as_bool()?).then_some(()),
     )
     .await;
     // The bridge itself outlives the renderer that connected to it.
-    let status = ask(&mut second, json!({"type": "bridge", "id": 4})).await;
+    let status = ask(&mut second, json!({"type": "source", "id": 4})).await;
     assert_eq!(status["state"], "connected");
 }
 
@@ -368,20 +379,20 @@ async fn bad_address_and_unknown_topic_should_be_refused_saying_why() {
 
     let address = ask(
         &mut socket,
-        json!({"type": "bridge_connect", "id": 1, "url": "http://robot:8765"}),
+        json!({"type": "source_open", "id": 1, "kind": "foxglove", "url": "http://robot:8765"}),
     )
     .await;
     let nothing = ask(
         &mut socket,
-        json!({"type": "bridge_latest", "id": 2, "topic": "/pose"}),
+        json!({"type": "source_ask", "id": 2, "panel": "raw", "processor": "raw_messages", "body": {"topic": "/pose"}}),
     )
     .await;
     let malformed = ask(
         &mut socket,
-        json!({"type": "bridge_latest", "id": 3, "topic": "/pose", "after": "soon"}),
+        json!({"type": "source_ask", "id": 3, "panel": "raw", "processor": "raw_messages", "body": {"topic": "/pose", "after": "soon"}}),
     )
     .await;
-    let idle = ask(&mut socket, json!({"type": "bridge", "id": 4})).await;
+    let idle = ask(&mut socket, json!({"type": "source", "id": 4})).await;
 
     assert_eq!(address["type"], "error");
     assert!(
@@ -390,7 +401,7 @@ async fn bad_address_and_unknown_topic_should_be_refused_saying_why() {
             .is_some_and(|m| m.contains("ws://"))
     );
     assert_eq!(nothing["type"], "error");
-    assert_eq!(nothing["message"], "no bridge is connected");
+    assert_eq!(nothing["message"], "The source offers no topic `/pose` now");
     assert_eq!(malformed["type"], "error");
     assert_eq!(idle["state"], "idle");
 }

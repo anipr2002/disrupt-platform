@@ -410,6 +410,16 @@ The references and house style:
   (`crates/machine/tests/support/`), on a free port, and stop it when they end.
 - Check that a test can fail. Break the code it covers on purpose once, see the test
   fail, and restore it. Coverage numbers do not tell you this.
+- The "?" sheet (`src/lib/workbench/shortcuts.ts`) is tested against the code that acts
+  on each key, so a changed shortcut changes both. The panels' binary answers are also
+  written by their Rust encoders into fixtures, each with a Rust test that the encoder
+  still writes it: `crates/live/fixtures/answers/{three_d,map,video}.bin` (`D3D2`,
+  `DMP1`, `DVD1`) and `crates/scene-data/fixtures/drawing.bin` (`DSCN`); after a
+  deliberate change, `UPDATE_FIXTURES=1 cargo test -p <crate> fixture`. The video
+  processor's frames from real encoders are in `crates/live/fixtures/video/`, made by
+  `make.sh` there (ffmpeg with VideoToolbox, so on macOS).
+- serde_json's `preserve_order` is on across the workspace (Cargo unifies features), so
+  JSON keeps the order it was written in: tests must not assume sorted keys.
 - The two program entry points (`run` in the desktop shell and `main` in
   `disrupt-headless`) have no unit tests. They are exercised by running the app and
   by the end-to-end tests, so keep logic out of them.

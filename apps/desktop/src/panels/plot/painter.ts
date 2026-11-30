@@ -19,6 +19,7 @@ import {
   TraceRenderer,
 } from "@/components/trace-panel/renderer";
 import type { Frame } from "@/lib/datalink/frame";
+import { laneKey } from "./lane-key";
 
 /** What one plot draws this frame. */
 export interface Lane {
@@ -80,10 +81,7 @@ function tick() {
     if (!lane) continue;
     fresh ||= lane.fresh;
     lanes.push({
-      // A range eases down only while the same signals are shown: other signals (a
-      // path changed, or a variable in it) are fitted at once, not eased towards from
-      // values that are no longer plotted.
-      key: `${id}|${lane.series.map((s) => s.signalId).join(",")}`,
+      key: laneKey(id, lane.series),
       top: height,
       rows,
       left: 0,

@@ -20,11 +20,13 @@ export function checkDefinition(definition: AnyPanel) {
   expect(definition.sources.length).toBeGreaterThan(0);
   const tree = definition.settings(definition.defaultConfig);
   expect(treeProblems(tree)).toEqual([]);
-  // Every field the defaults show reads a value of the kind it keeps, or none.
+  // Every field the defaults show reads a value of the kind it keeps, or none. Foxglove
+  // writes an empty number as "" (Plot's `minYValue`), which the field shows as empty.
   for (const placed of fieldsOf(tree, definition.defaultConfig)) {
     if (placed.value === undefined) continue;
     const kind = placed.field.input;
-    if (kind === "number") expect(typeof placed.value).toBe("number");
+    if (kind === "number" && placed.value !== "")
+      expect(typeof placed.value).toBe("number");
     if (kind === "toggle") expect(typeof placed.value).toBe("boolean");
     if (kind === "text" || kind === "topic" || kind === "path")
       expect(typeof placed.value).toBe("string");

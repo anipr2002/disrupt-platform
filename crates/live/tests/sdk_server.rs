@@ -1163,3 +1163,44 @@ async fn acting_with_no_source_should_be_refused_saying_so() {
         "{refused:?}"
     );
 }
+
+#[tokio::test]
+async fn source_that_cannot_be_reached_should_count_its_attempts_and_say_when_it_tries_next() {
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
+        listener.local_addr().expect("has an address").port()
+    };
+    let sources = sources();
+    let asked_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_nanos() as i64;
+
+    sources
+        .connect(Protocol::Foxglove, &format!("127.0.0.1:{port}"))
+        .expect("the address is fine");
+    let once = until("a failed attempt", || {
+        let status = sources.status();
+        (status.attempts >= 1 && status.retry_ns.is_some()).then_some(status)
+    })
+    .await;
+    until("another", || {
+        let status = sources.status();
+        (status.attempts >= 2).then_some(status)
+    })
+    .await;
+    let server = server_on(port).await;
+    let reached = until("connected", || {
+        let status = sources.status();
+        (status.state == State::Connected).then_some(status)
+    })
+    .await;
+
+    assert!(
+        once.retry_ns.is_some_and(|at| at > asked_ns),
+        "{:?}",
+        once.retry_ns
+    );
+    assert_eq!((reached.attempts, reached.retry_ns), (0, None));
+    drop(server);
+}

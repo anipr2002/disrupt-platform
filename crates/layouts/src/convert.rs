@@ -182,7 +182,9 @@ mod tests {
 
     #[test]
     fn merged_should_write_a_new_value_as_javascript_does() {
-        let made = merged(&serde_json::json!({"n": 0.5, "big": 12345678901_u64}), None);
+        // Keys in the order they sort, which is also the order written: serde_json keeps
+        // insertion order when another crate of the workspace asks it to.
+        let made = merged(&serde_json::json!({"big": 12345678901_u64, "n": 0.5}), None);
 
         assert_eq!(write(&made), r#"{"big":12345678901,"n":0.5}"#);
     }

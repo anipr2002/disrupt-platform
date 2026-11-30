@@ -267,10 +267,8 @@ impl Processor for States {
                 if let Some(topic) = self.source.topic(&track.topic) {
                     track.check(&key.0, &topic);
                 } else if track.checked.is_err() && !track.topic.is_empty() {
-                    track.checked = Err(format!(
-                        "The source offers no topic `{}` now",
-                        track.topic
-                    ));
+                    track.checked =
+                        Err(format!("The source offers no topic `{}` now", track.topic));
                 }
                 state.tracks.insert(key.clone(), track);
             }
@@ -332,5 +330,246 @@ impl Processor for States {
         let mut state = lock(&self.state);
         state.asked.remove(panel);
         state.tidy();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::Feed;
+    use crate::testing::{self, Ros1};
+
+    const MODE: &str = "Header header\nstring mode\nuint8 level\n\
+        ================================================================================\n\
+        MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n";
+
+    fn robot() -> Arc<Topic> {
+        testing::ros1_topic("/robot", "pkg/Mode", MODE)
+    }
+
+    fn mode(stamp_ns: u64, mode: &str, level: u8) -> Vec<u8> {
+        Ros1::default()
+            .u32(0)
+            .time(stamp_ns)
+            .string("")
+            .string(mode)
+            .u8(level)
+            .done()
+    }
+
+    /// Modes logged at 1, 2, 3, … ns, stamped a second later.
+    fn modes(names: &[&str]) -> Vec<Message> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let t = i as u64 + 1;
+                testing::message(&robot(), t, mode(1_000_000_000 + t, name, 0))
+            })
+            .collect()
+    }
+
+    fn states() -> (Feed, Arc<dyn Processor>) {
+        let feed = testing::feed();
+        feed.open(Some("ws://robot:8765".into()), None, vec![robot()]);
+        let states = make(&testing::context(&feed));
+        (feed, states)
+    }
+
+    fn window(paths: Json, window_ns: &str) -> Json {
+        json!({"paths": paths, "window_ns": window_ns})
+    }
+
+    fn runs(answer: &Json, i: usize) -> Vec<(String, String)> {
+        answer["paths"][i]["runs"]
+            .as_array()
+            .expect("runs")
+            .iter()
+            .map(|run| {
+                (
+                    run[0].as_str().expect("a time").to_string(),
+                    run[1].as_str().expect("a label").to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn run(t: &str, label: &str) -> (String, String) {
+        (t.to_string(), label.to_string())
+    }
+
+    #[test]
+    fn path_should_be_kept_as_the_times_its_value_changed() {
+        let (_feed, states) = states();
+        let asked = window(json!([{"value": "/robot.mode"}]), "100");
+        testing::ask_json(&*states, asked.clone());
+        states.take(&modes(&["idle", "idle", "moving", "moving", "idle"]));
+
+        let answer = testing::ask_json(&*states, asked);
+
+        assert_eq!(
+            runs(&answer, 0),
+            [run("1", "idle"), run("3", "moving"), run("5", "idle")]
+        );
+        assert_eq!(answer["paths"][0]["last_ns"], "5");
+        assert_eq!(answer["latest_ns"], "5");
+        assert_eq!(answer["paths"][0]["problem"], Json::Null);
+    }
+
+    #[test]
+    fn path_should_be_read_only_from_when_a_panel_first_asks_for_it() {
+        let (_feed, states) = states();
+        states.take(&modes(&["idle"]));
+        let asked = window(json!([{"value": "/robot.mode"}]), "100");
+        testing::ask_json(&*states, asked.clone());
+
+        let answer = testing::ask_json(&*states, asked);
+
+        assert!(runs(&answer, 0).is_empty());
+    }
+
+    #[test]
+    fn window_should_start_with_the_run_in_force_at_its_start() {
+        let (_feed, states) = states();
+        let asked = window(json!([{"value": "/robot.mode"}]), "1");
+        testing::ask_json(&*states, asked.clone());
+        states.take(&modes(&["idle", "moving", "moving", "stopped", "stopped"]));
+
+        let last_two = testing::ask_json(&*states, asked);
+        let between = testing::ask_json(
+            &*states,
+            json!({"paths": [{"value": "/robot.mode"}], "from_ns": "3", "to_ns": "3"}),
+        );
+
+        // The window is 4 to 5: `stopped` came at 4.
+        assert_eq!(runs(&last_two, 0), [run("4", "stopped")]);
+        assert_eq!(runs(&between, 0), [run("2", "moving")]);
+    }
+
+    #[test]
+    fn header_timestamp_should_time_each_change_by_its_stamp() {
+        let (_feed, states) = states();
+        let asked = window(
+            json!([{"value": "/robot.mode", "timestamp": "header"}]),
+            "100",
+        );
+        testing::ask_json(&*states, asked.clone());
+        states.take(&modes(&["idle", "moving"]));
+
+        let answer = testing::ask_json(&*states, asked);
+
+        assert_eq!(
+            runs(&answer, 0),
+            [run("1000000001", "idle"), run("1000000002", "moving")]
+        );
+    }
+
+    #[test]
+    fn value_that_is_not_text_should_be_labelled_as_json() {
+        let (_feed, states) = states();
+        let asked = window(
+            json!([{"value": "/robot.level"}, {"value": "/robot{mode==\"x\"}.mode"}]),
+            "100",
+        );
+        testing::ask_json(&*states, asked.clone());
+        states.take(&[testing::message(&robot(), 1, mode(0, "idle", 2))]);
+
+        let answer = testing::ask_json(&*states, asked);
+
+        assert_eq!(runs(&answer, 0), [run("1", "2")]);
+        // A filter matching nothing reads as no value.
+        assert_eq!(runs(&answer, 1), [run("1", "(none)")]);
+    }
+
+    #[test]
+    fn path_that_cannot_be_read_should_say_why() {
+        let (_feed, states) = states();
+
+        let answer = testing::ask_json(
+            &*states,
+            window(
+                json!([{"value": "/odom.mode"}, {"value": "/robot.speed"}, {"value": ".mode"}]),
+                "1",
+            ),
+        );
+
+        assert_eq!(
+            answer["paths"][0]["problem"],
+            "The source offers no topic `/odom` now"
+        );
+        assert!(
+            answer["paths"][1]["problem"]
+                .as_str()
+                .is_some_and(|p| p.contains("speed")),
+            "{answer}"
+        );
+        assert!(answer["paths"][2]["problem"].is_string(), "{answer}");
+    }
+
+    #[test]
+    fn question_without_a_window_should_be_refused() {
+        let (_feed, states) = states();
+
+        let refused = testing::ask(&*states, json!({"paths": [{"value": "/robot.mode"}]})).err();
+
+        assert_eq!(
+            refused.as_deref(),
+            Some("say window_ns, or from_ns and to_ns")
+        );
+    }
+
+    #[test]
+    fn path_no_panel_asks_for_any_more_should_be_let_go_of() {
+        let (_feed, states) = states();
+        let asked = window(json!([{"value": "/robot.mode"}]), "100");
+        testing::ask_json(&*states, asked.clone());
+        states.take(&modes(&["idle"]));
+
+        states.forget(&Panel {
+            viewer: 1,
+            id: Arc::from("p"),
+        });
+        let answer = testing::ask_json(&*states, asked);
+
+        assert!(runs(&answer, 0).is_empty());
+    }
+
+    #[test]
+    fn restart_should_forget_every_change() {
+        let (_feed, states) = states();
+        let asked = window(json!([{"value": "/robot.mode"}]), "100");
+        testing::ask_json(&*states, asked.clone());
+        states.take(&modes(&["idle"]));
+
+        states.restart(&Restart {
+            why: crate::processor::Why::Seek,
+            at_ns: Some(0),
+            epoch: 2,
+        });
+        let answer = testing::ask_json(&*states, asked);
+
+        assert!(runs(&answer, 0).is_empty());
+        assert_eq!(answer["paths"][0]["last_ns"], Json::Null);
+    }
+
+    #[test]
+    fn runs_past_the_most_sent_should_be_cut_to_the_latest() {
+        let (_feed, states) = states();
+        let asked = window(json!([{"value": "/robot.mode"}]), "1000000");
+        testing::ask_json(&*states, asked.clone());
+        let names: Vec<&str> = (0..MOST_RUNS_SENT + 10)
+            .map(|i| if i % 2 == 0 { "a" } else { "b" })
+            .collect();
+        states.take(&modes(&names));
+
+        let answer = testing::ask_json(&*states, asked);
+
+        let runs = runs(&answer, 0);
+        assert_eq!(answer["paths"][0]["cut"], true);
+        assert_eq!(runs.len(), MOST_RUNS_SENT);
+        assert_eq!(
+            runs.last().map(|r| r.0.clone()),
+            Some((MOST_RUNS_SENT + 10).to_string())
+        );
     }
 }
