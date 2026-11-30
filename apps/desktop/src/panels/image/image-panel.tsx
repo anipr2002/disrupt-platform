@@ -113,10 +113,11 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
       shown = picture;
       canvas.hidden = false;
       place();
-      head.textContent = `${picture.fullWidth} × ${picture.fullHeight} · ${clockText(
-        picture.logTimeNs,
-        utcOffsetMinutes(),
-      )} · ${picture.bytes.toLocaleString("en-US")} bytes`;
+      writeHead(head, [
+        `${picture.fullWidth} × ${picture.fullHeight}`,
+        clockText(picture.logTimeNs, utcOffsetMinutes()),
+        `${picture.bytes.toLocaleString("en-US")} bytes`,
+      ]);
     };
 
     const resized = new ResizeObserver(() => {
@@ -250,11 +251,12 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
       shown: (shown) => {
         canvas.hidden = false;
         if (!note.hidden) say("");
-        head.textContent = `${shown.width} × ${shown.height} · ${formatName(
-          shown.codec,
-        )} · ${clockText(shown.logTimeNs, utcOffsetMinutes())} · ${shown.bytes.toLocaleString(
-          "en-US",
-        )} bytes`;
+        writeHead(head, [
+          `${shown.width} × ${shown.height}`,
+          clockText(shown.logTimeNs, utcOffsetMinutes()),
+          formatName(shown.codec),
+          `${shown.bytes.toLocaleString("en-US")} bytes`,
+        ]);
       },
       say,
     });
@@ -374,7 +376,7 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
         ref={headRef}
         data-testid="image-head"
         title="The picture's own size, when it was logged, and the message's size"
-        className={`h-6 shrink-0 truncate px-3 pt-1 text-[11px] text-zinc-400 ${NUMBER}`}
+        className={`@container h-6 shrink-0 truncate px-3 pt-1 text-[11px] text-zinc-400 ${NUMBER}`}
       />
       <div ref={areaRef} className="relative min-h-0 flex-1 overflow-hidden">
         <canvas
@@ -397,4 +399,29 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
       </div>
     </div>
   );
+}
+
+/**
+ * Each part of the line over the picture shows only where the panel has room, the last
+ * first to go: a narrow panel keeps the size and the time and drops the byte count.
+ */
+const HEAD_ROOM = ["", "", "hidden @[22rem]:inline", "hidden @[30rem]:inline"];
+
+/** Writes the line over the picture, its parts kept as spans so each can drop out. */
+function writeHead(head: HTMLElement, parts: readonly string[]): void {
+  if (head.childElementCount !== parts.length) {
+    head.replaceChildren(
+      ...parts.map((_, i) => {
+        const span = document.createElement("span");
+        const room = HEAD_ROOM[Math.min(i, HEAD_ROOM.length - 1)];
+        if (room) span.className = room;
+        return span;
+      }),
+    );
+  }
+  parts.forEach((part, i) => {
+    const text = i === 0 ? part : ` · ${part}`;
+    const span = head.children[i] as HTMLElement;
+    if (span.textContent !== text) span.textContent = text;
+  });
 }
