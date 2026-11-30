@@ -6,6 +6,7 @@ import {
   type Handlers,
   haystack,
   isPaletteKey,
+  type LiveShown,
   MOST_SHOWN,
   moveHighlight,
   type PaletteItem,
@@ -820,11 +821,249 @@ describe("runCommand", () => {
     [{ kind: "toggle-list" }, "toggleList", []],
     [{ kind: "toggle-shell" }, "toggleShell", []],
     [{ kind: "stop" }, "stop", []],
+    [{ kind: "open-source", what: "recording" }, "openSource", ["recording"]],
+    [
+      { kind: "source", source: "rosbridge", url: "ws://r:9090" },
+      "source",
+      ["rosbridge", "ws://r:9090"],
+    ],
+    [
+      { kind: "live", does: { kind: "show-topic", topic: "/odom" } },
+      "live",
+      [{ kind: "show-topic", topic: "/odom" }],
+    ],
+    [{ kind: "shortcuts" }, "shortcuts", []],
   ])("runs %o through %s", (command, handler, args) => {
     const { on } = handlers();
 
     runCommand(command, on);
 
     expect(on[handler]).toHaveBeenCalledWith(...args);
+  });
+});
+
+describe("the live page's items", () => {
+  const live = (change: Partial<LiveShown> = {}): LiveShown => ({
+    title: "localhost:8765",
+    files: false,
+    connected: true,
+    canStop: false,
+    topics: [
+      { topic: "/odom", schema: "nav_msgs/msg/Odometry" },
+      { topic: "/raw", schema: "" },
+    ],
+    topicsShown: true,
+    problemsShown: false,
+    playing: null,
+    ...change,
+  });
+  const items = (change: Partial<LiveShown> = {}, mac = true) =>
+    paletteItems(
+      state({ layout: null, here: "live", live: live(change), mac }),
+    );
+  const liveLabels = (change: Partial<LiveShown> = {}) =>
+    items(change)
+      .filter((item) => item.command.kind === "live")
+      .map((item) => labels([item])[0]);
+
+  it("offers to add a panel, toggle the lists and disconnect while a bridge answers", () => {
+    expect(liveLabels()).toEqual([
+      "Add panel…",
+      "Hide topics",
+      "Show problems",
+      "Disconnect localhost:8765",
+      "Show /odom",
+      "Show /raw",
+    ]);
+  });
+
+  it("offers only to close or toggle while a bridge is not reached", () => {
+    expect(liveLabels({ connected: false, topics: [] })).toEqual([
+      "Hide topics",
+      "Show problems",
+      "Disconnect localhost:8765",
+    ]);
+  });
+
+  it("names each list's toggle for what it will do", () => {
+    expect(liveLabels({ topicsShown: false, problemsShown: true })).toContain(
+      "Show topics",
+    );
+    expect(liveLabels({ topicsShown: false, problemsShown: true })).toContain(
+      "Hide problems",
+    );
+  });
+
+  it("gives the topics' toggle the platform's ⌘B", () => {
+    const toggle = (mac: boolean) =>
+      items({}, mac).find((item) => item.id === "action:live-topics")?.shortcut;
+
+    expect(toggle(true)).toBe("⌘B");
+    expect(toggle(false)).toBe("Ctrl+B");
+  });
+
+  it("offers to play or pause a recording, by Space, and to close it", () => {
+    expect(liveLabels({ files: true, playing: false })).toContain("Play");
+    expect(liveLabels({ files: true, playing: true })).toContain("Pause");
+    expect(liveLabels({ files: true, playing: true })).toContain(
+      "Close recording localhost:8765",
+    );
+    expect(
+      items({ files: true, playing: true }).find(
+        (item) => item.id === "action:live-play",
+      )?.shortcut,
+    ).toBe("Space");
+  });
+
+  it("offers to play a bridge that plays back, as a server with playback control does", () => {
+    expect(liveLabels({ files: false, playing: false })).toContain("Play");
+  });
+
+  it("offers to stop what this app publishes only where it can, with ⌘.", () => {
+    expect(liveLabels()).not.toContain("Stop everything this app publishes");
+    const stop = items({ canStop: true }).find(
+      (item) => item.id === "action:live-stop",
+    );
+
+    expect(stop?.command).toEqual({ kind: "live", does: { kind: "stop" } });
+    expect(stop?.shortcut).toBe("⌘.");
+  });
+
+  it("shows each topic with its schema, and none for a topic without one", () => {
+    const topics = items().filter((item) => item.group === "topics");
+
+    expect(topics.map((t) => [t.subject, t.detail])).toEqual([
+      ["/odom", "nav_msgs/msg/Odometry"],
+      ["/raw", null],
+    ]);
+    expect(topics[0]?.command).toEqual({
+      kind: "live",
+      does: { kind: "show-topic", topic: "/odom" },
+    });
+  });
+
+  it("offers nothing of the source open off the live page", () => {
+    const off = paletteItems(
+      state({
+        live: live({
+          topicsShown: null,
+          problemsShown: null,
+        }),
+      }),
+    );
+
+    expect(off.some((item) => item.command.kind === "live")).toBe(false);
+  });
+
+  it("keeps topics out of the list until something is typed", () => {
+    const sections = arrange(items(), "");
+
+    expect(sections.some((section) => section.group === "topics")).toBe(false);
+    expect(labels(arrange(items(), "odom")[0]?.items ?? [])).toContain(
+      "Show /odom",
+    );
+  });
+});
+
+describe("the palette's sources", () => {
+  const sources = [
+    {
+      kind: "foxglove" as const,
+      url: "ws://localhost:8765",
+      title: "localhost:8765",
+      detail: "ROS bridge, jazzy",
+    },
+    {
+      kind: "files" as const,
+      url: "/runs/a.mcap",
+      title: "a.mcap",
+      detail: "Recording, 4 topics",
+    },
+  ];
+
+  it("offers to connect to a bridge or open a recording", () => {
+    const items = paletteItems(state());
+
+    expect(find(items, "Connect to a bridge…").command).toEqual({
+      kind: "open-source",
+      what: "bridge",
+    });
+    expect(find(items, "Open recording…").command).toEqual({
+      kind: "open-source",
+      what: "recording",
+    });
+  });
+
+  it("offers no other source while a machine's recording plays back", () => {
+    const items = paletteItems(state({ playing: true, sources }));
+
+    expect(labels(items)).not.toContain("Connect to a bridge…");
+    expect(labels(items)).not.toContain("Open recording…");
+  });
+
+  it("lists the sources opened before, opening recordings and connecting to bridges", () => {
+    const items = paletteItems(state({ sources }));
+
+    expect(find(items, "Connect to localhost:8765").command).toEqual({
+      kind: "source",
+      source: "foxglove",
+      url: "ws://localhost:8765",
+    });
+    expect(find(items, "Open a.mcap")).toMatchObject({
+      group: "sources",
+      detail: "Recording, 4 topics",
+      command: { kind: "source", source: "files", url: "/runs/a.mcap" },
+    });
+  });
+
+  it("leaves out the source open now", () => {
+    const items = paletteItems(
+      state({
+        sources,
+        live: {
+          title: "localhost:8765",
+          files: false,
+          connected: true,
+          canStop: false,
+          topics: [],
+          topicsShown: null,
+          problemsShown: null,
+          playing: null,
+        },
+      }),
+    );
+
+    expect(labels(items)).not.toContain("Connect to localhost:8765");
+    expect(labels(items)).toContain("Open a.mcap");
+  });
+
+  it("finds a source by its address", () => {
+    const items = paletteItems(state({ sources }));
+
+    expect(labels(arrange(items, "runs")[0]?.items ?? [])[0]).toBe(
+      "Open a.mcap",
+    );
+  });
+
+  it("lists recent sources after recent machines before anything is typed", () => {
+    const items = paletteItems(
+      state({ sources, recent: [recent("cart:8080")] }),
+    );
+
+    expect(arrange(items, "").map((section) => section.group)).toEqual([
+      "actions",
+      "places",
+      "machines",
+      "sources",
+    ]);
+  });
+});
+
+describe("the shortcuts item", () => {
+  it("offers every keyboard shortcut, under ?", () => {
+    const item = find(paletteItems(state()), "Keyboard shortcuts");
+
+    expect(item.shortcut).toBe("?");
+    expect(item.command).toEqual({ kind: "shortcuts" });
   });
 });
