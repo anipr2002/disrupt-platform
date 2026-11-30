@@ -80,7 +80,10 @@ function tick() {
     if (!lane) continue;
     fresh ||= lane.fresh;
     lanes.push({
-      key: id,
+      // A range eases down only while the same signals are shown: other signals (a
+      // path changed, or a variable in it) are fitted at once, not eased towards from
+      // values that are no longer plotted.
+      key: `${id}|${lane.series.map((s) => s.signalId).join(",")}`,
       top: height,
       rows,
       left: 0,
