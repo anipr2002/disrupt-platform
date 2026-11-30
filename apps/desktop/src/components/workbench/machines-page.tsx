@@ -532,7 +532,7 @@ function Row({
                       aria-hidden
                       className={clsx(
                         "size-1.5 rounded-full",
-                        row.up ? "bg-emerald-500" : "bg-zinc-300",
+                        row.up ? "bg-zinc-500" : "bg-zinc-300",
                       )}
                     />
                     {row.up ? (

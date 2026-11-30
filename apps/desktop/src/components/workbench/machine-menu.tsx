@@ -160,7 +160,7 @@ export function MachineMenu({
             failing
               ? "bg-red-500"
               : state === "connected" || state === "idle"
-                ? "bg-emerald-500"
+                ? "bg-indigo-500"
                 : "bg-zinc-300",
           )}
         />
