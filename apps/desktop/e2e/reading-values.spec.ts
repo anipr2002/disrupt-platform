@@ -471,6 +471,9 @@ test.describe("the change badge", () => {
 });
 
 test.describe("the measurement panel", () => {
+  // The suite asks for less motion (playwright.config.ts); these tests are of the motion.
+  test.use({ contextOptions: { reducedMotion: "no-preference" } });
+
   const panel = (page: Page) => page.locator('[data-panel="measurement"]');
   const duration = (element: Locator) =>
     element.evaluate((node) => getComputedStyle(node).transitionDuration);

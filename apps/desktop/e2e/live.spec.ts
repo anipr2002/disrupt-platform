@@ -140,36 +140,35 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
 
   // A plot of a field, the path completed by Rust as it is typed.
   await page.getByTestId("add-panel").click();
-  const picker = page.getByTestId("live-picker");
-  await picker.locator('[data-testid="picker-kind"][data-kind="plot"]').click();
-  const field = picker.getByTestId("path-field");
+  await page
+    .getByTestId("panel-menu")
+    .locator('[data-testid="panel-menu-item"][data-type="Plot"]')
+    .click();
+  const start = page.getByTestId("path-start");
+  const field = start.getByTestId("path-field");
   await field.fill("/fixture/po");
-  await picker
-    .getByTestId("path-suggestion")
+  const suggestions = page.getByTestId("path-suggestion");
+  await suggestions
     .filter({ hasText: "/fixture/pose" })
     .first()
     .dispatchEvent("pointerdown");
-  await expect(field).toHaveValue("/fixture/pose");
+  // A topic taken goes on into its fields.
+  await expect(field).toHaveValue("/fixture/pose.");
   await field.press("End");
-  await field.pressSequentially(".pose.position.");
-  await expect(picker.getByTestId("path-suggestion")).toHaveText([
-    /^x/,
-    /^y/,
-    /^z/,
-  ]);
+  await field.pressSequentially("pose.position.");
+  await expect(suggestions).toHaveText([/^x/, /^y/, /^z/]);
   // A path that reaches no number says why.
   await field.fill("/fixture/pose.header.frame_id");
-  await expect(picker.getByTestId("path-problem")).toContainText(
+  await expect(start.getByTestId("path-problem")).toContainText(
     "a plot needs a number",
   );
   await field.fill(PATH);
-  await expect(picker.getByTestId("path-problem")).toHaveCount(0);
+  await expect(start.getByTestId("path-problem")).toHaveCount(0);
   await field.press("Enter");
-  await expect(picker.getByTestId("picker-path")).toHaveText([PATH]);
-  await picker.getByTestId("picker-submit").click();
 
-  const plot = page.getByTestId("dashboard-plot");
+  const plot = page.getByTestId("plot-panel");
   await expect(plot).toHaveCount(1);
+  await expect(start).toHaveCount(0);
   await expect(plot.getByTestId("plot-readout")).toHaveText(
     /^\s*1(\.0+)?\s*$/,
     {
@@ -177,7 +176,7 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
     },
   );
   // Its line is drawn: the first series colour right across the plot.
-  const body = plot.getByTestId("dashboard-plot-body");
+  const body = plot.getByTestId("plot-body");
   await expect
     .poll(() => colourShare(page, body, SERIES_COLORS[0]), { timeout: 10_000 })
     .toBeGreaterThan(0.5);
@@ -213,5 +212,5 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
   await page.screenshot({ path: "test-results/live-home.png" });
   await row.click();
   await expect(page.getByTestId("raw-messages")).toHaveCount(1);
-  await expect(page.getByTestId("dashboard-plot")).toHaveCount(1);
+  await expect(page.getByTestId("plot-panel")).toHaveCount(1);
 });

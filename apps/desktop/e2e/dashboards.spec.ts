@@ -434,20 +434,20 @@ test("switches, renames, duplicates and deletes dashboards, and finds them kept 
   const switcher = page.getByTestId("dashboard-switcher");
 
   await switcher.click();
-  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New dashboard" }).click();
   await expect(switcher).toContainText("Dashboard");
   await expect(page.getByText("No panels yet.")).toBeVisible();
 
   await switcher.click();
-  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
   await page.getByLabel("Dashboard name").fill("Bench");
   await page.getByLabel("Dashboard name").press("Enter");
   await expect(switcher).toContainText("Bench");
   await switcher.click();
-  await page.getByRole("button", { name: "Duplicate" }).click();
+  await page.getByRole("menuitem", { name: "Duplicate" }).click();
   await expect(switcher).toContainText("Bench copy");
   await switcher.click();
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Delete…" }).click();
   await page.getByTestId("dashboard-delete-confirm").click();
   await expect(switcher).not.toContainText("Bench copy");
 

@@ -125,6 +125,9 @@ test("goes to a place clicked while it is still starting", async ({ page }) => {
 
   await expect(title(page, "Agents")).toBeVisible();
   await expect(page).toHaveURL(/#\/agents$/);
+  // Scripts the dev server is still sending (its hot reload) would otherwise fail in
+  // the route after the test ends, and be blamed on the next test in this worker.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("goes home from a place it does not know", async ({ page }) => {
