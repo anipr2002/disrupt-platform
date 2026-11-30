@@ -89,6 +89,7 @@ import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
 import { SquareListIcon } from "../icons/bulk.generated";
+import { FileDrop } from "../live/file-drop";
 import { ScenePage } from "../scene/scene-page";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, PILL_BUTTON } from "../ui/styles";
@@ -797,6 +798,8 @@ export function Workbench() {
           open={shortcutsOpen}
           onOpenChange={setShortcutsOpen}
         />
+        {/* Files dropped anywhere open as a recording (useDroppedFiles); every page shows where. */}
+        <FileDrop />
 
         {live && page && BESIDE_PLOTS.has(page) && (
           <div className="flex min-h-0 flex-1">

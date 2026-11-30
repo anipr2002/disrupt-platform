@@ -46,7 +46,6 @@ import {
   useQuietFocus,
   WayPicker,
 } from "../live/bridge-home";
-import { FileDrop } from "../live/file-drop";
 import { FOCUS, PILL_BUTTON, PRESS } from "../ui/styles";
 import {
   AddressForm,
@@ -323,7 +322,6 @@ export function MachinesPage({
         )
       }
     >
-      <FileDrop />
       {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys only move focus between controls inside, each reachable by Tab */}
       <div data-connect-view onKeyDown={moveThroughRecent}>
         {adding ? (

@@ -553,7 +553,7 @@ export const SourceDashboard = forwardRef<
           }
         />
       )}
-      {strip && (
+      {strip && plottedIds.length > 0 && (
         <div className="border-t border-zinc-100">
           <TimeStrip
             link={link}
