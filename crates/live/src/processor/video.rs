@@ -50,7 +50,7 @@
 //! saying why, counted in Problems. A topic the source does not offer is refused, saying
 //! so.
 
-mod bitstream;
+pub(super) mod bitstream;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::RangeInclusive;
@@ -100,7 +100,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Whether `topic` carries compressed video.
-fn is_video(topic: &Topic) -> bool {
+pub(super) fn is_video(topic: &Topic) -> bool {
     VIDEO_SCHEMAS.contains(&topic.schema.as_str())
 }
 
@@ -241,7 +241,7 @@ fn time_ns(value: &Value) -> Option<u64> {
 }
 
 /// The frame a message carries, or why it cannot be read.
-fn frame_of(topic: &Topic, data: &[u8]) -> Result<(Format, u64, Vec<u8>), String> {
+pub(super) fn frame_of(topic: &Topic, data: &[u8]) -> Result<(Format, u64, Vec<u8>), String> {
     let decoder = topic
         .decoder
         .as_ref()

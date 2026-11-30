@@ -29,11 +29,14 @@
 //! - `{"what": "log_at", "topic", "from_ns", "to_ns"}`: the log message the pointer
 //!   shows over `[from_ns, to_ns)`, the most severe and of those the nearest the middle,
 //!   JSON: `{"count", "said": {"log_ns", "stamp_ns", "level", "name", "msg"} | null}`.
+//! - `{"what": "film", "topic", "times_ns", "height", "have"}`: a camera's filmstrip,
+//!   laid out as `DFS1` ([`film`]).
 //!
 //! Counting a column is two binary searches of the topic's times, so an answer costs the
 //! columns times the log of the messages, whatever the zoom: 50 tracks of 2,000 columns
 //! over a million messages take about a millisecond.
 
+mod film;
 mod logs;
 
 use logs::{Said, levels_of, pick};
@@ -80,6 +83,7 @@ pub(super) fn make(context: &Context) -> Arc<dyn Processor> {
         recorded: Mutex::new(None),
         live: Mutex::new(Live::default()),
         logs: logs::Reads::default(),
+        film: film::Film::default(),
     })
 }
 
@@ -322,6 +326,8 @@ struct Timeline {
     live: Mutex<Live>,
     /// The recording's log topics, read for their levels.
     logs: logs::Reads,
+    /// Filmstrips' pictures, made and kept.
+    film: film::Film,
 }
 
 #[derive(Deserialize)]
@@ -337,6 +343,12 @@ struct Question {
     topics: Vec<String>,
     #[serde(default)]
     topic: Option<String>,
+    #[serde(default)]
+    times_ns: Vec<String>,
+    #[serde(default)]
+    height: Option<u32>,
+    #[serde(default)]
+    have: Vec<String>,
 }
 
 fn ns(text: Option<&str>, name: &str) -> Result<u64, String> {
@@ -557,6 +569,53 @@ impl Timeline {
         Ok(encode(from, to, columns, &counted))
     }
 
+    fn film(&self, question: &Question) -> Result<Vec<u8>, String> {
+        let name = question.topic.as_deref().ok_or("say which topic")?;
+        if question.times_ns.len() > film::MOST_SLOTS {
+            return Err(format!(
+                "ask for at most {} pictures at once",
+                film::MOST_SLOTS
+            ));
+        }
+        let height = question.height.ok_or("say how tall the pictures are")?;
+        if height == 0 || height > film::MOST_HEIGHT {
+            return Err(format!("height must be from 1 to {}", film::MOST_HEIGHT));
+        }
+        let slots = question
+            .times_ns
+            .iter()
+            .map(|t| ns(Some(t), "times_ns"))
+            .collect::<Result<Vec<u64>, String>>()?;
+        let have = question
+            .have
+            .iter()
+            .map(|t| ns(Some(t), "have"))
+            .collect::<Result<_, String>>()?;
+        let topic = self
+            .source
+            .topics()
+            .into_iter()
+            .find(|t| &*t.name == name)
+            .ok_or_else(|| format!("the source has no topic `{name}`"))?;
+        let (Some(recorded), Some(recording)) = (self.recorded(), self.source.recording()) else {
+            // A live source's pictures are not kept: nothing to show.
+            return Ok(film::encode(&vec![0; slots.len()], &[]));
+        };
+        let recorded = recorded?;
+        let times = recorded.tracks.get(name).map_or(&[][..], |t| &t.times);
+        self.film.answer(
+            &self.source,
+            &recording,
+            times,
+            &film::Asked {
+                topic: &topic,
+                slots: &slots,
+                height,
+                have: &have,
+            },
+        )
+    }
+
     fn log_at(&self, question: &Question) -> Result<Json, String> {
         let from = ns(question.from_ns.as_deref(), "from_ns")?;
         let to = ns(question.to_ns.as_deref(), "to_ns")?;
@@ -617,8 +676,9 @@ impl Processor for Timeline {
             "tracks" => self.tracks().map(Answer::Json),
             "density" => self.density(&question).map(Answer::Binary),
             "log_at" => self.log_at(&question).map(Answer::Json),
+            "film" => self.film(&question).map(Answer::Binary),
             other => Err(format!(
-                "the timeline answers \"tracks\", \"density\" and \"log_at\", not {other:?}"
+                "the timeline answers \"tracks\", \"density\", \"log_at\" and \"film\", not {other:?}"
             )),
         }
     }
@@ -1162,6 +1222,191 @@ mod tests {
         );
         assert_eq!(answer["said"]["msg"], "slow");
         assert_eq!(answer["said"]["level"], 3);
+    }
+
+    /// `sensor_msgs/Image` as ROS 1 defines it.
+    const IMAGE: &str = "std_msgs/Header header\nuint32 height\nuint32 width\nstring encoding\n\
+        uint8 is_bigendian\nuint32 step\nuint8[] data\n\
+        ================================================================================\n\
+        MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n";
+    /// `foxglove_msgs/CompressedVideo` as ROS 1 defines it.
+    const VIDEO: &str = "time timestamp\nstring frame_id\nuint8[] data\nstring format\n";
+
+    /// A 4 × 2 picture of one colour, `rgb8`.
+    fn picture(rgb: [u8; 3]) -> Vec<u8> {
+        testing::Ros1::default()
+            .u32(0)
+            .time(0)
+            .string("camera")
+            .u32(2)
+            .u32(4)
+            .string("rgb8")
+            .u8(0)
+            .u32(12)
+            .bytes(&rgb.repeat(8))
+            .done()
+    }
+
+    /// A timeline on a recording of `/camera` (red at 1.0 s, green at 1.5 s, blue at
+    /// 2.0 s) and `/video`, ten H.264 frames from a real encoder every 100 ms from 1 s,
+    /// keyframes the first and sixth.
+    fn filmed() -> (tempfile::TempDir, Feed, Arc<dyn Processor>) {
+        use crate::processor::video::bitstream::tests::{access_units, fixture};
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("film.mcap");
+        let camera = vec![
+            (1_000 * MS, picture([255, 0, 0])),
+            (1_500 * MS, picture([0, 255, 0])),
+            (2_000 * MS, picture([0, 0, 255])),
+        ];
+        let video = access_units(&fixture("h264-x264.h264"), false)
+            .into_iter()
+            .enumerate()
+            .map(|(i, unit)| {
+                let t = 1_000 * MS + 100 * MS * i as u64;
+                let data = testing::Ros1::default()
+                    .time(t)
+                    .string("camera")
+                    .bytes(&unit)
+                    .string("h264")
+                    .done();
+                (t, data)
+            })
+            .collect();
+        testing::write_mcap_ros1(
+            &file,
+            &[
+                ("/camera", "sensor_msgs/Image", IMAGE, camera),
+                ("/video", "foxglove_msgs/CompressedVideo", VIDEO, video),
+            ],
+        );
+        let (feed, board) = feed();
+        let recorded = crate::files::open_recorded(&[file.display().to_string()]).expect("opens");
+        let topics = crate::files::topics_of(&recorded);
+        feed.open(Some("film.mcap".into()), Some(Arc::new(recorded)), topics);
+        (folder, feed, timeline_of(board))
+    }
+
+    /// A filmstrip answer read back: each slot's picture time, and each picture's time,
+    /// kind, size, codec and data.
+    #[allow(clippy::type_complexity)]
+    fn read_film(bytes: &[u8]) -> (Vec<u64>, Vec<(u64, u32, u32, u32, String, Vec<u8>)>) {
+        let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4"));
+        let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8"));
+        assert_eq!(&bytes[..4], b"DFS1");
+        let slots = u32_at(4) as usize;
+        let pictures = u32_at(8) as usize;
+        let times = (0..slots).map(|i| u64_at(16 + 8 * i)).collect();
+        let mut at = 16 + 8 * slots;
+        let mut out = Vec::new();
+        for _ in 0..pictures {
+            let (log, kind, w, h) = (u64_at(at), u32_at(at + 8), u32_at(at + 12), u32_at(at + 16));
+            let (codec_len, data_len) = (u32_at(at + 20) as usize, u32_at(at + 24) as usize);
+            at += 32;
+            let codec = String::from_utf8(bytes[at..at + codec_len].to_vec()).expect("ascii");
+            at += codec_len;
+            let data = bytes[at..at + data_len].to_vec();
+            at = (at + data_len).next_multiple_of(4);
+            out.push((log, kind, w, h, codec, data));
+        }
+        assert_eq!(at, bytes.len());
+        (times, out)
+    }
+
+    fn film_of(timeline: &dyn Processor, topic: &str, slots_ms: &[u64], have: &[u64]) -> Vec<u8> {
+        binary_of(
+            timeline,
+            json!({
+                "what": "film", "topic": topic, "height": 2,
+                "times_ns": slots_ms.iter().map(|ms| (ms * MS).to_string()).collect::<Vec<_>>(),
+                "have": have.iter().map(u64::to_string).collect::<Vec<_>>(),
+            }),
+        )
+    }
+
+    #[test]
+    fn a_filmstrip_should_show_each_slots_latest_picture_made_at_the_height_asked_once() {
+        let (_folder, _feed, timeline) = filmed();
+
+        let (slots, pictures) = read_film(&film_of(
+            &*timeline,
+            "/camera",
+            &[900, 1_000, 1_200, 1_700, 2_500],
+            &[],
+        ));
+
+        assert_eq!(slots, [0, 1_000 * MS, 1_000 * MS, 1_500 * MS, 2_000 * MS]);
+        let firsts: Vec<_> = pictures
+            .iter()
+            .map(|(log, kind, w, h, _, data)| (*log, *kind, *w, *h, data[..4].to_vec()))
+            .collect();
+        assert_eq!(
+            firsts,
+            [
+                (1_000 * MS, 1, 4, 2, vec![255, 0, 0, 255]),
+                (1_500 * MS, 1, 4, 2, vec![0, 255, 0, 255]),
+                (2_000 * MS, 1, 4, 2, vec![0, 0, 255, 255]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filmstrip_should_not_send_again_what_the_timeline_has() {
+        let (_folder, _feed, timeline) = filmed();
+
+        let (slots, pictures) = read_film(&film_of(
+            &*timeline,
+            "/camera",
+            &[1_200, 1_700],
+            &[1_000 * MS],
+        ));
+
+        assert_eq!(slots, [1_000 * MS, 1_500 * MS]);
+        let sent: Vec<u64> = pictures.iter().map(|p| p.0).collect();
+        assert_eq!(sent, [1_500 * MS]);
+    }
+
+    #[test]
+    fn a_video_filmstrip_should_send_each_slots_keyframe_as_recorded_once_its_keyframes_are_found()
+    {
+        let (_folder, _feed, timeline) = filmed();
+
+        let mut answer = film_of(&*timeline, "/video", &[1_050, 1_450, 1_550], &[]);
+        for _ in 0..200 {
+            if read_film(&answer).0 != [0, 0, 0] {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            answer = film_of(&*timeline, "/video", &[1_050, 1_450, 1_550], &[]);
+        }
+        let (slots, pictures) = read_film(&answer);
+
+        assert_eq!(slots, [1_000 * MS, 1_000 * MS, 1_500 * MS]);
+        let keys: Vec<_> = pictures
+            .iter()
+            .map(|(log, kind, w, _, codec, data)| {
+                (*log, *kind, *w, codec.clone(), data.len() > 100)
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (1_000 * MS, 2, 0, "avc1.42c00d".to_string(), true),
+                (1_500 * MS, 2, 0, "avc1.42c00d".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filmstrip_of_a_topic_without_pictures_should_be_refused_saying_why() {
+        let (_folder, _feed, timeline) = recorded();
+
+        let refused = ask(
+            &*timeline,
+            json!({"what": "film", "topic": "/fast", "height": 2, "times_ns": ["1"]}),
+        );
+
+        assert!(matches!(refused, Err(why) if why.contains("no pictures")));
     }
 
     /// A timeline on a live source offering `/a` and `/b`, with `/a` wanted.
