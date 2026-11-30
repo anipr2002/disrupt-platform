@@ -38,10 +38,13 @@
 //! | | | the frame, as the message carried it |
 //!
 //! An answer holds at most [`MOST_ANSWER`] bytes of frames, and the panel asks again for
-//! the rest. With nothing newer it answers `{"seq":"41","waiting":null,"problem":null}`;
-//! with frames but no keyframe yet, `"waiting":"keyframe"`; and a topic whose frames
-//! cannot be read, `"problem"` saying why, counted in Problems. A topic the source does
-//! not offer is refused, saying so.
+//! the rest. With nothing newer it answers `{"seq":"41","waiting":null,"problem":null}`.
+//! With no keyframe to start from, it answers `"waiting":"keyframe"`, at once and with a
+//! `seq` to ask after when the panel's `after` comes from before the topic's frames
+//! began (a seek to before its first keyframe), so the panel shows nothing rather than a
+//! picture from another moment. A topic whose frames cannot be read answers `"problem"`
+//! saying why, counted in Problems. A topic the source does not offer is refused, saying
+//! so.
 
 mod bitstream;
 
@@ -114,6 +117,9 @@ struct Frame {
 /// A topic's frames since its latest keyframe.
 #[derive(Debug, Default)]
 struct Stream {
+    /// A `seq` taken when the stream began, before any of its frames': a panel whose
+    /// `after` is older knows nothing of this stream.
+    mark: u64,
     frames: VecDeque<Frame>,
     bytes: usize,
     /// The `seq` of the last frame taken, whether held or not.
@@ -126,6 +132,13 @@ struct Stream {
 }
 
 impl Stream {
+    fn new(mark: u64) -> Self {
+        Self {
+            mark,
+            ..Self::default()
+        }
+    }
+
     fn clear(&mut self) {
         self.frames.clear();
         self.bytes = 0;
@@ -278,7 +291,7 @@ impl Videos {
         loop {
             let from = at.saturating_sub(u64::try_from(back.as_nanos()).unwrap_or(u64::MAX));
             let range: RangeInclusive<u64> = from..=at;
-            let mut stream = Stream::default();
+            let mut stream = Stream::new(self.next_seq());
             let mut found = false;
             for message in recording.files.messages(&topics, range) {
                 let message = match message {
@@ -390,7 +403,10 @@ impl Processor for Videos {
                     .map_or(message.log_time, |now| now.max(message.log_time)),
             );
             let name = Arc::clone(&message.topic.name);
-            let stream = state.streams.entry(Arc::clone(&name)).or_default();
+            let stream = state
+                .streams
+                .entry(Arc::clone(&name))
+                .or_insert_with(|| Stream::new(self.next_seq()));
             if stream
                 .read_until
                 .is_some_and(|until| message.log_time <= until)
@@ -487,7 +503,21 @@ impl Processor for Videos {
             {
                 return Ok(Answer::Binary(encode(fresh, &frames)));
             }
-            let waiting_for_key = stream.is_some_and(|s| s.frames.is_empty() && s.passed > 0);
+            // No keyframe to start from: a panel that knows nothing of this stream yet
+            // (a seek before the topic's first keyframe, a live topic just wanted) is
+            // told at once, so it does not show a picture from another moment; told,
+            // it waits for one like any other.
+            let waiting_for_key = stream.is_some_and(|s| s.frames.is_empty());
+            if let Some(stream) = stream
+                && waiting_for_key
+                && after.is_none_or(|after| after < stream.mark)
+            {
+                return Ok(Answer::Json(json!({
+                    "seq": stream.mark.to_string(),
+                    "waiting": "keyframe",
+                    "problem": Json::Null,
+                })));
+            }
             let left = deadline.checked_duration_since(Instant::now());
             if state.restarts != restarts || left.is_none() {
                 let problem = state

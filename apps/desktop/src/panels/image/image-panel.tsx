@@ -265,15 +265,11 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
     const resized = new ResizeObserver(() => fit());
     resized.observe(area);
 
+    // No listening for restarts (a seek, another source): the frames after one have
+    // new numbers that follow none the panel was given, so the processor's answer
+    // starts over from a keyframe by itself. Resetting here would throw away frames
+    // already given, since an answer made after a restart can come before it is told.
     data.want([topic]);
-    const restarts = (
-      data as { onRestart?: (listener: () => void) => () => void }
-    ).onRestart;
-    // Started over (a seek, another source): decode afresh from a keyframe.
-    const restarted = restarts?.call(data, () => {
-      after = null;
-      player.reset();
-    });
 
     const sleep = (ms: number) =>
       new Promise<void>((done) => setTimeout(done, ms));
@@ -301,10 +297,16 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
               await player.push(frames);
               await player.drained();
             }
-          } else if (answer.problem) {
-            say(`This video cannot be shown: ${answer.problem}`);
-          } else if (answer.waiting === "keyframe" && canvas.hidden) {
-            say(`Waiting for a keyframe on ${topic}`);
+          } else {
+            if (answer.seq !== null) after = BigInt(answer.seq);
+            if (answer.problem) {
+              say(`This video cannot be shown: ${answer.problem}`);
+            } else if (answer.waiting === "keyframe") {
+              // Nothing to show for this moment: no picture from another one.
+              canvas.hidden = true;
+              head.textContent = "";
+              say(`Waiting for a keyframe on ${topic}`);
+            }
           }
         } catch (error: unknown) {
           if (stopped) return;
@@ -316,7 +318,6 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
     void loop();
     return () => {
       stopped = true;
-      restarted?.();
       resized.disconnect();
       player.close();
     };
