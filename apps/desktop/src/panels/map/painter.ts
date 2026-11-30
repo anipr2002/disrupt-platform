@@ -114,8 +114,11 @@ export function shapePath(shape: Shape): Path2D | null {
   return path;
 }
 
-/** Draws `frame`; gives back the tiles it would draw, for the panel to ask for. */
-export function paint(
+/**
+ * Draws the tiles under `frame`, coarser ones enlarged where a tile has not come yet;
+ * gives back the tiles it would draw, for the panel to ask for.
+ */
+export function paintTiles(
   context: CanvasRenderingContext2D,
   frame: Frame,
 ): { tiles: TileId[]; tileZoom: number } {
@@ -169,7 +172,30 @@ export function paint(
       }
     }
   }
+  return { tiles, tileZoom };
+}
 
+/** What the geometry layer is drawn for: a view of its own, larger than the panel's. */
+export interface LayerFrame {
+  width: number;
+  height: number;
+  ratio: number;
+  view: View;
+  topics: readonly DrawnTopic[];
+}
+
+/**
+ * Draws every topic's GeoJSON and history onto a cleared layer. This is the costly part
+ * (a browser may stroke a long path slowly), so the panel draws it into a canvas of its
+ * own once per answer, settled zoom or change of settings, and pans by moving that.
+ */
+export function paintGeometry(
+  context: CanvasRenderingContext2D,
+  frame: LayerFrame,
+): void {
+  const { width, height, ratio, view } = frame;
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.clearRect(0, 0, context.canvas.width, context.canvas.height);
   const world = worldPixels(view.zoom);
   const left = view.x * world - width / 2;
   const top = view.y * world - height / 2;
@@ -218,7 +244,10 @@ export function paint(
     }
   }
 
-  // Histories.
+  // Histories, with bevelled joins and square ends: as round ones at two pixels wide, and
+  // much quicker for a browser to stroke over a long line.
+  context.lineJoin = "bevel";
+  context.lineCap = "butt";
   for (const topic of frame.topics) {
     const geometry = topic.geometry;
     if (!topic.history || !geometry?.history) continue;
@@ -246,8 +275,14 @@ export function paint(
       context.restore();
     }
   }
+}
 
-  // Latest fixes, with their covariance, on top.
+/** Draws each topic's latest fix with its covariance, and the scale bar, over the rest. */
+export function paintOverlay(
+  context: CanvasRenderingContext2D,
+  frame: Frame,
+): void {
+  const { width, height, ratio, view } = frame;
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   for (const topic of frame.topics) {
     const latest = topic.latest;
@@ -286,7 +321,6 @@ export function paint(
   }
 
   paintScale(context, frame);
-  return { tiles, tileZoom };
 }
 
 /** A scale bar at the bottom left, about a hundred pixels long, for the centre's latitude. */

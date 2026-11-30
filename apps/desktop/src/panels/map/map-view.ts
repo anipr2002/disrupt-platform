@@ -25,13 +25,17 @@ import {
   regionHolds,
   unproject,
   type View,
+  worldPixels,
   zoomAbout,
 } from "./mercator";
 import {
   type DrawnTopic,
+  type Frame,
   type Geometry,
   historyPaths,
-  paint,
+  paintGeometry,
+  paintOverlay,
+  paintTiles,
   shapePath,
 } from "./painter";
 import { type Layer, TileStore } from "./tiles";
@@ -50,6 +54,12 @@ const HIDDEN_LOOK_MS = 250;
 const FIT_DEEPEST = 18;
 /** Pixels kept around what a fit shows. */
 const FIT_MARGIN = 48;
+/** How far past each edge of the panel the geometry layer reaches, as a share of its larger side. */
+const LAYER_MARGIN = 0.5;
+/** The most device pixels the geometry layer takes; past this it is drawn coarser. */
+const MOST_LAYER_PIXELS = 8_000_000;
+/** How long a zoom must hold before the geometry layer is drawn again at it. */
+const LAYER_SETTLE_MS = 150;
 
 /** What the settings say, as the view needs it. */
 export interface ViewSettings {
@@ -130,6 +140,22 @@ export class MapView {
   private momentTimer: ReturnType<typeof setInterval> | null = null;
   private drag: { id: number; x: number; y: number } | null = null;
   private tileZoom = -1;
+  /** Histories and shapes, drawn once and moved as the map pans. */
+  private readonly layer = document.createElement("canvas");
+  private readonly layerContext = this.layer.getContext("2d");
+  private layerAt: {
+    zoom: number;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    ratio: number;
+    version: number;
+  } | null = null;
+  /** Counts every change to what the layer shows. */
+  private geometryVersion = 0;
+  /** When a person last zoomed. */
+  private zoomedAt = 0;
   private tileZoomSince = 0;
   private readonly tiles: TileStore;
   private readonly context2d: CanvasRenderingContext2D | null;
@@ -186,6 +212,7 @@ export class MapView {
     for (const topic of this.held.keys())
       if (!settings.topics.includes(topic)) this.held.delete(topic);
     if (settings.follow && settings.follow !== before.follow) this.follow();
+    this.geometryVersion++;
     this.requestDraw();
     this.check();
   }
@@ -387,6 +414,7 @@ export class MapView {
   private moveBy(change: (view: View) => View, zoomOnly = false): boolean {
     if (!this.view) return false;
     this.view = change(this.view);
+    if (zoomOnly) this.zoomedAt = performance.now();
     if (this.settings.follow && !zoomOnly) {
       // Once is enough: the settings come back without it.
       this.settings = { ...this.settings, follow: "" };
@@ -472,6 +500,7 @@ export class MapView {
     this.seq = null;
     this.lastKey = null;
     this.pollToken++;
+    this.geometryVersion++;
     this.requestDraw();
     this.check();
   }
@@ -607,6 +636,7 @@ export class MapView {
           })),
         };
         if (topic.version) this.known[topic.topic] = topic.version;
+        this.geometryVersion++;
       }
       const held: Held = {
         latest: topic.latest,
@@ -622,6 +652,10 @@ export class MapView {
       this.held.set(topic.topic, held);
       this.callbacks.reading(topic.topic, held);
     }
+    // How many points of history the panel holds, for measuring.
+    let points = 0;
+    for (const held of this.held.values()) points += held.geometry?.count ?? 0;
+    this.canvas.dataset.points = String(points);
     if (!this.view) {
       const bounds = this.allBounds();
       if (bounds) {
@@ -678,7 +712,7 @@ export class MapView {
       });
     }
     const { deepest, layer } = this.settings;
-    const { tiles, tileZoom } = paint(context, {
+    const frame: Frame = {
       width,
       height,
       ratio,
@@ -686,7 +720,10 @@ export class MapView {
       tiles: deepest === null ? null : { store: this.tiles, layer, deepest },
       topics,
       font: this.font,
-    });
+    };
+    const { tiles, tileZoom } = paintTiles(context, frame);
+    this.drawLayer(context, frame);
+    paintOverlay(context, frame);
     if (deepest !== null) {
       const now = performance.now();
       if (tileZoom !== this.tileZoom) {
@@ -700,5 +737,81 @@ export class MapView {
     }
     this.lastDrawMs = performance.now() - started;
     this.canvas.dataset.drawMs = this.lastDrawMs.toFixed(2);
+  }
+
+  /**
+   * Puts the geometry layer on the map, drawing it again first when what it shows
+   * changed, the view left it, or a zoom has held for a moment; while a zoom goes on,
+   * the layer is scaled.
+   */
+  private drawLayer(context: CanvasRenderingContext2D, frame: Frame): void {
+    const layerContext = this.layerContext;
+    if (!layerContext) return;
+    const { width, height, ratio, view } = frame;
+    const at = this.layerAt;
+    const world = worldPixels(view.zoom);
+    const placed = (where: NonNullable<typeof at>) => {
+      const scale = 2 ** (view.zoom - where.zoom);
+      return {
+        x: where.left * scale - (view.x * world - width / 2),
+        y: where.top * scale - (view.y * world - height / 2),
+        w: where.width * scale,
+        h: where.height * scale,
+      };
+    };
+    const now = performance.now();
+    const zoomSettled = now - this.zoomedAt >= LAYER_SETTLE_MS;
+    let redraw = !at || at.version !== this.geometryVersion;
+    if (at && !redraw) {
+      const p = placed(at);
+      const covers =
+        p.x <= 0.5 &&
+        p.y <= 0.5 &&
+        p.x + p.w >= width - 0.5 &&
+        p.y + p.h >= height - 0.5;
+      const zoomed = Math.abs(at.zoom - view.zoom) > 1e-9;
+      // Leaving the layer means leaving the region asked for, whose answer redraws it:
+      // drawing it now with the old geometry would cost a second time for nothing.
+      redraw = (!covers && !this.askingNow) || (zoomed && zoomSettled);
+      if (zoomed && !zoomSettled)
+        this.later(
+          () => this.requestDraw(),
+          LAYER_SETTLE_MS - (now - this.zoomedAt),
+        );
+    }
+    if (redraw) {
+      const margin = Math.round(Math.max(width, height) * LAYER_MARGIN);
+      const lw = width + 2 * margin;
+      const lh = height + 2 * margin;
+      const layerRatio = Math.min(
+        ratio,
+        Math.sqrt(MOST_LAYER_PIXELS / (lw * lh)),
+      );
+      const pw = Math.max(1, Math.round(lw * layerRatio));
+      const ph = Math.max(1, Math.round(lh * layerRatio));
+      if (this.layer.width !== pw) this.layer.width = pw;
+      if (this.layer.height !== ph) this.layer.height = ph;
+      paintGeometry(layerContext, {
+        width: lw,
+        height: lh,
+        ratio: layerRatio,
+        view,
+        topics: frame.topics,
+      });
+      this.layerAt = {
+        zoom: view.zoom,
+        left: view.x * world - lw / 2,
+        top: view.y * world - lh / 2,
+        width: lw,
+        height: lh,
+        ratio: layerRatio,
+        version: this.geometryVersion,
+      };
+    }
+    const where = this.layerAt;
+    if (!where) return;
+    const p = placed(where);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.drawImage(this.layer, p.x, p.y, p.w, p.h);
   }
 }

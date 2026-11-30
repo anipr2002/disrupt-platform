@@ -426,8 +426,9 @@ struct Cover {
 
 /// The most cells a cover holds; larger regions get larger cells.
 const MOST_CELLS: f64 = 2_000_000.0;
-/// A cover's cell, in pixels: about the width of the line drawn.
-const CELL_PX: f64 = 2.0;
+/// A cover's cell, in pixels: the width of the line drawn and a pixel either side, so two
+/// laps closer than that, which no one could tell apart, are drawn as one.
+const CELL_PX: f64 = 3.0;
 /// Kept points this recent may share a cell with the next without it counting as drawn.
 const RECENT: u32 = 3;
 
