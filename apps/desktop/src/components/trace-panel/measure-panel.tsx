@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Episode } from "@/lib/datalink/client";
 import { LONGEST_NOTE, markedByWords } from "@/lib/workbench/episodes";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
@@ -108,15 +108,20 @@ function EpisodeName({
 }) {
   const name = episode.name;
   const [draft, setDraft] = useState(name);
+  const field = useRef<HTMLInputElement>(null);
   // The engine has the last word on a name: it trims it, and names an empty one,
-  // which may leave the name as it was while the field says otherwise.
-  useEffect(() => setDraft(episode.name), [episode]);
+  // which may leave the name as it was while the field says otherwise. Not while the
+  // name is being written, though: the answer to the note's save says nothing of it.
+  useEffect(() => {
+    if (document.activeElement !== field.current) setDraft(episode.name);
+  }, [episode]);
   const keep = () => {
     if (draft.trim() !== name) onRename(draft);
     else setDraft(name);
   };
   return (
     <input
+      ref={field}
       aria-label="Name of the episode"
       autoComplete="off"
       spellCheck={false}
@@ -151,14 +156,19 @@ function EpisodeNote({
 }) {
   const note = episode.note;
   const [draft, setDraft] = useState(note);
-  // The engine trims a note, so what it kept is shown once it answers.
-  useEffect(() => setDraft(episode.note), [episode]);
+  const field = useRef<HTMLTextAreaElement>(null);
+  // The engine trims a note, so what it kept is shown once it answers; but not over a
+  // note being written, which the answer to the name's save would empty.
+  useEffect(() => {
+    if (document.activeElement !== field.current) setDraft(episode.note);
+  }, [episode]);
   const keep = () => {
     if (draft.trim() !== note) onNote(draft);
     else setDraft(note);
   };
   return (
     <textarea
+      ref={field}
       aria-label="Note on the episode"
       placeholder="What happened"
       rows={3}

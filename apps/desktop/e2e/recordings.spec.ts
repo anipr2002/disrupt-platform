@@ -387,6 +387,78 @@ test.describe("episodes", () => {
     ).toContainText("kd 0.05");
   });
 
+  test("keeps a note being written when the name's answer comes in meanwhile", async ({
+    page,
+  }) => {
+    // The engine's answer to the name is held back until the note is half written, as
+    // a busy engine's can be; every other message passes as it is.
+    let answerTheName = () => {};
+    const nameAnswered = new Promise<void>((done) => {
+      answerTheName = done;
+    });
+    await page.routeWebSocket(/:4784/, (socket) => {
+      const server = socket.connectToServer();
+      const renames = new Set<number>();
+      const asked = (message: string) => {
+        try {
+          return JSON.parse(message) as { type?: string; id?: number };
+        } catch {
+          return {};
+        }
+      };
+      socket.onMessage((message) => {
+        if (typeof message === "string") {
+          const request = asked(message);
+          if (request.type === "rename_episode" && request.id !== undefined)
+            renames.add(request.id);
+        }
+        server.send(message);
+      });
+      server.onMessage((message) => {
+        const id = typeof message === "string" ? asked(message).id : undefined;
+        if (id !== undefined && renames.has(id))
+          void nameAnswered.then(() => socket.send(message));
+        else socket.send(message);
+      });
+    });
+    await page.reload();
+    await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
+    await connectAndPlot(page);
+    await measureAcross(page, 0.7, 0.85);
+    await measurement(page)
+      .getByRole("button", { name: "Mark episode" })
+      .click();
+    const name = measurement(page).getByLabel("Name of the episode");
+    await expect(name).toHaveValue(/^Episode \d+$/);
+    await name.fill("slow answer");
+    await name.press("Enter");
+
+    const note = measurement(page).getByLabel("Note on the episode");
+    await note.fill("kd 0.05");
+    answerTheName();
+    // The name's answer is in: the mark has its new name.
+    await expect(
+      episodeMarks(page).getByRole("button", { name: "Go to slow answer" }),
+    ).toBeVisible();
+    // What is being written stays, and is kept when the note is left.
+    await expect(note).toHaveValue("kd 0.05");
+    await note.press("ControlOrMeta+Enter");
+    await expect(note).toHaveValue("kd 0.05");
+    // And the engine has it.
+    await expect
+      .poll(async () => {
+        const kept = await engine((link) =>
+          link.episodes({
+            t0Ns: 0n,
+            t1Ns: BigInt(Date.now() + 60_000) * 1_000_000n,
+          }),
+        );
+        return kept.episodes.find((e) => e.name === "slow answer")?.note;
+      })
+      .toBe("kd 0.05");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
   test("begins an episode from the command palette and ends it from the header", async ({
     page,
   }) => {
