@@ -70,7 +70,8 @@ pub enum Unshown {
         /// Their names.
         names: Vec<String>,
     },
-    /// The layout's user scripts.
+    /// The layout's user scripts that cannot run here: those with no name or no code.
+    /// The rest open with the dashboard (`userNodes`).
     UserScripts {
         /// Their names, or ids for those with none.
         names: Vec<String>,
@@ -143,7 +144,8 @@ impl fmt::Display for Unshown {
             ),
             Self::UserScripts { names } => write!(
                 f,
-                "The layout's user scripts do not run here yet: {}.",
+                "These user scripts of the layout have no name or no code, so are kept but not \
+                 run: {}.",
                 list(names)
             ),
             Self::Playback { settings } => write!(
@@ -270,7 +272,8 @@ mod tests {
                 "Splits nest deeper than the 8 a dashboard allows, so these panels are shown \
                  as tabs: Plot!a, Plot!b.",
                 "The layout's variables are not used here yet: steer.",
-                "The layout's user scripts do not run here yet: Filter.",
+                "These user scripts of the layout have no name or no code, so are kept but not \
+                 run: Filter.",
                 "The layout's playback settings are not used here yet: speed 5.",
                 "These parts of the layout are kept but not used here: version.",
             ]

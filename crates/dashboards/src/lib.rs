@@ -63,6 +63,8 @@ pub const MOST_SIGNALS: usize = 8;
 pub const VERSION: u32 = 1;
 /// The most room a dashboard's variables may take, as JSON.
 pub const LARGEST_VARIABLES: usize = 64 * 1024;
+/// The most room a dashboard's user scripts may take, as JSON.
+pub const LARGEST_SCRIPTS: usize = 1024 * 1024;
 
 /// One dashboard: a name and an arrangement of panels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -83,6 +85,16 @@ pub struct Dashboard {
         skip_serializing_if = "serde_json::Map::is_empty"
     )]
     pub global_variables: serde_json::Map<String, serde_json::Value>,
+    /// Its user scripts, by id, as Foxglove keeps a layout's (`userNodes`): each an
+    /// object of `name` and `sourceCode`, TypeScript that turns input topics into an
+    /// output topic. Kept under Foxglove's key, in the order written, so a layout's
+    /// scripts open with it and save back.
+    #[serde(
+        rename = "userNodes",
+        default,
+        skip_serializing_if = "serde_json::Map::is_empty"
+    )]
+    pub user_nodes: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Part of a dashboard: a split of its room, or a stack of panels shown as tabs.
@@ -619,7 +631,34 @@ pub fn check(mut dashboard: Dashboard) -> Result<Dashboard, DashboardError> {
             LARGEST_VARIABLES / 1024
         )));
     }
+    check_scripts(&dashboard.user_nodes)?;
     Ok(dashboard)
+}
+
+/// Each user script is an object with a `name` and its `sourceCode` as text, as
+/// Foxglove writes them; anything else Foxglove wrote beside them is kept.
+fn check_scripts(
+    scripts: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), DashboardError> {
+    for (id, script) in scripts {
+        if id.is_empty() {
+            return Err(invalid("a user script needs an id"));
+        }
+        let text = |key: &str| script.get(key).is_some_and(serde_json::Value::is_string);
+        if !text("name") || !text("sourceCode") {
+            return Err(invalid(format!(
+                "user script `{id}` needs a `name` and its `sourceCode`, both text"
+            )));
+        }
+    }
+    let room = serde_json::to_string(scripts).map_or(0, |text| text.len());
+    if room > LARGEST_SCRIPTS {
+        return Err(invalid(format!(
+            "a dashboard's user scripts may take at most {} KiB",
+            LARGEST_SCRIPTS / 1024
+        )));
+    }
+    Ok(())
 }
 
 fn check_node(node: &mut Node, depth: usize, ids: &mut Vec<String>) -> Result<(), DashboardError> {
@@ -834,6 +873,7 @@ mod tests {
             name: "Bench".to_owned(),
             layout,
             global_variables: serde_json::Map::new(),
+            user_nodes: serde_json::Map::new(),
         }
     }
 
@@ -1768,6 +1808,63 @@ mod tests {
                 .expect("reads");
 
         assert!(read.global_variables.is_empty());
+    }
+
+    fn with_scripts(scripts: serde_json::Value) -> Dashboard {
+        let serde_json::Value::Object(user_nodes) = scripts else {
+            panic!("scripts are an object");
+        };
+        Dashboard {
+            user_nodes,
+            ..dashboard("d1", None)
+        }
+    }
+
+    #[test]
+    fn save_should_keep_user_scripts_under_foxgloves_key() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let saved = with_scripts(serde_json::json!({
+            "b": {"name": "Doubled", "sourceCode": "export const inputs = [];"},
+            "a": {"name": "Echo", "sourceCode": "", "extra": 1},
+        }));
+        kept_in(folder.path())
+            .save("m", saved.clone(), false)
+            .expect("saved");
+
+        let kept = kept_in(folder.path()).of("m").expect("read");
+        let written = serde_json::to_value(&kept.dashboards[0]).expect("serialised");
+
+        assert_eq!(kept.dashboards, vec![saved]);
+        assert_eq!(written["userNodes"]["b"]["name"], "Doubled");
+    }
+
+    #[test]
+    fn dashboard_without_scripts_should_write_no_user_nodes() {
+        let without = serde_json::to_value(dashboard("d1", None)).expect("serialised");
+
+        assert!(without.get("userNodes").is_none(), "{without}");
+    }
+
+    #[test]
+    fn check_should_refuse_a_user_script_without_its_source_code() {
+        let refused = check(with_scripts(serde_json::json!({"s1": {"name": "Echo"}})));
+
+        assert!(
+            refused.as_ref().is_err_and(|e| e
+                .to_string()
+                .contains("`s1` needs a `name` and its `sourceCode`")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn check_should_refuse_user_scripts_past_their_room() {
+        let code = "x".repeat(LARGEST_SCRIPTS);
+        let refused = check(with_scripts(
+            serde_json::json!({"s1": {"name": "Big", "sourceCode": code}}),
+        ));
+
+        assert!(refused.is_err_and(|e| e.to_string().contains("user scripts may take")));
     }
 
     #[test]

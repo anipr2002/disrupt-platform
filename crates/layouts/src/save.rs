@@ -41,6 +41,7 @@ pub fn save(dashboard: &Dashboard, original: Option<&Layout>) -> Result<Layout, 
     let mut saver = Saver::new(base, &projection);
     saver.settings(&dashboard);
     saver.variables(&dashboard);
+    saver.scripts(&dashboard);
     let top = dashboard.layout.as_ref().map(|node| saver.emit(node));
     saver.write_tabs();
     let top = saver.keep_groups(top);
@@ -175,6 +176,37 @@ impl<'a> Saver<'a> {
         let value = serde_json::Value::Object(dashboard.global_variables.clone());
         let written = crate::convert::merged(&value, before);
         self.work.insert("globalVariables", written);
+    }
+
+    /// The dashboard's user scripts, as `userNodes`: as the file wrote them where they did
+    /// not change, and those the dashboard could not open (no name or no code) kept.
+    fn scripts(&mut self, dashboard: &Dashboard) {
+        let before = self.base.json().get("userNodes");
+        let kept: Vec<(String, serde_json::Value)> = match before {
+            Some(Value::Object(scripts)) => scripts
+                .iter()
+                .filter(|(id, script)| {
+                    let runs = match script {
+                        Value::Object(s) => {
+                            matches!(s.get("name"), Some(Value::String(_)))
+                                && matches!(s.get("sourceCode"), Some(Value::String(_)))
+                        }
+                        _ => false,
+                    };
+                    !runs && !dashboard.user_nodes.contains_key(*id)
+                })
+                .map(|(id, script)| (id.to_owned(), crate::convert::to_serde(script)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if dashboard.user_nodes.is_empty() && kept.is_empty() && before.is_none() {
+            return;
+        }
+        let mut all = dashboard.user_nodes.clone();
+        all.extend(kept);
+        let value = serde_json::Value::Object(all);
+        let written = crate::convert::merged(&value, before);
+        self.work.insert("userNodes", written);
     }
 
     fn settings(&mut self, dashboard: &Dashboard) {
@@ -1116,6 +1148,7 @@ mod tests {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
             global_variables: serde_json::Map::new(),
+            user_nodes: serde_json::Map::new(),
             layout: Some(tabs(vec![log("l"), scene("n")], 0)),
         };
 
@@ -1450,6 +1483,7 @@ mod tests {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
             global_variables: serde_json::Map::new(),
+            user_nodes: serde_json::Map::new(),
             layout: Some(Node::Split {
                 direction: Direction::Row,
                 children: vec![
@@ -1481,6 +1515,7 @@ mod tests {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
             global_variables: serde_json::Map::new(),
+            user_nodes: serde_json::Map::new(),
             layout: Some(tabs(vec![scene("a")], 0)),
         };
 
@@ -1520,6 +1555,7 @@ mod tests {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
             global_variables: serde_json::Map::new(),
+            user_nodes: serde_json::Map::new(),
             layout: Some(tabs(vec![scene("a"), scene("a")], 0)),
         };
 
@@ -1567,6 +1603,7 @@ mod tests {
             id: "d".to_owned(),
             name: "Bench".to_owned(),
             global_variables: serde_json::Map::new(),
+            user_nodes: serde_json::Map::new(),
             layout: Some(tabs(
                 vec![Panel::Tab {
                     id: "t".to_owned(),
@@ -1733,6 +1770,7 @@ mod tests {
                 .as_object()
                 .cloned()
                 .expect("an object"),
+            user_nodes: serde_json::Map::new(),
             layout: Some(tabs(vec![scene("a")], 0)),
         };
 
@@ -1744,6 +1782,90 @@ mod tests {
                 .get("globalVariables")
                 .map(crate::convert::to_serde),
             Some(serde_json::json!({"speed": 2}))
+        );
+    }
+
+    const SCRIPTS: &str = r#"{
+  "configById": {
+    "3D!a": {}
+  },
+  "userNodes": {
+    "s1": {
+      "name": "Doubled",
+      "sourceCode": "export const output = \"/doubled\";"
+    },
+    "s2": {
+      "name": "Broken"
+    }
+  },
+  "layout": "3D!a"
+}"#;
+
+    #[test]
+    fn save_should_write_user_scripts_back_as_the_file_wrote_them_when_unchanged() {
+        let original = layout(SCRIPTS);
+
+        assert_eq!(saved(&dashboard_of(&original), &original), SCRIPTS);
+    }
+
+    #[test]
+    fn save_should_write_a_changed_script_and_keep_one_that_cannot_run() {
+        let original = layout(SCRIPTS);
+        let mut dashboard = dashboard_of(&original);
+        dashboard.user_nodes.insert(
+            "s1".to_owned(),
+            serde_json::json!({"name": "Tripled", "sourceCode": "x"}),
+        );
+
+        assert_eq!(
+            saved(&dashboard, &original),
+            SCRIPTS
+                .replace("\"Doubled\"", "\"Tripled\"")
+                .replace("\"export const output = \\\"/doubled\\\";\"", "\"x\"")
+        );
+    }
+
+    #[test]
+    fn save_should_take_out_a_script_the_dashboard_deleted_and_add_a_new_one() {
+        let original = layout(SCRIPTS);
+        let mut dashboard = dashboard_of(&original);
+        dashboard.user_nodes.remove("s1");
+        dashboard.user_nodes.insert(
+            "s3".to_owned(),
+            serde_json::json!({"name": "New", "sourceCode": ""}),
+        );
+
+        let written = save(&dashboard, Some(&original)).expect("saved");
+
+        assert_eq!(
+            written
+                .json()
+                .get("userNodes")
+                .map(crate::convert::to_serde),
+            Some(serde_json::json!({
+                "s3": {"name": "New", "sourceCode": ""},
+                "s2": {"name": "Broken"},
+            }))
+        );
+    }
+
+    #[test]
+    fn save_should_write_the_scripts_of_a_new_layout() {
+        let mut dashboard =
+            dashboard_of(&layout(r#"{"configById": {"3D!a": {}}, "layout": "3D!a"}"#));
+        dashboard.user_nodes.insert(
+            "s1".to_owned(),
+            serde_json::json!({"name": "Doubled", "sourceCode": "y"}),
+        );
+
+        let written = save(&dashboard, None).expect("saved");
+
+        assert_eq!(
+            written
+                .json()
+                .get("userNodes")
+                .map(crate::convert::to_serde),
+            Some(serde_json::json!({"s1": {"name": "Doubled", "sourceCode": "y"}}))
         );
     }
 }
