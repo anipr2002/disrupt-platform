@@ -4877,3 +4877,60 @@ hours took two cores.
   costs nothing.
 - Headless WebKit cannot show frame rates above 60 Hz, and its timers have 1 ms
   resolution, so 17 ms is a perfect frame there.
+
+## 2026-11-30: compressed video in the Image panel, decoded by WebCodecs
+
+- The window's own `VideoDecoder` decodes H.264, H.265 and VP9 from Annex B frames
+  with no extra setup, in a real WKWebView served from a custom scheme as wry serves
+  the app and in Playwright's WebKit 27.2 alike (M1 Pro, macOS 26.2). It refuses AV1:
+  WebKit on macOS decodes AV1 only in hardware, which Macs have from M3 on. The panel
+  says the window cannot decode it. Decoding AV1 in the processor with dav1d and
+  sending RGBA, as still pictures go, is the way left if it is wanted, and the fallback
+  if WebKitGTK has no WebCodecs; its cost is unmeasured.
+- So the `video` processor passes frames on untouched from the latest keyframe, and the
+  panel draws only the newest decoded picture at each screen refresh, dropping any that
+  are overtaken. 1280 × 720 at 30 fps in headless WebKit at 2× pixels, against the same
+  picture as JPEG through `image` (debug engine):
+
+  | | H.264 | JPEG |
+  |---|---|---|
+  | Pictures shown a second, of 30 | 29.3 | 26.9 |
+  | Capture to screen, p50 / p90 / p99 | 38 / 50 / 80 ms | 59 / 83 / 129 ms |
+  | Main-thread JavaScript a second | about 3.5 ms | about 19 ms |
+  | Bytes arriving a second | 310 KB | 81–90 MB |
+  | CPU, WebKit's processes and the engine | about 36% of a core | about 120% |
+
+  Most of the JPEG path's cost is WebKit's UI process (64–70% of a core) putting a
+  1280 × 720 picture on the canvas each frame; in the desktop app that process is the app.
+- macOS's own H.264 encoder writes no VUI, so its SPS does not say how many frames are
+  reordered, and WebKit then holds 5 frames back (about 170 ms at 30 fps). Rewriting
+  a keyframe's SPS to say none, as Foxglove does
+  (`crates/live/src/processor/video/bitstream/reorder.rs`), brings that to 0–1.
+- After a seek in a recording the panel decodes from the keyframe before the moment,
+  looking back 5 s and doubling to 60 s; every seek tried showed a picture within 36 ms
+  of the moment. With no keyframe before it, the panel shows nothing and says it is
+  waiting rather than show a picture from another moment.
+- One lost frame spoils every picture until the next keyframe, so a bridge serving
+  video wants a queue deeper than one message per topic.
+
+## 2026-11-30: the Map panel, and what a canvas stroke costs in WebKit (`src/panels/map`)
+
+- WebKit rasterises a canvas path after the draw call returns, so the cost lands on the
+  next frame, not on the call. Stroking 1.3 million fixes took 4 ms to call and 200 ms
+  a frame: 5.6 fps while dragging. Drawing each history once into an offscreen layer,
+  about 10,000 points a frame, and moving the finished layer while panning gives
+  60.5 fps, frame p95 20 ms, in headless WebKit at 2× pixels with a debug engine.
+  Measure canvas work by frame time, never by how long the draw calls take.
+- Thinning a track by dropping points close to the one before fails on laps: a robot
+  driving the same loop a thousand times sends the loop a thousand times. The `map`
+  processor sends a segment only if it reaches pixels no earlier segment reached, so
+  repeated laps cost nothing. Meeting a point budget by raising the distance tolerance
+  turns curves into straight shortcuts; making the coverage cells coarser keeps the
+  shape.
+- Foxglove's Map stops responding past about 100,000 points; this one keeps 1,000,000
+  fixes a topic and says in Problems when it drops older ones. From a recording it
+  reads a fix topic's whole range at once, as Plot does: 1.3 million fixes in about
+  3.5 s with a debug engine.
+- Tiles are fetched in Rust and kept on disk (512 MiB at most), sent with a User-Agent
+  naming only the app, refetched with conditional requests once the server's `max-age`
+  runs out, and shown from disk when the server cannot be reached.

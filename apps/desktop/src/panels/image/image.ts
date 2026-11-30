@@ -4,6 +4,7 @@
  */
 
 import type { Topic } from "../context";
+import { VIDEO_SCHEMAS } from "./video";
 
 /** Foxglove's Image panel settings for the picture, under `imageMode`. */
 export interface ImageMode {
@@ -51,9 +52,15 @@ export const IMAGE_SCHEMAS: readonly string[] = [
   "foxglove_msgs/msg/CompressedImage",
 ];
 
-/** The source's topics of pictures, by name. */
+/** The schemas Image shows: pictures and compressed video. */
+export const PICTURE_SCHEMAS: readonly string[] = [
+  ...IMAGE_SCHEMAS,
+  ...VIDEO_SCHEMAS,
+];
+
+/** The source's topics of pictures and video, by name. */
 export function pictureTopics(topics: readonly Topic[]): Topic[] {
-  return topics.filter((topic) => IMAGE_SCHEMAS.includes(topic.schemaName));
+  return topics.filter((topic) => PICTURE_SCHEMAS.includes(topic.schemaName));
 }
 
 /** The topic shown. */

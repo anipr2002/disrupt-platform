@@ -57,7 +57,7 @@ MessagePack appears once in a changelog.
 | State Transitions | A signal's states as bars or lanes, with labels, colours and ranges; rewritten in late 2024 to cope above 1 kHz |
 | Raw Messages | The message as a tree; diff against the previous one or another topic; step through messages; copy; through a converter |
 | Log | `rosgraph_msgs/Log`, `rcl_interfaces/Log`, `foxglove.Log`, filtered by level, node and terms; a ruler marks warnings and errors |
-| Map | GNSS fixes and GeoJSON on street, satellite or custom tiles; heading, history, follow, measure |
+| Map | GNSS fixes (`sensor_msgs/NavSatFix`, `foxglove.LocationFix`, `foxglove.LocationFixes`) and `foxglove.GeoJSON` on street (OpenStreetMap), satellite (Esri World Imagery) or custom `{z}/{x}/{y}` tiles; heading, history, follow, measure. Its settings: `layer`, `customTileUrl`, `maxNativeZoom`, `disabledTopics`, `followTopic`, `topicColors`, `zoomLevel`, `center` |
 | Gauge, Indicator, Table | A value on a dial or bar; a value's colour by ordered rules; an array as sortable rows |
 | Teleop, Publish, Service Call, Parameters | `Twist` from a pad at a set rate; a message written as JSON; a service called with JSON; parameters read and written |
 | Diagnostics | Summary and detail of `DiagnosticArray`, pinned, filtered by level, with a stale timeout |

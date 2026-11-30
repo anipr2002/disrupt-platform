@@ -438,7 +438,9 @@ export function PanelDashboard({
             title={panelTitle(editing)}
             kind={editing.kind === "panel" ? foxgloveName(editing.type) : "Tab"}
             tree={
-              definition ? definition.settings(editingConfig(editing)) : null
+              definition
+                ? definition.settings(editingConfig(editing), topics)
+                : null
             }
             config={editingConfig(editing)}
             onChange={(config) => setConfig(editing.id, config)}

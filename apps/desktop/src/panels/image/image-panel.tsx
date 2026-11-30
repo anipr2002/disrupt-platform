@@ -15,6 +15,8 @@ import {
   rotationOf,
   topicOf,
 } from "./image";
+import { formatName, isVideo, readFrames } from "./video";
+import { canDecodeVideo, VideoPlayer } from "./video-player";
 
 /** How long to wait before asking again after the engine could not answer. */
 const RETRY_MS = 1000;
@@ -39,6 +41,10 @@ function onScreen(element: HTMLElement): boolean {
  * newer picture than the one shown, which comes as soon as one arrives, so it draws no
  * more often than the camera sends or the screen refreshes, and an unchanged picture is
  * not sent again. What it shows is written into the page, not through React.
+ *
+ * A topic of compressed video is played instead: its processor hands over the frames
+ * from the latest keyframe, untouched, and the window's own video decoder decodes them
+ * (`VideoPlayer`), the newest drawn at the size shown.
  */
 export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
   const { config, data, setConfig } = context;
@@ -50,6 +56,10 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
   const flipX = mode.flipHorizontal === true;
   const flipY = mode.flipVertical === true;
   const smooth = config.smooth !== false;
+  const video = useMemo(
+    () => isVideo(context.topics.find((t) => t.name === topic)),
+    [context.topics, topic],
+  );
 
   const areaRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -62,7 +72,7 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
     const canvas = canvasRef.current;
     const head = headRef.current;
     const note = noteRef.current;
-    if (!area || !canvas || !head || !note || topic === "") return;
+    if (!area || !canvas || !head || !note || topic === "" || video) return;
     const context2d = canvas.getContext("2d");
     if (!context2d) return;
     let stopped = false;
@@ -178,7 +188,140 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
       if (timer) clearTimeout(timer);
       cancelAnimationFrame(frame);
     };
-  }, [data, topic, colorsKey, rotation]);
+  }, [data, topic, colorsKey, rotation, video]);
+
+  // Compressed video: frames from the latest keyframe, decoded here.
+  useEffect(() => {
+    const area = areaRef.current;
+    const canvas = canvasRef.current;
+    const head = headRef.current;
+    const note = noteRef.current;
+    if (!area || !canvas || !head || !note || topic === "" || !video) return;
+    let stopped = false;
+    let after: bigint | null = null;
+    let own: { width: number; height: number } | null = null;
+
+    const say = (words: string) => {
+      if (note.textContent !== words) note.textContent = words;
+      note.hidden = words === "";
+    };
+    if (!canDecodeVideo()) {
+      say(
+        "This window cannot decode video: its browser engine has no WebCodecs.",
+      );
+      return;
+    }
+
+    /** Lays the canvas out for the picture shown, in the area as it is now. */
+    const fit = () => {
+      if (!own) return null;
+      const placed = placement(
+        area.clientWidth,
+        area.clientHeight,
+        rotation,
+        own.width,
+        own.height,
+      );
+      canvas.style.width = `${placed.shownWidth}px`;
+      canvas.style.height = `${placed.shownHeight}px`;
+      return placed;
+    };
+
+    const player = new VideoPlayer(canvas, {
+      size: (width, height) => {
+        own = { width, height };
+        const placed = fit();
+        const ratio = window.devicePixelRatio || 1;
+        // Drawn at the size shown, never larger than the picture is.
+        return {
+          width: Math.max(
+            1,
+            Math.min(width, Math.round((placed?.shownWidth ?? width) * ratio)),
+          ),
+          height: Math.max(
+            1,
+            Math.min(
+              height,
+              Math.round((placed?.shownHeight ?? height) * ratio),
+            ),
+          ),
+        };
+      },
+      shown: (shown) => {
+        canvas.hidden = false;
+        if (!note.hidden) say("");
+        head.textContent = `${shown.width} × ${shown.height} · ${formatName(
+          shown.codec,
+        )} · ${clockText(shown.logTimeNs, utcOffsetMinutes())} · ${shown.bytes.toLocaleString(
+          "en-US",
+        )} bytes`;
+      },
+      say,
+    });
+    // For measuring from outside: what the player counted.
+    (canvas as unknown as { __video?: VideoPlayer }).__video = player;
+    say(`Waiting for a keyframe on ${topic}`);
+
+    const resized = new ResizeObserver(() => fit());
+    resized.observe(area);
+
+    // No listening for restarts (a seek, another source): the frames after one have
+    // new numbers that follow none the panel was given, so the processor's answer
+    // starts over from a keyframe by itself. Resetting here would throw away frames
+    // already given, since an answer made after a restart can come before it is told.
+    data.want([topic]);
+
+    const sleep = (ms: number) =>
+      new Promise<void>((done) => setTimeout(done, ms));
+    const loop = async () => {
+      while (!stopped) {
+        if (!onScreen(area) || area.clientWidth < 1 || area.clientHeight < 1) {
+          await sleep(HIDDEN_LOOK_MS);
+          continue;
+        }
+        try {
+          const answer = await data.ask<{
+            seq: string | null;
+            waiting: string | null;
+            problem: string | null;
+          }>("video", {
+            topic,
+            ...(after === null ? {} : { after: after.toString() }),
+          });
+          if (stopped) return;
+          if (answer instanceof ArrayBuffer) {
+            const frames = readFrames(answer);
+            const last = frames?.frames.at(-1);
+            if (frames && last) {
+              after = last.seq;
+              await player.push(frames);
+              await player.drained();
+            }
+          } else {
+            if (answer.seq !== null) after = BigInt(answer.seq);
+            if (answer.problem) {
+              say(`This video cannot be shown: ${answer.problem}`);
+            } else if (answer.waiting === "keyframe") {
+              // Nothing to show for this moment: no picture from another one.
+              canvas.hidden = true;
+              head.textContent = "";
+              say(`Waiting for a keyframe on ${topic}`);
+            }
+          }
+        } catch (error: unknown) {
+          if (stopped) return;
+          say(error instanceof Error ? error.message : String(error));
+          await sleep(RETRY_MS);
+        }
+      }
+    };
+    void loop();
+    return () => {
+      stopped = true;
+      resized.disconnect();
+      player.close();
+    };
+  }, [data, topic, rotation, video]);
 
   const choices = useMemo(
     () => (topic === "" ? pictureTopics(context.topics) : []),
@@ -238,7 +381,7 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
           ref={canvasRef}
           hidden
           data-testid="image-canvas"
-          aria-label={`Latest picture on ${topic}`}
+          aria-label={`${video ? "Video" : "Latest picture"} on ${topic}`}
           className={clsx(
             "absolute top-1/2 left-1/2",
             !smooth && "[image-rendering:pixelated]",
