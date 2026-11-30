@@ -222,6 +222,24 @@ fn logging(channel: Arc<RawChannel>, message: impl Fn(u64) -> Vec<u8> + Send + '
     }))
 }
 
+/// Logs on `channel` a thousand times a second on average until dropped: ticks missed
+/// while the runtime was busy are made up at once, as a fast topic arrives.
+fn logging_fast(
+    channel: Arc<RawChannel>,
+    message: impl Fn(u64) -> Vec<u8> + Send + 'static,
+) -> Logging {
+    Logging(tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(Duration::from_millis(1));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+        let mut n = 0;
+        loop {
+            ticks.tick().await;
+            channel.log(&message(n));
+            n += 1;
+        }
+    }))
+}
+
 /// Waits until `found` gives something, asking every 20 ms.
 async fn until<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
     tokio::time::timeout(WAIT, async {
@@ -321,6 +339,28 @@ async fn source_should_connect_and_list_every_topic_with_its_schema_and_whether_
             .iter()
             .any(|p| p.kind == Kind::Unreadable && p.topic.as_deref() == Some("/broken"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn topic_of_a_thousand_a_second_should_read_a_thousand_a_second() {
+    let server = server().await;
+    let _logging = logging_fast(server.pose(), |n| pose(n as f64));
+    let sources = sources();
+    connect(&sources, &server).await;
+    until("the topic", || (sources.topics().len() == 1).then_some(())).await;
+    let viewer = sources.viewer();
+
+    viewer.want("raw-1", vec!["/pose".into()]);
+    // Long enough past subscribing that the window holds more than the first moments.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let rate = sources
+        .topics()
+        .into_iter()
+        .find(|topic| topic.topic == "/pose")
+        .and_then(|topic| topic.rate_hz)
+        .expect("a rate");
+    assert!((900.0..=1100.0).contains(&rate), "{rate}");
 }
 
 #[tokio::test]
