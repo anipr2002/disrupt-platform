@@ -8,12 +8,14 @@ import type {
   AgentsStatus,
 } from "@/lib/datalink/client";
 import {
+  agentsProblemWords,
   connectedWords,
   connectLines,
   GROUPS,
   RULES,
   stoppedAt,
 } from "@/lib/workbench/agents";
+import { InlineCode } from "../ui/inline-code";
 import { FOCUS, NUMBER, PRESS } from "../ui/styles";
 import { CopyLine } from "./copy-line";
 import { Page, PartTitle } from "./page";
@@ -22,6 +24,8 @@ interface Props {
   status: AgentsStatus | null;
   onRule: (group: AgentGroup, rule: AgentRule) => Promise<void>;
   onAllowAgents: () => Promise<void>;
+  /** Whether a ROS source or a recording is open, which agents cannot see. */
+  sourceOpen?: boolean;
 }
 
 /**
@@ -30,13 +34,26 @@ interface Props {
  * let through is put to the person on whatever page they are on. After Stop, the hold
  * on agents' moves is said here whether or not an agent is connected.
  */
-export function AgentsPage({ status, onRule, onAllowAgents }: Props) {
+export function AgentsPage({
+  status,
+  onRule,
+  onAllowAgents,
+  sourceOpen = false,
+}: Props) {
   const connected = status?.connected ?? 0;
   return (
     <Page
       title="Agents"
       description={
-        <p data-testid="agents-connected">{connectedWords(connected)}</p>
+        <>
+          <p data-testid="agents-connected">{connectedWords(connected)}</p>
+          {sourceOpen && (
+            <p className="mt-1 text-pretty">
+              Agents work with viam-server machines. They cannot see the ROS
+              source or recording open on Live.
+            </p>
+          )}
+        </>
       }
     >
       <section className="mt-8">
@@ -55,7 +72,9 @@ export function AgentsPage({ status, onRule, onAllowAgents }: Props) {
             data-testid="agents-problem"
             className="mt-2 text-pretty text-zinc-500"
           >
-            Agents cannot reach this app: {status?.problem ?? "still starting"}.
+            <InlineCode>
+              {agentsProblemWords(status?.problem ?? null)}
+            </InlineCode>
           </p>
         )}
       </section>

@@ -1,9 +1,9 @@
 "use client";
 
 import { Dialog } from "@base-ui/react/dialog";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { isShortcutsKey, shortcutGroups } from "@/lib/workbench/shortcuts";
-import { FLOATING } from "../ui/styles";
+import { FLOATING, FOCUS } from "../ui/styles";
 
 /**
  * Every keyboard shortcut on one sheet, opened with "?" from anywhere but a text
@@ -36,12 +36,16 @@ export function ShortcutsSheet({
   }, [open, onOpenChange]);
 
   const groups = useMemo(() => shortcutGroups(mac), [mac]);
+  // The sheet itself takes the keyboard, so nothing in it looks chosen.
+  const popup = useRef<HTMLDivElement>(null);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 bg-zinc-900/10" />
         <Dialog.Popup
+          ref={popup}
+          initialFocus={popup}
           data-testid="shortcuts"
           className={`fixed top-[10vh] left-1/2 flex max-h-[80vh] w-[40rem] max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col overflow-hidden rounded-[20px] bg-white text-[13px] tracking-tight text-zinc-900 outline-none ${FLOATING}`}
         >
@@ -49,7 +53,9 @@ export function ShortcutsSheet({
             <Dialog.Title className="text-[14px] font-semibold tracking-tighter">
               Keyboard shortcuts
             </Dialog.Title>
-            <Dialog.Close className="rounded-full px-2 py-1 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700">
+            <Dialog.Close
+              className={`rounded-full px-2 py-1 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 ${FOCUS}`}
+            >
               Esc
             </Dialog.Close>
           </div>

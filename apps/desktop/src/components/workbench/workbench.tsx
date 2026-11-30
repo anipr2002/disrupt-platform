@@ -1052,6 +1052,7 @@ export function Workbench() {
             status={agents.status}
             onRule={agents.setRule}
             onAllowAgents={agents.allowAgents}
+            sourceOpen={bridgeOpen}
           />
         )}
         {live &&
