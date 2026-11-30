@@ -52,7 +52,8 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
   const { config, data } = context;
   const path = useResolvedPath(context.variables, config.path.trim());
   const needle = useRef<SVGGElement>(null);
-  const reading = useRef<HTMLSpanElement>(null);
+  const reading = useRef<SVGTextElement>(null);
+  const outside = useRef<SVGTextElement>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   const min = Number(config.minValue);
@@ -77,6 +78,7 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
     const topic = topicOfPath(path);
     data.want(topic ? [topic] : []);
     if (reading.current) reading.current.textContent = "";
+    if (outside.current) outside.current.textContent = "";
     if (needle.current) needle.current.style.opacity = "0";
     if (!path) return;
     return watchValues(
@@ -96,7 +98,18 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
               ? found?.found
                 ? valueText(found.value)
                 : ""
-              : dialNumber(number, min, max);
+              : // A figure space holds a minus sign's room, so the digits keep still.
+                `${number >= 0 && min < 0 ? "\u2007" : ""}${dialNumber(number, min, max)}`;
+        // Past an end the needle rests on its stop; the words say which way it is out.
+        if (outside.current)
+          outside.current.textContent =
+            number === null || !Number.isFinite(number)
+              ? ""
+              : number < min
+                ? `below ${dialNumber(min, min, max)}`
+                : number > max
+                  ? `above ${dialNumber(max, min, max)}`
+                  : "";
         if (needle.current) {
           needle.current.style.opacity = number === null ? "0" : "1";
           const angle =
@@ -122,7 +135,7 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
         <>
           <svg
             viewBox={`0 0 ${SIZE} ${SIZE * 0.86}`}
-            className="min-h-0 w-full max-w-[min(100%,420px)] flex-1"
+            className="min-h-0 w-full max-w-[min(100%,420px)] shrink"
             role="img"
             aria-label={`Gauge of ${path}`}
           >
@@ -169,13 +182,30 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
             >
               {dialNumber(max, min, max)}
             </text>
+            {/* The reading under the hub, inside the dial, so it scales with it. */}
+            <text
+              ref={reading}
+              data-testid="gauge-value"
+              x={CENTRE}
+              y={CENTRE + 38}
+              textAnchor="middle"
+              dominantBaseline="central"
+              className={`fill-zinc-900 text-[17px] tabular-nums ${NUMBER}`}
+            />
+            <text
+              ref={outside}
+              data-testid="gauge-outside"
+              x={CENTRE}
+              y={CENTRE + 54}
+              textAnchor="middle"
+              dominantBaseline="central"
+              className="fill-zinc-400 text-[9px] tracking-tight"
+            />
           </svg>
           <span
-            ref={reading}
-            data-testid="gauge-value"
-            className={`-mt-6 text-2xl text-zinc-900 tabular-nums ${NUMBER}`}
-          />
-          <span className="max-w-full truncate text-xs text-zinc-400">
+            className="-mt-1 max-w-full truncate text-xs text-zinc-400"
+            title={path}
+          >
             {path}
           </span>
           {problem && (
