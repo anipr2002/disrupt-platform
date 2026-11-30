@@ -5049,3 +5049,16 @@ hours took two cores.
   opened after the drop cannot know. A precise answer needs the engine to report it.
 - End-to-end runs in a checkout without a `target/` work through a `cargo` shim on the
   `PATH` that runs a prebuilt `disrupt-headless`.
+
+## 2026-11-30: the timeline's tracks
+
+- Reading every message's time from an MCAP's message indexes (not its chunks) for
+  1,288,226 messages over 34 topics, and finding all the gaps with the ledger, took 46 ms
+  (debug build); each view's counts for 34 tracks × 2,400 columns about 3 ms (328 KB).
+  Opening the tracks from the button took 152 ms; zooming, panning and scrubbing held
+  frame gaps of 17 ms median, 19–20 ms p95, in headless WebKit. No cache is needed below
+  about 10 M messages.
+- The times cost 8 bytes a message while a recording is open (10 MB for 1.3 M, about
+  400 MB for 50 M): the 25 GB goal needs a coarser structure built in the background.
+- The timeline is summoned (⌘J) between the dashboard and the playback bar, which stays
+  the collapsed timeline; live tracks show only topics being taken from the source.
