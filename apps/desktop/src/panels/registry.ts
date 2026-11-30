@@ -14,7 +14,9 @@
  *    - `title` and `words`: its name and one line of what it shows, for the menu;
  *    - `sources`: the kinds of source it works on (`context.ts`);
  *    - `defaultConfig`: Foxglove's defaults for its settings, under Foxglove's names;
- *    - `settings(config)`: its settings tree, declared (`settings.ts`), never drawn;
+ *    - `settings(config, topics?)`: its settings tree, declared (`settings.ts`), never
+ *      drawn; given the source's topics where there are any, for a tree that lists
+ *      them as Foxglove's Map does;
  *    - `load`: `() => import("./<type>-panel")`, its component, fetched with
  *      `next/dynamic` the first time a dashboard shows one.
  * 3. Its component takes `{ context }` (`PanelProps`, `context.ts`): its settings and
@@ -33,7 +35,7 @@
 
 import uFuzzy from "@leeoniya/ufuzzy";
 import type { ComponentType } from "react";
-import type { PanelProps, SourceKind } from "./context";
+import type { PanelProps, SourceKind, Topic } from "./context";
 import { foxgloveName } from "./names";
 import type { SettingsTree } from "./settings";
 
@@ -51,8 +53,8 @@ export interface PanelDefinition<
   sources: readonly SourceKind[];
   /** Foxglove's defaults for its settings. */
   defaultConfig: Config;
-  /** Its settings tree for these settings. */
-  settings: (config: Config) => SettingsTree;
+  /** Its settings tree for these settings and the source's topics. */
+  settings: (config: Config, topics?: readonly Topic[]) => SettingsTree;
   /** Its component, fetched the first time a dashboard shows one. */
   load: () => Promise<{ default: ComponentType<PanelProps<Config>> }>;
 }

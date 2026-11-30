@@ -10,6 +10,7 @@ import diagnosticSummary from "./diagnostic-summary";
 import gauge from "./gauge";
 import image from "./image";
 import indicator from "./indicator";
+import map from "./map";
 import markdown from "./markdown";
 import parameters from "./parameters";
 import plot from "./plot";
@@ -36,6 +37,7 @@ export const PANELS: readonly AnyPanel[] = [
   diagnosticSummary,
   diagnosticStatus,
   transformTree,
+  map,
   teleop,
   publish,
   callService,
