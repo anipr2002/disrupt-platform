@@ -37,6 +37,7 @@ import { foxgloveName } from "@/panels/names";
 import { findDefinition } from "@/panels/registry";
 import { SettingsPanel } from "@/panels/settings/settings-panel";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
+import { SidePanel } from "../ui/side-panel";
 import { FOCUS, PILL_BUTTON } from "../ui/styles";
 import { DashboardGrid, type GridHandle, ROOM } from "./grid";
 import {
@@ -433,7 +434,14 @@ export function PanelDashboard({
         }
       />
       {editing && (
-        <div className="w-80 shrink-0">
+        <SidePanel
+          name="settings"
+          open
+          motion="instant"
+          side="right"
+          width="w-80"
+          onDisplaced={() => setSettingsOf(null)}
+        >
           <SettingsPanel
             title={panelTitle(editing)}
             kind={editing.kind === "panel" ? foxgloveName(editing.type) : "Tab"}
@@ -448,7 +456,7 @@ export function PanelDashboard({
             link={source.kind === "machine" ? null : link}
             onClose={() => setSettingsOf(null)}
           />
-        </div>
+        </SidePanel>
       )}
       <PanelMenu
         open={menu !== null}
