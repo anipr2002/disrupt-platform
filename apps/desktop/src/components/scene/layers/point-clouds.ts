@@ -228,8 +228,9 @@ export const pointClouds: SceneLayer = {
     const ask = (cloud: CameraCloud, moment: SceneMoment) => {
       const asked = cloud.asking.next(moment, performance.now());
       if (!asked) {
-        // Too soon for another live cloud: asked again once it is time.
-        const wait = moment.live ? cloud.asking.waitMs(performance.now()) : 0;
+        // Too soon for another cloud: asked again once it is time, for the moment
+        // shown then.
+        const wait = cloud.asking.waitMs(moment, performance.now());
         if (wait > 0)
           cloud.soon(wait, () => {
             if (shown && !disposed) ask(cloud, shown.moment);
@@ -247,7 +248,7 @@ export const pointClouds: SceneLayer = {
             cloud.say(arrived, shown.moment);
             context.redraw();
           }
-          // While live this asks for the next cloud at once.
+          // While live, or playing, this asks for the next cloud, paced.
           const next = cloud.asking.wanted ?? shown?.moment;
           if (next) ask(cloud, next);
         })
