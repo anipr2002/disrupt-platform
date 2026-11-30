@@ -233,3 +233,130 @@ async fn ask_rosapi(client: &rb::Client, service: &str, args: Json) -> Result<Js
         .map_err(|_| format!("rosapi did not answer `{service}` in time"))?
         .map_err(|e| format!("rosapi would not answer `{service}`: {e}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fws::protocol::{ConnectionGraphUpdate, GraphEntry};
+
+    fn entry(name: &str, ids: &[&str]) -> GraphEntry {
+        GraphEntry {
+            name: name.into(),
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+        }
+    }
+
+    fn names(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn update_should_replace_the_ends_it_names_and_keep_the_rest() {
+        let mut graph = Graph::default();
+        graph.apply(&ConnectionGraphUpdate {
+            published_topics: vec![entry("/odom", &["/base"]), entry("/scan", &["/lidar"])],
+            subscribed_topics: vec![entry("/odom", &["/nav"])],
+            advertised_services: vec![entry("/reset", &["/base"])],
+            ..ConnectionGraphUpdate::default()
+        });
+
+        graph.apply(&ConnectionGraphUpdate {
+            published_topics: vec![entry("/odom", &["/base", "/sim"])],
+            ..ConnectionGraphUpdate::default()
+        });
+
+        assert_eq!(graph.topics["/odom"].publishers, names(&["/base", "/sim"]));
+        assert_eq!(graph.topics["/odom"].subscribers, names(&["/nav"]));
+        assert_eq!(graph.topics["/scan"].publishers, names(&["/lidar"]));
+        assert_eq!(graph.services["/reset"], names(&["/base"]));
+    }
+
+    #[test]
+    fn update_should_remove_what_it_names_and_topics_left_with_no_ends() {
+        let mut graph = Graph::default();
+        graph.apply(&ConnectionGraphUpdate {
+            published_topics: vec![entry("/odom", &["/base"]), entry("/scan", &["/lidar"])],
+            advertised_services: vec![entry("/reset", &["/base"])],
+            ..ConnectionGraphUpdate::default()
+        });
+
+        graph.apply(&ConnectionGraphUpdate {
+            published_topics: vec![entry("/scan", &[])],
+            removed_topics: vec!["/odom".into()],
+            removed_services: vec!["/reset".into()],
+            ..ConnectionGraphUpdate::default()
+        });
+
+        assert!(graph.topics.is_empty(), "{:?}", graph.topics);
+        assert!(graph.services.is_empty());
+    }
+
+    #[test]
+    fn graph_should_be_sent_as_topics_and_services_by_name() {
+        let mut graph = Graph::default();
+        graph.apply(&ConnectionGraphUpdate {
+            published_topics: vec![entry("/odom", &["/base"])],
+            subscribed_topics: vec![entry("/odom", &["/nav", "/logger"])],
+            advertised_services: vec![entry("/reset", &["/base"])],
+            ..ConnectionGraphUpdate::default()
+        });
+
+        assert_eq!(
+            graph.to_json(),
+            json!({
+                "topics": [{"name": "/odom", "publishers": ["/base"], "subscribers": ["/logger", "/nav"]}],
+                "services": [{"name": "/reset", "providers": ["/base"]}],
+            })
+        );
+    }
+
+    #[test]
+    fn hold_should_move_its_revision_on_only_when_the_graph_changes() {
+        let mut hold = GraphHold::default();
+        let mut graph = Graph::default();
+        graph.services.insert("/reset".into(), names(&["/base"]));
+
+        hold.set(graph.clone());
+        hold.set(graph.clone());
+        let same = hold.revision;
+        graph.services.insert("/stop".into(), names(&["/base"]));
+        hold.set(graph);
+
+        assert_eq!(same, 1);
+        assert_eq!(hold.revision, 2);
+        assert!(matches!(hold.state, GraphState::Heard { revision: 2, .. }));
+    }
+
+    #[test]
+    fn hold_should_take_an_update_onto_what_it_heard_before() {
+        let mut hold = GraphHold::default();
+        hold.apply(&ConnectionGraphUpdate {
+            published_topics: vec![entry("/odom", &["/base"])],
+            ..ConnectionGraphUpdate::default()
+        });
+
+        hold.apply(&ConnectionGraphUpdate {
+            advertised_services: vec![entry("/reset", &["/base"])],
+            ..ConnectionGraphUpdate::default()
+        });
+
+        let GraphState::Heard { graph, revision } = &hold.state else {
+            panic!("heard: {:?}", hold.state);
+        };
+        assert_eq!(*revision, 2);
+        assert!(graph.topics.contains_key("/odom"));
+        assert!(graph.services.contains_key("/reset"));
+    }
+
+    #[test]
+    fn hold_should_be_wanted_only_while_a_panel_asked_lately() {
+        let mut hold = GraphHold::default();
+        assert!(!hold.wanted());
+
+        hold.asked = Some(Instant::now());
+        assert!(hold.wanted());
+
+        hold.asked = Instant::now().checked_sub(WANTED_FOR + Duration::from_secs(1));
+        assert!(!hold.wanted());
+    }
+}

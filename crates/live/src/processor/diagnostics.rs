@@ -192,3 +192,178 @@ impl Processor for Diagnostics {
         Ok(Answer::Json(json!({ "statuses": statuses })))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{self, Ros1};
+
+    /// `diagnostic_msgs/DiagnosticArray` as ROS 1 defines it.
+    const ARRAY: &str = "Header header\nDiagnosticStatus[] status\n\
+        ================================================================================\n\
+        MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n\
+        ================================================================================\n\
+        MSG: diagnostic_msgs/DiagnosticStatus\nbyte OK=0\nbyte WARN=1\nbyte ERROR=2\nbyte STALE=3\n\
+        byte level\nstring name\nstring message\nstring hardware_id\nKeyValue[] values\n\
+        ================================================================================\n\
+        MSG: diagnostic_msgs/KeyValue\nstring key\nstring value\n";
+
+    fn topic() -> Arc<crate::topic::Topic> {
+        testing::ros1_topic("/diagnostics", "diagnostic_msgs/DiagnosticArray", ARRAY)
+    }
+
+    /// One status: level, name, message, hardware id, values.
+    type Status<'a> = (i8, &'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+    /// One array of statuses.
+    fn array(statuses: &[Status<'_>]) -> Vec<u8> {
+        let mut message = Ros1::default()
+            .u32(0)
+            .time(0)
+            .string("")
+            .len(statuses.len());
+        for (level, name, text, hardware, values) in statuses {
+            message = message
+                .i8(*level)
+                .string(name)
+                .string(text)
+                .string(hardware)
+                .len(values.len());
+            for (key, value) in *values {
+                message = message.string(key).string(value);
+            }
+        }
+        message.done()
+    }
+
+    /// A message received now, so nothing is stale.
+    fn now_message(log_time: u64, data: Vec<u8>) -> Message {
+        Message {
+            received_ns: now_ns(),
+            ..testing::message(&topic(), log_time, data)
+        }
+    }
+
+    fn diagnostics() -> Arc<dyn Processor> {
+        make(&testing::context(&testing::feed()))
+    }
+
+    fn ids(answer: &Json) -> Vec<&str> {
+        answer["statuses"]
+            .as_array()
+            .expect("statuses")
+            .iter()
+            .map(|s| s["id"].as_str().expect("an id"))
+            .collect()
+    }
+
+    #[test]
+    fn statuses_should_be_listed_worst_first_then_by_id() {
+        let diagnostics = diagnostics();
+        diagnostics.take(&[now_message(
+            1,
+            array(&[
+                (0, "battery", "ok", "bms", &[]),
+                (2, "left", "overcurrent", "motor", &[]),
+                (1, "right", "hot", "motor", &[]),
+                (0, "imu", "ok", "board", &[]),
+            ]),
+        )]);
+
+        let answer = testing::ask_json(&*diagnostics, json!({"topic": "/diagnostics"}));
+
+        assert_eq!(
+            ids(&answer),
+            ["motor: left", "motor: right", "bms: battery", "board: imu"]
+        );
+    }
+
+    #[test]
+    fn status_should_keep_its_latest_message_values_and_how_often_it_was_seen() {
+        let diagnostics = diagnostics();
+        diagnostics.take(&[
+            now_message(1, array(&[(1, "left", "warm", "motor", &[("temp", "60")])])),
+            now_message(
+                2,
+                array(&[(0, "left", "cool", "motor", &[("temp", "40"), ("rpm", "0")])]),
+            ),
+        ]);
+
+        let answer = testing::ask_json(&*diagnostics, json!({"topic": "/diagnostics"}));
+
+        let status = &answer["statuses"][0];
+        assert_eq!(status["hardware_id"], "motor");
+        assert_eq!(status["name"], "left");
+        assert_eq!(status["level"], 0);
+        assert_eq!(status["message"], "cool");
+        assert_eq!(status["values"], json!([["temp", "40"], ["rpm", "0"]]));
+        assert_eq!(status["last_ns"], "2");
+        assert_eq!(status["seen"], 2);
+        assert_eq!(status["stale"], false);
+    }
+
+    #[test]
+    fn status_not_heard_for_the_stale_time_should_be_stale_and_worst() {
+        let diagnostics = diagnostics();
+        diagnostics.take(&[
+            // Received at 1970: long gone quiet.
+            testing::message(&topic(), 1, array(&[(0, "imu", "ok", "board", &[])])),
+            now_message(2, array(&[(2, "left", "overcurrent", "motor", &[])])),
+        ]);
+
+        let answer = testing::ask_json(
+            &*diagnostics,
+            json!({"topic": "/diagnostics", "stale_ns": "1000000000"}),
+        );
+
+        assert_eq!(ids(&answer), ["board: imu", "motor: left"]);
+        assert_eq!(answer["statuses"][0]["level"], 3);
+        assert_eq!(answer["statuses"][0]["reported_level"], 0);
+        assert_eq!(answer["statuses"][0]["stale"], true);
+    }
+
+    #[test]
+    fn each_topic_should_keep_its_own_statuses() {
+        let diagnostics = diagnostics();
+        let other =
+            testing::ros1_topic("/diagnostics_agg", "diagnostic_msgs/DiagnosticArray", ARRAY);
+        diagnostics.take(&[
+            now_message(1, array(&[(0, "imu", "ok", "board", &[])])),
+            Message {
+                received_ns: now_ns(),
+                ..testing::message(&other, 1, array(&[(0, "gps", "ok", "board", &[])]))
+            },
+        ]);
+
+        let answer = testing::ask_json(&*diagnostics, json!({"topic": "/diagnostics_agg"}));
+
+        assert_eq!(ids(&answer), ["board: gps"]);
+    }
+
+    #[test]
+    fn restart_should_forget_every_status() {
+        let diagnostics = diagnostics();
+        diagnostics.take(&[now_message(1, array(&[(0, "imu", "ok", "board", &[])]))]);
+
+        diagnostics.restart(&Restart {
+            why: crate::processor::Why::Opened,
+            at_ns: None,
+            epoch: 2,
+        });
+        let answer = testing::ask_json(&*diagnostics, json!({"topic": "/diagnostics"}));
+
+        assert_eq!(answer["statuses"], json!([]));
+    }
+
+    #[test]
+    fn stale_time_that_is_not_a_number_should_be_refused() {
+        let diagnostics = diagnostics();
+
+        let refused = testing::ask(&*diagnostics, json!({"topic": "/d", "stale_ns": "soon"})).err();
+
+        assert_eq!(
+            refused.as_deref(),
+            Some("stale_ns must be a whole number in a string")
+        );
+    }
+}

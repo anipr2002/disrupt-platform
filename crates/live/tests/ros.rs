@@ -653,3 +653,68 @@ async fn ros1_rosbridge_should_set_a_parameter_and_read_it_back() {
     }
     sets_and_reads_the_parameter(NOETIC_ROSBRIDGE).await;
 }
+
+/// Topic Graph's graph of the bridge, once it shows the fixture node publishing its
+/// greeting and answering its service.
+async fn graph_of(bridge: Bridge) -> Value {
+    let (sources, _) = connected(bridge, Arc::new(Engine::new(100))).await;
+    let viewer = sources.viewer();
+    // Subscribing makes the bridge's own node change the ROS graph, which foxglove_bridge
+    // must see before it sends more than the empty graph it first answers with.
+    viewer.want("raw", vec!["/fixture/greeting".into()]);
+    let mut last = Value::Null;
+    let found = tokio::time::timeout(WAIT, async {
+        loop {
+            let answer = ask(&viewer, "graph", "topic_graph", json!({})).await;
+            let has = |list: &str, name: &str, ends: &str| {
+                answer[list].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["name"] == name
+                            && item[ends]
+                                .as_array()
+                                .is_some_and(|ids| ids.iter().any(|id| id == "/fixture"))
+                    })
+                })
+            };
+            if answer["state"] == "graph"
+                && has("topics", "/fixture/greeting", "publishers")
+                && has("services", "/fixture/set_flag", "providers")
+            {
+                return answer;
+            }
+            last = answer;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    found.unwrap_or_else(|_| panic!("no graph with the fixture node within {WAIT:?}: {last}"))
+}
+
+#[tokio::test]
+async fn ros2_bridge_should_give_the_connection_graph_of_its_nodes() {
+    if ros(JAZZY) {
+        let graph = graph_of(JAZZY).await;
+        assert!(graph["revision"].as_u64().is_some_and(|r| r >= 1));
+    }
+}
+
+#[tokio::test]
+async fn ros1_bridge_should_give_the_connection_graph_of_its_nodes() {
+    if ros(NOETIC) {
+        graph_of(NOETIC).await;
+    }
+}
+
+#[tokio::test]
+async fn ros2_rosbridge_should_give_the_graph_rosapi_gives() {
+    if ros(JAZZY_ROSBRIDGE) {
+        graph_of(JAZZY_ROSBRIDGE).await;
+    }
+}
+
+#[tokio::test]
+async fn ros1_rosbridge_should_give_the_graph_rosapi_gives() {
+    if ros(NOETIC_ROSBRIDGE) {
+        graph_of(NOETIC_ROSBRIDGE).await;
+    }
+}
