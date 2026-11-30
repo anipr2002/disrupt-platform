@@ -15,6 +15,9 @@ const ROW_HEIGHT = 44;
 /** How often the topics and their rates are asked for while the list is open. */
 const ASK_EVERY_MS = 1000;
 
+/** The name the list says what it wants under, as a panel says its own. */
+const LIST_WANTS = "topics-list";
+
 /** The list's element id, for the button that shows and hides it. */
 export const TOPICS_ID = "bridge-topics";
 
@@ -70,6 +73,29 @@ export function TopicsPanel({
       clearInterval(timer);
     };
   }, [link, open]);
+
+  // While open, the list takes every readable topic, as a panel takes its own, so each
+  // one's rate is known. A recording has no rates, only counts, so nothing is taken.
+  const taken = useMemo(
+    () =>
+      (topics ?? [])
+        .filter((t) => !t.problem)
+        .map((t) => t.topic)
+        .sort()
+        .join("\n"),
+    [topics],
+  );
+  const takes = open && kind !== "files";
+  useEffect(() => {
+    if (!takes) return;
+    link.sourceWant(LIST_WANTS, taken ? taken.split("\n") : []).catch(() => {});
+  }, [link, takes, taken]);
+  useEffect(() => {
+    if (!takes) return;
+    return () => {
+      link.sourceWant(LIST_WANTS, []).catch(() => {});
+    };
+  }, [link, takes]);
 
   const found = useMemo(
     () => (topics ? findTopics(topics, query) : []),
