@@ -544,10 +544,15 @@ impl Processor for Videos {
                 && waiting_for_key
                 && after.is_none_or(|after| after < stream.mark)
             {
+                // Frames that could not be read are why none is a keyframe yet.
+                let problem = state
+                    .failures
+                    .get(&topic.name)
+                    .and_then(|failures| failures.last.clone());
                 return Ok(Answer::Json(json!({
                     "seq": stream.mark.to_string(),
                     "waiting": "keyframe",
-                    "problem": Json::Null,
+                    "problem": problem,
                 })));
             }
             let left = deadline.checked_duration_since(Instant::now());
@@ -599,5 +604,522 @@ impl Processor for Videos {
                 until_ns: None,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bitstream::tests::{access_units, fixture};
+    use super::*;
+    use crate::source::Feed;
+    use crate::testing::{self, Ros1};
+
+    const DEFINITION: &str = "time timestamp\nstring frame_id\nuint8[] data\nstring format\n";
+    const SCHEMA: &str = "foxglove_msgs/CompressedVideo";
+    const TOPIC: &str = "/camera/h264";
+    /// Log times of the frames of a recording: a frame every 100 ms from 1 s.
+    const START: u64 = 1_000_000_000;
+    const EVERY: u64 = 100_000_000;
+
+    fn topic() -> Arc<Topic> {
+        testing::ros1_topic(TOPIC, SCHEMA, DEFINITION)
+    }
+
+    fn frame_message(format: &str, stamp_ns: u64, data: &[u8]) -> Vec<u8> {
+        Ros1::default()
+            .time(stamp_ns)
+            .string("camera")
+            .bytes(data)
+            .string(format)
+            .done()
+    }
+
+    /// Video seeing a live source offering `topic` and `/greeting`.
+    fn live() -> (Feed, Arc<dyn Processor>) {
+        let feed = testing::feed();
+        feed.open(
+            Some("ws://robot:8765".into()),
+            None,
+            vec![
+                topic(),
+                testing::ros1_topic("/greeting", "std_msgs/String", "string data\n"),
+            ],
+        );
+        let videos = make(&testing::context(&feed));
+        (feed, videos)
+    }
+
+    /// The frames of `file`, an H.264 stream from a real encoder, as messages of
+    /// `topic` stamped 5 ms before they were logged.
+    fn h264(file: &str, topic: &Arc<Topic>) -> Vec<Message> {
+        access_units(&fixture(file), false)
+            .into_iter()
+            .enumerate()
+            .map(|(i, unit)| {
+                let log_time = START + EVERY * i as u64;
+                let data = frame_message("h264", log_time - 5_000_000, &unit);
+                testing::message(topic, log_time, data)
+            })
+            .collect()
+    }
+
+    /// One frame of an answer, as the panel reads it.
+    #[derive(Debug, PartialEq)]
+    struct Sent {
+        seq: u64,
+        log_time: u64,
+        stamp: u64,
+        key: bool,
+        codec: String,
+        data: Vec<u8>,
+    }
+
+    /// An answer of frames read back as `DVD1` lays it out: whether it starts over
+    /// from a keyframe, and its frames.
+    fn frames(bytes: &[u8]) -> (bool, Vec<Sent>) {
+        let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4"));
+        let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8"));
+        assert_eq!(&bytes[..4], b"DVD1");
+        let count = u32_at(4);
+        assert_eq!(&bytes[9..12], &[0, 0, 0]);
+        let fresh = match bytes[8] {
+            0 => false,
+            1 => true,
+            other => panic!("fresh is {other}"),
+        };
+        let mut at = 12;
+        let mut sent = Vec::new();
+        for _ in 0..count {
+            let codec_len = usize::from(bytes[at + 25]);
+            assert_eq!(&bytes[at + 26..at + 28], &[0, 0]);
+            let length = usize::try_from(u32_at(at + 28)).expect("fits");
+            let codec = &bytes[at + 32..at + 32 + codec_len];
+            let data = &bytes[at + 32 + codec_len..at + 32 + codec_len + length];
+            sent.push(Sent {
+                seq: u64_at(at),
+                log_time: u64_at(at + 8),
+                stamp: u64_at(at + 16),
+                key: bytes[at + 24] == 1,
+                codec: String::from_utf8(codec.to_vec()).expect("ASCII"),
+                data: data.to_vec(),
+            });
+            at += 32 + codec_len + length;
+        }
+        assert_eq!(at, bytes.len(), "nothing after the frames");
+        (fresh, sent)
+    }
+
+    /// Each frame's log time, as a frame number of the recording.
+    fn numbers(sent: &[Sent]) -> Vec<u64> {
+        sent.iter().map(|f| (f.log_time - START) / EVERY).collect()
+    }
+
+    fn unit_of(message: &Message) -> Vec<u8> {
+        match frame_of(&message.topic, &message.data) {
+            Ok((_, _, data)) => data,
+            Err(why) => panic!("{why}"),
+        }
+    }
+
+    #[test]
+    fn live_topic_should_say_it_waits_for_a_keyframe_until_one_comes() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        // Frames 1 to 4 follow a keyframe this app never had.
+        videos.take(&messages[1..5]);
+
+        let answer = testing::ask_json(&*videos, json!({"topic": TOPIC}));
+
+        assert_eq!(answer["waiting"], "keyframe");
+        assert_eq!(answer["problem"], Json::Null);
+        assert!(answer["seq"].is_string());
+    }
+
+    #[test]
+    fn keyframe_should_be_sent_with_its_codec_and_the_frames_after_it_as_they_came() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        videos.take(&messages[1..8]);
+
+        let (fresh, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        assert!(fresh);
+        assert_eq!(numbers(&sent), [5, 6, 7]);
+        assert!(sent[0].key);
+        assert_eq!(sent[0].codec, "avc1.42c00d");
+        assert!(!sent[1].key && sent[1].codec.is_empty());
+        for (frame, message) in sent.iter().zip(&messages[5..8]) {
+            assert_eq!(frame.data, unit_of(message));
+            assert_eq!(frame.stamp, message.log_time - 5_000_000);
+        }
+        assert!(sent.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+    }
+
+    #[test]
+    fn frame_without_a_timestamp_should_be_stamped_with_its_log_time() {
+        let (_feed, videos) = live();
+        let unit = access_units(&fixture("h264-x264.h264"), false).remove(0);
+        videos.take(&[testing::message(
+            &topic(),
+            START,
+            frame_message("h264", 0, &unit),
+        )]);
+
+        let (_, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        assert_eq!(sent[0].stamp, START);
+    }
+
+    #[test]
+    fn panel_that_has_the_last_frame_sent_should_be_sent_only_the_newer_ones() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        videos.take(&messages[..2]);
+        let (_, first) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+        videos.take(&messages[2..4]);
+
+        let after = first[1].seq.to_string();
+        let (fresh, sent) = frames(&testing::ask_binary(
+            &*videos,
+            json!({"topic": TOPIC, "after": after}),
+        ));
+
+        assert!(!fresh);
+        assert_eq!(numbers(&sent), [2, 3]);
+    }
+
+    #[test]
+    fn panel_that_missed_the_last_frame_before_a_keyframe_should_start_again_from_it() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        videos.take(&messages[..4]);
+        let (_, first) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+        // Frame 4 comes and goes before the panel asks again: it never has it.
+        videos.take(&messages[4..7]);
+
+        let after = first[3].seq.to_string();
+        let answer = testing::ask_binary(&*videos, json!({"topic": TOPIC, "after": after}));
+        let (fresh, sent) = frames(&answer);
+
+        assert!(fresh);
+        assert_eq!(numbers(&sent), [5, 6]);
+    }
+
+    #[test]
+    fn panel_that_had_the_last_frame_before_a_keyframe_should_go_on_from_it() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        videos.take(&messages[..5]);
+        let (_, first) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+        videos.take(&messages[5..7]);
+
+        let after = first[4].seq.to_string();
+        let answer = testing::ask_binary(&*videos, json!({"topic": TOPIC, "after": after}));
+        let (fresh, sent) = frames(&answer);
+
+        assert!(!fresh);
+        assert_eq!(numbers(&sent), [5, 6]);
+    }
+
+    #[test]
+    fn next_keyframe_should_let_go_of_the_frames_before_it() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        videos.take(&messages);
+
+        let (fresh, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        assert!(fresh);
+        assert_eq!(numbers(&sent), [5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn keyframe_from_videotoolbox_should_be_sent_saying_no_frame_is_reordered() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-videotoolbox.h264", &topic());
+        videos.take(&messages[..2]);
+
+        let (_, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        let key = unit_of(&messages[0]);
+        assert_ne!(sent[0].data, key);
+        assert_eq!(Some(sent[0].data.clone()), bitstream::no_reordering(&key));
+        assert_eq!(sent[0].codec, "avc1.4d000d");
+        assert_eq!(sent[1].data, unit_of(&messages[1]));
+    }
+
+    #[test]
+    fn panel_with_every_frame_should_be_told_nothing_newer_came() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        videos.take(&messages[..2]);
+        let (_, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+        let after = sent[1].seq.to_string();
+        let started = Instant::now();
+
+        let answer = testing::ask_json(&*videos, json!({"topic": TOPIC, "after": after}));
+
+        assert!(started.elapsed() >= LATEST_WAIT - Duration::from_millis(50));
+        assert_eq!(
+            answer,
+            json!({"seq": after, "waiting": null, "problem": null})
+        );
+    }
+
+    #[test]
+    fn panel_waiting_for_newer_frames_should_be_answered_as_soon_as_one_comes() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        videos.take(&messages[..1]);
+        let (_, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+        let later = Arc::clone(&videos);
+        let next = messages[1].clone();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            later.take(&[next]);
+        });
+        let started = Instant::now();
+
+        let after = sent[0].seq.to_string();
+        let answer = testing::ask_binary(&*videos, json!({"topic": TOPIC, "after": after}));
+
+        sender.join().expect("sent");
+        assert!(started.elapsed() < LATEST_WAIT);
+        assert_eq!(numbers(&frames(&answer).1), [1]);
+    }
+
+    #[test]
+    fn restart_should_answer_a_waiting_panel_at_once_with_nothing() {
+        let (_feed, videos) = live();
+        let messages = h264("h264-x264.h264", &topic());
+        videos.take(&messages[..1]);
+        let (_, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+        let after = sent[0].seq.to_string();
+        let later = Arc::clone(&videos);
+        let restarting = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            later.restart(&Restart {
+                why: Why::Reconnected,
+                at_ns: None,
+                epoch: 2,
+            });
+        });
+        let started = Instant::now();
+
+        let answer = testing::ask_json(&*videos, json!({"topic": TOPIC, "after": after}));
+
+        restarting.join().expect("restarted");
+        assert!(started.elapsed() < LATEST_WAIT);
+        assert_eq!(answer["waiting"], Json::Null);
+    }
+
+    #[test]
+    fn frame_that_cannot_be_read_should_be_counted_and_said() {
+        let (_feed, videos) = live();
+        let topic = topic();
+        videos.take(&[
+            testing::message(&topic, START, frame_message("mjpeg", 0, &[1, 2])),
+            testing::message(&topic, START + 1, vec![1, 2, 3]),
+        ]);
+
+        let problems = videos.problems();
+        let started = Instant::now();
+        let answer = testing::ask_json(&*videos, json!({"topic": TOPIC}));
+
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].count, Some(2));
+        assert_eq!(problems[0].topic.as_deref(), Some(TOPIC));
+        assert!(
+            problems[0]
+                .message
+                .starts_with("2 video frames on `/camera/h264` could not be read: "),
+            "{}",
+            problems[0].message
+        );
+        assert!(started.elapsed() < LATEST_WAIT / 2);
+        assert_eq!(answer["waiting"], "keyframe");
+        assert!(answer["problem"].is_string(), "{answer}");
+    }
+
+    #[test]
+    fn format_this_app_does_not_play_should_say_so() {
+        let topic = topic();
+
+        let why = frame_of(&topic, &frame_message("mjpeg", 0, &[1])).err();
+
+        assert_eq!(
+            why.as_deref(),
+            Some("`mjpeg` is not a video format this app plays")
+        );
+    }
+
+    #[test]
+    fn topic_the_source_does_not_offer_should_be_refused_naming_it() {
+        let (_feed, videos) = live();
+
+        let refused = testing::ask(&*videos, json!({"topic": "/nowhere"})).err();
+
+        assert_eq!(
+            refused.as_deref(),
+            Some("The source offers no topic `/nowhere` now")
+        );
+    }
+
+    #[test]
+    fn topic_that_is_not_video_should_be_refused_naming_its_type() {
+        let (_feed, videos) = live();
+
+        let refused = testing::ask(&*videos, json!({"topic": "/greeting"})).err();
+
+        assert_eq!(
+            refused.as_deref(),
+            Some("`/greeting` is std_msgs/String, not compressed video")
+        );
+    }
+
+    #[test]
+    fn messages_of_other_topics_should_be_passed_over() {
+        let (_feed, videos) = live();
+        let greeting = testing::ros1_topic("/greeting", "std_msgs/String", "string data\n");
+
+        videos.take(&[testing::message(
+            &greeting,
+            START,
+            Ros1::default().string("hi").done(),
+        )]);
+
+        assert!(videos.problems().is_empty());
+    }
+
+    /// Video seeing a recording of `messages` on `topic`, kept in `folder`.
+    fn recording(folder: &tempfile::TempDir, messages: &[Message]) -> (Feed, Arc<dyn Processor>) {
+        let file = folder.path().join("video.mcap");
+        let frames: Vec<(u64, Vec<u8>)> = messages
+            .iter()
+            .map(|message| (message.log_time, message.data.to_vec()))
+            .collect();
+        testing::write_mcap_ros1(&file, &[(TOPIC, SCHEMA, DEFINITION, frames)]);
+        let path = file.to_string_lossy().into_owned();
+        let recorded = crate::files::open_recorded(std::slice::from_ref(&path)).expect("opens");
+        let feed = testing::feed();
+        feed.open(Some(path), Some(Arc::new(recorded)), vec![topic()]);
+        feed.set_wanted([TOPIC.to_string()].into());
+        let videos = make(&testing::context(&feed));
+        (feed, videos)
+    }
+
+    #[test]
+    fn topic_first_wanted_in_a_recording_should_be_read_back_from_the_keyframe_before() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let messages = h264("h264-x264.h264", &topic());
+        let (_feed, videos) = recording(&folder, &messages);
+
+        // Playing, the first frame handed on is frame 7.
+        videos.take(&messages[7..8]);
+        let (fresh, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        assert!(fresh);
+        assert_eq!(numbers(&sent), [5, 6, 7]);
+        assert_eq!(sent[0].codec, "avc1.42c00d");
+    }
+
+    #[test]
+    fn frames_read_back_should_not_be_taken_again_when_the_source_hands_them_on() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let messages = h264("h264-x264.h264", &topic());
+        let (_feed, videos) = recording(&folder, &messages);
+        videos.take(&messages[7..8]);
+
+        videos.take(&messages[7..9]);
+        let (_, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        assert_eq!(numbers(&sent), [5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn recording_shown_before_the_panel_asked_should_be_read_back_to_the_moment_shown() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let messages = h264("h264-x264.h264", &topic());
+        let (_feed, videos) = recording(&folder, &messages);
+        videos.restart(&Restart {
+            why: Why::Seek,
+            at_ns: Some(START + 3 * EVERY),
+            epoch: 2,
+        });
+
+        let (fresh, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        assert!(fresh);
+        assert_eq!(numbers(&sent), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn seek_should_read_back_a_topic_a_panel_asked_for_from_the_keyframe_before() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let messages = h264("h264-x264.h264", &topic());
+        let (_feed, videos) = recording(&folder, &messages);
+        videos.take(&messages[..2]);
+        let _ = testing::ask_binary(&*videos, json!({"topic": TOPIC}));
+
+        videos.restart(&Restart {
+            why: Why::Seek,
+            at_ns: Some(START + 8 * EVERY),
+            epoch: 2,
+        });
+        let (fresh, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        assert!(fresh);
+        assert_eq!(numbers(&sent), [5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn seek_to_before_the_first_keyframe_should_say_at_once_that_it_waits_for_one() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let messages = h264("h264-x264.h264", &topic());
+        let (_feed, videos) = recording(&folder, &messages);
+        videos.take(&messages[..2]);
+        let (_, before) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        videos.restart(&Restart {
+            why: Why::Seek,
+            at_ns: Some(START - EVERY),
+            epoch: 2,
+        });
+        let started = Instant::now();
+        let after = before[1].seq.to_string();
+        let answer = testing::ask_json(&*videos, json!({"topic": TOPIC, "after": after}));
+
+        assert!(started.elapsed() < LATEST_WAIT / 2);
+        assert_eq!(answer["waiting"], "keyframe");
+        let mark: u64 = answer["seq"]
+            .as_str()
+            .expect("a seq")
+            .parse()
+            .expect("a number");
+        assert!(mark > before[1].seq);
+    }
+
+    #[test]
+    fn keyframe_further_back_than_five_seconds_should_be_found_by_looking_further() {
+        let folder = tempfile::tempdir().expect("a folder");
+        // A frame every 2 s: the keyframes are 10 s apart.
+        let messages: Vec<Message> = h264("h264-x264.h264", &topic())
+            .into_iter()
+            .enumerate()
+            .map(|(i, message)| Message {
+                log_time: START + 2_000_000_000 * i as u64,
+                ..message
+            })
+            .collect();
+        let (_feed, videos) = recording(&folder, &messages);
+
+        videos.take(&messages[9..10]);
+        let (_, sent) = frames(&testing::ask_binary(&*videos, json!({"topic": TOPIC})));
+
+        let numbers: Vec<u64> = sent
+            .iter()
+            .map(|f| (f.log_time - START) / 2_000_000_000)
+            .collect();
+        assert_eq!(numbers, [5, 6, 7, 8, 9]);
     }
 }

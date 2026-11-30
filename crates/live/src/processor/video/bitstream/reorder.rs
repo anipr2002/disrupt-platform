@@ -13,7 +13,7 @@ use super::Bits;
 
 impl Bits<'_> {
     /// An unsigned Exp-Golomb number, `ue(v)`.
-    fn ue(&mut self) -> Option<u64> {
+    pub(super) fn ue(&mut self) -> Option<u64> {
         let mut zeros = 0;
         while self.bit()? == 0 {
             zeros += 1;
@@ -104,7 +104,7 @@ fn hrd(bits: &mut Bits<'_>) -> Option<()> {
 /// restriction follows: the bit position to write from, whether a VUI was present, and
 /// the stream's `max_num_ref_frames`. `None` when the SPS already restricts the
 /// bitstream, or cannot be read.
-fn restriction_at(rbsp: &[u8]) -> Option<(usize, bool, u64)> {
+pub(super) fn restriction_at(rbsp: &[u8]) -> Option<(usize, bool, u64)> {
     let mut bits = Bits::new(rbsp);
     let profile = bits.bits(8)?;
     bits.skip(16);
