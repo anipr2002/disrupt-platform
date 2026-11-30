@@ -156,6 +156,16 @@ export const NO_VARIABLES: PanelVariables = {
   subscribe: () => () => {},
 };
 
+/**
+ * The dashboard's user scripts (`src/lib/user-scripts/`): TypeScript kept with the
+ * dashboard under Foxglove's `userNodes`, each turning input topics into an output
+ * topic every panel can show. Only the User Scripts panel changes them. Given where the
+ * source has topics.
+ */
+export type { ScriptsStore as PanelScripts } from "@/lib/user-scripts/scripts-store";
+
+import type { ScriptsStore as PanelScripts } from "@/lib/user-scripts/scripts-store";
+
 /** Everything a panel is given. */
 export interface PanelContext<Config extends object = Record<string, unknown>> {
   /** The panel's id in the dashboard. */
@@ -179,6 +189,8 @@ export interface PanelContext<Config extends object = Record<string, unknown>> {
   act?: PanelAct;
   /** The dashboard's variables, which its message paths read as `$name`. */
   variables: PanelVariables;
+  /** The dashboard's user scripts; absent where the source has no topics. */
+  scripts?: PanelScripts;
 }
 
 /** What a panel's component is given. */

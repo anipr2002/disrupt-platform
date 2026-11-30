@@ -632,4 +632,28 @@ mod tests {
 
         assert!(refused.is_err_and(|why| why.contains("take")));
     }
+
+    #[test]
+    fn take_fixture_should_be_what_the_encoder_writes() {
+        let feed = feed();
+        let scripts = make(&context(&feed));
+        scripts.restart(&Restart {
+            why: Why::Seek,
+            at_ns: Some(0),
+            epoch: 3,
+        });
+        take(&*scripts, &["/img", "/v"]);
+        let data = crate::testing::Ros1::default().bytes(&[1, 2, 3, 4]).done();
+
+        scripts.take(&[
+            message(&pixels(), 1_000_000_007, data),
+            message(&vector(), 2_000_000_000, v(0.5)),
+        ]);
+        let Ok(Answer::Binary(bytes)) = ask(&*scripts, json!({"take": true}), &["/img", "/v"])
+        else {
+            panic!("bytes");
+        };
+
+        crate::testing::fixture("answers/user_scripts.bin", &bytes);
+    }
 }

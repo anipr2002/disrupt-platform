@@ -100,6 +100,38 @@ export interface Dashboard {
    * when it has none.
    */
   globalVariables?: Record<string, unknown>;
+  /**
+   * Its user scripts, by id, as Foxglove keeps a layout's (`userNodes`): TypeScript that
+   * turns input topics into an output topic (`src/lib/user-scripts/`); left out when it
+   * has none.
+   */
+  userNodes?: Record<string, UserNode>;
+}
+
+/**
+ * A user script as a layout keeps it. Whatever else Foxglove wrote beside its name and
+ * code is kept as it was, though not named here.
+ */
+export interface UserNode {
+  name: string;
+  sourceCode: string;
+}
+
+/** The user scripts in `value` that have a name and code, in their order. */
+export function readUserNodes(value: unknown): Record<string, UserNode> {
+  if (!isObject(value)) return {};
+  const out: Record<string, UserNode> = {};
+  for (const [id, script] of Object.entries(value)) {
+    if (
+      id !== "" &&
+      isObject(script) &&
+      typeof script.name === "string" &&
+      typeof script.sourceCode === "string"
+    ) {
+      out[id] = script as unknown as UserNode;
+    }
+  }
+  return out;
 }
 
 /** Where on a panel something is dropped: one of its edges, or its middle. */
@@ -1453,11 +1485,13 @@ export function loadDashboard(value: unknown): Dashboard | null {
       ? value.name.trim().slice(0, LONGEST_NAME)
       : "Dashboard";
   const globalVariables = readVariables(value.globalVariables);
+  const userNodes = readUserNodes(value.userNodes);
   return {
     id: value.id,
     name,
     layout: readNode(value.layout, 1, new Set()),
     ...(Object.keys(globalVariables).length > 0 ? { globalVariables } : {}),
+    ...(Object.keys(userNodes).length > 0 ? { userNodes } : {}),
   };
 }
 

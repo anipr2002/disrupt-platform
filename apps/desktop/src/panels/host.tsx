@@ -16,6 +16,7 @@ import type {
   PanelData,
   PanelMoment,
   PanelProps,
+  PanelScripts,
   PanelVariables,
   Source,
   Topic,
@@ -35,6 +36,8 @@ export interface PanelEnvironment {
   act?: PanelAct;
   /** The dashboard's variables. */
   variables: PanelVariables;
+  /** The dashboard's user scripts; absent where the source has no topics. */
+  scripts?: PanelScripts;
 }
 
 /** Each panel's component, fetched the first time a dashboard shows one of its type. */
@@ -96,6 +99,7 @@ export function RegistryPanel({
       data,
       act: environment.act,
       variables: environment.variables,
+      scripts: environment.scripts,
     }),
     [
       panel.id,
@@ -107,6 +111,7 @@ export function RegistryPanel({
       data,
       environment.act,
       environment.variables,
+      environment.scripts,
     ],
   );
 

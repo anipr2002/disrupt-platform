@@ -419,6 +419,26 @@ describe("shownPanels", () => {
 });
 
 describe("loadDashboard", () => {
+  it("should keep the user scripts that have a name and code, and leave out the rest", () => {
+    const read = loadDashboard({
+      id: "d1",
+      name: "Bench",
+      layout: null,
+      userNodes: {
+        s1: { name: "Doubled", sourceCode: "x", extra: 1 },
+        s2: { name: "No code" },
+        s3: "not a script",
+      },
+    });
+
+    expect(read?.userNodes).toEqual({
+      s1: { name: "Doubled", sourceCode: "x", extra: 1 },
+    });
+    expect(loadDashboard({ id: "d2", name: "B", layout: null })).not.toHaveProperty(
+      "userNodes",
+    );
+  });
+
   it("should read back what it wrote", () => {
     const dashboard = {
       id: "d1",

@@ -2409,6 +2409,45 @@ export class DataLink {
     return { epoch: reply.epoch, body: reply.body };
   }
 
+  /**
+   * The output topics this window's user scripts write from now on, replacing what it
+   * said before, each with its type's name and JSON Schema. Gives, for each in turn,
+   * null when taken or why it was refused.
+   */
+  async sourceScripts(
+    outputs: readonly { topic: string; schemaName: string; schema: string }[],
+  ): Promise<(string | null)[]> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_scripts",
+      outputs: outputs.map((o) => ({
+        topic: o.topic,
+        schema_name: o.schemaName,
+        schema: o.schema,
+      })),
+    })) as unknown as { taken: (string | null)[] };
+    return reply.taken;
+  }
+
+  /**
+   * Hands what this window's user scripts returned to every panel's processor, unless
+   * the processors started over since `epoch`. Gives how many were handed on.
+   */
+  async sourceScriptMessages(
+    epoch: number,
+    messages: readonly { topic: string; logTimeNs: bigint; message: unknown }[],
+  ): Promise<number> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_script_messages",
+      epoch,
+      messages: messages.map((m) => ({
+        topic: m.topic,
+        log_time_ns: m.logTimeNs.toString(),
+        message: m.message,
+      })),
+    })) as unknown as { handed: number };
+    return reply.handed;
+  }
+
   /** Changes playback of the files open; what is left out stays as it is. */
   async playback(change: {
     playing?: boolean;

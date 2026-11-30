@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sceneKey } from "@/lib/scene/tools";
 import { clickKey } from "@/panels/3d/click";
+import { isScriptSaveKey } from "@/panels/user-scripts/scripts";
 import { isTimelineKey, zoomKey } from "../timeline/keys";
 import { isPaletteKey } from "./command-palette";
 import { isSaveKey } from "./config";
@@ -45,6 +46,7 @@ describe("shortcutGroups", () => {
       "Recordings",
       "Timeline",
       "3D panel",
+      "User Scripts panel",
     ]);
   });
 
@@ -113,6 +115,14 @@ describe("shortcutGroups", () => {
     expect(
       isTimelineKey(pressOf(keysFor(mac, "Show or hide the timeline")), mac),
     ).toBe(true);
+  });
+
+  it("should list the key the User Scripts panel saves a script with", () => {
+    for (const mac of [true, false]) {
+      expect(
+        isScriptSaveKey(pressOf(keysFor(mac, "Save the script and run it")), mac),
+      ).toBe(true);
+    }
   });
 
   it("should list the keys the 3D panel's click tools take", () => {

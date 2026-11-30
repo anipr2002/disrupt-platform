@@ -88,6 +88,10 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
         { keys: ["Esc"], does: "Stop measuring or publishing" },
       ],
     },
+    {
+      title: "User Scripts panel",
+      shortcuts: [{ keys: [cmd, "S"], does: "Save the script and run it" }],
+    },
   ];
 }
 
