@@ -5007,3 +5007,20 @@ hours took two cores.
   subscriptions nothing did, so its rates stayed blank.
 - A recording's Plot shows the 10 s before the cursor where Foxglove's shows the whole
   recording, and its legend reads only under the pointer: to compare with Foxglove.
+
+## 2026-11-30: the Scene playing a past moment, and a WebKit page that froze
+
+- Measured in the scene benchmark (production build, WebKit, 125 frames, three clouds
+  of 921,600 points, a moving arm): playing a past moment costs 5.2 ms of main thread a
+  frame against 4.2 ms live, frame gaps p50/p95 17/21 ms, and a click shows in about
+  33 ms. No speed-up was needed.
+- `scene-page.spec.ts`'s playback failures were partly the test's own stopwatch, started
+  after Playwright's round trips (110–220 ms under load); it now reads the moment twice
+  by the page's own clock. The rest is a rare complete freeze of the WebKit page seen
+  only in the full suite: it plays normally for about 0.3 s, then answers nothing, not
+  even an `evaluate`, while the engine answers in milliseconds. Not reproduced in 50
+  throttled Chrome rounds or 96 rounds of four WebKit pages. Next time, catch it in the
+  act; past-moment clouds are fetched back to back where live ones are held to ten a
+  second, an unconfirmed lead.
+- An episode's note came back empty because the name's save answer re-rendered the
+  note field from the engine's copy; fields now keep their draft while focused.
