@@ -45,6 +45,8 @@ const STATUS_EVERY_MS = 1000;
 const MAX_BUCKETS = 8192;
 /** Room each time label needs, in CSS pixels. */
 const TIME_TICK_SPACING = 140;
+/** Half the width of one character of a time label, 11 px Inter, in CSS pixels. */
+const LABEL_HALF_CHAR = 3.3;
 /** Room each value label needs. */
 const VALUE_TICK_SPACING = 30;
 /** How far the pointer moves before a press on a plot pans it. */
@@ -240,8 +242,16 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         '[data-testid="plot-readout"]',
       )) {
         const reading = byPath.get(span.dataset.path ?? "");
-        if (reading) writeReading(span, describeAt(reading));
-        else if (span.dataset.text !== undefined) {
+        if (reading) {
+          // "gap" is the trace panel's word; here nothing came in that column of time.
+          const said = describeAt(reading);
+          const none = said === "gap";
+          writeReading(span, none ? "no data" : said);
+          span.classList.toggle("text-zinc-400", none);
+          span.classList.toggle("text-zinc-900", !none);
+          // Words stay in Inter; only numbers are set in mono.
+          span.classList.toggle("font-mono", !none);
+        } else if (span.dataset.text !== undefined) {
           // Nothing to read: the reading's fixed-width boxes give their room back.
           span.replaceChildren();
           delete span.dataset.text;
@@ -348,7 +358,16 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
             utcOffsetNs(),
           );
           run.ticks = ticks.map((t) => t.x);
-          if (timeRef.current) writeTimeAxis(timeRef.current, ticks);
+          // A label that would be cut by either edge is left off; its grid line stays.
+          if (timeRef.current)
+            writeTimeAxis(
+              timeRef.current,
+              ticks.filter((t) => {
+                const half = t.label.length * LABEL_HALF_CHAR + 2;
+                const x = t.x * box.width;
+                return x >= half && x <= box.width - half;
+              }),
+            );
         }
         const follow = followRef.current;
         if (follow) follow.hidden = view.endNs === null;
@@ -538,15 +557,19 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
             "focus-visible:shadow-[inset_0_0_0_2px_rgba(165,180,252,1)]",
           )}
         >
+          {/* No grid or axes until there is a series: a made-up range says nothing. */}
           <canvas
             ref={canvasRef}
             aria-hidden
-            className="pointer-events-none absolute inset-0 size-full"
+            className={clsx(
+              "pointer-events-none absolute inset-0 size-full",
+              series.length === 0 && "invisible",
+            )}
           />
           <div
             ref={valueRef}
             data-testid="value-axis"
-            hidden={!config.showYAxisLabels}
+            hidden={!config.showYAxisLabels || series.length === 0}
             className="pointer-events-none absolute inset-y-0 left-3 text-[11px] tabular-nums text-zinc-400"
           />
           <div
@@ -572,7 +595,10 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           <div
             ref={timeRef}
             data-testid="plot-time-axis"
-            className="relative h-6 shrink-0 overflow-hidden text-[11px] tabular-nums text-zinc-400"
+            className={clsx(
+              "relative h-6 shrink-0 overflow-hidden text-[11px] tabular-nums text-zinc-400",
+              series.length === 0 && "invisible",
+            )}
           />
         )}
       </div>
