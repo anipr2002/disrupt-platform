@@ -6,7 +6,8 @@ import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeProblem } from "@/lib/live/bridge";
 import { LEVEL_WORDS, problemWhen } from "@/lib/live/topics";
 import { LEVEL_LOOK } from "../trace-panel/log-look";
-import { NUMBER } from "../ui/styles";
+import { InlineCode } from "../ui/inline-code";
+import { NUMBER, PILL_BUTTON } from "../ui/styles";
 
 /** How often the problems are asked for while the list is open. */
 const ASK_EVERY_MS = 1000;
@@ -69,8 +70,8 @@ export function ProblemsPanel({
         <h2 className="text-[13px] font-semibold tracking-tighter text-zinc-900">
           Problems
         </h2>
-        <span className="text-xs tabular-nums text-zinc-400">
-          {problems?.length ?? ""}
+        <span className={`text-xs text-zinc-400 ${NUMBER}`}>
+          {problems?.length ? problems.length : ""}
         </span>
       </div>
       {problems !== null && problems.length === 0 && (
@@ -116,9 +117,7 @@ export function ProblemsPanel({
                   </span>
                 )}
               </div>
-              <p className="text-[13px] text-pretty break-words text-zinc-900">
-                {problem.message}
-              </p>
+              <Said problem={problem} />
               {when && (
                 <p className={`text-[11px] text-zinc-400 ${NUMBER}`}>{when}</p>
               )}
@@ -127,5 +126,97 @@ export function ProblemsPanel({
         })}
       </ul>
     </aside>
+  );
+}
+
+/** What a problem says, led by one line when the engine's words run long. */
+interface Reading {
+  /** One line to read first; null when the message is short enough to lead. */
+  headline: string | null;
+  /** The rest, in grey under the headline, or the whole message. */
+  body: string;
+  /** A setting or command that fixes it, to copy. */
+  fix: { label: string; text: string } | null;
+}
+
+/** A sentence saying how to start the bridge so it stops: `Start it with `x` to …`. */
+const START_WITH = /\s*Start it with `([^`]+)`[^.]*\./;
+
+/** Reads a problem into a headline, its explanation and a fix to copy. */
+export function readProblem(problem: BridgeProblem): Reading {
+  const found = START_WITH.exec(problem.message);
+  const body = found
+    ? problem.message.replace(START_WITH, "").trim()
+    : problem.message;
+  const fix = found?.[1]
+    ? { label: "Start the bridge with", text: found[1] }
+    : null;
+  if (problem.kind === "keeps_one")
+    return {
+      headline: /cannot tell which/.test(problem.message)
+        ? "Bursts may be lost: one of the bridges keeps one message per topic"
+        : "Bursts are lost: the bridge keeps one message per topic",
+      body,
+      fix,
+    };
+  return { headline: null, body, fix };
+}
+
+function Said({ problem }: { problem: BridgeProblem }) {
+  const { headline, body, fix } = readProblem(problem);
+  return (
+    <>
+      {headline && (
+        <p className="text-[13px] font-medium text-pretty text-zinc-900">
+          {headline}
+        </p>
+      )}
+      <p
+        className={clsx(
+          "text-[13px] text-pretty break-words",
+          headline ? "text-zinc-500" : "text-zinc-900",
+        )}
+      >
+        <InlineCode>{body}</InlineCode>
+      </p>
+      {fix && <Fix label={fix.label} text={fix.text} />}
+    </>
+  );
+}
+
+/** A fix to copy, with a button that says when it has been copied. */
+function Fix({ label, text }: { label: string; text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <div className="mt-1 flex flex-col gap-1">
+      <span className="text-[12px] text-zinc-500">{label}</span>
+      <div className="flex items-center gap-2 rounded-lg bg-zinc-100 py-1 pr-1 pl-2.5">
+        <code
+          data-testid="problem-fix"
+          className={`min-w-0 flex-1 truncate text-[12px] text-zinc-900 select-all ${NUMBER}`}
+        >
+          {text}
+        </code>
+        <button
+          tabIndex={0}
+          type="button"
+          data-testid="problem-fix-copy"
+          onClick={() => {
+            navigator.clipboard
+              .writeText(text)
+              .then(() => setCopied(true))
+              .catch(() => {});
+          }}
+          className={`${PILL_BUTTON} h-6 min-w-14 justify-center bg-white px-2 text-[12px] text-zinc-700 hover:text-zinc-900`}
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+    </div>
   );
 }

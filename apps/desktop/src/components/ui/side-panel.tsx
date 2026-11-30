@@ -1,9 +1,17 @@
 "use client";
 
 import { clsx } from "clsx";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { FLOATING } from "./styles";
 
 /** How a panel's last change should look. */
 export type PanelMotion = "slide" | "instant";
+
+/**
+ * The narrowest the page beside a side panel may become before the panel floats over
+ * it instead of pushing it aside: about one plot or one camera, readable.
+ */
+export const LEAST_MAIN_PX = 480;
 
 interface Props {
   /** Names the panel in tests, as `data-panel`. */
@@ -18,7 +26,22 @@ interface Props {
   side: "left" | "right";
   /** Its width when open, as a Tailwind class such as `w-64`. */
   width: string;
+  /**
+   * Called when another right-hand panel opens, for this one to shut: only one panel
+   * stands at the right at a time (Problems, a panel's settings). Left out, the panel
+   * stays open whatever else opens.
+   */
+  onDisplaced?: () => void;
   children: React.ReactNode;
+}
+
+/** Right-hand panels that shut when another opens, by a key of their own. */
+const displaceable = new Map<symbol, () => void>();
+
+/** A width class's pixels: `w-80` is 320. Unknown classes count as 320. */
+function widthPx(width: string): number {
+  const units = /^w-(\d+(?:\.\d+)?)$/.exec(width)?.[1];
+  return units ? Number(units) * 4 : 320;
 }
 
 /**
@@ -29,6 +52,11 @@ interface Props {
  * throughout and are only revealed or covered, so nothing inside reflows. While shut,
  * the contents stay in the page, so a search typed into them is still there later,
  * but they can neither be seen nor reached.
+ *
+ * When making room would leave the page beside it narrower than `LEAST_MAIN_PX`, as
+ * in a small window with the topics open too, the panel floats over the page instead,
+ * so the data is never squeezed to nothing. Only one right-hand panel that says so
+ * (`onDisplaced`) is open at a time.
  */
 export function SidePanel({
   name,
@@ -36,14 +64,90 @@ export function SidePanel({
   motion,
   side,
   width,
+  onDisplaced,
   children,
 }: Props) {
+  const outer = useRef<HTMLDivElement>(null);
+  const [floating, setFloating] = useState(false);
+  const px = widthPx(width);
+
+  // Whether to float is decided by the room the panel's own row has, so it holds
+  // wherever the panel is used, as the window or the panels beside it change.
+  useLayoutEffect(() => {
+    const row = outer.current?.parentElement;
+    // The list on the left is where a person works from; only the right floats.
+    if (!row || side !== "right") return;
+    const decide = () => {
+      let others = 0;
+      for (const child of row.children) {
+        if (child === outer.current) continue;
+        // Other side panels take room the page cannot have.
+        if (child instanceof HTMLElement && child.dataset.panel)
+          others += child.getBoundingClientRect().width;
+      }
+      setFloating(row.clientWidth - others - px < LEAST_MAIN_PX);
+    };
+    decide();
+    const watcher = new ResizeObserver(decide);
+    watcher.observe(row);
+    for (const child of row.children)
+      if (
+        child instanceof HTMLElement &&
+        child.dataset.panel &&
+        child !== outer.current
+      )
+        watcher.observe(child);
+    return () => watcher.disconnect();
+  }, [px, side]);
+
+  const displaced = useRef(onDisplaced);
+  displaced.current = onDisplaced;
+  const key = useRef(Symbol(name));
+  const takesTurns = side === "right" && onDisplaced !== undefined;
+  useEffect(() => {
+    if (!takesTurns || !open) return;
+    const me = key.current;
+    for (const [other, shut] of displaceable) if (other !== me) shut();
+    displaceable.set(me, () => displaced.current?.());
+    return () => {
+      displaceable.delete(me);
+    };
+  }, [open, takesTurns]);
+
   const timing =
     motion === "slide"
       ? "duration-200 ease-(--ease-out) motion-reduce:duration-0"
       : "duration-0";
+
+  if (floating)
+    return (
+      <div
+        ref={outer}
+        data-panel={name}
+        data-floating
+        className="relative z-40 w-0 shrink-0"
+      >
+        <div
+          inert={!open}
+          className={clsx(
+            "absolute inset-y-0 h-full bg-white transition-[translate,opacity,visibility]",
+            timing,
+            width,
+            FLOATING,
+            "right-0",
+            open
+              ? "visible translate-x-0 opacity-100"
+              : "invisible translate-x-4 opacity-0",
+          )}
+        >
+          {children}
+        </div>
+      </div>
+    );
+
   return (
     <div
+      ref={outer}
       data-panel={name}
       className={clsx(
         "flex shrink-0 overflow-hidden transition-[width]",

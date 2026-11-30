@@ -9,7 +9,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { FLOATING, FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { InlineCode } from "@/components/ui/inline-code";
+import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import {
   applyKey,
   type Orbit,
@@ -54,6 +63,8 @@ const measuring = (): boolean =>
 interface Status {
   displayFrame: string | null;
   fixedFrame: string | null;
+  /** Drawn in the first message's frame, since no transform names any frame. */
+  noTransforms: boolean;
   frames: string[];
   problems: string[];
   waiting: string | null;
@@ -123,10 +134,12 @@ function statusOf(
   answer: ThreeDAnswer,
   frames: readonly FrameEntry[],
   meshFailures: { url: string; why: string }[],
+  quietUrdf: boolean,
 ): Status {
   const { head } = answer;
   const problems: string[] = [];
-  if (head.robot?.problem) problems.push(`URDF: ${head.robot.problem}`);
+  if (head.robot?.problem && !quietUrdf)
+    problems.push(`URDF: ${head.robot.problem}`);
   for (const missing of head.missing) {
     problems.push(
       missing.topic
@@ -146,18 +159,34 @@ function statusOf(
       `${refused.topic}: ${refused.count} ${refused.count === 1 ? "transform" : "transforms"} not kept: ${refused.last}`,
     );
   }
+  const noTransforms = head.noTransforms === true;
   return {
     displayFrame: head.displayFrame,
     fixedFrame: head.fixedFrame,
+    noTransforms,
     frames: frames.map((f) => f.name),
     problems,
-    waiting:
-      frames.length === 0
-        ? "Waiting for transforms"
+    waiting: noTransforms
+      ? null
+      : frames.length === 0
+        ? "Waiting for transforms or a message to draw"
         : head.fixedFrame === null
           ? "No display frame yet"
           : null,
   };
+}
+
+/**
+ * Whether the robot's problem is left unsaid: the URDF is read from the default topic
+ * and the source offers no such topic, so there is no robot to miss, as on a source that
+ * only publishes poses or scans. A topic the person named is still reported.
+ */
+function urdfIsQuiet(config: ThreeDConfig, topics: readonly Topic[]): boolean {
+  const urdf = urdfLayer(config)?.layer ?? DEFAULT_URDF;
+  if ((urdf.sourceType ?? "topic") !== "topic") return false;
+  const name = urdf.topic || "/robot_description";
+  if (name !== DEFAULT_URDF.topic) return false;
+  return !topics.some((topic) => topic.name === name);
 }
 
 /** The 3D panel: the robot, its scans, clouds and markers, placed by its transforms. */
@@ -175,7 +204,6 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
   const askNowRef = useRef<() => void>(() => {});
   const [status, setStatus] = useState<Status | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [choosing, setChoosing] = useState(false);
   const statusKeyRef = useRef("");
 
   const report = useCallback((next: Status) => {
@@ -275,7 +303,14 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
             end: performance.now(),
             detail: { bytes: reply.byteLength },
           });
-        report(statusOf(answer, renderer.frameList(), renderer.meshFailures()));
+        report(
+          statusOf(
+            answer,
+            renderer.frameList(),
+            renderer.meshFailures(),
+            urdfIsQuiet(configRef.current, topicsRef.current),
+          ),
+        );
         setProblem(null);
       } catch (error) {
         if (!alive) return;
@@ -428,7 +463,6 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
   };
 
   const chooseFrame = (frame: string | null) => {
-    setChoosing(false);
     setConfig((now) => {
       const next = { ...now };
       if (frame === null) delete next.followTf;
@@ -460,56 +494,62 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
       />
 
       <div className="pointer-events-none absolute inset-x-2 top-1.5 flex items-start gap-2 text-[12px] tracking-tight">
-        <div className="pointer-events-auto relative">
-          <button
-            type="button"
-            data-testid="three-d-display-frame"
-            onClick={() => setChoosing((open) => !open)}
-            className={`${PILL_BUTTON} gap-1.5 px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800`}
-            title="Display frame: what the view follows"
-          >
-            <span className={`${NUMBER} text-zinc-800`}>
-              {status?.displayFrame ?? "No frame"}
-            </span>
-            {status?.fixedFrame &&
-              status.fixedFrame !== status.displayFrame && (
-                <span className="text-zinc-400">in {status.fixedFrame}</span>
-              )}
-          </button>
-          {choosing && (
-            <div
-              data-testid="three-d-frames"
-              role="menu"
-              className={`absolute top-8 left-0 z-10 max-h-64 w-56 overflow-y-auto rounded-xl bg-white p-1 ${FLOATING}`}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setChoosing(false);
-              }}
+        <div className="pointer-events-auto">
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              data-testid="three-d-display-frame"
+              className={`${PILL_BUTTON} gap-1.5 px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800`}
+              aria-label={
+                status?.noTransforms
+                  ? `Display frame ${status.displayFrame}, from the first message: no transforms have come`
+                  : `Display frame ${status?.displayFrame ?? "not chosen yet"}`
+              }
+              title={
+                status?.noTransforms
+                  ? "No transform has come, so everything is drawn in the frame of the first message"
+                  : "Display frame: what the view follows"
+              }
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => chooseFrame(null)}
-                className={`flex h-7 w-full items-center rounded-lg px-2 text-left text-zinc-500 hover:bg-zinc-100 ${FOCUS}`}
+              {status?.displayFrame ? (
+                <span className={`${NUMBER} text-zinc-800`}>
+                  {status.displayFrame}
+                </span>
+              ) : (
+                <span className="text-zinc-500">Display frame</span>
+              )}
+              {status?.noTransforms ? (
+                <span className="text-zinc-400">no transforms</span>
+              ) : (
+                status?.fixedFrame &&
+                status.fixedFrame !== status.displayFrame && (
+                  <span className="text-zinc-400">in {status.fixedFrame}</span>
+                )
+              )}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              data-testid="three-d-frames"
+              className="max-h-64 w-56"
+            >
+              <DropdownMenuRadioGroup
+                value={config.followTf ?? ""}
+                onValueChange={(value: string) => chooseFrame(value || null)}
               >
-                Choose for me
-              </button>
-              {(status?.frames ?? []).map((frame) => (
-                <button
-                  type="button"
-                  role="menuitem"
-                  key={frame}
-                  onClick={() => chooseFrame(frame)}
-                  className={`flex h-7 w-full items-center rounded-lg px-2 text-left hover:bg-zinc-100 ${NUMBER} ${
-                    frame === status?.displayFrame
-                      ? "text-indigo-600"
-                      : "text-zinc-800"
-                  } ${FOCUS}`}
-                >
-                  {frame}
-                </button>
-              ))}
-            </div>
-          )}
+                <DropdownMenuRadioItem value="" className="text-zinc-500">
+                  Choose for me
+                </DropdownMenuRadioItem>
+                {(status?.frames.length ?? 0) > 0 && <DropdownMenuSeparator />}
+                {(status?.frames ?? []).map((frame) => (
+                  <DropdownMenuRadioItem
+                    key={frame}
+                    value={frame}
+                    className={NUMBER}
+                  >
+                    {frame}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
@@ -518,7 +558,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
           data-testid="three-d-waiting"
           className="pointer-events-none absolute inset-0 grid place-items-center px-6 text-center text-[13px] text-pretty text-zinc-500"
         >
-          {problem ?? status?.waiting}
+          <InlineCode>{problem ?? status?.waiting ?? ""}</InlineCode>
         </p>
       )}
 
@@ -529,7 +569,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
         >
           {shownProblems.map((line) => (
             <li key={line} className="truncate" title={line}>
-              {line}
+              <InlineCode>{line}</InlineCode>
             </li>
           ))}
           {moreProblems > 0 && (

@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FOCUS, HAIRLINE, NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { useVariable } from "../variables";
@@ -20,8 +20,20 @@ import {
  * frame, so every path that names it is read again while it is dragged.
  */
 export default function SliderPanel({ context }: PanelProps<SliderConfig>) {
-  const { config, variables } = context;
+  const { config, setConfig, variables } = context;
   const name = config.globalVariableName.trim();
+  // The name is renamed in place: typed here, kept on Enter or on leaving the field.
+  const [typed, setTyped] = useState(config.globalVariableName);
+  useEffect(
+    () => setTyped(config.globalVariableName),
+    [config.globalVariableName],
+  );
+  const rename = () => {
+    const next = typed.trim().replace(/^\$/, "");
+    if (next && next !== name)
+      setConfig((now) => ({ ...now, globalVariableName: next }));
+    else setTyped(config.globalVariableName);
+  };
   const bounds = boundsOf(config);
   const held = useVariable(variables, name);
   const value = typeof held === "number" ? held : null;
@@ -67,16 +79,37 @@ export default function SliderPanel({ context }: PanelProps<SliderConfig>) {
   return (
     <div
       data-testid="variable-slider"
-      className="flex size-full flex-col justify-center gap-3 px-5 py-3 text-[13px]"
+      className="flex size-full max-w-xl flex-col gap-3 px-3 pt-2 pb-3 text-[13px]"
     >
       <div className="flex items-baseline justify-between gap-3">
-        <span className="truncate text-zinc-500">
+        <label className="-ml-1 flex min-w-0 items-baseline rounded-md px-1 text-zinc-500 hover:bg-zinc-50 focus-within:bg-zinc-100">
           <span className="text-zinc-400">$</span>
-          {name}
-        </span>
+          <input
+            aria-label="Variable name"
+            data-testid="variable-slider-name"
+            value={typed}
+            spellCheck={false}
+            title="Rename the variable: message paths read it as $name"
+            onChange={(event) => setTyped(event.target.value)}
+            onBlur={rename}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+              if (event.key === "Escape") {
+                setTyped(config.globalVariableName);
+                event.currentTarget.blur();
+              }
+            }}
+            className="min-w-0 truncate bg-transparent text-zinc-700 outline-none"
+            style={{ width: `${Math.max(4, typed.length + 1)}ch` }}
+          />
+        </label>
         <span
           data-testid="variable-slider-value"
-          className={clsx(NUMBER, "text-2xl text-zinc-900 tabular-nums")}
+          className={clsx(
+            value === null
+              ? "text-zinc-400"
+              : `${NUMBER} text-2xl text-zinc-900 tabular-nums`,
+          )}
           style={{ minWidth: `${width}ch`, textAlign: "right" }}
         >
           {value === null ? "not set" : value.toFixed(decimals)}
@@ -129,9 +162,9 @@ export default function SliderPanel({ context }: PanelProps<SliderConfig>) {
         />
         <div
           className={clsx(
-            "absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white",
+            "absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-zinc-900 ring-2 ring-white",
             HAIRLINE,
-            value === null && "opacity-50",
+            value === null && "bg-zinc-400",
           )}
           style={{ left: percent }}
         />

@@ -49,7 +49,9 @@
 //!                         groups of the sections sent, in order
 //! ```
 //!
-//! The JSON says `seq` (later answers larger), `fixedFrame`, `displayFrame`, `view` (the
+//! The JSON says `seq` (later answers larger), `fixedFrame`, `displayFrame`,
+//! `noTransforms` (true when no transform names any frame and nothing was chosen, so the
+//! drawing is in the frame of the first message drawn, as Foxglove falls back), `view` (the
 //! follow mode's frame in the fixed frame, `[x,y,z,qx,qy,qz,qw]`, or null when the view
 //! does not move), `frames` (`{name, parent, depth}`, as Foxglove lists them; null when
 //! the panel's are current) and `framesKey`, `sections` (`{topic, version, sent, groups}`),
@@ -251,6 +253,9 @@ struct State {
     /// The longest decay any panel asked for, by topic, so enough is kept.
     decay_ns: HashMap<Arc<str>, i64>,
     placement: Placement,
+    /// The frame of the first message drawn while no transform named any frame: what the
+    /// drawing is in until one does, kept so the view does not jump between topics.
+    fallback_frame: Option<String>,
 }
 
 impl State {
@@ -783,10 +788,22 @@ impl ThreeD {
             None => state.buffer.default_display_frame(),
         };
         let fixed = display.and_then(|d| state.buffer.root(d)).or(display);
-        let display_name = display
+        let mut display_name = display
             .and_then(|d| state.buffer.name(d).map(|n| n.to_string()))
             .or_else(|| chosen.map(str::to_owned));
-        let fixed_name = fixed.and_then(|f| state.buffer.name(f).map(|n| n.to_string()));
+        let mut fixed_name = fixed.and_then(|f| state.buffer.name(f).map(|n| n.to_string()));
+        // No transform names any frame and none was chosen: drawn in the first message's
+        // frame, as Foxglove does, rather than not at all.
+        let falls_back = chosen.is_none() && display.is_none();
+        let mut fallback_frame = if falls_back {
+            state.fallback_frame.clone()
+        } else {
+            None
+        };
+        if falls_back && fallback_frame.is_some() {
+            fixed_name.clone_from(&fallback_frame);
+            display_name.clone_from(&fallback_frame);
+        }
         let mut missing: Vec<Json> = Vec::new();
         if let (Some(name), None) = (chosen, display) {
             missing.push(json!({
@@ -921,6 +938,17 @@ impl ThreeD {
                     }
                 }
             }
+            if falls_back
+                && fallback_frame.is_none()
+                && let Some(frame) = groups
+                    .iter()
+                    .map(|g| bare(&g.frame_id))
+                    .find(|f| !f.is_empty())
+            {
+                fallback_frame = Some(frame.to_string());
+                fixed_name.clone_from(&fallback_frame);
+                display_name.clone_from(&fallback_frame);
+            }
             let mut poses = Vec::with_capacity(groups.len());
             for group in &groups {
                 for p in &group.points {
@@ -1049,6 +1077,10 @@ impl ThreeD {
         robot.send = question.known.get("urdf") != Some(&robot.version);
         sections.push(robot);
         state.placement = placement;
+        let no_transforms = falls_back && fallback_frame.is_some();
+        if falls_back {
+            state.fallback_frame = fallback_frame;
+        }
 
         let transforms_json: Vec<Json> = state
             .refused
@@ -1070,6 +1102,7 @@ impl ThreeD {
             "seq": state.seq.to_string(),
             "fixedFrame": fixed_name,
             "displayFrame": display_name,
+            "noTransforms": no_transforms,
             "view": view,
             "frames": frames_json,
             "framesKey": frames_key,
@@ -1296,6 +1329,7 @@ impl Processor for ThreeD {
         state.topics.clear();
         state.refused.clear();
         state.placement = Placement::new();
+        state.fallback_frame = None;
         if restart.why == Why::Opened {
             state.descriptions.clear();
             state.robot = None;

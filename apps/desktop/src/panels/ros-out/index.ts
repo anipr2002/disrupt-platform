@@ -1,3 +1,4 @@
+import { rosOutHooks } from "../hooks";
 import { definePanel } from "../registry";
 import { LEVELS, LOG_SCHEMAS, type RosOutConfig } from "./rows";
 
@@ -32,5 +33,6 @@ export default definePanel<RosOutConfig>({
       })),
     },
   ],
+  ...rosOutHooks,
   load: () => import("./ros-out-panel"),
 });

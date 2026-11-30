@@ -30,6 +30,22 @@ export function rateText(topic: BridgeTopic): string {
   return topic.messages === 0 ? "none yet" : "< 0.2 Hz";
 }
 
+/**
+ * The figure at the end of a topic's row. A live source's rate only once it is known
+ * and only while connected, so a row never shows a dash for "not asked" or an old
+ * rate for a lost source; a recording's message count, known at once from its summary.
+ */
+export function rowFigure(
+  topic: BridgeTopic,
+  files: boolean,
+  connected: boolean,
+): string {
+  if (files) return topic.messages.toLocaleString("en-US");
+  if (!connected || !topic.subscribed) return "";
+  if (topic.rateHz !== null) return `${topic.rateHz.toFixed(1)} Hz`;
+  return topic.messages === 0 ? "none yet" : "< 0.2 Hz";
+}
+
 /** Why a rate is not shown, for its tooltip. */
 export function rateTitle(topic: BridgeTopic): string {
   if (topic.problem) return `Cannot be read: ${topic.problem}`;

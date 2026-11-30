@@ -55,12 +55,16 @@ export interface ToggleField extends Base {
 export interface SelectField extends Base {
   input: "select";
   options: readonly { value: string | number | boolean; label: string }[];
+  /** The value the panel uses while none is chosen, shown as the default. */
+  fallback?: string | number | boolean;
 }
 
 /** A colour, as Foxglove writes one: `#rrggbb`, or `#rrggbbaa` with `alpha`. */
 export interface ColourField extends Base {
   input: "colour";
   alpha?: boolean;
+  /** The colour used while none is chosen, by the row of a list it is in. */
+  automatic?: (row: number) => string;
 }
 
 /** Two colours, the ends of a gradient, as `["#rrggbb", "#rrggbb"]`. */
@@ -73,6 +77,9 @@ export interface TopicField extends Base {
   input: "topic";
   /** Only topics of these schemas are offered; any when left out. */
   schemas?: readonly string[];
+  /** A topic the source does not offer may be named, as one this app will publish. */
+  fresh?: boolean;
+  placeholder?: string;
 }
 
 /** A message path such as `/odom.pose.pose.position.x`, checked by Rust as it is typed. */
@@ -80,6 +87,18 @@ export interface PathField extends Base {
   input: "path";
   /** Whether it must reach one number, as a plot's does. */
   numeric?: boolean;
+  /** Whether it must reach one value of any kind rather than a message, as an indicator's. */
+  leaf?: boolean;
+  placeholder?: string;
+}
+
+/**
+ * A coordinate frame, by name, offered from the transforms heard on the source's
+ * transform topics while some panel wants them; any name may be typed.
+ */
+export interface FrameField extends Base {
+  input: "frame";
+  placeholder?: string;
 }
 
 export type Field =
@@ -90,7 +109,8 @@ export type Field =
   | ColourField
   | GradientField
   | TopicField
-  | PathField;
+  | PathField
+  | FrameField;
 
 /** Fields shown together under a label, which a person may fold away. */
 export interface Group {
@@ -260,6 +280,7 @@ export function take(field: Field, input: string | boolean): Taken {
     case "text":
     case "topic":
     case "path":
+    case "frame":
       return { ok: true, value: String(input) };
   }
 }

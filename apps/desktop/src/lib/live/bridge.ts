@@ -62,6 +62,10 @@ export interface BridgeStatus {
   epoch: number;
   /** For files. */
   playback: Playback | null;
+  /** For a live source not connected: attempts that failed since it was opened or lost. */
+  attempts?: number;
+  /** For a live source not connected: when the next attempt starts; null while one is made. */
+  retryNs?: bigint | null;
 }
 
 /** The source as it stands, whichever kind. */
@@ -168,6 +172,9 @@ export interface WireStatus {
   problems: number;
   epoch: number;
   playback: WirePlayback | null;
+  /** Absent from an engine older than these fields. */
+  attempts?: number;
+  retry_ns?: string | null;
 }
 
 export interface WireTopics {
@@ -274,6 +281,8 @@ export function readStatus(reply: WireStatus): BridgeStatus {
     problems: reply.problems,
     epoch: reply.epoch,
     playback: reply.playback && readPlayback(reply.playback),
+    attempts: reply.attempts ?? 0,
+    retryNs: big(reply.retry_ns ?? null),
   };
 }
 

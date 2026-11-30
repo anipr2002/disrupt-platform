@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect } from "react";
+import { PathStart } from "@/components/live/path-field";
 import { NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { useValues, valueText } from "../gauge/values";
@@ -14,7 +16,7 @@ import { matchingRule, textOn } from "./rules";
 export default function IndicatorPanel({
   context,
 }: PanelProps<IndicatorConfig>) {
-  const { config, data } = context;
+  const { config, setConfig, data } = context;
   const path = useResolvedPath(context.variables, config.path.trim());
   const { values, problem } = useValues(data, path ? [path] : [], 16);
   const found = values?.[0];
@@ -24,11 +26,38 @@ export default function IndicatorPanel({
   const label = rule?.label ?? config.fallbackLabel;
   const shownProblem = problem ?? found?.problem ?? null;
 
+  // Foxglove's first rule, "== true", always reads "False" on a number. While the rules
+  // are still that default and the value turns out to be a number, they become "> 0",
+  // which says something about it; any rule a person wrote is left alone.
+  const numeric = typeof value === "number";
+  const untouched =
+    config.rules.length === 1 &&
+    config.rules[0].operator === "==" &&
+    config.rules[0].rawValue === "true" &&
+    config.rules[0].label === "True" &&
+    config.fallbackLabel === "False";
+  useEffect(() => {
+    if (!numeric || !untouched) return;
+    setConfig((now) => ({
+      ...now,
+      fallbackLabel: "0 or below",
+      rules: [
+        { ...now.rules[0], operator: ">", rawValue: "0", label: "Above 0" },
+      ],
+    }));
+  }, [numeric, untouched, setConfig]);
+
   if (!path) {
     return (
-      <p className="px-3 py-2 text-[13px] text-zinc-500">
-        Choose a message path in settings.
-      </p>
+      <PathStart
+        words="Show one value's state as a light."
+        wants="value"
+        data={data}
+        topics={context.topics}
+        onCommit={(next) =>
+          context.setConfig((now) => ({ ...now, path: next }))
+        }
+      />
     );
   }
 
@@ -69,7 +98,12 @@ export default function IndicatorPanel({
         {!waiting && (
           <>
             {" = "}
-            <span className={NUMBER}>{valueText(value)}</span>
+            {/* Room for a long number, so the line does not shift as digits come and go. */}
+            <span
+              className={`${NUMBER} inline-block text-left ${typeof value === "number" ? "min-w-[20ch]" : ""}`}
+            >
+              {valueText(value)}
+            </span>
           </>
         )}
       </span>

@@ -1,3 +1,4 @@
+import { rawMessagesHooks } from "../hooks";
 import { definePanel } from "../registry";
 
 /** Foxglove's Raw Messages settings, under its names. */
@@ -32,5 +33,6 @@ export default definePanel<RawMessagesConfig>({
       help: "A topic, or a field of its messages, such as /odom.pose.pose.",
     },
   ],
+  ...rawMessagesHooks,
   load: () => import("./raw-messages-panel"),
 });

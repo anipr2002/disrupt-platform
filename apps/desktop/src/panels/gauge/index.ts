@@ -1,3 +1,4 @@
+import { gaugeHooks } from "../hooks";
 import { ANY_SOURCE, definePanel } from "../registry";
 import type { GaugeConfig } from "./dial";
 
@@ -45,5 +46,6 @@ export default definePanel<GaugeConfig>({
         },
     { input: "toggle", key: "reverse", label: "Reverse the colours" },
   ],
+  ...gaugeHooks,
   load: () => import("./gauge-panel"),
 });

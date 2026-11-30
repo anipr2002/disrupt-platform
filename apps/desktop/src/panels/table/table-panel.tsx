@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useMemo, useState } from "react";
+import { PathStart } from "@/components/live/path-field";
 import { FOCUS, NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { useValues, valueText } from "../gauge/values";
@@ -30,9 +31,15 @@ export default function TablePanel({ context }: PanelProps<TableConfig>) {
       className="flex size-full flex-col overflow-hidden text-[12px]"
     >
       {!path ? (
-        <p className="px-3 py-2 text-[13px] text-zinc-500">
-          Choose a message path in settings.
-        </p>
+        <PathStart
+          words="Show a message, or a list in it, as a table."
+          wants="any"
+          data={data}
+          topics={context.topics}
+          onCommit={(next) =>
+            context.setConfig((now) => ({ ...now, topicPath: next }))
+          }
+        />
       ) : shownProblem ? (
         <p className="px-3 py-2 text-[13px] text-pretty text-red-700">
           {shownProblem}

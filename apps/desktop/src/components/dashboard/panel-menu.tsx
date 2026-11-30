@@ -3,11 +3,35 @@
 import { Popover } from "@base-ui/react/popover";
 import uFuzzy from "@leeoniya/ufuzzy";
 import { clsx } from "clsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Panel } from "@/lib/dashboard/layout";
 import type { SourceKind } from "@/panels/context";
 import { FOXGLOVE_NAMES } from "@/panels/names";
 import { type AnyPanel, panelsFor } from "@/panels/registry";
+import {
+  BarChartIcon,
+  BoxIcon,
+  BullMarketIcon,
+  CategoryIcon,
+  ChartActivityCircleNotificationIcon,
+  CircleClockIcon,
+  CodeScanerIcon,
+  Filter1Icon,
+  Filter2Icon,
+  GamingControllerIcon,
+  ImageIcon,
+  InfoCircleIcon,
+  LedgerBinderIcon,
+  LightbulbIcon,
+  MapMarkerLocationIcon,
+  PencilIcon,
+  SendIcon,
+  Share1Icon,
+  Share2Icon,
+  ShieldVerifyIcon,
+  SquareListIcon,
+  TransferHorizontalyIcon,
+} from "../icons/bulk.generated";
 import { FLOATING, FOCUS } from "../ui/styles";
 
 /** A panel as the menu offers it, before it has an id. */
@@ -135,11 +159,93 @@ export function findItems(
   return [...byTitle, ...byWords].map((i) => items[i]);
 }
 
-const POPUP = `flex max-h-[min(32rem,80vh)] w-80 origin-(--transform-origin) flex-col rounded-[20px] bg-white p-2 text-[13px] tracking-tight text-zinc-900 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 data-instant:transition-none motion-reduce:transition-none ${FLOATING}`;
+type Icon = (props: { className?: string }) => ReactNode;
+
+/** Each panel's icon in the menu, by Foxglove's type. */
+const ICONS: Record<string, Icon> = {
+  Plot: BullMarketIcon,
+  RawMessages: CodeScanerIcon,
+  Table: LedgerBinderIcon,
+  Gauge: CircleClockIcon,
+  Indicator: LightbulbIcon,
+  StateTransitions: BarChartIcon,
+  RosOut: SquareListIcon,
+  DiagnosticSummary: ShieldVerifyIcon,
+  DiagnosticStatusPanel: ChartActivityCircleNotificationIcon,
+  "3D": BoxIcon,
+  Image: ImageIcon,
+  map: MapMarkerLocationIcon,
+  TransformTree: Share2Icon,
+  TopicGraph: Share1Icon,
+  SourceInfo: InfoCircleIcon,
+  Teleop: GamingControllerIcon,
+  Publish: SendIcon,
+  CallService: TransferHorizontalyIcon,
+  Parameters: Filter2Icon,
+  GlobalVariableSliderPanel: Filter1Icon,
+  Markdown: PencilIcon,
+  Tab: CategoryIcon,
+};
+
+/** The menu's groups, in order, by Foxglove's types; a type in none goes under Data. */
+const GROUPS: readonly [string, readonly string[]][] = [
+  [
+    "Data",
+    [
+      "Plot",
+      "RawMessages",
+      "Table",
+      "Gauge",
+      "Indicator",
+      "StateTransitions",
+      "RosOut",
+      "DiagnosticSummary",
+      "DiagnosticStatusPanel",
+    ],
+  ],
+  [
+    "Robot",
+    ["3D", "Image", "map", "TransformTree", "TopicGraph", "SourceInfo"],
+  ],
+  [
+    "Control",
+    [
+      "Teleop",
+      "Publish",
+      "CallService",
+      "Parameters",
+      "GlobalVariableSliderPanel",
+    ],
+  ],
+  ["Notes and layout", ["Markdown", "Tab"]],
+];
+
+/** `items` in the menu's groups, each headed by its name, for the menu with nothing typed. */
+export function grouped(
+  items: readonly MenuItem[],
+): { group: string; items: MenuItem[] }[] {
+  const placed = new Set<string>();
+  const groups = GROUPS.map(([group, types]) => {
+    const found = types.flatMap((type) => {
+      const item = items.find((i) => i.key === type);
+      if (!item) return [];
+      placed.add(type);
+      return [item];
+    });
+    return { group, items: found };
+  });
+  const rest = items.filter((i) => !placed.has(i.key));
+  groups[0].items.push(...rest);
+  return groups.filter((g) => g.items.length > 0);
+}
+
+const POPUP = `flex max-h-[min(36rem,80vh)] w-[26rem] origin-(--transform-origin) flex-col rounded-[20px] bg-white p-2 text-[13px] tracking-tight text-zinc-900 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 data-instant:transition-none motion-reduce:transition-none ${FLOATING}`;
 
 /**
- * The "Add panel" menu: every panel the source can show, found by typing (uFuzzy), the
- * arrows and Enter to choose. Panels the app does not draw yet follow, quieter. A row
+ * The "Add panel" menu: every panel the source can show, in groups (Data, Robot,
+ * Control, Notes and layout), one line each with its icon, found by typing (uFuzzy), the
+ * arrows and Enter to choose. Panels the app does not draw yet are not offered: they come
+ * only with a Foxglove layout. A row
  * clicked adds its panel beside the one selected; dragged out of the menu, it is
  * dropped onto the dashboard where the person chooses (`onDragStart`).
  */
@@ -172,8 +278,26 @@ export function PanelMenu({
       setAt(0);
     }
   }, [open]);
-  const found = useMemo(() => findItems(items, query), [items, query]);
-  const firstLater = found.findIndex((item) => !item.drawn);
+  // Panels the app does not draw yet open only from a layout, never from here.
+  const offered = useMemo(() => items.filter((item) => item.drawn), [items]);
+  // With nothing typed, the panels in their groups; typed, the best matches first.
+  const found = useMemo(
+    () =>
+      query.trim() === ""
+        ? grouped(offered).flatMap((g) => g.items)
+        : findItems(offered, query),
+    [offered, query],
+  );
+  const shown = useMemo(() => {
+    const headings = new Map<string, string>();
+    if (query.trim() === "")
+      for (const g of grouped(offered)) headings.set(g.items[0].key, g.group);
+    return found.map((item, index) => ({
+      item,
+      index,
+      heading: headings.get(item.key) ?? null,
+    }));
+  }, [found, offered, query]);
   useEffect(() => {
     list.current
       ?.querySelector<HTMLElement>(`[data-index="${at}"]`)
@@ -240,44 +364,48 @@ export function PanelMenu({
               className={`mx-1 mb-1.5 h-8 shrink-0 rounded-lg bg-zinc-100 px-2.5 text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`}
             />
             <ul ref={list} className="flex min-h-0 flex-col overflow-y-auto">
-              {found.map((item, index) => (
-                <li key={item.key}>
-                  {index === firstLater && (
-                    <p className="px-2.5 pt-2.5 pb-1 text-[12px] text-zinc-400">
-                      Not available yet: kept with its settings
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="panel-menu-item"
-                    data-type={item.key}
-                    data-index={index}
-                    title="Click to add it beside the panel selected, or drag it onto the dashboard"
-                    onMouseMove={() => setAt(index)}
-                    onPointerDown={(event) => {
-                      if (event.button === 0)
-                        onDragStart?.(event.nativeEvent, item);
-                    }}
-                    onClick={(event) => choose(item, event.detail > 0)}
-                    className={clsx(
-                      "flex w-full cursor-grab flex-col rounded-xl px-2.5 py-1.5 text-left active:cursor-grabbing",
-                      index === at && "bg-zinc-100",
-                      FOCUS,
+              {shown.map(({ item, index, heading }) => {
+                const Icon = ICONS[item.key];
+                return (
+                  <li key={item.key}>
+                    {heading && (
+                      <p className="px-2.5 pt-2.5 pb-1 text-[12px] text-zinc-400 first:pt-1">
+                        {heading}
+                      </p>
                     )}
-                  >
-                    <span
-                      className={item.drawn ? "text-zinc-900" : "text-zinc-500"}
+                    <button
+                      type="button"
+                      data-testid="panel-menu-item"
+                      data-type={item.key}
+                      data-index={index}
+                      title={`${item.title}: ${item.words}. Click to add it beside the panel selected, or drag it onto the dashboard.`}
+                      onMouseMove={() => setAt(index)}
+                      onPointerDown={(event) => {
+                        if (event.button === 0)
+                          onDragStart?.(event.nativeEvent, item);
+                      }}
+                      onClick={(event) => choose(item, event.detail > 0)}
+                      className={clsx(
+                        "flex h-8 w-full min-w-0 cursor-grab items-center gap-2 rounded-xl px-2.5 text-left active:cursor-grabbing",
+                        index === at && "bg-zinc-100",
+                        FOCUS,
+                      )}
                     >
-                      {item.title}
-                    </span>
-                    {item.words && (
-                      <span className="truncate text-zinc-400">
-                        {item.words}
+                      <span className="grid size-4 shrink-0 place-items-center text-zinc-400">
+                        {Icon && <Icon className="size-4" />}
                       </span>
-                    )}
-                  </button>
-                </li>
-              ))}
+                      <span className="shrink-0 text-zinc-900">
+                        {item.title}
+                      </span>
+                      {item.words && (
+                        <span className="min-w-0 truncate text-zinc-400">
+                          {item.words}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
               {found.length === 0 && (
                 <p className="px-2.5 py-1.5 text-zinc-500">No panel matches.</p>
               )}

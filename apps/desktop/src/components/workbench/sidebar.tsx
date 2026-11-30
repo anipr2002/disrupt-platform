@@ -59,6 +59,9 @@ const isMachineSection = (section: SidebarSection) =>
  * Down the left of the window, always: the home screen, the open machine's pages under
  * its name, and the app's areas. Each entry is a link to its place, so the keyboard,
  * the pointer and the browser's back button all work as they do anywhere.
+ *
+ * In a window narrower than 1280 px it keeps only its icons, each named in a tooltip,
+ * so the data has the room: the names under the icons are known after a day's use.
  */
 export function Sidebar({
   sections,
@@ -70,7 +73,7 @@ export function Sidebar({
   return (
     <nav
       aria-label="Places"
-      className="flex w-48 shrink-0 flex-col gap-4 overflow-y-auto px-2 pt-2 pb-4 text-[13px] shadow-[1px_0_0_rgba(0,0,0,0.06)]"
+      className="flex w-48 shrink-0 flex-col gap-4 overflow-y-auto px-2 pt-2 pb-4 text-[13px] shadow-[1px_0_0_rgba(0,0,0,0.06)] max-xl:w-14 max-xl:gap-2"
     >
       {sections.map((section) => (
         <section
@@ -81,15 +84,19 @@ export function Sidebar({
             <h2
               data-testid="sidebar-machine"
               title={section.title}
-              className="mb-0.5 flex items-baseline gap-2 px-2 pt-1 pb-1 text-xs text-zinc-400"
+              className="mb-0.5 flex items-baseline gap-2 px-2 pt-1 pb-1 text-xs text-zinc-400 max-xl:mx-2 max-xl:mb-1 max-xl:justify-center max-xl:border-t max-xl:border-zinc-100 max-xl:px-0 max-xl:pt-1.5 max-xl:pb-0"
             >
-              <span className="truncate">{section.title}</span>
+              <span className="truncate max-xl:sr-only">{section.title}</span>
               {failing && isMachineSection(section) && (
                 <span
                   data-testid="sidebar-failing"
-                  className="ml-auto shrink-0 text-red-600"
+                  title={failing}
+                  className="ml-auto shrink-0 text-red-600 max-xl:ml-0"
                 >
-                  {failing}
+                  <span className="max-xl:sr-only">{failing}</span>
+                  <span aria-hidden className="hidden max-xl:inline">
+                    {/^\d+/.exec(failing)?.[0] ?? "!"}
+                  </span>
                 </span>
               )}
             </h2>
@@ -148,12 +155,14 @@ function Entry({
         : {};
   return (
     <a
+      tabIndex={0}
       href={routeHash(route)}
       aria-current={here ? "page" : undefined}
       aria-label={named ? `${title}: recording ${named.name}` : undefined}
+      title={title}
       {...marks}
       className={clsx(
-        "flex h-8 items-center gap-2.5 rounded-lg px-2",
+        "relative flex h-8 items-center gap-2.5 rounded-lg px-2 max-xl:justify-center max-xl:px-0",
         here
           ? "bg-zinc-100 font-medium text-zinc-900"
           : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900",
@@ -166,17 +175,19 @@ function Entry({
           here ? "text-indigo-500" : "text-zinc-400",
         )}
       />
-      <span className="truncate">{title}</span>
+      <span className="truncate max-xl:sr-only">{title}</span>
       {route === "agents" && agents > 0 && (
         <span
           aria-hidden
-          className="ml-auto size-1.5 shrink-0 rounded-full bg-indigo-500"
+          className="ml-auto size-1.5 shrink-0 rounded-full bg-indigo-500 max-xl:absolute max-xl:top-1.5 max-xl:right-2"
         />
       )}
       {named && (
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-indigo-600">
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-indigo-600 max-xl:absolute max-xl:top-1.5 max-xl:right-2">
           <span aria-hidden className="size-1.5 rounded-full bg-indigo-500" />
-          <Clock startedNs={named.startedNs} />
+          <span className="max-xl:hidden">
+            <Clock startedNs={named.startedNs} />
+          </span>
         </span>
       )}
     </a>

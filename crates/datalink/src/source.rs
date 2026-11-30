@@ -226,6 +226,8 @@ fn status_reply(id: u32, status: &Status) -> Reply {
         "problems": status.problems,
         "epoch": status.epoch,
         "playback": status.playback.as_ref().map(playback_json),
+        "attempts": status.attempts,
+        "retry_ns": status.retry_ns.map(|ns| ns.to_string()),
     }))
 }
 

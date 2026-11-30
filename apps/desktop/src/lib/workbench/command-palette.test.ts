@@ -752,6 +752,10 @@ describe("runCommand", () => {
       stop: vi.fn(),
       newId: vi.fn(() => "fresh"),
       dashboard: vi.fn(),
+      openSource: vi.fn(),
+      source: vi.fn(),
+      live: vi.fn(),
+      shortcuts: vi.fn(),
     } satisfies Handlers;
     return { on, layout: () => shown };
   };

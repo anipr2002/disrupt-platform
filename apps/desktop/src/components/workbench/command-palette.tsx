@@ -98,6 +98,7 @@ export function CommandPalette({ state, onRun }: Props) {
       }}
     >
       <Dialog.Trigger
+        tabIndex={0}
         aria-keyshortcuts={state.mac ? "Meta+K" : "Control+K"}
         title={`Search or run (${shortcut})`}
         className={clsx(
@@ -122,14 +123,14 @@ export function CommandPalette({ state, onRun }: Props) {
             <MagnifierIcon className="size-4 shrink-0 text-zinc-400" />
             <input
               role="combobox"
-              aria-label="Search signals, components and actions"
+              aria-label="Search topics, panels and actions"
               aria-expanded
               aria-controls={listId}
               aria-autocomplete="list"
               aria-activedescendant={
                 rows.length > 0 ? rowId(highlight) : undefined
               }
-              placeholder="Search signals, components and actions"
+              placeholder="Search topics, panels and actions"
               autoComplete="off"
               spellCheck={false}
               value={query}

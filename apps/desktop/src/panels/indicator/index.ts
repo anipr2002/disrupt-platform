@@ -1,3 +1,4 @@
+import { indicatorHooks } from "../hooks";
 import { ANY_SOURCE, definePanel } from "../registry";
 import type { IndicatorConfig } from "./rules";
 
@@ -19,12 +20,7 @@ export default definePanel<IndicatorConfig>({
     ],
   },
   settings: () => [
-    {
-      input: "text",
-      key: "path",
-      label: "Message path",
-      placeholder: "/status.ready",
-    },
+    { input: "path", key: "path", label: "Message path", leaf: true },
     {
       input: "select",
       key: "style",
@@ -76,5 +72,6 @@ export default definePanel<IndicatorConfig>({
       ],
     },
   ],
+  ...indicatorHooks,
   load: () => import("./indicator-panel"),
 });

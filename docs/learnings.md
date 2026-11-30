@@ -4950,3 +4950,21 @@ hours took two cores.
 - Variables are substituted into a panel's message paths before the panel asks Rust,
   so no processor changed, and only panels whose paths name a variable redraw when it
   changes.
+
+## 2026-11-30: the UX polish round
+
+- A UX audit of every screen, source and panel (at 1440 × 900 and 1100 × 700) found the
+  app solid once a panel was set up, and weakest at the first step (choosing a message
+  path), at failure (a wrong address or a lost source looked like a normal empty or live
+  page) and in small windows. Those three set the round's order.
+- Every ROS 2 node answers seven parameter services, which swamp the Topic Graph, so it
+  hides services until asked (Foxglove shows them by default). Fitting the graph never
+  shrinks its text below 11 px; a wider graph scrolls.
+- The 3D panel draws in the frame of the first message when no transform names any frame,
+  as Foxglove does, instead of drawing nothing.
+- Publish fills a template from the topic's definition (every field zero, quaternions
+  w = 1) in about 0.6 s for a `PoseStamped`, one Plot path check per nested type. Service
+  Call can fill only common service types: the source gives a service's type, not its
+  definition.
+- The engine keeps dashboards in memory: to set one up for screenshots, send
+  `save_dashboard` over the data link rather than writing its file.

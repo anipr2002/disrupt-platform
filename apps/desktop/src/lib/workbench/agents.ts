@@ -33,9 +33,21 @@ export function connectedWords(count: number): string {
 
 /** The groups the operator sets a rule for, as they read. Stop is in none. */
 export const GROUPS: { group: AgentGroup; label: string }[] = [
-  { group: "read", label: "Look at the machine and mark episodes" },
-  { group: "move", label: "Move components" },
+  { group: "read", label: "Look at the viam-server machine and mark episodes" },
+  { group: "move", label: "Move its components" },
 ];
+
+/**
+ * Why agents cannot reach this app, in words for the person at the bench rather than
+ * the engine's: an engine started without a socket for agents is said plainly.
+ */
+export function agentsProblemWords(problem: string | null): string {
+  if (problem === null)
+    return "Agents cannot reach this app yet: it is still starting.";
+  if (problem.includes("DISRUPT_AGENT_SOCKET"))
+    return "Agents are off: this engine was started without a socket for them (`DISRUPT_AGENT_SOCKET`). The desktop app starts one; run it to connect an agent.";
+  return `Agents cannot reach this app: ${problem}.`;
+}
 
 export const RULES: { rule: AgentRule; label: string }[] = [
   { rule: "allow", label: "Allow" },
