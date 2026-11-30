@@ -470,6 +470,8 @@ export const SourceDashboard = forwardRef<
       <button
         ref={addButton}
         type="button"
+        // WebKit tabs only to fields unless macOS's keyboard navigation is on.
+        tabIndex={0}
         data-testid="add-panel"
         disabled={!shown}
         onClick={(event) =>

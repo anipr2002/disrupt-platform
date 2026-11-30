@@ -17,6 +17,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { InlineCode } from "@/components/ui/inline-code";
 import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import {
   applyKey,
@@ -557,7 +558,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
           data-testid="three-d-waiting"
           className="pointer-events-none absolute inset-0 grid place-items-center px-6 text-center text-[13px] text-pretty text-zinc-500"
         >
-          {problem ?? status?.waiting}
+          <InlineCode>{problem ?? status?.waiting ?? ""}</InlineCode>
         </p>
       )}
 
@@ -568,7 +569,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
         >
           {shownProblems.map((line) => (
             <li key={line} className="truncate" title={line}>
-              {line}
+              <InlineCode>{line}</InlineCode>
             </li>
           ))}
           {moreProblems > 0 && (
