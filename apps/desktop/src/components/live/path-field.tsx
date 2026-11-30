@@ -19,6 +19,7 @@ import {
   type Choice,
   choiceRows,
   firstSteps,
+  highlightedRow,
   fits,
   leadOf,
   nextUsable,
@@ -205,11 +206,7 @@ export function PathField({
   const shown = focused && open && rows.length > 0 && offering;
   // Enter may wait for an answer, by which time the list may have closed.
   const shownNow = () => open && rows.length > 0 && offering;
-  const firstUsable = rows.findIndex((row) => row.usable);
-  const highlighted =
-    chosen && chosen.text === text && rows[chosen.at]?.usable
-      ? chosen.at
-      : firstUsable;
+  const highlighted = highlightedRow(rows, chosen, text);
 
   const keepFocus = (cursor: number) =>
     requestAnimationFrame(() => {
