@@ -5,6 +5,7 @@ import {
   bridgeTitle,
   forgetBridge,
   MOST_BRIDGES,
+  parseHomeWay,
   parseRecentBridges,
   type RecentBridge,
   rememberBridge,
@@ -226,5 +227,22 @@ describe("bridgeRows, by kind", () => {
 describe("bridgeTitle", () => {
   it("should leave out the ws://", () => {
     expect(bridgeTitle("ws://robot.local:8765")).toBe("robot.local:8765");
+  });
+});
+
+describe("parseHomeWay", () => {
+  it("should open on a ROS bridge for someone who has chosen nothing", () => {
+    expect(parseHomeWay(null)).toBe("bridge");
+  });
+
+  it("should open on the way last taken", () => {
+    expect(parseHomeWay("files")).toBe("files");
+    expect(parseHomeWay("bridge")).toBe("bridge");
+    expect(parseHomeWay("viam")).toBe("viam");
+  });
+
+  it("should open on a ROS bridge when what was kept is not a way", () => {
+    expect(parseHomeWay("")).toBe("bridge");
+    expect(parseHomeWay("machine")).toBe("bridge");
   });
 });

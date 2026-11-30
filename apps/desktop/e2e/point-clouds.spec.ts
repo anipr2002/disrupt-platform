@@ -53,6 +53,8 @@ const takenAt = async (page: Page, camera: string) =>
 
 /** Connects to the machine and opens its Scene page. */
 async function openScene(page: Page) {
+  // The home screen opens on a ROS bridge; this machine is a viam-server.
+  await page.getByTestId("connect-viam").click();
   await page.getByLabel("Machine address").fill(MACHINE);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect

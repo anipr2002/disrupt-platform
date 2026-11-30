@@ -17,6 +17,7 @@ import {
   bridgeRows,
   HOME_WAY_KEY,
   type HomeWay,
+  keepHomeWay,
   parseHomeWay,
   sourceKey,
   sourceTitle,
@@ -136,7 +137,7 @@ export function MachinesPage({
     try {
       return parseHomeWay(localStorage.getItem(HOME_WAY_KEY));
     } catch {
-      return "viam";
+      return parseHomeWay(null);
     }
   });
   // Whether the way's field takes the keyboard when it shows: not while arrow keys
@@ -145,11 +146,7 @@ export function MachinesPage({
   const setWay = (next: HomeWay, focusField = true) => {
     setFieldFocus(focusField);
     setWayNow(next);
-    try {
-      localStorage.setItem(HOME_WAY_KEY, next);
-    } catch {
-      // Not kept; offered again by default next time.
-    }
+    keepHomeWay(next);
   };
   useQuietFocus(field, way);
   // The row of a machine this app made that is being deleted, asking to be sure.

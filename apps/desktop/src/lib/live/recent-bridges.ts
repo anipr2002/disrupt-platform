@@ -222,7 +222,19 @@ export type HomeWay = "files" | "bridge" | "viam";
 /** Where the way last taken on the home screen is kept, to offer it first next time. */
 export const HOME_WAY_KEY = "disrupt.home.way.v1";
 
-/** The way kept, or a viam-server's address when none was. */
+/**
+ * The way kept, or a ROS bridge when none was: most people come to the app from
+ * Foxglove, with a bridge to reach.
+ */
 export function parseHomeWay(saved: string | null): HomeWay {
-  return saved === "files" || saved === "bridge" ? saved : "viam";
+  return saved === "files" || saved === "viam" ? saved : "bridge";
+}
+
+/** Keeps `way` as the one to offer first on the home screen. */
+export function keepHomeWay(way: HomeWay): void {
+  try {
+    localStorage.setItem(HOME_WAY_KEY, way);
+  } catch {
+    // Not kept; offered again by default next time.
+  }
 }

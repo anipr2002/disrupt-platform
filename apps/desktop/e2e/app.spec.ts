@@ -22,10 +22,18 @@ test.beforeEach(async ({ page }) => {
   await page.reload();
 });
 
-test("opens on the machines, ready to type an address", async ({ page }) => {
+test("opens on the machines, ready to type a ROS bridge's address", async ({
+  page,
+}) => {
   await expect(title(page, "Machines")).toBeVisible();
   await expect(place(page, "Machines")).toHaveAttribute("aria-current", "page");
-  await expect(page.getByLabel("Machine address")).toBeFocused();
+  // Someone who has chosen nothing is offered a bridge, as most come from Foxglove.
+  await expect(page.getByTestId("connect-bridge")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await expect(page.getByTestId("bridge-address")).toBeFocused();
+  await expect(page.getByLabel("Machine address")).toHaveCount(0);
   // With nothing known, the demo is there to try the app on.
   await expect(machines(page).getByRole("listitem")).toHaveText([
     /^Demo signals\s*Made-up signals, to try the app on$/,
@@ -33,6 +41,19 @@ test("opens on the machines, ready to type an address", async ({ page }) => {
   // No plots until a machine is opened.
   await expect(page.getByTestId("trace-view")).toHaveCount(0);
   await page.screenshot({ path: "test-results/home.png" });
+});
+
+test("opens on the way chosen last, after a reload", async ({ page }) => {
+  await page.getByTestId("connect-viam").click();
+  await expect(page.getByLabel("Machine address")).toBeFocused();
+
+  await page.reload();
+
+  await expect(page.getByTestId("connect-viam")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await expect(page.getByLabel("Machine address")).toBeFocused();
 });
 
 test("lists the app's areas, and no machine's pages while none is open", async ({
