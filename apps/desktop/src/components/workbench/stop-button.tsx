@@ -83,6 +83,7 @@ export function StopButton({ onStop, mac, ref }: Props) {
         {said?.text}
       </output>
       <button
+        tabIndex={0}
         type="button"
         onPointerDown={(event) => {
           if (event.button === 0) stop();

@@ -141,6 +141,7 @@ export function TopicsPanel({
                   style={{ height: ROW_HEIGHT, top: row.start }}
                 >
                   <button
+                    tabIndex={0}
                     type="button"
                     data-testid="topic-row"
                     data-topic={topic.topic}

@@ -82,6 +82,7 @@ export function SourceStop({ link, mac }: { link: DataLink; mac: boolean }) {
         {said?.text}
       </output>
       <button
+        tabIndex={0}
         type="button"
         data-testid="source-stop"
         onPointerDown={(event) => {

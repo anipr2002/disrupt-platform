@@ -203,6 +203,7 @@ function Fix({ label, text }: { label: string; text: string }) {
           {text}
         </code>
         <button
+          tabIndex={0}
           type="button"
           data-testid="problem-fix-copy"
           onClick={() => {

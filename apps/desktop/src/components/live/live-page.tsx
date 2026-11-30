@@ -213,6 +213,7 @@ export function LivePage({
     >
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-zinc-100 px-4">
         <button
+          tabIndex={0}
           type="button"
           aria-label={topicsOpen ? "Hide topics" : "Show topics"}
           aria-expanded={topicsOpen}
@@ -256,6 +257,7 @@ export function LivePage({
           <div ref={paletteSlot} className="flex items-center empty:hidden" />
           {stoppable && <SourceStop link={link} mac={mac} />}
           <button
+            tabIndex={0}
             type="button"
             data-testid="source-close"
             onClick={onDisconnect}
@@ -264,6 +266,7 @@ export function LivePage({
             {files ? "Close" : "Disconnect"}
           </button>
           <button
+            tabIndex={0}
             type="button"
             data-testid="problems-toggle"
             aria-expanded={problemsOpen}

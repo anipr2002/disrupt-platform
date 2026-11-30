@@ -689,6 +689,7 @@ export function Workbench() {
             )}
             {live && page === "timeline" && layout && (
               <button
+                tabIndex={0}
                 ref={listToggle}
                 type="button"
                 aria-label={listLabel}
@@ -758,6 +759,7 @@ export function Workbench() {
             <div className="ml-auto flex min-w-0 items-center gap-3">
               {shellOffered && (
                 <button
+                  tabIndex={0}
                   ref={shellToggle}
                   type="button"
                   aria-expanded={shellShown}

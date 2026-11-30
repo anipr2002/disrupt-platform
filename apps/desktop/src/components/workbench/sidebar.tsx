@@ -155,6 +155,7 @@ function Entry({
         : {};
   return (
     <a
+      tabIndex={0}
       href={routeHash(route)}
       aria-current={here ? "page" : undefined}
       aria-label={named ? `${title}: recording ${named.name}` : undefined}

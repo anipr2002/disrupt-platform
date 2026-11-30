@@ -106,6 +106,7 @@ export function Unreached({
             className={`h-8 min-w-0 flex-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-900 ${NUMBER} ${FOCUS}`}
           />
           <button
+            tabIndex={0}
             type="submit"
             data-testid="source-retry"
             className={`${PILL_BUTTON} min-w-[5.5rem] justify-center bg-zinc-900 px-3 font-medium text-white hover:bg-zinc-700`}
@@ -113,6 +114,7 @@ export function Unreached({
             {changed ? "Connect" : "Try now"}
           </button>
           <button
+            tabIndex={0}
             type="button"
             data-testid="source-cancel"
             onClick={onCancel}
@@ -187,6 +189,7 @@ export function LostBand({
         )}
       </span>
       <button
+        tabIndex={0}
         type="button"
         data-testid="source-stop-trying"
         onClick={onStopTrying}

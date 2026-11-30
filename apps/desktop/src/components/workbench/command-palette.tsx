@@ -98,6 +98,7 @@ export function CommandPalette({ state, onRun }: Props) {
       }}
     >
       <Dialog.Trigger
+        tabIndex={0}
         aria-keyshortcuts={state.mac ? "Meta+K" : "Control+K"}
         title={`Search or run (${shortcut})`}
         className={clsx(
