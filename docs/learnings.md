@@ -5024,3 +5024,16 @@ hours took two cores.
   second, an unconfirmed lead.
 - An episode's note came back empty because the name's save answer re-rendered the
   note field from the engine's copy; fields now keep their draft while focused.
+
+## 2026-11-30: the production build's window
+
+- The app window's WebKit does not call itself Safari, so three.js's glTF loader fetches
+  textures from the `blob:` URLs it makes instead of loading them as images; the window's
+  policy allowed `blob:` for images but not for `connect-src`, so textured meshes drew
+  white. `connect-src` now lists `blob:` (addresses the page makes itself; nothing outside
+  becomes reachable).
+- The window cannot download a file from a link, so files the app saves go through the
+  save dialog and `tauri-plugin-fs`, which may write only where the dialog was given
+  (`apps/desktop/src/lib/save-text.ts`); a browser still downloads.
+- Checked in a production build on macOS: choosing and dropping recordings, layout
+  import, video decoding, map tiles, plots, a camera, Configure's diffs and the panels.
