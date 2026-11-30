@@ -410,6 +410,10 @@ The references and house style:
   (`crates/machine/tests/support/`), on a free port, and stop it when they end.
 - Check that a test can fail. Break the code it covers on purpose once, see the test
   fail, and restore it. Coverage numbers do not tell you this.
+- The "?" sheet (`src/lib/workbench/shortcuts.ts`) is tested against the code that acts
+  on each key, so a changed shortcut changes both. The panels' binary answers (`DMP1`,
+  `DVD1`, `D3D2`) are tested in Vitest against bytes laid out by hand from their Rust
+  writers, until fixtures written by the Rust encoders replace them.
 - The two program entry points (`run` in the desktop shell and `main` in
   `disrupt-headless`) have no unit tests. They are exercised by running the app and
   by the end-to-end tests, so keep logic out of them.
