@@ -92,6 +92,8 @@ export function TimeStrip({
     let shownKey = "";
     let last = performance.now();
     const ids = [...signalIds];
+    // Nothing with a history to follow: the strip is not shown, and asks nothing.
+    if (ids.length === 0) return;
 
     const write = (tNs: bigint, extent: Extent | null, following: boolean) => {
       const moment = momentRef.current;
@@ -138,7 +140,6 @@ export function TimeStrip({
       setLive(view.endNs === null);
       const key = String(view.endNs ?? "live");
       if (inFlight || (view.endNs !== null && key === shownKey)) return;
-      if (ids.length === 0) return;
       inFlight = true;
       shownKey = key;
       link
@@ -223,6 +224,10 @@ export function TimeStrip({
     );
   };
 
+  // An empty line under a dashboard says nothing; the strip shows once something on
+  // it has a history to go through.
+  if (signalIds.length === 0) return null;
+
   return (
     <div
       data-testid="scene-time"
@@ -250,9 +255,7 @@ export function TimeStrip({
         data-testid="scene-time-live"
         aria-pressed={live}
         title={
-          playback
-            ? "Go to the recording's end (End)"
-            : "Follow the machine live (End)"
+          playback ? "Go to the recording's end (End)" : "Follow live (End)"
         }
         onClick={() => {
           play(false);
