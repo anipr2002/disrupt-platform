@@ -4,8 +4,9 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
-import type { BridgeTopic } from "@/lib/live/bridge";
-import { findTopics, rateText, rateTitle } from "@/lib/live/topics";
+import type { BridgeTopic, SourceKind } from "@/lib/live/bridge";
+import { type Connection, serverName } from "@/lib/live/connection";
+import { findTopics, rateTitle, rowFigure } from "@/lib/live/topics";
 import { MagnifierIcon } from "../icons/bulk.generated";
 import { FOCUS, NUMBER } from "../ui/styles";
 
@@ -27,11 +28,19 @@ export const TOPICS_ID = "bridge-topics";
  */
 export function TopicsPanel({
   link,
+  connection,
+  kind,
+  sinceNs,
   open,
   shown,
   onShow,
 }: {
   link: DataLink;
+  /** How the source stands: no rates are shown while it is not connected. */
+  connection: Connection;
+  kind: SourceKind | null;
+  /** Since when it has stood so, to tell asking for topics from offering none. */
+  sinceNs: bigint | null;
   open: boolean;
   /** Topics with a Raw Messages panel now, marked in the list. */
   shown: ReadonlySet<string>;
@@ -108,7 +117,7 @@ export function TopicsPanel({
       ) : found.length === 0 ? (
         <p className="px-4 py-2 text-[13px] text-zinc-500">
           {topics.length === 0
-            ? "The bridge offers no topics yet."
+            ? emptyWords(connection, kind, sinceNs)
             : `No topic matches “${query.trim()}”`}
         </p>
       ) : (
@@ -168,7 +177,13 @@ export function TopicsPanel({
                             : "text-zinc-400",
                         )}
                       >
-                        {readable ? rateText(topic) : ""}
+                        {readable
+                          ? rowFigure(
+                              topic,
+                              kind === "files",
+                              connection.at === "connected",
+                            )
+                          : ""}
                       </span>
                     </span>
                     <span className="truncate text-[11px] text-zinc-400">
@@ -185,4 +200,25 @@ export function TopicsPanel({
       )}
     </aside>
   );
+}
+
+/** How long after connecting rosbridge is taken to be still answering its first rosapi call. */
+const ROSAPI_FIRST_MS = 6_000;
+
+/** Why the list is empty, in words that are true for how the source stands. */
+function emptyWords(
+  connection: Connection,
+  kind: SourceKind | null,
+  sinceNs: bigint | null,
+): string {
+  if (connection.at === "reaching" || connection.at === "unreached")
+    return `Nothing to list until ${connection.address} answers.`;
+  if (connection.at === "lost") return "Nothing to list while it is lost.";
+  if (kind === "files") return "The recording holds no topics.";
+  // rosbridge lists topics only once rosapi answers, a second or more after connecting.
+  const fresh =
+    sinceNs !== null &&
+    Date.now() - Number(sinceNs / 1_000_000n) < ROSAPI_FIRST_MS;
+  if (kind === "rosbridge" && fresh) return "Asking rosbridge for its topics…";
+  return `${serverName(kind)} offers no topics yet.`;
 }

@@ -3,14 +3,12 @@
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
-import type { BridgeStatus } from "@/lib/live/bridge";
-import { canAct } from "@/lib/live/panel-act";
+import type { BridgeStatus, SourceKind } from "@/lib/live/bridge";
+import { connectionOf } from "@/lib/live/connection";
+import { canAct, stopSource } from "@/lib/live/panel-act";
 import { SourceSession } from "@/lib/live/panel-data";
-import {
-  BRIDGE_STATE_WORDS,
-  sourceKey,
-  sourceTitle,
-} from "@/lib/live/recent-bridges";
+import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
+import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
 import {
   SourceDashboard,
@@ -21,6 +19,7 @@ import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
+import { LostBand, Unreached } from "./connection-state";
 import { PlaybackBar } from "./playback-bar";
 import { PROBLEMS_ID, ProblemsPanel } from "./problems-panel";
 import { SourceStop } from "./source-stop";
@@ -44,15 +43,27 @@ export function LivePage({
   mac,
   onError,
   onDisconnect,
+  onConnect,
   onPlayback,
+  onShown,
+  commandsRef,
+  paletteSlot,
 }: {
   link: DataLink;
   status: BridgeStatus;
   mac: boolean;
   onError: (message: string) => void;
   onDisconnect: () => void;
+  /** Reaches for a live source at the address typed, in place of this one. */
+  onConnect: (address: string, kind: Exclude<SourceKind, "files">) => void;
   /** Playback was changed here: ask how the source stands again at once. */
   onPlayback: () => void;
+  /** Told what the command palette may offer here, as it changes. */
+  onShown?: (shown: LiveShown | null) => void;
+  /** Set to what the command palette does here. */
+  commandsRef?: React.RefObject<((does: LiveCommand) => void) | null>;
+  /** Given the place at the end of this page's bar for the search pill. */
+  paletteSlot?: (slot: HTMLElement | null) => void;
 }) {
   const key = sourceKey(status) ?? "";
   const session = useMemo(() => new SourceSession(link), [link]);
@@ -90,6 +101,107 @@ export function LivePage({
 
   const files = status.kind === "files";
   const live = status.state === "connected";
+  const connection = connectionOf(status);
+  // Before a live source has ever answered there is nothing to show, arrange or stop.
+  const unreached =
+    connection.at === "reaching" || connection.at === "unreached";
+  const stoppable =
+    canAct(status.kind) && status.state !== "idle" && !unreached;
+
+  // ── The command palette ─────────────────────────────────────────────────────────
+  // The topics, for the palette to find by name whether or not the list is shown.
+  const [topics, setTopics] = useState<LiveShown["topics"]>([]);
+  useEffect(() => {
+    if (!live) return;
+    let current = true;
+    const ask = () =>
+      link
+        .sourceTopics()
+        .then((next) => {
+          if (!current) return;
+          setTopics((before) => {
+            const readable = next
+              .filter((t) => t.problem === null)
+              .map(({ topic, schema }) => ({ topic, schema }));
+            const same =
+              before.length === readable.length &&
+              before.every((t, i) => t.topic === readable[i]?.topic);
+            return same ? before : readable;
+          });
+        })
+        .catch(() => {});
+    ask();
+    const timer = setInterval(ask, 3000);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [link, live]);
+  const title = sourceTitle(status.kind, key);
+  const playing = status.playback ? status.playback.playing : null;
+  useEffect(() => {
+    onShown?.({
+      title,
+      files,
+      connected: live,
+      canStop: stoppable,
+      topics,
+      topicsShown: topicsOpen,
+      problemsShown: problemsOpen,
+      playing,
+    });
+  }, [
+    onShown,
+    title,
+    files,
+    live,
+    stoppable,
+    topics,
+    topicsOpen,
+    problemsOpen,
+    playing,
+  ]);
+  useEffect(() => () => onShown?.(null), [onShown]);
+  if (commandsRef)
+    commandsRef.current = (does: LiveCommand) => {
+      switch (does.kind) {
+        case "show-topic":
+          dashboard.current?.showTopic(does.topic);
+          break;
+        case "add-panel":
+          // The dashboard's own button, so its menu opens where it always does.
+          controls
+            ?.querySelector<HTMLButtonElement>('[data-testid="add-panel"]')
+            ?.click();
+          break;
+        case "toggle-topics":
+          toggleTopics("instant");
+          break;
+        case "toggle-problems":
+          setMotion("instant");
+          setProblemsOpen((open) => !open);
+          break;
+        case "play-pause":
+          if (playing === null) break;
+          link
+            .playback({ playing: !playing })
+            .then(({ playback, epoch }) => {
+              session.notePlayback(playback);
+              session.noteEpoch(epoch);
+              onPlayback();
+            })
+            .catch((error: unknown) =>
+              onError(error instanceof Error ? error.message : String(error)),
+            );
+          break;
+        case "stop":
+          stopSource(link).catch(() => {});
+          break;
+        case "close":
+          onDisconnect();
+          break;
+      }
+    };
 
   return (
     <section
@@ -116,7 +228,7 @@ export function LivePage({
         </button>
         <p
           data-testid="bridge-state"
-          className="flex min-w-0 items-center gap-2 text-[13px]"
+          className="flex min-w-0 shrink items-center gap-2 text-[13px]"
           title={
             status.problem ?? (files ? status.paths.join("\n") : undefined)
           }
@@ -129,23 +241,20 @@ export function LivePage({
             )}
           />
           <span className="truncate font-medium tracking-tighter text-zinc-900">
-            {sourceTitle(status.kind, key)}
+            {title}
           </span>
-          {status.state !== "connected" && status.state !== "idle" && (
-            <span className="truncate text-zinc-500">
-              {BRIDGE_STATE_WORDS[status.state]}
-              {status.problem ? ` ${status.problem}` : ""}
-            </span>
-          )}
+          {/* How it stands is said where there is room, under this bar: in place of
+            the dashboard before it ever answers, over it once lost. The bar keeps
+            its words, so nothing in it moves when the connection does. */}
           {files && status.problem && (
             <span className="truncate text-zinc-500">{status.problem}</span>
           )}
         </p>
         <div ref={setControls} className="flex min-w-0 items-center gap-2" />
-        <div className="ml-auto flex min-w-0 items-center gap-2">
-          {canAct(status.kind) && status.state !== "idle" && (
-            <SourceStop link={link} mac={mac} />
-          )}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {/* The search pill, put here by the workbench, so this page has one bar. */}
+          <div ref={paletteSlot} className="flex items-center empty:hidden" />
+          {stoppable && <SourceStop link={link} mac={mac} />}
           <button
             type="button"
             data-testid="source-close"
@@ -173,9 +282,14 @@ export function LivePage({
           >
             <AlertTriangleIcon className="size-3.5 text-zinc-400" />
             Problems
-            <span className={`text-xs ${NUMBER}`} data-testid="problem-count">
-              {status.problems}
-            </span>
+            {status.problems > 0 && (
+              <span
+                className={`text-xs text-zinc-900 ${NUMBER}`}
+                data-testid="problem-count"
+              >
+                {status.problems}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -190,44 +304,74 @@ export function LivePage({
         >
           <TopicsPanel
             link={link}
+            connection={connection}
+            kind={status.kind}
+            sinceNs={status.sinceNs}
             open={topicsOpen}
             shown={marked}
             onShow={(topic) => dashboard.current?.showTopic(topic)}
           />
         </SidePanel>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <SourceDashboard
-            ref={dashboard}
-            link={link}
-            session={session}
+        {unreached ? (
+          <Unreached
+            connection={connection}
             kind={status.kind}
-            name={key}
-            mac={mac}
-            controls={controls}
-            onShownTopics={setMarked}
-            onError={onError}
-            viewRef={viewRef}
-            pointerRef={pointerRef}
-            strip={!files}
+            onConnect={(address) =>
+              onConnect(
+                address,
+                status.kind === "rosbridge" ? "rosbridge" : "foxglove",
+              )
+            }
+            onCancel={onDisconnect}
           />
-          {files && status.playback && (
-            <PlaybackBar
+        ) : (
+          <div
+            className={clsx(
+              "relative flex min-w-0 flex-1 flex-col",
+              // What a lost source last sent stays readable, but nothing in it may
+              // look live: dimmed at once, with no transition, and the time strip's
+              // Live chip made grey (its own component cannot know the source is lost).
+              connection.at === "lost" &&
+                "[&>*:not([data-testid=source-lost])]:opacity-60 [&_[data-testid=scene-time-live]]:bg-transparent [&_[data-testid=scene-time-live]]:text-zinc-500 [&_[data-testid=scene-time-live]>span]:bg-zinc-300",
+            )}
+          >
+            {connection.at === "lost" && (
+              <LostBand connection={connection} onStopTrying={onDisconnect} />
+            )}
+            <SourceDashboard
+              ref={dashboard}
               link={link}
               session={session}
-              playback={status.playback}
+              kind={status.kind}
+              name={key}
+              mac={mac}
+              controls={controls}
+              onShownTopics={setMarked}
+              onError={onError}
               viewRef={viewRef}
               pointerRef={pointerRef}
-              onChanged={onPlayback}
-              onError={onError}
+              strip={!files}
             />
-          )}
-        </div>
+            {files && status.playback && (
+              <PlaybackBar
+                link={link}
+                session={session}
+                playback={status.playback}
+                viewRef={viewRef}
+                pointerRef={pointerRef}
+                onChanged={onPlayback}
+                onError={onError}
+              />
+            )}
+          </div>
+        )}
         <SidePanel
           name="problems"
           open={problemsOpen}
           motion={motion}
           side="right"
           width="w-96"
+          onDisplaced={() => setProblemsOpen(false)}
         >
           <ProblemsPanel link={link} open={problemsOpen} />
         </SidePanel>
