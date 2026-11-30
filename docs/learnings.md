@@ -4979,7 +4979,14 @@ hours took two cores.
   app. With it on, every connect began with about a second missing, rates read 40–200 Hz
   for a 10 Hz topic for up to 5 s, and `/rosout`'s replayed history was counted as rate.
 - Every client on a shared bridge feels it, so the owner chose to ask each bridge once
-  and remember the answer, asking again only when the person asks.
+  and remember the answer, asking again only when the person asks. Built: what each
+  bridge said is kept by the address connected to and the bridge nodes found there
+  (`crates/live/src/checks.rs`, `bridge-checks/bridges.json` in the app's data folder,
+  `DISRUPT_BRIDGE_CHECKS` for the headless engine); a later connect shows the remembered
+  warning at once, and Problems' "Check again" asks anew. Listing the bridge's services
+  costs nothing, so the app still does, and asks only when other nodes answer there.
+- Tests that measure rates against the shared containers can still see the pause
+  whenever another client asks, so they measure only after it.
 - The baseline of the tests round also found the shared Noetic container's
   foxglove_bridge had stopped accepting connections hours earlier, failing 49 tests;
   restarting the container fixed them. A run where every ROS 1 test fails at once

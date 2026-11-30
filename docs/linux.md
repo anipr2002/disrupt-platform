@@ -358,3 +358,6 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
 
 - `crates/live/fixtures/video/make.sh` makes some frames with VideoToolbox, macOS's
   encoder; on Linux it cannot remake those (the committed fixtures still test).
+- What each foxglove_bridge said about its depth is kept in
+  `$XDG_DATA_HOME/dev.disrupt.desktop/bridge-checks/bridges.json` through Tauri's
+  `app_data_dir`; check the path on Linux.
