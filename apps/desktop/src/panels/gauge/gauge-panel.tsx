@@ -170,7 +170,7 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
               x={lowX}
               y={lowY + 12}
               textAnchor="middle"
-              className="fill-zinc-400 text-[9px]"
+              className="fill-zinc-400 text-[11px]"
             >
               {dialNumber(min, min, max)}
             </text>
@@ -178,7 +178,7 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
               x={highX}
               y={highY + 12}
               textAnchor="middle"
-              className="fill-zinc-400 text-[9px]"
+              className="fill-zinc-400 text-[11px]"
             >
               {dialNumber(max, min, max)}
             </text>
@@ -199,7 +199,7 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
               y={CENTRE + 54}
               textAnchor="middle"
               dominantBaseline="central"
-              className="fill-zinc-400 text-[9px] tracking-tight"
+              className="fill-zinc-400 text-[11px] tracking-tight"
             />
           </svg>
           <span

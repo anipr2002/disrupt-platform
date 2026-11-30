@@ -358,16 +358,24 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
             utcOffsetNs(),
           );
           run.ticks = ticks.map((t) => t.x);
-          // A label that would be cut by either edge is left off; its grid line stays.
-          if (timeRef.current)
-            writeTimeAxis(
-              timeRef.current,
-              ticks.filter((t) => {
-                const half = t.label.length * LABEL_HALF_CHAR + 2;
-                const x = t.x * box.width;
-                return x >= half && x <= box.width - half;
-              }),
-            );
+          const axis = timeRef.current;
+          if (axis) {
+            writeTimeAxis(axis, ticks);
+            // A label that would be cut by either edge is moved inside it, its grid line
+            // staying where it is.
+            ticks.forEach((t, i) => {
+              const label = axis.children[i] as HTMLElement | undefined;
+              if (!label) return;
+              const half = t.label.length * LABEL_HALF_CHAR + 2;
+              const x = t.x * box.width;
+              label.style.translate =
+                x < half
+                  ? `${-x}px 0`
+                  : x > box.width - half
+                    ? `${box.width - x - half * 2}px 0`
+                    : "";
+            });
+          }
         }
         const follow = followRef.current;
         if (follow) follow.hidden = view.endNs === null;
