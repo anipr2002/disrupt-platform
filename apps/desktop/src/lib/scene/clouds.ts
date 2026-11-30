@@ -123,18 +123,21 @@ export interface Ask {
 }
 
 /**
- * Live, a camera's cloud is asked for at most once in this many milliseconds: ten
- * times a second. A fake camera answers 27 times a second, and three of them sent the
- * Scene's page some 23 million points a second to copy and upload, which cost a third
- * of its frames (see `learnings.md`, 2026-11-20).
+ * A camera's cloud is asked for at most once in this many milliseconds, live or played
+ * back: ten times a second. A fake camera answers 27 times a second, and three of them
+ * sent the Scene's page some 23 million points a second to copy and upload, which cost
+ * a third of its frames (see `learnings.md`, 2026-11-20). A moment past that keeps
+ * moving, played or scrubbed, would otherwise ask as fast as the engine answers.
  */
-export const LIVE_EVERY_MS = 100;
+export const ASK_EVERY_MS = 100;
 
 /**
- * When to ask for a camera's cloud. One request is in flight at a time; while the
- * scene is live a new cloud is asked for as each arrives, but not sooner than
- * `LIVE_EVERY_MS` after the last, so clouds never queue; otherwise the cloud at the
- * moment shown, and only the latest moment that came while a request was in flight.
+ * When to ask for a camera's cloud. One request is in flight at a time, and none is
+ * asked sooner than `ASK_EVERY_MS` after the last of its kind, so clouds never queue:
+ * while the scene is live a new cloud is asked for as each arrives; otherwise the cloud
+ * at the moment shown, and only the latest moment that came while a request was in
+ * flight or the pace held it. Live clouds do not hold back a moment past, so going
+ * back in time shows that moment's cloud at once.
  */
 export class CloudAsking {
   /** The moment shown while a request was in flight, to ask for once it is answered. */
@@ -144,10 +147,18 @@ export class CloudAsking {
   private askedNs: bigint | null = null;
   /** When the last live cloud was asked for, in milliseconds of `now`. */
   private liveAt = Number.NEGATIVE_INFINITY;
+  /** When the last cloud of a moment past was asked for, in milliseconds of `now`. */
+  private pastAt = Number.NEGATIVE_INFINITY;
 
-  /** How long until a live cloud may be asked for, at `now`; 0 when it may be now. */
-  waitMs(now: number): number {
-    return Math.max(0, this.liveAt + LIVE_EVERY_MS - now);
+  /**
+   * How long until the cloud for `moment` may be asked for, at `now`; 0 when it may
+   * be now, or when there is nothing new to ask for.
+   */
+  waitMs(moment: Moment, now: number): number {
+    if (!moment.live && (moment.tNs === null || moment.tNs === this.askedNs))
+      return 0;
+    const last = moment.live ? this.liveAt : this.pastAt;
+    return Math.max(0, last + ASK_EVERY_MS - now);
   }
 
   next(moment: Moment, now = performance.now()): Ask | null {
@@ -158,13 +169,15 @@ export class CloudAsking {
     this.wanted = null;
     if (moment.live) {
       this.askedNs = null;
-      if (this.waitMs(now) > 0) return null;
+      if (this.waitMs(moment, now) > 0) return null;
       this.liveAt = now;
       this.asking = true;
       return { atNs: null };
     }
     if (moment.tNs === null || moment.tNs === this.askedNs) return null;
+    if (this.waitMs(moment, now) > 0) return null;
     this.askedNs = moment.tNs;
+    this.pastAt = now;
     this.asking = true;
     return { atNs: moment.tNs };
   }

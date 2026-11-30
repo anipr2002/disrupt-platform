@@ -7,7 +7,8 @@
  * unless the operator chooses another, or none, with the control on the camera's line
  * under the scene. While live, a new answer is asked for as each arrives; the engine
  * asks the service at most ten times a second a camera. Paused, or played back, the
- * answer kept or recorded by the moment shown is asked for. Each object is drawn in one
+ * answer kept or recorded by the moment shown is asked for, no more than ten times a
+ * second while that moment moves, as clouds are (`CloudAsking`). Each object is drawn in one
  * colour from the signal palette (`segmentColour`), its points and box alike, so its
  * points stand out from the camera's own cloud, which they are part of. Labels are
  * text, so near-black on white, whatever the object's colour.
@@ -529,8 +530,9 @@ export const segments: SceneLayer = {
       }
       const asked = camera.asking.next(moment, performance.now());
       if (!asked) {
-        // Too soon for another live answer: asked again once it is time.
-        const wait = moment.live ? camera.asking.waitMs(performance.now()) : 0;
+        // Too soon for another answer: asked again once it is time, for the moment
+        // shown then.
+        const wait = camera.asking.waitMs(moment, performance.now());
         if (wait > 0)
           camera.soon(wait, () => {
             if (shown && !disposed) ask(camera, shown.moment);

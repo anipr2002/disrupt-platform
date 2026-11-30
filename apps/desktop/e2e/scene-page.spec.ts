@@ -388,23 +388,44 @@ test("plays on from a moment past at the clock's speed, and goes back to live", 
     .toBeGreaterThan(from);
   // A second of playing moves the moment on about a second, still behind live data.
   // Timed in the page, by its own clock: Playwright's round trips to a busy computer
-  // take long enough to make the moment look faster than the clock.
-  const { playedMs, elapsedMs } = await moment.evaluate(
+  // take long enough to make the moment look faster than the clock. The camera's clouds
+  // are counted as they arrive: asked for back to back, some fifty a second of several
+  // megabytes each, they came faster than Playwright, which copies every WebSocket
+  // message a WebKit page receives, could pass them on, and the page stopped answering
+  // it (see `learnings.md`, 2026-11-30).
+  const { playedMs, elapsedMs, clouds } = await moment.evaluate(
     (shown: HTMLElement) =>
-      new Promise<{ playedMs: number; elapsedMs: number }>((resolve) => {
-        const at = () => BigInt(shown.dataset.tNs ?? "0");
-        const first = at();
-        const started = performance.now();
-        setTimeout(() => {
-          resolve({
-            playedMs: Number(at() - first) / 1e6,
-            elapsedMs: performance.now() - started,
+      new Promise<{ playedMs: number; elapsedMs: number; clouds: number }>(
+        (resolve) => {
+          const at = () => BigInt(shown.dataset.tNs ?? "0");
+          let clouds = 0;
+          const arrivals = new MutationObserver((changes) => {
+            for (const change of changes)
+              if ((change.target as HTMLElement).dataset.camera) clouds++;
           });
-        }, 1000);
-      }),
+          arrivals.observe(document.body, {
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["data-t-ns"],
+          });
+          const first = at();
+          const started = performance.now();
+          setTimeout(() => {
+            arrivals.disconnect();
+            resolve({
+              playedMs: Number(at() - first) / 1e6,
+              elapsedMs: performance.now() - started,
+              clouds,
+            });
+          }, 1000);
+        },
+      ),
   );
   expect(playedMs).toBeGreaterThan(elapsedMs * 0.5);
   expect(playedMs).toBeLessThanOrEqual(elapsedMs + 100);
+  // Clouds of the moments played, but no more than ten a second, as live.
+  expect(clouds).toBeGreaterThan(0);
+  expect(clouds).toBeLessThanOrEqual(Math.ceil(elapsedMs / 100) + 1);
   await expect(moment).toHaveAttribute("data-live", "false");
   await page.screenshot({ path: "test-results/scene-page-playing.png" });
 

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  ASK_EVERY_MS,
   CloudAsking,
   cloudBudget,
   cloudLine,
   colourByHeight,
-  LIVE_EVERY_MS,
   linearColours,
   MOST_POINTS,
 } from "./clouds";
@@ -135,7 +135,7 @@ describe("CloudAsking", () => {
 
     asking.arrived();
 
-    expect(asking.next(live, 1000 + LIVE_EVERY_MS)).toEqual({ atNs: null });
+    expect(asking.next(live, 1000 + ASK_EVERY_MS)).toEqual({ atNs: null });
   });
 
   it("asks for a live cloud no more than ten times a second", () => {
@@ -144,7 +144,7 @@ describe("CloudAsking", () => {
     asking.arrived();
 
     expect(asking.next(live, 1040)).toBeNull();
-    expect(asking.waitMs(1040)).toBe(LIVE_EVERY_MS - 40);
+    expect(asking.waitMs(live, 1040)).toBe(ASK_EVERY_MS - 40);
     expect(asking.next(live, 1100)).toEqual({ atNs: null });
   });
 
@@ -172,13 +172,47 @@ describe("CloudAsking", () => {
 
   it("asks for the moment that came while it waited, once the cloud before arrives", () => {
     const asking = new CloudAsking();
-    asking.next({ tNs: 70n, live: false });
-    asking.next({ tNs: 80n, live: false });
-    asking.next({ tNs: 90n, live: false });
+    asking.next({ tNs: 70n, live: false }, 1000);
+    asking.next({ tNs: 80n, live: false }, 1050);
+    asking.next({ tNs: 90n, live: false }, 1090);
 
     asking.arrived();
 
-    expect(asking.next(asking.wanted ?? live)).toEqual({ atNs: 90n });
+    expect(asking.next(asking.wanted ?? live, 1100)).toEqual({ atNs: 90n });
+  });
+
+  it("asks for a moment past no more than ten times a second while it plays on", () => {
+    const asking = new CloudAsking();
+    asking.next({ tNs: 70n, live: false }, 1000);
+    asking.arrived();
+
+    expect(asking.next({ tNs: 80n, live: false }, 1016)).toBeNull();
+    expect(asking.waitMs({ tNs: 80n, live: false }, 1016)).toBe(
+      ASK_EVERY_MS - 16,
+    );
+    expect(asking.next({ tNs: 90n, live: false }, 1100)).toEqual({
+      atNs: 90n,
+    });
+  });
+
+  it("asks for a moment past held back by the pace once it is time, not before", () => {
+    const asking = new CloudAsking();
+    asking.next({ tNs: 70n, live: false }, 1000);
+    asking.arrived();
+    asking.next({ tNs: 80n, live: false }, 1050);
+
+    expect(asking.next({ tNs: 80n, live: false }, 1099)).toBeNull();
+    expect(asking.next({ tNs: 80n, live: false }, 1100)).toEqual({
+      atNs: 80n,
+    });
+  });
+
+  it("waits for nothing when the moment past shown was asked for already", () => {
+    const asking = new CloudAsking();
+    asking.next({ tNs: 70n, live: false }, 1000);
+    asking.arrived();
+
+    expect(asking.waitMs({ tNs: 70n, live: false }, 1010)).toBe(0);
   });
 
   it("asks for nothing before the plots have shown a moment", () => {
@@ -189,11 +223,13 @@ describe("CloudAsking", () => {
 
   it("asks again for a moment whose cloud failed, when it is shown again", () => {
     const asking = new CloudAsking();
-    asking.next({ tNs: 70n, live: false });
+    asking.next({ tNs: 70n, live: false }, 1000);
 
     asking.failed();
 
-    expect(asking.next({ tNs: 70n, live: false })).toEqual({ atNs: 70n });
+    expect(asking.next({ tNs: 70n, live: false }, 1100)).toEqual({
+      atNs: 70n,
+    });
   });
 });
 
