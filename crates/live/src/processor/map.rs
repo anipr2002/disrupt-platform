@@ -1728,8 +1728,77 @@ mod tests {
             at_ns: Some(2_000_000_000),
             epoch: 2,
         });
-        let header = loaded(&*map);
+        let (header, _) = ask_drawing(&*map, json!({"topics": ["/gps/fix"]}));
 
+        // Not read again: whole and not loading from the first answer after the seek.
+        assert_eq!(header["topics"][0]["loading"], false);
         assert_eq!(header["topics"][0]["total"], 50);
+    }
+
+    /// A drawing answer with JSON padded to four bytes, a fix history that leaves the
+    /// region and comes back (a break), its latest fix with a covariance ellipse, GeoJSON
+    /// shapes of each kind with a style and a name, a topic the source does not offer
+    /// and one the map does not draw. The desktop app's reader is tested against the same bytes; after a
+    /// deliberate change to the layout, write it again with
+    /// `UPDATE_FIXTURES=1 cargo test -p disrupt-live fixture`.
+    #[test]
+    fn drawing_should_match_the_fixture_shared_with_the_reader() {
+        let (_feed, map) = live();
+        // At zoom 1 the world is 512 px across; the region is 200 to 300 px each way. The
+        // names asked about leave the JSON two bytes short of four, so it is padded.
+        let at = |x: f64, y: f64| mercator::unproject([(200.0 + x) / 512.0, (200.0 + y) / 512.0]);
+        let covariance = [4.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 9.0];
+        let path = [
+            (10.0, 10.0),
+            (50.0, 10.0),
+            (150.0, 10.0),
+            (160.0, 40.0),
+            (150.0, 60.0),
+            (50.0, 60.0),
+        ];
+        let mut messages: Vec<Message> = path
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| {
+                let (lat, lon) = at(x, y);
+                testing::message(
+                    &gps(),
+                    i as u64 + 1,
+                    nav_sat_fix(lat, lon, 0, covariance, 3),
+                )
+            })
+            .collect();
+        let lon_lat = |x: f64, y: f64| {
+            let (lat, lon) = at(x, y);
+            json!([lon, lat])
+        };
+        let geojson = json!({"type": "FeatureCollection", "features": [
+            {"type": "Feature",
+             "properties": {"name": "fence", "style": {"color": "#f00", "weight": 2}},
+             "geometry": {"type": "LineString",
+                          "coordinates": [lon_lat(20.0, 80.0), lon_lat(80.0, 80.0)]}},
+            {"type": "Feature", "properties": {"name": "lot"},
+             "geometry": {"type": "Polygon", "coordinates": [[
+                 lon_lat(20.0, 20.0), lon_lat(40.0, 20.0), lon_lat(40.0, 40.0),
+                 lon_lat(20.0, 20.0)]]}},
+            {"type": "MultiPoint", "coordinates": [lon_lat(70.0, 30.0), lon_lat(75.0, 35.0)]},
+        ]});
+        let field = testing::json_topic("/field", "foxglove.GeoJSON");
+        messages.push(testing::message(
+            &field,
+            10,
+            json!({ "geojson": geojson.to_string() })
+                .to_string()
+                .into_bytes(),
+        ));
+        map.take(&messages);
+
+        let bytes = testing::ask_binary(
+            &*map,
+            json!({"topics": ["/gps/fix", "/field", "/away", "/greeting"], "zoom": 1,
+                   "region": [200.0, 200.0, 300.0, 300.0], "at": "5"}),
+        );
+
+        testing::fixture("answers/map.bin", &bytes);
     }
 }

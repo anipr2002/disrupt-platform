@@ -1122,4 +1122,48 @@ mod tests {
             .collect();
         assert_eq!(numbers, [5, 6, 7, 8, 9]);
     }
+
+    /// A frame answer starting over from a keyframe with its codec string, then two
+    /// frames after it, one with a timestamp of its own and one without. The frames are
+    /// cut down to their parameter sets and a few bytes of each slice, so the file stays
+    /// small: the layout carries them untouched. The desktop app's reader is tested
+    /// against the same bytes; after a deliberate change to the layout, write it again
+    /// with `UPDATE_FIXTURES=1 cargo test -p disrupt-live fixture`.
+    #[test]
+    fn frames_should_match_the_fixture_shared_with_the_reader() {
+        let (_feed, videos) = live();
+        let key = access_units(&fixture("h264-x264.h264"), false).remove(0);
+        // The access unit delimiter, SPS and PPS of x264's first frame, and its IDR
+        // slice's first bytes.
+        let idr = key
+            .windows(4)
+            .position(|w| w == [0, 0, 1, 0x65])
+            .expect("an IDR slice");
+        let mut keyframe = key[..idr].to_vec();
+        keyframe.extend_from_slice(&[0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x21]);
+        let topic = topic();
+        videos.take(&[
+            testing::message(
+                &topic,
+                START,
+                frame_message("h264", START - 5_000_000, &keyframe),
+            ),
+            testing::message(
+                &topic,
+                START + EVERY,
+                frame_message("h264", START + 95_000_000, &[0, 0, 0, 1, 0x41, 0x9a, 0x02]),
+            ),
+            testing::message(
+                &topic,
+                START + 2 * EVERY,
+                frame_message("h264", 0, &[0, 0, 0, 1, 0x41, 0x9a, 0x04, 0x08, 0x10]),
+            ),
+        ]);
+
+        let bytes = testing::ask_binary(&*videos, json!({"topic": TOPIC}));
+
+        let (fresh, sent) = frames(&bytes);
+        assert!(fresh && sent[0].key && sent[0].codec == "avc1.42c00d");
+        testing::fixture("answers/video.bin", &bytes);
+    }
 }

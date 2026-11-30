@@ -264,3 +264,25 @@ pub(crate) fn ask_binary(
         other => panic!("not bytes: {other:?}"),
     }
 }
+
+/// Holds `bytes` to the file `name` in the crate's `fixtures/`, which the desktop app's
+/// readers are tested against: equal, or written anew when `UPDATE_FIXTURES` is set.
+pub(crate) fn fixture(name: &str, bytes: &[u8]) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(name);
+    if std::env::var_os("UPDATE_FIXTURES").is_some() {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).expect("the folder can be made");
+        }
+        std::fs::write(&path, bytes).expect("the fixture can be written");
+    }
+
+    let stored = std::fs::read(&path).expect("the fixture exists");
+
+    assert!(
+        stored == bytes,
+        "{} differs from what the encoder writes now",
+        path.display()
+    );
+}

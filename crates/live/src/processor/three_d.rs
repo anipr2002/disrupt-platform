@@ -1608,4 +1608,23 @@ mod tests {
 
         assert_eq!(head["fixedFrame"], "sonar");
     }
+
+    /// A drawing answer with a frame tree, a topic placed through it, one that nothing
+    /// places, and the robot hidden. The desktop app's reader is tested against the
+    /// same bytes; after a deliberate change to the layout, write it again with
+    /// `UPDATE_FIXTURES=1 cargo test -p disrupt-live fixture`.
+    #[test]
+    fn drawing_should_match_the_fixture_shared_with_the_reader() {
+        let (_feed, three_d) = three_d();
+        three_d.take(&[
+            transform("map", "odom"),
+            transform("odom", "laser"),
+            scan("/scan", "laser"),
+            scan("/sonar", "sonar"),
+        ]);
+
+        let bytes = testing::ask_binary(&*three_d, asking(&["/scan", "/sonar"]));
+
+        testing::fixture("answers/three_d.bin", &bytes);
+    }
 }
