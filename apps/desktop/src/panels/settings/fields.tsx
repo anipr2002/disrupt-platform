@@ -3,6 +3,21 @@
 import { clsx } from "clsx";
 import { useEffect, useId, useState } from "react";
 import { PathField as MessagePathField } from "@/components/live/path-field";
+import {
+  Autocomplete,
+  AutocompleteItem,
+  AutocompleteList,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+} from "@/components/ui/combobox";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { FOCUS, NUMBER, PRESS } from "@/components/ui/styles";
 import type { DataLink } from "@/lib/datalink/client";
 import type { Topic } from "../context";
@@ -208,22 +223,24 @@ function SelectInput({
   if (field.input !== "select") return null;
   const current = field.options.find((o) => o.value === value);
   return (
-    <select
-      id={id}
-      value={current ? String(current.value) : ""}
-      onChange={(event) => {
-        const taken = take(field, event.target.value);
-        if (taken.ok) onChange(taken.value);
+    <Select<string | number | boolean>
+      value={current ? current.value : null}
+      onValueChange={(next) => {
+        if (next !== null) onChange(next);
       }}
-      className={INPUT}
+      items={field.options}
     >
-      {!current && <option value="">Choose…</option>}
-      {field.options.map((option) => (
-        <option key={String(option.value)} value={String(option.value)}>
-          {option.label}
-        </option>
-      ))}
-    </select>
+      <SelectTrigger id={id}>
+        <SelectValue placeholder="Choose…" />
+      </SelectTrigger>
+      <SelectContent>
+        {field.options.map((option) => (
+          <SelectItem key={String(option.value)} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -332,30 +349,37 @@ function TopicInput({
   id,
 }: FieldProps & { id: string }) {
   if (field.input !== "topic") return null;
-  const listId = `${id}-topics`;
   const offered = field.schemas
     ? topics.filter((t) => field.schemas?.includes(t.schemaName))
     : topics;
   return (
-    <>
-      <input
+    <Autocomplete
+      items={offered}
+      itemToStringValue={(topic: Topic) => topic.name}
+      value={String(shownValue(field, value) ?? "")}
+      onValueChange={(next) => onChange(next)}
+      openOnInputClick
+    >
+      <ComboboxInput
         id={id}
-        list={listId}
-        value={String(shownValue(field, value) ?? "")}
         placeholder="/topic"
         spellCheck={false}
         autoComplete="off"
-        onChange={(event) => onChange(event.target.value)}
-        className={INPUT}
       />
-      <datalist id={listId}>
-        {offered.map((topic) => (
-          <option key={topic.name} value={topic.name}>
-            {topic.schemaName}
-          </option>
-        ))}
-      </datalist>
-    </>
+      <ComboboxContent>
+        <ComboboxEmpty>No topic of this kind matches.</ComboboxEmpty>
+        <AutocompleteList>
+          {(topic: Topic) => (
+            <AutocompleteItem key={topic.name} value={topic}>
+              <span className="min-w-0 flex-1 truncate">{topic.name}</span>
+              <span className="shrink-0 truncate text-[12px] text-zinc-400">
+                {topic.schemaName}
+              </span>
+            </AutocompleteItem>
+          )}
+        </AutocompleteList>
+      </ComboboxContent>
+    </Autocomplete>
   );
 }
 

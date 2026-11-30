@@ -11,6 +11,13 @@ import {
   RectangleRepeatIcon,
 } from "../icons/bulk.generated";
 import type { View } from "../trace-panel/view";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { FOCUS, ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 
 /** Foxglove's playback speeds. */
@@ -251,20 +258,29 @@ export function PlaybackBar({
           className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-indigo-500 shadow-[0_0_0_2px_white]"
         />
       </div>
-      <select
-        aria-label="Speed"
-        data-testid="playback-speed"
-        title="Speed (Shift+↑, Shift+↓)"
+      <Select
         value={playback.speed}
-        onChange={(event) => change({ speed: Number(event.target.value) })}
-        className={`${PILL_BUTTON} bg-transparent px-2 text-zinc-700 hover:bg-zinc-100 ${NUMBER}`}
+        onValueChange={(speed) => {
+          if (speed !== null) change({ speed });
+        }}
       >
-        {SPEEDS.map((speed) => (
-          <option key={speed} value={speed}>
-            {speedText(speed)}
-          </option>
-        ))}
-      </select>
+        <SelectTrigger
+          aria-label="Speed"
+          data-testid="playback-speed"
+          title="Speed (Shift+↑, Shift+↓)"
+          variant="ghost"
+          className={NUMBER}
+        >
+          <SelectValue>{(speed: number) => speedText(speed)}</SelectValue>
+        </SelectTrigger>
+        <SelectContent className={NUMBER}>
+          {SPEEDS.map((speed) => (
+            <SelectItem key={speed} value={speed}>
+              {speedText(speed)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
       <button
         type="button"
         aria-label="Loop"

@@ -2,6 +2,14 @@
 
 import { clsx } from "clsx";
 import { LEVEL_LOOK } from "@/components/trace-panel/log-look";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
 import { FOCUS, NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import {
@@ -11,6 +19,14 @@ import {
   useStatuses,
 } from "../diagnostic-summary/statuses";
 import type { DiagnosticStatusConfig } from ".";
+
+/** A status offered to choose, by its hardware id and name. */
+interface Choice {
+  key: string;
+  label: string;
+  hardwareId: string;
+  name: string;
+}
 
 /**
  * One diagnostic status, chosen by hardware id and name: its level, its message, and
@@ -35,6 +51,27 @@ export default function DiagnosticStatusPanel({
     config.selectedHardwareId !== undefined ||
     config.selectedName !== undefined;
   const ids = [...(statuses ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+  const choices: Choice[] = ids.map((s) => ({
+    key: JSON.stringify([s.hardware_id, s.name]),
+    label: s.id,
+    hardwareId: s.hardware_id,
+    name: s.name,
+  }));
+  const wanted: Choice | null = chosen
+    ? {
+        key: JSON.stringify([
+          config.selectedHardwareId ?? "",
+          config.selectedName ?? "",
+        ]),
+        label: `${config.selectedHardwareId}: ${config.selectedName}${selected ? "" : " (not heard)"}`,
+        hardwareId: config.selectedHardwareId ?? "",
+        name: config.selectedName ?? "",
+      }
+    : null;
+  const current = wanted
+    ? (choices.find((c) => c.key === wanted.key) ?? wanted)
+    : null;
+  if (wanted && current === wanted) choices.unshift(wanted);
 
   return (
     <div
@@ -42,47 +79,36 @@ export default function DiagnosticStatusPanel({
       className="flex size-full flex-col overflow-hidden text-[12px]"
     >
       <div className="shrink-0 px-3 pt-2 pb-1.5">
-        <select
-          aria-label="Status"
-          value={
-            chosen
-              ? JSON.stringify([
-                  config.selectedHardwareId ?? "",
-                  config.selectedName ?? "",
-                ])
-              : ""
-          }
-          onChange={(event) => {
-            if (event.target.value === "") return;
-            const [hardwareId, name] = JSON.parse(event.target.value) as [
-              string,
-              string,
-            ];
+        <Combobox
+          items={choices}
+          value={current}
+          onValueChange={(next) => {
+            if (!next) return;
             setConfig((c) => ({
               ...c,
-              selectedHardwareId: hardwareId,
-              selectedName: name,
+              selectedHardwareId: next.hardwareId,
+              selectedName: next.name,
             }));
           }}
-          className={`h-7 w-full rounded-full bg-zinc-100 px-2.5 text-[13px] text-zinc-900 ${FOCUS}`}
+          itemToStringLabel={(choice: Choice) => choice.label}
+          isItemEqualToValue={(a: Choice, b: Choice) => a.key === b.key}
         >
-          <option value="">Choose a status</option>
-          {chosen && !selected && (
-            <option
-              value={JSON.stringify([
-                config.selectedHardwareId ?? "",
-                config.selectedName ?? "",
-              ])}
-            >
-              {config.selectedHardwareId}: {config.selectedName} (not heard)
-            </option>
-          )}
-          {ids.map((s) => (
-            <option key={s.id} value={JSON.stringify([s.hardware_id, s.name])}>
-              {s.id}
-            </option>
-          ))}
-        </select>
+          <ComboboxInput
+            aria-label="Status"
+            placeholder="Choose a status"
+            variant="pill"
+          />
+          <ComboboxContent>
+            <ComboboxEmpty>No status matches.</ComboboxEmpty>
+            <ComboboxList>
+              {(choice: Choice) => (
+                <ComboboxItem key={choice.key} value={choice}>
+                  {choice.label}
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
       </div>
       {problem && (
         <p className="px-3 pb-1 text-pretty text-red-700" role="alert">

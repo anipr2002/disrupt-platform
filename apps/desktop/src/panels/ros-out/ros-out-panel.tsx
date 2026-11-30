@@ -1,12 +1,25 @@
 "use client";
 
-import { Popover } from "@base-ui/react/popover";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown2Icon } from "@/components/icons/bulk.generated";
 import { clockTime } from "@/components/trace-panel/axis";
 import { LEVEL_LOOK } from "@/components/trace-panel/log-look";
-import { FLOATING, FOCUS, NUMBER, PRESS } from "@/components/ui/styles";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { FOCUS, NUMBER, PRESS } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import {
   hiddenNames,
@@ -170,23 +183,28 @@ export default function RosOutPanel({ context }: PanelProps<RosOutConfig>) {
           }}
           className={`h-7 min-w-0 flex-1 rounded-full bg-zinc-100 px-3 text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`}
         />
-        <select
-          aria-label="Lowest level shown"
+        <Select
           value={config.minLogLevel}
-          onChange={(event) =>
-            setConfig((c) => ({
-              ...c,
-              minLogLevel: Number(event.target.value),
-            }))
-          }
-          className={`h-7 rounded-full bg-zinc-100 px-2.5 text-zinc-700 ${FOCUS}`}
+          onValueChange={(level) => {
+            if (level !== null)
+              setConfig((c) => ({ ...c, minLogLevel: level }));
+          }}
+          items={LEVELS.map((level) => ({
+            value: level.value,
+            label: `${level.label} and up`,
+          }))}
         >
-          {LEVELS.map((level) => (
-            <option key={level.value} value={level.value}>
-              {level.label} and up
-            </option>
-          ))}
-        </select>
+          <SelectTrigger aria-label="Lowest level shown" variant="pill">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {LEVELS.map((level) => (
+              <SelectItem key={level.value} value={level.value}>
+                {level.label} and up
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Nodes
           names={shown.names}
           hidden={hidden}
@@ -325,8 +343,6 @@ function Line({
   );
 }
 
-const POPUP = `w-64 origin-(--transform-origin) rounded-[16px] bg-white p-1.5 text-[13px] tracking-tight text-zinc-900 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 data-instant:transition-none motion-reduce:transition-none ${FLOATING}`;
-
 /** Which nodes are shown, from those heard on the topic. */
 function Nodes({
   names,
@@ -338,59 +354,45 @@ function Nodes({
   onChange: (name: string, visible: boolean) => void;
 }) {
   return (
-    <Popover.Root>
-      <Popover.Trigger
+    <DropdownMenu>
+      <DropdownMenuTrigger
         className={clsx(
-          "h-7 shrink-0 rounded-full px-2.5",
+          "flex h-7 shrink-0 items-center gap-1 rounded-full pr-2 pl-2.5",
           hidden.length > 0
             ? "bg-indigo-50 text-indigo-700"
-            : "bg-zinc-100 text-zinc-700",
+            : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200/60",
           PRESS,
           FOCUS,
         )}
       >
         {hidden.length > 0 ? `Nodes, ${hidden.length} hidden` : "Nodes"}
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner
-          side="bottom"
-          align="end"
-          sideOffset={6}
-          className="z-50"
-        >
-          <Popover.Popup className={POPUP}>
-            {names.length === 0 ? (
-              <p className="px-2 py-1.5 text-zinc-500">No node heard yet.</p>
-            ) : (
-              <ul className="flex max-h-72 flex-col overflow-y-auto">
-                {names.map(({ name, count }) => {
-                  const visible = !hidden.includes(name);
-                  return (
-                    <li key={name}>
-                      <label className="flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 hover:bg-zinc-100">
-                        <input
-                          type="checkbox"
-                          checked={visible}
-                          onChange={(event) =>
-                            onChange(name, event.target.checked)
-                          }
-                          className="accent-indigo-600"
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          {name || "(no name)"}
-                        </span>
-                        <span className={`text-zinc-400 ${NUMBER}`}>
-                          {count}
-                        </span>
-                      </label>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+        <ArrowDown2Icon
+          aria-hidden
+          className={clsx(
+            "size-3.5",
+            hidden.length > 0 ? "text-indigo-400" : "text-zinc-400",
+          )}
+        />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        {names.length === 0 ? (
+          <p className="px-2.5 py-1.5 text-zinc-500">No node heard yet.</p>
+        ) : (
+          names.map(({ name, count }) => (
+            <DropdownMenuCheckboxItem
+              key={name}
+              label={name}
+              checked={!hidden.includes(name)}
+              onCheckedChange={(visible) => onChange(name, visible)}
+            >
+              <span className="min-w-0 flex-1 truncate">
+                {name || "(no name)"}
+              </span>
+              <span className={`text-zinc-400 ${NUMBER}`}>{count}</span>
+            </DropdownMenuCheckboxItem>
+          ))
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
