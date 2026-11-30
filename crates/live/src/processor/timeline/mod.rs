@@ -32,10 +32,14 @@
 //! - `{"what": "film", "topic", "times_ns", "height", "have"}`: a camera's filmstrip,
 //!   laid out as `DFS1` ([`film`]).
 //!
+//! A recording of more than ten million messages has its times summarised rather than
+//! kept, in bounded memory ([`coarse`]).
+//!
 //! Counting a column is two binary searches of the topic's times, so an answer costs the
 //! columns times the log of the messages, whatever the zoom: 50 tracks of 2,000 columns
 //! over a million messages take about a millisecond.
 
+mod coarse;
 mod film;
 mod logs;
 
@@ -65,6 +69,9 @@ pub const MOST_COLUMNS: usize = 8_192;
 /// The most tracks one answer counts.
 pub const MOST_TRACKS: usize = 1_024;
 
+/// How far before a summarised camera's first slot its pictures are looked for.
+const FILM_LOOK_BACK_NS: u64 = 10_000_000_000;
+
 /// What an answer of counts starts with; changed whenever its layout changes.
 pub const MAGIC: &[u8; 4] = b"DTL2";
 
@@ -78,7 +85,14 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(super) fn make(context: &Context) -> Arc<dyn Processor> {
+    make_with(context, coarse::Limits::default())
+}
+
+/// The timeline, summarising recordings past `limits`.
+fn make_with(context: &Context, limits: coarse::Limits) -> Arc<dyn Processor> {
     Arc::new(Timeline {
+        limits,
+        window: Mutex::new(coarse::Window::default()),
         source: context.source.clone(),
         recorded: Mutex::new(None),
         live: Mutex::new(Live::default()),
@@ -112,7 +126,7 @@ pub fn gaps_of(times: &[u64]) -> Vec<Gap> {
     gaps
 }
 
-fn gap_of(finding: &Finding) -> Option<Gap> {
+pub(crate) fn gap_of(finding: &Finding) -> Option<Gap> {
     match *finding {
         Finding::Quiet {
             from_ns,
@@ -129,7 +143,7 @@ fn gap_of(finding: &Finding) -> Option<Gap> {
 }
 
 /// Where column `i` of `columns` over `[from, to)` starts.
-fn edge(from: u64, to: u64, columns: usize, i: usize) -> u64 {
+pub(crate) fn edge(from: u64, to: u64, columns: usize, i: usize) -> u64 {
     let span = u128::from(to.saturating_sub(from));
     let at = span * i as u128 / columns.max(1) as u128;
     from + u64::try_from(at).unwrap_or(u64::MAX)
@@ -248,11 +262,31 @@ pub fn encode(from: u64, to: u64, columns: usize, tracks: &[Counted]) -> Vec<u8>
     out
 }
 
-/// A recorded topic: every message's log time, in order, and where it went quiet.
+/// A recorded topic: every message's log time, in order, or for a topic of a very large
+/// recording its counts in stretches; and where it went quiet.
 #[derive(Debug, Default)]
-struct Track {
+pub(crate) struct Track {
+    /// Every message's log time, in order; empty when `coarse` counts them instead.
     times: Vec<u64>,
     gaps: Vec<Gap>,
+    /// Its messages counted in equal stretches, when its times are not kept.
+    coarse: Option<coarse::Coarse>,
+    count: u64,
+    first: Option<u64>,
+    last: Option<u64>,
+}
+
+impl Track {
+    fn exact(times: Vec<u64>) -> Self {
+        Self {
+            gaps: gaps_of(&times),
+            coarse: None,
+            count: times.len() as u64,
+            first: times.first().copied(),
+            last: times.last().copied(),
+            times,
+        }
+    }
 }
 
 /// The tracks of the recordings open, read once.
@@ -260,6 +294,8 @@ struct Track {
 struct Recorded {
     tracks: BTreeMap<String, Track>,
     took_ms: f64,
+    /// Whether some tracks are summarised rather than kept whole.
+    coarse: bool,
 }
 
 /// A live topic's recent messages and gaps.
@@ -328,6 +364,10 @@ struct Timeline {
     logs: logs::Reads,
     /// Filmstrips' pictures, made and kept.
     film: film::Film,
+    /// When a recording's times are summarised.
+    limits: coarse::Limits,
+    /// The exact times last read for a question finer than a summary.
+    window: Mutex<coarse::Window>,
 }
 
 #[derive(Deserialize)]
@@ -377,17 +417,27 @@ impl Timeline {
         Some(
             cell.get_or_init(|| {
                 let started = Instant::now();
-                let times = recording.files.times().map_err(|e| e.to_string())?;
-                let tracks = times
-                    .into_iter()
-                    .map(|(topic, times)| {
-                        let gaps = gaps_of(&times);
-                        (topic, Track { times, gaps })
-                    })
-                    .collect();
+                let total: u64 = recording.counts.values().sum();
+                let coarse = total > self.limits.exact_most && recording.time.is_some();
+                let tracks = match (&recording.time, coarse) {
+                    (Some(span), true) => coarse::summarise(
+                        &recording.files,
+                        (*span.start(), *span.end()),
+                        &recording.counts,
+                        &self.limits,
+                    )?,
+                    _ => recording
+                        .files
+                        .times()
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .map(|(topic, times)| (topic, Track::exact(times)))
+                        .collect(),
+                };
                 Ok(Arc::new(Recorded {
                     tracks,
                     took_ms: started.elapsed().as_secs_f64() * 1e3,
+                    coarse,
                 }))
             })
             .clone(),
@@ -415,13 +465,12 @@ impl Timeline {
                 .into_iter()
                 .map(|name| {
                     let track = recorded.tracks.get(name);
-                    let times = track.map_or(&[][..], |t| &t.times);
                     json!({
                         "topic": name,
                         "schema": schema_of(name),
-                        "count": times.len(),
-                        "first_ns": text(times.first().copied()),
-                        "last_ns": text(times.last().copied()),
+                        "count": track.map_or(0, |t| t.count),
+                        "first_ns": text(track.and_then(|t| t.first)),
+                        "last_ns": text(track.and_then(|t| t.last)),
                         "gaps": track.map_or(0, |t| t.gaps.len()),
                         "taken": true,
                     })
@@ -432,6 +481,7 @@ impl Timeline {
                 "from_ns": text(time.as_ref().map(|t| *t.start())),
                 "to_ns": text(time.as_ref().map(|t| *t.end())),
                 "took_ms": recorded.took_ms,
+                "coarse": recorded.coarse,
                 "tracks": tracks,
             }));
         }
@@ -503,16 +553,16 @@ impl Timeline {
                 .topics
                 .iter()
                 .map(|topic| match recorded.tracks.get(topic) {
-                    None => nothing(),
+                    None => Ok(nothing()),
                     Some(track) => {
                         let mut counted = Counted {
-                            counts: count_columns(
-                                track.times.len(),
-                                |i| track.times[i],
-                                from,
-                                to,
-                                columns,
-                            ),
+                            counts: self.counts_of(
+                                &recorded,
+                                topic,
+                                track,
+                                (from, to, columns),
+                                &question.topics,
+                            )?,
                             gaps: track.gaps.iter().copied().filter(reaches).collect(),
                             ..Counted::default()
                         };
@@ -530,10 +580,10 @@ impl Timeline {
                                 None => counted.reading = true,
                             }
                         }
-                        counted
+                        Ok(counted)
                     }
                 })
-                .collect()
+                .collect::<Result<_, String>>()?
         } else {
             let live = lock(&self.live);
             question
@@ -569,6 +619,50 @@ impl Timeline {
         Ok(encode(from, to, columns, &counted))
     }
 
+    /// How many of `track`'s messages fall in each column of `(from, to, columns)`: from
+    /// its times, or for a summarised topic from its counts in stretches, or, for columns
+    /// finer than its stretches, from the exact times of just that time, read with those
+    /// of the other topics asked about.
+    fn counts_of(
+        &self,
+        recorded: &Recorded,
+        topic: &str,
+        track: &Track,
+        (from, to, columns): (u64, u64, usize),
+        asked: &[String],
+    ) -> Result<Vec<u32>, String> {
+        let Some(coarse) = &track.coarse else {
+            return Ok(count_columns(
+                track.times.len(),
+                |i| track.times[i],
+                from,
+                to,
+                columns,
+            ));
+        };
+        let finer = (to - from) / columns.max(1) as u64 <= coarse.bucket_ns;
+        let recording = self.source.recording();
+        match recording {
+            Some(recording) if finer && coarse.about(from, to) <= self.limits.window_most => {
+                let others: Vec<&str> = asked
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|t| {
+                        *t != topic
+                            && recorded
+                                .tracks
+                                .get(*t)
+                                .is_some_and(|other| other.coarse.is_some())
+                    })
+                    .collect();
+                let mut window = lock(&self.window);
+                let times = window.times(&recording.files, topic, &others, from, to)?;
+                Ok(count_columns(times.len(), |i| times[i], from, to, columns))
+            }
+            _ => Ok(coarse.columns(from, to, columns)),
+        }
+    }
+
     fn film(&self, question: &Question) -> Result<Vec<u8>, String> {
         let name = question.topic.as_deref().ok_or("say which topic")?;
         if question.times_ns.len() > film::MOST_SLOTS {
@@ -602,7 +696,28 @@ impl Timeline {
             return Ok(film::encode(&vec![0; slots.len()], &[], false));
         };
         let recorded = recorded?;
-        let times = recorded.tracks.get(name).map_or(&[][..], |t| &t.times);
+        let track = recorded.tracks.get(name);
+        let read;
+        let times = match track {
+            Some(track) if track.coarse.is_some() => {
+                // A summarised camera: its exact times around the slots, looking back far
+                // enough to find the picture before the first.
+                let first = slots.iter().copied().min().unwrap_or(0);
+                let last = slots.iter().copied().max().unwrap_or(0);
+                read = lock(&self.window)
+                    .times(
+                        &recording.files,
+                        name,
+                        &[],
+                        first.saturating_sub(FILM_LOOK_BACK_NS),
+                        last.saturating_add(1),
+                    )?
+                    .to_vec();
+                &read[..]
+            }
+            Some(track) => &track.times[..],
+            None => &[][..],
+        };
         self.film.answer(
             &self.source,
             &recording,
@@ -1411,6 +1526,96 @@ mod tests {
         );
 
         assert!(matches!(refused, Err(why) if why.contains("no pictures")));
+    }
+
+    /// `recorded()` with its times summarised: past 20 messages, keeping the exact times
+    /// of 10 (so `/slow`'s), `/fast` counted in 16 stretches of about 62 ms.
+    fn summarised() -> (
+        tempfile::TempDir,
+        Feed,
+        Arc<dyn Processor>,
+        Arc<dyn Processor>,
+    ) {
+        let (folder, feed, exact) = recorded();
+        let summarised = make_with(
+            &Context {
+                engine: Arc::new(disrupt_engine::Engine::new(10)),
+                source: SourceView::new(Arc::clone(&feed.board)),
+            },
+            coarse::Limits {
+                exact_most: 20,
+                exact_budget: 10,
+                buckets: 16,
+                window_most: 1_000,
+            },
+        );
+        (folder, feed, exact, summarised)
+    }
+
+    fn density_question(from_ms: u64, to_ms: u64, columns: usize) -> Json {
+        json!({
+            "what": "density", "from_ns": (from_ms * MS).to_string(),
+            "to_ns": (to_ms * MS).to_string(), "columns": columns, "topics": ["/fast", "/slow"],
+        })
+    }
+
+    #[test]
+    fn a_summarised_recording_should_list_the_same_tracks_and_say_it_is_summarised() {
+        let (_folder, _feed, exact, summarised) = summarised();
+
+        let mut kept = json_of(&*exact, json!({"what": "tracks"}));
+        let mut summary = json_of(&*summarised, json!({"what": "tracks"}));
+
+        assert_eq!(kept["coarse"], false);
+        assert_eq!(summary["coarse"], true);
+        for answer in [&mut kept, &mut summary] {
+            answer["took_ms"] = json!(0);
+            answer["coarse"] = json!(null);
+        }
+        assert_eq!(summary, kept);
+    }
+
+    #[test]
+    fn a_summarised_topic_should_count_columns_wider_than_its_stretches_nearly_exactly() {
+        let (_folder, _feed, exact, summarised) = summarised();
+
+        let question = density_question(1_000, 2_000, 10);
+        let kept = binary_of(&*exact, question.clone());
+        let summary = binary_of(&*summarised, question);
+
+        let counts = |bytes: &[u8]| -> Vec<u32> {
+            (0..10)
+                .map(|i| {
+                    let at = 48 + 4 * i;
+                    u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four"))
+                })
+                .collect()
+        };
+        let (kept_fast, summary_fast) = (counts(&kept), counts(&summary));
+        assert_eq!(
+            kept_fast.iter().sum::<u32>(),
+            summary_fast.iter().sum::<u32>()
+        );
+        for (a, b) in kept_fast.iter().zip(&summary_fast) {
+            assert!(
+                a.abs_diff(*b) <= 3,
+                "{kept_fast:?} against {summary_fast:?}"
+            );
+        }
+        // Its gap, and `/slow` whole, exactly as kept: everything after the counts.
+        assert_eq!(kept[88..], summary[88..]);
+    }
+
+    #[test]
+    fn a_summarised_topic_should_count_columns_finer_than_its_stretches_exactly() {
+        let (_folder, _feed, exact, summarised) = summarised();
+
+        let question = density_question(1_000, 1_100, 10);
+
+        assert_eq!(
+            binary_of(&*summarised, question.clone()),
+            binary_of(&*exact, question)
+        );
     }
 
     /// A timeline on a live source offering `/a` and `/b`, with `/a` wanted.
