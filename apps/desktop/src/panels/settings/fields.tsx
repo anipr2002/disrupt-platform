@@ -1,16 +1,13 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useEffect, useId, useState } from "react";
-import { PathField as MessagePathField } from "@/components/live/path-field";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
-  Autocomplete,
-  AutocompleteItem,
-  AutocompleteList,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-} from "@/components/ui/combobox";
+  askThrough,
+  type Choice,
+  PathField,
+  topicChoices,
+} from "@/components/live/path-field";
 import {
   Select,
   SelectContent,
@@ -22,6 +19,7 @@ import { FOCUS, NUMBER, PRESS } from "@/components/ui/styles";
 import type { DataLink } from "@/lib/datalink/client";
 import type { Topic } from "../context";
 import { type Field, shownValue, take } from "../settings";
+import { TF_SCHEMAS, type Frame as TreeFrame } from "../transform-tree/tree";
 
 const INPUT = `h-8 w-full min-w-0 rounded-lg bg-zinc-100 px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`;
 
@@ -86,6 +84,8 @@ function Input(props: FieldProps & { id: string }) {
       return <TopicInput {...props} />;
     case "path":
       return <PathInput {...props} />;
+    case "frame":
+      return <FrameInput {...props} />;
   }
 }
 
@@ -340,7 +340,7 @@ function GradientInput({
   );
 }
 
-/** A topic of the source, offered by name; one of another schema is not offered. */
+/** A topic of the source, offered by name from those of the schemas it reads. */
 function TopicInput({
   field,
   value,
@@ -348,44 +348,29 @@ function TopicInput({
   topics,
   id,
 }: FieldProps & { id: string }) {
+  const schemas = field.input === "topic" ? field.schemas : undefined;
+  const choices = useMemo(
+    () => topicChoices(topics, schemas),
+    [topics, schemas],
+  );
   if (field.input !== "topic") return null;
-  const offered = field.schemas
-    ? topics.filter((t) => field.schemas?.includes(t.schemaName))
-    : topics;
   return (
-    <Autocomplete
-      items={offered}
-      itemToStringValue={(topic: Topic) => topic.name}
+    <PathField
+      id={id}
       value={String(shownValue(field, value) ?? "")}
-      onValueChange={(next) => onChange(next)}
-      openOnInputClick
-    >
-      <ComboboxInput
-        id={id}
-        placeholder="/topic"
-        spellCheck={false}
-        autoComplete="off"
-      />
-      <ComboboxContent>
-        <ComboboxEmpty>No topic of this kind matches.</ComboboxEmpty>
-        <AutocompleteList>
-          {(topic: Topic) => (
-            <AutocompleteItem key={topic.name} value={topic}>
-              <span className="min-w-0 flex-1 truncate">{topic.name}</span>
-              <span className="shrink-0 truncate text-[12px] text-zinc-400">
-                {topic.schemaName}
-              </span>
-            </AutocompleteItem>
-          )}
-        </AutocompleteList>
-      </ComboboxContent>
-    </Autocomplete>
+      onCommit={(next) => onChange(next === "" ? undefined : next)}
+      wants="topic"
+      choices={choices}
+      newWords={field.fresh ? "new topic" : "not offered yet"}
+      placeholder={field.placeholder}
+      label={field.label}
+    />
   );
 }
 
 /**
- * A message path. Where the source can check paths, it is typed in the same field a
- * plot's paths are, which Rust checks at each key; the path kept is shown above it.
+ * A message path, edited in place in the one field every panel asks for paths in,
+ * which Rust checks at each key where the source can check paths.
  */
 function PathInput({
   field,
@@ -394,41 +379,76 @@ function PathInput({
   link,
   id,
 }: FieldProps & { id: string }) {
-  const kept = String(shownValue(field, value) ?? "");
-  if (!link) {
-    return (
-      <input
-        id={id}
-        value={kept}
-        placeholder="/topic.field"
-        spellCheck={false}
-        autoComplete="off"
-        onChange={(event) => onChange(event.target.value)}
-        className={INPUT}
-      />
-    );
-  }
+  const ask = useMemo(() => (link ? askThrough(link) : null), [link]);
+  if (field.input !== "path") return null;
   return (
-    <div className="flex flex-col gap-1.5">
-      {kept && (
-        <div className="flex items-center gap-2">
-          <code className="min-w-0 flex-1 truncate font-mono text-[12px] tracking-normal text-zinc-900">
-            {kept}
-          </code>
-          <button
-            type="button"
-            onClick={() => onChange(undefined)}
-            className={`h-7 shrink-0 rounded-full px-2.5 text-[13px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PRESS} ${FOCUS}`}
-          >
-            Clear
-          </button>
-        </div>
-      )}
-      <MessagePathField
-        link={link}
-        onAdd={(path) => onChange(path)}
-        full={false}
-      />
-    </div>
+    <PathField
+      id={id}
+      value={String(shownValue(field, value) ?? "")}
+      onCommit={(next) => onChange(next)}
+      wants={field.numeric ? "number" : field.leaf ? "value" : "any"}
+      ask={ask}
+      placeholder={field.placeholder}
+      label={field.label}
+    />
+  );
+}
+
+/** How often the frames offered are asked for again while the field is shown. */
+const FRAMES_EVERY_MS = 2000;
+
+/** A coordinate frame, offered from the transforms the source has sent. */
+function FrameInput({
+  field,
+  value,
+  onChange,
+  topics,
+  link,
+  id,
+}: FieldProps & { id: string }) {
+  const [frames, setFrames] = useState<Choice[]>([]);
+  const tf = useMemo(
+    () =>
+      topics
+        .filter((t) => TF_SCHEMAS.includes(t.schemaName))
+        .map((t) => t.name),
+    [topics],
+  );
+  useEffect(() => {
+    if (!link || tf.length === 0) return;
+    let live = true;
+    const look = () =>
+      link
+        .sourceAsk("settings-frames", "transform_tree", { topics: tf })
+        .then(({ body }) => {
+          if (!live) return;
+          const heard = ((body as { frames?: TreeFrame[] }).frames ?? []).map(
+            (frame) => ({
+              text: frame.frame,
+              detail: frame.parent ? `under ${frame.parent}` : "root",
+            }),
+          );
+          setFrames(heard);
+        })
+        .catch(() => {});
+    void look();
+    const timer = setInterval(look, FRAMES_EVERY_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [link, tf]);
+  if (field.input !== "frame") return null;
+  return (
+    <PathField
+      id={id}
+      value={String(shownValue(field, value) ?? "")}
+      onCommit={(next) => onChange(next === "" ? undefined : next)}
+      wants="topic"
+      choices={frames}
+      newWords={frames.length > 0 ? "not heard yet" : undefined}
+      placeholder={field.placeholder}
+      label={field.label}
+    />
   );
 }
