@@ -51,6 +51,15 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
       ],
     },
     {
+      title: "Machines",
+      shortcuts: [
+        {
+          keys: [cmd, "S"],
+          does: "Save the configuration, or the Scene's build changes",
+        },
+      ],
+    },
+    {
       title: "Recordings",
       shortcuts: [
         { keys: ["Space"], does: "Play or pause" },

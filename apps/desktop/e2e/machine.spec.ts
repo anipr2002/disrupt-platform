@@ -150,6 +150,8 @@ test("connects from the machines, and opens the machine once connected", async (
   page,
 }) => {
   await place(page, "Machines").click();
+  // The home screen opens on a ROS bridge; these machines are viam-servers.
+  await page.getByTestId("connect-viam").click();
   await page.getByLabel("Machine address").fill(MACHINE);
 
   await page.getByRole("button", { name: "Connect", exact: true }).click();
@@ -374,6 +376,7 @@ test("asks for an API key in the machine's row on the machines", async ({
   page,
 }) => {
   await place(page, "Machines").click();
+  await page.getByTestId("connect-viam").click();
   await page.getByLabel("Machine address").fill(LOCKED);
 
   await page.getByRole("button", { name: "Connect", exact: true }).click();
@@ -1819,6 +1822,7 @@ test.describe("machines Disrupt makes", () => {
 
   test("goes back to the address with Escape", async ({ page }) => {
     await place(page, "Machines").click();
+    await page.getByTestId("connect-viam").click();
     await page.getByRole("button", { name: "New machine" }).click();
 
     await page.keyboard.press("Escape");

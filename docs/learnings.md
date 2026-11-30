@@ -5024,3 +5024,28 @@ hours took two cores.
   second, an unconfirmed lead.
 - An episode's note came back empty because the name's save answer re-rendered the
   note field from the engine's copy; fields now keep their draft while focused.
+
+## 2026-11-30: the production build's window
+
+- The app window's WebKit does not call itself Safari, so three.js's glTF loader fetches
+  textures from the `blob:` URLs it makes instead of loading them as images; the window's
+  policy allowed `blob:` for images but not for `connect-src`, so textured meshes drew
+  white. `connect-src` now lists `blob:` (addresses the page makes itself; nothing outside
+  becomes reachable).
+- The window cannot download a file from a link, so files the app saves go through the
+  save dialog and `tauri-plugin-fs`, which may write only where the dialog was given
+  (`apps/desktop/src/lib/save-text.ts`); a browser still downloads.
+- Checked in a production build on macOS: choosing and dropping recordings, layout
+  import, video decoding, map tiles, plots, a camera, Configure's diffs and the panels.
+
+## 2026-11-30: a live Plot showing everything since connecting
+
+- Measured in WebKit's production build (2× pixels, one Plot of a 50 Hz topic): 30 and
+  200 minutes held (90,000 and the full 600,000 samples a series keeps) draw at 60 fps,
+  frame gaps p50/p95/p99 17/19/19 ms, the same as a 10 s window. Showing the whole live
+  history costs nothing measurable.
+- The engine does not say when it drops a series' oldest samples, so the UI infers it
+  from the oldest held sample moving on ("Older data is gone; kept from …"); a panel
+  opened after the drop cannot know. A precise answer needs the engine to report it.
+- End-to-end runs in a checkout without a `target/` work through a `cargo` shim on the
+  `PATH` that runs a prebuilt `disrupt-headless`.

@@ -54,6 +54,8 @@ const row = (page: Page, name: string) =>
   drawnList(page).locator(`[data-name="${name}"]`);
 
 async function connect(page: Page, address: string) {
+  // The home screen opens on a ROS bridge; this machine is a viam-server.
+  await page.getByTestId("connect-viam").click();
   await page.getByLabel("Machine address").fill(address);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect

@@ -77,7 +77,7 @@ export default definePanel<PlotConfig>({
           min: 0.001,
           max: 86_400,
           placeholder: "All",
-          help: "Seconds up to the moment shown. Left empty, a recording is shown whole, and a live source's last 10 s.",
+          help: "Seconds up to the moment shown. Left empty, a recording is shown whole, and a live source since it connected.",
         },
         {
           input: "toggle",

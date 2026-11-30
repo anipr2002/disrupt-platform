@@ -38,6 +38,7 @@ import {
   showTopic,
   signalsByPath,
 } from "@/lib/live/panels";
+import { LAYOUT_FILE, saveText } from "@/lib/save-text";
 import type { PlotCursor } from "@/lib/scene/moment";
 import type { SourceKind as PanelSourceKind } from "@/panels/context";
 import { PANELS } from "@/panels/list";
@@ -385,7 +386,7 @@ export const SourceDashboard = forwardRef<
     if (!shown) return;
     try {
       const text = await link.exportLayout(name, shown);
-      saveText(`${shown.name}.json`, text);
+      await saveText(`${shown.name}.json`, text, LAYOUT_FILE);
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
@@ -576,18 +577,6 @@ export const SourceDashboard = forwardRef<
     </>
   );
 });
-
-/** Hands the browser `text` as a file to save, called `fileName`. */
-function saveText(fileName: string, text: string) {
-  const url = URL.createObjectURL(
-    new Blob([text], { type: "application/json" }),
-  );
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 /**
  * Said once a Foxglove layout is opened: what of it this app does not show, so nothing

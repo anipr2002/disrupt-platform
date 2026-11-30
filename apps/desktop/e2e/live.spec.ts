@@ -174,6 +174,13 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
   await expect
     .poll(() => colourShare(page, body, SERIES_COLORS[0]), { timeout: 10_000 })
     .toBeGreaterThan(0.5);
+  // As in Foxglove, a live plot with no following width shows everything since it
+  // was plotted: past the ten seconds a plot shows before it knows what is held.
+  await expect
+    .poll(async () => Number(await body.getAttribute("data-span-ns")), {
+      timeout: 20_000,
+    })
+    .toBeGreaterThan(11e9);
   // As in Foxglove, the legend reads the time under the pointer, here near now.
   const area = await body.boundingBox();
   if (!area) throw new Error("the plot is not on screen");

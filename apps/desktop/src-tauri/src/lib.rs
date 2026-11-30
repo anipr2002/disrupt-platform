@@ -91,6 +91,9 @@ pub fn run() -> tauri::Result<()> {
         // Recordings are chosen with the system's own file dialog; their paths go to the
         // engine over the data link.
         .plugin(tauri_plugin_dialog::init())
+        // Exported layouts are written to the place the save dialog was given, the only
+        // place the window's capabilities let it write; the window cannot download.
+        .plugin(tauri_plugin_fs::init())
         .setup(|app| {
             // Each signal sizes its own history from its rate.
             let engine = Arc::new(Engine::new(1));

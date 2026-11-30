@@ -5,6 +5,7 @@ import { BorderBeam } from "border-beam";
 import { clsx } from "clsx";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import type { ApiKey, MachineStatus } from "@/lib/datalink/client";
+import { keepHomeWay } from "@/lib/live/recent-bridges";
 import { failingCount, failingWords } from "@/lib/workbench/health";
 import {
   componentsOf,
@@ -112,6 +113,8 @@ export function MachineMenu({
       await (reach.kind === "run"
         ? onRun(reach.config)
         : onConnect(reach.address, key));
+      // A viam-server reached from here is the way the home screen offers next.
+      keepHomeWay("viam");
       setSwitching(false);
       setProblem(null);
       return true;
