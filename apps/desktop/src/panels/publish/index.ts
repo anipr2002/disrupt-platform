@@ -32,6 +32,7 @@ export default definePanel<PublishConfig>({
       input: "topic",
       key: "topicName",
       label: "Topic",
+      fresh: true,
       help: "Any topic: one the source does not offer yet is advertised.",
     },
     {

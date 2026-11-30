@@ -289,7 +289,7 @@ export function PathField({
 
   return (
     <div className="relative flex min-w-0 flex-col gap-1">
-      <div className="relative flex min-w-0 items-center">
+      <div className="flex h-8 min-w-0 items-center rounded-lg bg-zinc-100 pr-1 focus-within:ring-2 focus-within:ring-indigo-300">
         <input
           ref={(node) => {
             input.current = node;
@@ -369,15 +369,11 @@ export function PathField({
               }
             }
           }}
-          className={clsx(
-            "h-8 w-full min-w-0 rounded-lg bg-zinc-100 pl-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400",
-            FOCUS,
-            !adds && value !== "" ? "pr-8" : "pr-2.5",
-          )}
+          className="h-full w-full min-w-0 flex-1 bg-transparent pr-1.5 pl-2.5 text-[13px] text-zinc-900 outline-none placeholder:text-zinc-400"
         />
         {(suffix || (!adds && value !== "")) && (
-          <span className="pointer-events-none absolute inset-y-0 right-1 flex max-w-[45%] items-center gap-1">
-            {suffix && !shown && (
+          <span className="flex max-w-[45%] shrink-0 items-center gap-0.5 pl-1.5">
+            {suffix && (
               <span className="truncate text-[12px] text-zinc-400">
                 {suffix}
               </span>
@@ -395,7 +391,7 @@ export function PathField({
                   setOpen(true);
                   keepFocus(0);
                 }}
-                className={`pointer-events-auto grid size-6 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 ${FOCUS}`}
+                className={`grid size-6 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 ${FOCUS}`}
               >
                 <XIcon className="size-3" />
               </button>
@@ -459,10 +455,12 @@ function Suggestions({
     const box = anchor.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
     const up = below < 180 && box.top > below;
+    // As wide as the field, or wide enough to read a path and its type, within the window.
+    const width = Math.min(Math.max(box.width, 320), window.innerWidth - 16);
     setPlace({
-      left: box.left,
+      left: Math.max(8, Math.min(box.left, window.innerWidth - width - 8)),
       top: up ? box.top - 4 : box.bottom + 4,
-      width: box.width,
+      width,
       up,
     });
   }, [anchor, inline]);
@@ -501,7 +499,7 @@ function Suggestions({
           ? undefined
           : {
               left: place.left,
-              width: Math.max(place.width, 240),
+              width: place.width,
               ...(place.up
                 ? { bottom: window.innerHeight - place.top }
                 : { top: place.top }),
@@ -536,13 +534,13 @@ function Suggestions({
         >
           <span
             className={clsx(
-              "min-w-0 truncate",
+              "max-w-[75%] shrink-0 truncate",
               row.usable ? "text-zinc-900" : "text-zinc-400",
             )}
           >
             {row.label}
           </span>
-          <span className="ml-auto shrink-0 truncate text-[12px] text-zinc-400">
+          <span className="min-w-0 flex-1 truncate text-right text-[12px] text-zinc-400">
             {row.detail}
           </span>
         </div>

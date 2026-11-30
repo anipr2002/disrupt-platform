@@ -12,15 +12,6 @@ export default definePanel<StateTransitionsConfig>({
   defaultConfig: { paths: [], isSynced: true },
   settings: () => [
     {
-      input: "number",
-      key: "xAxisRange",
-      label: "Seconds shown",
-      unit: "s",
-      min: 1,
-      max: 3600,
-      placeholder: String(DEFAULT_RANGE_S),
-    },
-    {
       input: "list",
       key: "paths",
       label: "Paths",
@@ -29,12 +20,7 @@ export default definePanel<StateTransitionsConfig>({
         return path.label || path.value || `Path ${index + 1}`;
       },
       children: [
-        {
-          input: "text",
-          key: "value",
-          label: "Message path",
-          placeholder: "/robot.mode",
-        },
+        { input: "path", key: "value", label: "Message path", leaf: true },
         { input: "text", key: "label", label: "Label" },
         {
           input: "select",
@@ -54,6 +40,15 @@ export default definePanel<StateTransitionsConfig>({
       }),
       addLabel: "Add path",
       most: 20,
+    },
+    {
+      input: "number",
+      key: "xAxisRange",
+      label: "Seconds shown",
+      unit: "s",
+      min: 1,
+      max: 3600,
+      placeholder: String(DEFAULT_RANGE_S),
     },
   ],
   load: () => import("./state-transitions-panel"),
