@@ -13,6 +13,20 @@ import { FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
 
 const utcOffsetMinutes = () => -new Date().getTimezoneOffset();
 
+/** Text with its numbers in Geist Mono and its words left in Inter. */
+function Figures({ children }: { children: string }) {
+  return children.split(/(\d[\d.,:]*)/).map((part, index) =>
+    /^\d/.test(part) ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one line never move
+      <span key={index} className={NUMBER}>
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 /** The time now in nanoseconds since 1970, again every `everyMs` while shown. */
 export function useNowNs(everyMs: number): bigint {
   const [now, setNow] = useState(() => BigInt(Date.now()) * 1_000_000n);
@@ -76,11 +90,8 @@ export function Unreached({
             {connection.cause}
           </p>
         )}
-        <p
-          data-testid="source-trying"
-          className={`text-[12px] text-zinc-400 ${NUMBER}`}
-        >
-          {tryingText(connection, now)}
+        <p data-testid="source-trying" className="text-[12px] text-zinc-400">
+          <Figures>{tryingText(connection, now)}</Figures>
         </p>
         <form
           className="mt-4 flex items-center gap-2"
@@ -173,8 +184,8 @@ export function LostBand({
           <span className={`text-zinc-900 ${NUMBER}`}>
             {clockText(since, utcOffsetMinutes())}
           </span>
-          <span className={`inline-block w-[13ch] pl-1.5 ${NUMBER}`}>
-            {agoText(since, now)}
+          <span className="inline-block w-[11ch] pl-1.5">
+            <Figures>{agoText(since, now)}</Figures>
           </span>
         </span>
       )}
@@ -183,7 +194,7 @@ export function LostBand({
         title={connection.raw ?? undefined}
         className="min-w-0 truncate text-zinc-500"
       >
-        <span className={NUMBER}>{tryingText(connection, now)}</span>
+        <Figures>{tryingText(connection, now)}</Figures>
         {connection.cause && (
           <span className="text-zinc-400"> · {connection.cause}</span>
         )}
