@@ -264,7 +264,9 @@ The references and house style:
   test fails if another icon library is installed or imported. How to update the set,
   and its licence, are in `apps/desktop/src/icons/README.md`.
 - UI libraries, each chosen for being small and fast: Base UI for popovers and other
-  primitives, TanStack Virtual for long lists, uFuzzy for search. `border-beam` (from
+  primitives, and every dropdown through shadcn's components on Base UI (no Radix), in
+  `src/components/ui/`: `select.tsx`, `dropdown-menu.tsx` and `combobox.tsx` (a value
+  chosen from many, or text with suggestions); no native `<select>` or `<datalist>`, TanStack Virtual for long lists, uFuzzy for search. `border-beam` (from
   Libraries.dev; its skill is in `.agents/skills/libraries-dev`) draws the pulse on the
   machine popover's edge while connected, the one sign there that the app is live. Keep
   it to that one place. Diffs are drawn by `@pierre/diffs` (diffs.com, Apache-2.0;
