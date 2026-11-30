@@ -10,7 +10,7 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { FOCUS, NUMBER } from "@/components/ui/styles";
+import { NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import {
   levelLook,

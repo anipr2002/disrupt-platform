@@ -18,7 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select";
-import { FOCUS, ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
+import { FOCUS, ICON_BUTTON, NUMBER } from "../ui/styles";
 
 /** Foxglove's playback speeds. */
 export const SPEEDS = [
