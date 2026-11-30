@@ -71,6 +71,12 @@ export interface Head {
   seq: string;
   fixedFrame: string | null;
   displayFrame: string | null;
+  /**
+   * True when no transform names any frame and none was chosen, so everything is drawn
+   * in the frame of the first message drawn, as Foxglove falls back. Absent from an
+   * older engine's answer.
+   */
+  noTransforms?: boolean;
   /** The view frame in the fixed frame, x y z qx qy qz qw; null when it does not move. */
   view: [number, number, number, number, number, number, number] | null;
   /** The frame list, when it changed since the panel's; null when the panel's is current. */
