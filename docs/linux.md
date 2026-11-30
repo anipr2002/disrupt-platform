@@ -334,3 +334,11 @@ that WebKitGTK has it: WebCodecs must be built in, and its decoders come from GS
 (`gst-libav`, or VA-API's), which the person must have installed. If it is missing,
 decoding in the processor (dav1d for AV1, and the others likewise) is the fallback
 `docs/learnings.md` describes.
+
+## The Map panel (2026-11-30)
+
+- Map tiles are kept in the app's data folder under `tiles/`; check that this is
+  `$XDG_DATA_HOME/dev.disrupt.desktop/tiles`, where Tauri puts the data folder on
+  Linux.
+- Check how fast WebKitGTK strokes long paths into the panel's offscreen layer while
+  dragging a long history (`docs/learnings.md`, 2026-11-30).

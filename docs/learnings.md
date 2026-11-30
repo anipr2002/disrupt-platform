@@ -4912,3 +4912,25 @@ hours took two cores.
   waiting rather than show a picture from another moment.
 - One lost frame spoils every picture until the next keyframe, so a bridge serving
   video wants a queue deeper than one message per topic.
+
+## 2026-11-30: the Map panel, and what a canvas stroke costs in WebKit (`src/panels/map`)
+
+- WebKit rasterises a canvas path after the draw call returns, so the cost lands on the
+  next frame, not on the call. Stroking 1.3 million fixes took 4 ms to call and 200 ms
+  a frame: 5.6 fps while dragging. Drawing each history once into an offscreen layer,
+  about 10,000 points a frame, and moving the finished layer while panning gives
+  60.5 fps, frame p95 20 ms, in headless WebKit at 2× pixels with a debug engine.
+  Measure canvas work by frame time, never by how long the draw calls take.
+- Thinning a track by dropping points close to the one before fails on laps: a robot
+  driving the same loop a thousand times sends the loop a thousand times. The `map`
+  processor sends a segment only if it reaches pixels no earlier segment reached, so
+  repeated laps cost nothing. Meeting a point budget by raising the distance tolerance
+  turns curves into straight shortcuts; making the coverage cells coarser keeps the
+  shape.
+- Foxglove's Map stops responding past about 100,000 points; this one keeps 1,000,000
+  fixes a topic and says in Problems when it drops older ones. From a recording it
+  reads a fix topic's whole range at once, as Plot does: 1.3 million fixes in about
+  3.5 s with a debug engine.
+- Tiles are fetched in Rust and kept on disk (512 MiB at most), sent with a User-Agent
+  naming only the app, refetched with conditional requests once the server's `max-age`
+  runs out, and shown from disk when the server cannot be reached.
