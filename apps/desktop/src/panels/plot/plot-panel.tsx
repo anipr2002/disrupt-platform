@@ -27,12 +27,16 @@ import { HAIRLINE, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import type { Reading } from "@/lib/datalink/client";
 import { decodeFrame, type Frame } from "@/lib/datalink/frame";
 import { topicOfPath } from "@/lib/live/panel-data";
+import { clockText } from "@/lib/live/playback-time";
 import { rgb } from "@/lib/workbench/palette";
 import type { PanelProps } from "../context";
 import { useResolvedPaths } from "../variables";
 import {
   extentOf,
   fixedRange,
+  goneBefore,
+  type Kept,
+  keptAfter,
   NEW_PATH,
   type PlotConfig,
   type PlotWindow,
@@ -105,8 +109,10 @@ const readingOf = (wire: WireReading): Reading => ({
  * Dragging pans through time, Ctrl or ⌘ with the wheel zooms, and with the keyboard in
  * it the arrows pan and plus and minus zoom; double-click, or the button that shows
  * while not following, goes back to the newest data. Plots that move with the others
- * share one view. A recording is shown whole, as Foxglove shows it, unless the layout
- * sets a following width, with a line at the moment played back.
+ * share one view. A recording is shown whole, with a line at the moment played back,
+ * and a live source everything the engine holds of it, which is everything since
+ * connecting until a series fills what it keeps, as Foxglove shows them, unless the
+ * layout sets a following width.
  */
 export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
   const { config, data, moment, id } = context;
@@ -219,6 +225,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
   const headRef = useRef<HTMLDivElement>(null);
   const legendRef = useRef<HTMLDivElement>(null);
   const followRef = useRef<HTMLButtonElement>(null);
+  const keptRef = useRef<HTMLParagraphElement>(null);
   const runRef = useRef({
     pacer: new FramePacer(),
     readPacer: new FramePacer(),
@@ -227,6 +234,8 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     ticks: [] as number[],
     /** What the plot draws now, for gestures to move from. */
     window: null as PlotWindow | null,
+    /** The oldest samples seen held while live, to say when older ones are gone. */
+    kept: null as Kept | null,
   });
 
   // ── The loop's part for this plot ───────────────────────────────────────────────
@@ -342,6 +351,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           live,
           nowNs: now,
           range: moment.range(),
+          held: live ? (run.frame?.extent ?? null) : null,
         });
         run.window = shownWindow;
         const t1 = shownWindow.t1Ns;
@@ -381,6 +391,15 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           run.frame = run.arrived;
           run.arrived = undefined;
           fresh = true;
+          // How much time is drawn, for the tests and anyone inspecting the page.
+          body.dataset.spanNs = String(run.frame.t1Ns - run.frame.t0Ns);
+          run.kept = live
+            ? keptAfter(
+                run.kept,
+                run.frame.series.map((s) => s.signalId).join(","),
+                run.frame.extent,
+              )
+            : null;
           const ticks = timeTicks(
             run.frame.t0Ns,
             run.frame.t1Ns,
@@ -421,6 +440,17 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           if (!follow.hidden && follow.textContent !== words)
             follow.textContent = words;
         }
+        const keptNote = keptRef.current;
+        if (keptNote) {
+          // Shown whole while live, it says when the engine has dropped the oldest.
+          const gone = shownWindow.all ? goneBefore(run.kept) : null;
+          keptNote.hidden = gone === null;
+          const at = keptNote.lastElementChild;
+          if (gone !== null && at) {
+            const words = clockText(gone);
+            if (at.textContent !== words) at.textContent = words;
+          }
+        }
         if (run.frame) readings(run.frame, box, live, now);
         return {
           series: draw.series,
@@ -452,10 +482,13 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
       const shown = run.frame;
       if (!shown) return;
       const view = viewOf();
-      // A recording shown whole is moved from where it is, as a window held in place.
-      const whole = run.window?.whole ? run.window : null;
+      // A recording or a live source shown whole is moved from where it is, as a window
+      // held in place.
+      const whole = run.window?.whole || run.window?.all ? run.window : null;
       let next = apply(
-        whole ? { spanNs: whole.spanNs, endNs: whole.t1Ns } : view,
+        whole
+          ? { spanNs: whole.spanNs, endNs: whole.t1Ns ?? shown.t1Ns }
+          : view,
         gesture,
         { endNs: shown.t1Ns, extent: shown.extent },
       );
@@ -647,6 +680,15 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           >
             Follow newest
           </button>
+          <p
+            ref={keptRef}
+            data-testid="plot-kept"
+            hidden
+            className="pointer-events-none absolute top-2 right-2 text-[11px] text-zinc-400"
+          >
+            Older data is gone; kept from{" "}
+            <span className={`${NUMBER} text-zinc-500`} />
+          </p>
           {config.paths.length === 0 && (
             <div className="absolute inset-0 bg-white">
               <PathStart
