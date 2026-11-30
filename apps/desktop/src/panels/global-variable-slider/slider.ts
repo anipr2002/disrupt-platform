@@ -34,7 +34,11 @@ export function decimalsOf(step: number): number {
   return dot < 0 ? 0 : text.length - dot - 1;
 }
 
-/** `value` on the slider: kept between its ends, on a step from the lowest. */
+/**
+ * `value` on the slider: kept between its ends, on a step from the lowest, written with
+ * the decimals of the step or of the lowest end, whichever has more (0.5 to 3 in steps
+ * of 1 stops at 1.5).
+ */
 export function snapped(
   value: number,
   bounds: { min: number; max: number; step: number },
@@ -42,7 +46,7 @@ export function snapped(
   const { min, max, step } = bounds;
   const steps = Math.round((Math.min(max, Math.max(min, value)) - min) / step);
   const on = Math.min(max, min + steps * step);
-  return Number(on.toFixed(decimalsOf(step)));
+  return Number(on.toFixed(Math.max(decimalsOf(step), decimalsOf(min))));
 }
 
 /** Where along the slider `value` is, from 0 to 1. */
