@@ -122,6 +122,7 @@ export function settingsTree(
 ): SettingsTree {
   const shown = mapTopics(topics);
   const disabled = new Set(config.disabledTopics ?? []);
+  const colours = topicColours(config, topics);
   const general: Setting[] = [
     {
       input: "select",
@@ -196,9 +197,17 @@ export function settingsTree(
               input: "colour",
               key: ["topicColors", topic.name],
               label: "Colour",
-              help: disabled.has(topic.name)
-                ? "Hidden. Show it from the list on the map."
-                : undefined,
+              help:
+                [
+                  config.topicColors?.[topic.name]
+                    ? ""
+                    : `Left empty: ${colours.get(topic.name)}, the palette's.`,
+                  disabled.has(topic.name)
+                    ? "Hidden: show it from the list on the map."
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined,
             },
             ...(mapKind(topic.schemaName) === "fix"
               ? [
