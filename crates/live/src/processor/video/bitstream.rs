@@ -7,6 +7,10 @@
 //! H.264 and H.265 in Annex B with their parameter sets on every keyframe, VP9 as one
 //! frame (or superframe), AV1 as one temporal unit of OBUs in the low-overhead format.
 
+mod reorder;
+
+pub(crate) use reorder::no_reordering;
+
 /// The video formats `foxglove.CompressedVideo` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {

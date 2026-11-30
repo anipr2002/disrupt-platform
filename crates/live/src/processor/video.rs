@@ -4,7 +4,10 @@
 //! decoder; nothing is decoded here.
 //!
 //! Reads `foxglove.CompressedVideo` (`foxglove_msgs/CompressedVideo` on ROS 1 and 2) in
-//! the four formats Foxglove names: `h264` and `h265` in Annex B, `vp9` and `av1`. For
+//! the four formats Foxglove names: `h264` and `h265` in Annex B, `vp9` and `av1`. The
+//! frames go on as they came, but for one change Foxglove makes too: an H.264 keyframe's
+//! SPS that does not say how many frames are reordered is rewritten to say none
+//! (`bitstream::no_reordering`), or the decoder holds frames back. For
 //! each topic a panel wants it holds the frames since the latest keyframe
 //! ([`bitstream`]), up to [`MOST_HELD`] bytes. A live topic's first picture waits for
 //! its next keyframe. After a seek in a recording, the frames from the keyframe before
@@ -258,8 +261,15 @@ impl Videos {
         prev: Option<u64>,
     ) -> Option<Frame> {
         match frame_of(topic, data) {
-            Ok((format, stamp, bytes)) => {
+            Ok((format, stamp, mut bytes)) => {
                 let kind = bitstream::read(format, &bytes);
+                // Said to reorder no frames, a decoder shows each as soon as it is decoded.
+                if format == Format::H264
+                    && kind.key
+                    && let Some(rewritten) = bitstream::no_reordering(&bytes)
+                {
+                    bytes = rewritten;
+                }
                 Some(Frame {
                     seq: self.next_seq(),
                     prev,
