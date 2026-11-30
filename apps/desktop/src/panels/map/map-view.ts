@@ -271,7 +271,11 @@ export class MapView {
       if (event.button !== 0 || this.drag || !this.view) return;
       if ((event.target as HTMLElement).closest("button, a, input")) return;
       this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
-      area.setPointerCapture(event.pointerId);
+      try {
+        area.setPointerCapture(event.pointerId);
+      } catch {
+        // A pointer the browser no longer knows: the drag goes on without capture.
+      }
       area.dataset.dragging = "";
     });
     on("pointermove", (event) => {
@@ -528,10 +532,13 @@ export class MapView {
     if (this.askingNow) return;
     this.askingNow = true;
     this.pollToken++;
+    const asked = performance.now();
     this.data
       .ask("map", body)
       .then((answer) => {
         this.askingNow = false;
+        // How long the processor took to answer a new region, for measuring.
+        this.canvas.dataset.askMs = (performance.now() - asked).toFixed(1);
         if (this.stopped) return;
         this.lastKey = key;
         this.region = region;

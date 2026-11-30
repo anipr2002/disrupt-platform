@@ -97,6 +97,9 @@ export default function MapPanel({ context }: PanelProps<MapConfig>) {
   const lastFollowRef = useRef<string>(config.followTopic ?? "");
 
   const listed = useMemo(() => mapTopics(topics), [topics]);
+  // The map is drawn only once the source offers something to put on it, which may be
+  // after the panel first shows: the topics of a source just opened come later.
+  const drawn = listed.length > 0;
   const disabled = useMemo(
     () => new Set(config.disabledTopics ?? []),
     [config.disabledTopics],
@@ -151,7 +154,7 @@ export default function MapPanel({ context }: PanelProps<MapConfig>) {
     if (next) setConfig((c) => ({ ...c, followTopic: next }));
   }, [setConfig]);
 
-  // The map itself, made once per panel.
+  // The map itself, made once per panel and source, once there is a map to draw.
   // biome-ignore lint/correctness/useExhaustiveDependencies: settings and the saved view reach it through refs and the effects below
   useEffect(() => {
     const area = areaRef.current;
@@ -197,7 +200,7 @@ export default function MapPanel({ context }: PanelProps<MapConfig>) {
       view.dispose();
       viewRef.current = null;
     };
-  }, [data, moment]);
+  }, [data, moment, drawn]);
 
   useEffect(() => {
     viewRef.current?.setSettings(settings);
@@ -235,7 +238,7 @@ export default function MapPanel({ context }: PanelProps<MapConfig>) {
 
   const attribution = attributionOf(layer);
 
-  if (listed.length === 0) {
+  if (!drawn) {
     return (
       <div className="flex size-full items-center justify-center px-6 text-center">
         <p className="text-[13px] text-pretty text-zinc-500">
