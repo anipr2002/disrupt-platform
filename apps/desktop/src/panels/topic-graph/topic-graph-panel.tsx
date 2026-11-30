@@ -9,6 +9,8 @@ import {
   type GraphAnswer,
   type Laid,
   layOut,
+  SERVICE_ROW,
+  serviceId,
   type TopicGraphConfig,
   touching,
   type Vertex,
@@ -20,6 +22,11 @@ const ASK_EVERY_MS = 1000;
 const MARGIN = 24;
 /** The most a fitted graph is enlarged. */
 const MOST_FIT = 1.25;
+/**
+ * The least a graph is shrunk to fit: below it names cannot be read, so a larger graph
+ * is shown from its start at this size, to be moved by hand.
+ */
+const LEAST_FIT = 0.6;
 const LEAST_ZOOM = 0.05;
 const MOST_ZOOM = 4;
 
@@ -186,17 +193,19 @@ function Drawing({
     const box = frame.current?.getBoundingClientRect();
     if (!box || box.width === 0 || laid.width === 0) return;
     const k = Math.max(
-      LEAST_ZOOM,
+      LEAST_FIT,
       Math.min(
         MOST_FIT,
         (box.width - MARGIN * 2) / laid.width,
         (box.height - MARGIN * 2) / laid.height,
       ),
     );
+    const across = box.width - laid.width * k;
+    const down = box.height - laid.height * k;
     view.current = {
       k,
-      x: (box.width - laid.width * k) / 2,
-      y: (box.height - laid.height * k) / 2,
+      x: across >= 0 ? across / 2 : MARGIN,
+      y: down >= 0 ? down / 2 : MARGIN,
     };
     apply();
   }, [laid, apply]);
@@ -270,9 +279,7 @@ function Drawing({
 
   const picked = useMemo(() => touching(laid, hovered), [laid, hovered]);
   const anyPicked = hovered !== null;
-  const hoveredVertex = hovered
-    ? laid.vertices.find((v) => v.id === hovered)
-    : undefined;
+  const words = hovered ? said(hovered, laid, heard, schemaOf) : null;
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: moving and zooming the graph by pointer; double-click fits it, as the Fit button does
@@ -339,17 +346,18 @@ function Drawing({
               vertex={vertex}
               picked={picked.vertices.has(vertex.id)}
               dim={anyPicked && !picked.vertices.has(vertex.id)}
+              hovered={hovered}
               onHover={setHovered}
             />
           ))}
         </g>
       </svg>
-      {hoveredVertex && (
+      {words && (
         <p
           data-testid="topic-graph-said"
           className="pointer-events-none absolute bottom-2 left-3 max-w-[calc(100%-1.5rem)] truncate rounded-md bg-white/90 px-1.5 py-0.5 text-zinc-500"
         >
-          {said(hoveredVertex, heard, schemaOf)}
+          {words}
         </p>
       )}
       {!fitted && (
@@ -377,18 +385,19 @@ function Drawing({
 const SHAPE = {
   node: { fill: "#ffffff", stroke: "#d4d4d8", text: "#18181b", round: 6 },
   topic: { fill: "#f4f4f5", stroke: "none", text: "#3f3f46", round: 12 },
-  service: { fill: "#ffffff", stroke: "#d4d4d8", text: "#71717a", round: 3 },
 } as const;
 
 function Shape({
   vertex,
   picked,
   dim,
+  hovered,
   onHover,
 }: {
   vertex: Vertex;
   picked: boolean;
   dim: boolean;
+  hovered: string | null;
   onHover: (id: string | null) => void;
 }) {
   const look = SHAPE[vertex.kind];
@@ -408,14 +417,11 @@ function Shape({
         fill={look.fill}
         stroke={picked ? "#6366f1" : look.stroke}
         strokeWidth={picked ? 1.5 : 1}
-        strokeDasharray={
-          vertex.kind === "service" && !picked ? "3 2" : undefined
-        }
         vectorEffect="non-scaling-stroke"
       />
       <text
         x={vertex.width / 2}
-        y={vertex.height / 2}
+        y={12}
         dominantBaseline="central"
         textAnchor="middle"
         fontSize={12}
@@ -423,6 +429,35 @@ function Shape({
       >
         {vertex.label}
       </text>
+      {vertex.services.length > 0 && (
+        <line
+          x1={6}
+          x2={vertex.width - 6}
+          y1={24.5}
+          y2={24.5}
+          stroke="#f4f4f5"
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
+      {vertex.services.map((name, i) => {
+        const id = serviceId(name);
+        return (
+          <text
+            key={name}
+            data-kind="service"
+            data-label={name}
+            x={10}
+            y={24 + 3 + i * SERVICE_ROW + SERVICE_ROW / 2}
+            dominantBaseline="central"
+            fontSize={11}
+            fill={hovered === id ? "#4338ca" : "#71717a"}
+            onPointerEnter={() => onHover(id)}
+            onPointerLeave={() => onHover(vertex.id)}
+          >
+            {name}
+          </text>
+        );
+      })}
     </g>
   );
 }
@@ -430,12 +465,20 @@ function Shape({
 const count = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
 
-/** One line saying what the hovered vertex is and what it is joined to. */
+/** One line saying what is hovered and what it is joined to. */
 function said(
-  vertex: Vertex,
+  id: string,
+  laid: Laid,
   heard: GraphAnswer,
   schemaOf: ReadonlyMap<string, string>,
-): string {
+): string | null {
+  if (id.startsWith("s:")) {
+    const name = id.slice(2);
+    const service = heard.services.find((s) => s.name === name);
+    return `Service ${name} · answered by ${service?.providers.join(", ") || "no node"}`;
+  }
+  const vertex = laid.vertices.find((v) => v.id === id);
+  if (!vertex) return null;
   if (vertex.kind === "topic") {
     const topic = heard.topics.find((t) => t.name === vertex.label);
     const schema = schemaOf.get(vertex.label);
@@ -447,10 +490,6 @@ function said(
     ]
       .filter(Boolean)
       .join(" · ");
-  }
-  if (vertex.kind === "service") {
-    const service = heard.services.find((s) => s.name === vertex.label);
-    return `Service ${vertex.label} · answered by ${service?.providers.join(", ") || "no node"}`;
   }
   const publishes = heard.topics.filter((t) =>
     t.publishers.includes(vertex.label),

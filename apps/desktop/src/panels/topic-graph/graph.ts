@@ -46,12 +46,19 @@ export interface GraphAnswer {
   services: { name: string; providers: string[] }[];
 }
 
-export type VertexKind = "node" | "topic" | "service";
+export type VertexKind = "node" | "topic";
 
 export interface Vertex {
   id: string;
   kind: VertexKind;
   label: string;
+  /**
+   * For a node with services shown, the services it answers, listed under its name.
+   * Drawn as rows of the node rather than as vertices of their own: a ROS 2 node
+   * answers seven or eight parameter services, and seventy-odd services in one layer
+   * made the bench's graph 21,000 pixels across.
+   */
+  services: string[];
   width: number;
   height: number;
   /** Its centre, once laid out. */
@@ -77,6 +84,10 @@ export interface Laid {
 export type Measure = (text: string) => number;
 
 const HEIGHT = 24;
+/** Each service listed in a node. */
+export const SERVICE_ROW = 16;
+/** Services are listed a size smaller than names. */
+const SERVICE_TEXT = 11 / 12;
 const PAD_X = 10;
 /** Between vertices of a layer. */
 const GAP = 14;
@@ -86,7 +97,8 @@ const SWEEPS = 8;
 
 const nodeId = (name: string) => `n:${name}`;
 const topicId = (name: string) => `t:${name}`;
-const serviceId = (name: string) => `s:${name}`;
+/** The id a service listed in a node is hovered by. */
+export const serviceId = (name: string) => `s:${name}`;
 
 function shownTopic(
   visibility: TopicVisibility,
@@ -127,6 +139,7 @@ export function buildGraph(
       id,
       kind,
       label,
+      services: [],
       width: Math.ceil(measure(label)) + PAD_X * 2,
       height: HEIGHT,
       x: 0,
@@ -160,11 +173,19 @@ export function buildGraph(
   }
   if (config.showServices) {
     for (const service of answer.services) {
-      add(serviceId(service.name), "service", service.name);
       for (const node of service.providers) {
         add(nodeId(node), "node", node);
-        join(nodeId(node), serviceId(service.name));
+        vertices.get(nodeId(node))?.services.push(service.name);
       }
+    }
+    for (const vertex of vertices.values()) {
+      if (vertex.services.length === 0) continue;
+      vertex.services.sort();
+      const widest = Math.max(
+        ...vertex.services.map((name) => measure(name) * SERVICE_TEXT),
+      );
+      vertex.width = Math.max(vertex.width, Math.ceil(widest) + PAD_X * 2);
+      vertex.height = HEIGHT + vertex.services.length * SERVICE_ROW + 6;
     }
   }
   return { vertices: [...vertices.values()], edges };
@@ -306,38 +327,43 @@ export function layOut(
     }
   }
   const settle = (row: number[], neighbours: (p: number) => number[]) => {
-    const wanted = row.map((p) => {
+    if (row.length === 0) return;
+    // Each as near the mean of its neighbours as order and room allow, in the least
+    // squares: with each place less the room before it, keeping order means keeping
+    // those numbers rising, which pooling adjacent violators solves exactly.
+    const room: number[] = [0];
+    for (let i = 1; i < row.length; i++)
+      room.push(
+        room[i - 1] + (points[row[i - 1]].size + points[row[i]].size) / 2 + GAP,
+      );
+    const wanted = row.map((p, i) => {
       const near = neighbours(p);
-      return near.length === 0
-        ? across[p]
-        : near.reduce((sum, q) => sum + across[q], 0) / near.length;
+      const mean =
+        near.length === 0
+          ? across[p]
+          : near.reduce((sum, q) => sum + across[q], 0) / near.length;
+      return mean - room[i];
     });
-    // As near as wanted, keeping order and room: pushed right, then pulled back left.
-    const placed = wanted.slice();
-    for (let i = 1; i < row.length; i++) {
-      const least =
-        placed[i - 1] +
-        (points[row[i - 1]].size + points[row[i]].size) / 2 +
-        GAP;
-      placed[i] = Math.max(placed[i], least);
-    }
-    for (let i = row.length - 2; i >= 0; i--) {
-      const most =
-        placed[i + 1] -
-        (points[row[i + 1]].size + points[row[i]].size) / 2 -
-        GAP;
-      placed[i] = Math.min(placed[i], Math.max(most, wanted[i]));
-      if (i > 0) {
-        const least =
-          placed[i - 1] +
-          (points[row[i - 1]].size + points[row[i]].size) / 2 +
-          GAP;
-        placed[i] = Math.max(placed[i], least);
+    const pools: { sum: number; count: number }[] = [];
+    for (const value of wanted) {
+      pools.push({ sum: value, count: 1 });
+      while (pools.length > 1) {
+        const last = pools[pools.length - 1];
+        const before = pools[pools.length - 2];
+        if (before.sum / before.count <= last.sum / last.count) break;
+        before.sum += last.sum;
+        before.count += last.count;
+        pools.pop();
       }
     }
-    for (const [i, p] of row.entries()) across[p] = placed[i];
+    let i = 0;
+    for (const pool of pools) {
+      const value = pool.sum / pool.count;
+      for (let k = 0; k < pool.count; k++, i++)
+        across[row[i]] = value + room[i];
+    }
   };
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < 6; pass++) {
     for (const row of rows.slice(1)) settle(row, (p) => up[p]);
     for (const row of rows.slice(0, -1).reverse()) settle(row, (p) => down[p]);
   }
@@ -421,6 +447,10 @@ function drawn(
   const outward = along(second) >= along(first) ? 1 : -1;
   const inward = along(last) >= along(beforeLast) ? 1 : -1;
   if (leftToRight) {
+    // Joined at the name, which tops a node listing its services.
+    const named = (v: Vertex) => v.y - v.height / 2 + HEIGHT / 2;
+    first.y = named(source);
+    last.y = named(target);
     first.x += outward * half(source);
     last.x -= inward * (half(target) + 2);
   } else {
@@ -450,6 +480,13 @@ export function touching(
   const vertices = new Set<string>();
   const edges = new Set<number>();
   if (id === null) return { vertices, edges };
+  if (id.startsWith("s:")) {
+    // A service picks out the nodes answering it.
+    const name = id.slice(2);
+    for (const v of laid.vertices)
+      if (v.services.includes(name)) vertices.add(v.id);
+    return { vertices, edges };
+  }
   vertices.add(id);
   for (const [i, edge] of laid.edges.entries()) {
     if (edge.from === id || edge.to === id) {
