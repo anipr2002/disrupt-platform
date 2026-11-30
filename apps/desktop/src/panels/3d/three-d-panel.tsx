@@ -18,7 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InlineCode } from "@/components/ui/inline-code";
-import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import { FLOATING, FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import {
   applyKey,
   type Orbit,
@@ -29,6 +29,17 @@ import {
 } from "@/lib/scene/view";
 import type { PanelProps, Topic } from "../context";
 import { decodeAnswer, type FrameEntry, type ThreeDAnswer } from "./answer";
+import {
+  type ClickTool,
+  clickKey,
+  clicksFor,
+  measured,
+  type PublishType,
+  publication,
+  publishOf,
+  schemaFor,
+  type Vec3,
+} from "./click";
 import {
   CAMERA_INFO_DEFAULTS,
   cameraInfoFor,
@@ -55,6 +66,32 @@ const TURN_PER_PIXEL = 0.35;
 const MOST_POINTS = 1_000_000;
 /** How long after the camera stops moving it is kept in the settings. */
 const KEEP_CAMERA_MS = 400;
+/** Pixels a press may move and still be a click of a tool, not a turn of the view. */
+const CLICK_SLOP = 4;
+
+const PUBLISH_LABELS: Record<PublishType, string> = {
+  point: "Publish point",
+  pose: "Publish pose",
+  pose_estimate: "Publish pose estimate",
+};
+
+/** What a tool asks for next, by how many points it has. */
+function toolHint(tool: ClickTool, type: PublishType, placed: number): string {
+  if (tool === "measure")
+    return placed === 0
+      ? "Click the first point on the ground"
+      : placed === 1
+        ? "Click the second point"
+        : "Click to measure again";
+  if (type === "point") return "Click where the point is";
+  return placed === 0 ? "Click where the pose is" : "Click where it faces";
+}
+
+/** A length in metres, to the millimetre, padded so its width never changes. */
+const metres = (v: number): string => v.toFixed(3).padStart(9, "\u2007");
+
+/** What a click published, or why it could not. */
+type Outcome = { ok: true; text: string } | { ok: false; text: string };
 
 /**
  * Whether someone measuring the panel asked, by setting `__measureThreeD` on the window,
@@ -229,7 +266,7 @@ function urdfIsQuiet(config: ThreeDConfig, topics: readonly Topic[]): boolean {
 
 /** The 3D panel: the robot, its scans, clouds and markers, placed by its transforms. */
 export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
-  const { config, setConfig, topics, data, source } = context;
+  const { config, setConfig, topics, data, source, act } = context;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<ThreeDRenderer | null>(null);
   const configRef = useRef(config);
@@ -243,6 +280,19 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
   const [status, setStatus] = useState<Status | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const statusKeyRef = useRef("");
+  const [tool, setTool] = useState<ClickTool | null>(null);
+  const toolRef = useRef<ClickTool | null>(null);
+  toolRef.current = tool;
+  /** Points the tool has placed, in the display frame; changes only on clicks. */
+  const [placed, setPlaced] = useState<Vec3[]>([]);
+  const placedRef = useRef<Vec3[]>([]);
+  placedRef.current = placed;
+  const hoverRef = useRef<Vec3 | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const measureRef = useRef<HTMLDListElement>(null);
+  const publish = publishOf(config.publish);
+  const publishRef = useRef(publish);
+  publishRef.current = publish;
 
   const report = useCallback((next: Status) => {
     const key = JSON.stringify(next);
@@ -442,6 +492,150 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
     }));
   }, [topics, config.topics, setConfig]);
 
+  // The click tools: marks drawn by the renderer, numbers written straight into the
+  // readout, so moving the pointer renders no React.
+  const showMarks = useCallback(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    const current = toolRef.current;
+    const points = [...placedRef.current];
+    const hover = hoverRef.current;
+    const want = current === "measure" ? 2 : clicksFor(publishRef.current.type);
+    if (current && hover && points.length < want) points.push(hover);
+    renderer.setMarks(
+      current === null && points.length === 0
+        ? null
+        : {
+            points,
+            kind:
+              current === "publish" && publishRef.current.type !== "point"
+                ? "pose"
+                : current === "publish"
+                  ? "point"
+                  : "measure",
+          },
+    );
+    const list = measureRef.current;
+    if (list && points.length >= 2) {
+      const m = measured(points[0], points[1]);
+      for (const name of ["distance", "x", "y", "z"] as const) {
+        const cell = list.querySelector(`[data-value="${name}"]`);
+        if (cell) cell.textContent = metres(m[name]);
+      }
+    }
+    dirtyRef.current = true;
+  }, []);
+
+  const chooseTool = useCallback(
+    (next: ClickTool | null) => {
+      setTool(next);
+      toolRef.current = next;
+      setPlaced([]);
+      placedRef.current = [];
+      hoverRef.current = null;
+      if (next) setOutcome(null);
+      showMarks();
+    },
+    [showMarks],
+  );
+
+  const pointAt = (event: { clientX: number; clientY: number }) => {
+    const canvas = canvasRef.current;
+    const renderer = rendererRef.current;
+    if (!canvas || !renderer) return null;
+    const box = canvas.getBoundingClientRect();
+    return renderer.pickGround(
+      (event.clientX - box.left) / box.width,
+      (event.clientY - box.top) / box.height,
+    );
+  };
+
+  const sendClick = async (first: Vec3, second: Vec3 | null) => {
+    const settings = publishRef.current;
+    const frame = status?.displayFrame;
+    if (!context.act) {
+      setOutcome({ ok: false, text: "This source cannot publish" });
+      return;
+    }
+    if (!frame) {
+      setOutcome({
+        ok: false,
+        text: "There is no display frame to publish in",
+      });
+      return;
+    }
+    const made = publication(settings, frame, Date.now(), first, second);
+    try {
+      await context.act.publish(
+        made.topic,
+        schemaFor(made.type, topicsRef.current),
+        made.message,
+      );
+      const what =
+        settings.type === "point"
+          ? "a point"
+          : settings.type === "pose"
+            ? "a pose"
+            : "a pose estimate";
+      setOutcome({ ok: true, text: `Published ${what} on \`${made.topic}\`` });
+    } catch (error) {
+      setOutcome({
+        ok: false,
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const click = (event: { clientX: number; clientY: number }) => {
+    const current = toolRef.current;
+    const point = pointAt(event);
+    if (!current || !point) return;
+    const before =
+      current === "measure" && placedRef.current.length >= 2
+        ? []
+        : placedRef.current;
+    const points = [...before, point];
+    const want = current === "measure" ? 2 : clicksFor(publishRef.current.type);
+    if (current === "publish" && points.length >= want) {
+      void sendClick(points[0], points[1] ?? null);
+      // Done, as Foxglove's tool is after one publish.
+      chooseTool(null);
+      return;
+    }
+    hoverRef.current = null;
+    placedRef.current = points;
+    setPlaced(points);
+    showMarks();
+  };
+
+  // The topic a click publishes on, advertised while the panel is here, as Foxglove
+  // advertises it: a publisher made only at the first click can lose that message
+  // while ROS's discovery finds its subscribers. Only the chosen type's topic, so a
+  // panel never clicked makes one publisher, not three.
+  const clickTopic =
+    publish.type === "point"
+      ? publish.pointTopic
+      : publish.type === "pose"
+        ? publish.poseTopic
+        : publish.poseEstimateTopic;
+  const clickSchema = act
+    ? schemaFor(
+        publish.type === "point"
+          ? "PointStamped"
+          : publish.type === "pose"
+            ? "PoseStamped"
+            : "PoseWithCovarianceStamped",
+        topics,
+      )
+    : null;
+  useEffect(() => {
+    if (!act || !clickSchema) return;
+    void act.advertise(clickTopic, clickSchema).catch(() => {});
+    return () => {
+      void act.unadvertise(clickTopic).catch(() => {});
+    };
+  }, [act, clickTopic, clickSchema]);
+
   // Moving the view.
   const keepTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const moveView = useCallback(
@@ -466,7 +660,12 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
     [],
   );
 
-  const drag = useRef<{ x: number; y: number; pan: boolean } | null>(null);
+  const drag = useRef<{
+    x: number;
+    y: number;
+    pan: boolean;
+    from: { x: number; y: number; button: number };
+  } | null>(null);
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.target !== canvasRef.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -474,12 +673,19 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
       x: event.clientX,
       y: event.clientY,
       pan: event.button !== 0 || event.shiftKey,
+      from: { x: event.clientX, y: event.clientY, button: event.button },
     };
     canvasRef.current?.focus();
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const was = drag.current;
-    if (!was) return;
+    if (!was) {
+      if (toolRef.current && event.target === canvasRef.current) {
+        hoverRef.current = pointAt(event);
+        showMarks();
+      }
+      return;
+    }
     const dx = event.clientX - was.x;
     const dy = event.clientY - was.y;
     was.x = event.clientX;
@@ -492,7 +698,16 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
     );
   };
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const was = drag.current;
     drag.current = null;
+    if (
+      was &&
+      event.type === "pointerup" &&
+      was.from.button === 0 &&
+      Math.hypot(event.clientX - was.from.x, event.clientY - was.from.y) <=
+        CLICK_SLOP
+    )
+      click(event);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -510,6 +725,20 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
     return () => canvas.removeEventListener("wheel", onWheel);
   }, [moveView]);
   const onKeyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
+    const pressed = clickKey(event);
+    if (pressed === "escape") {
+      if (toolRef.current === null && placedRef.current.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      chooseTool(null);
+      return;
+    }
+    if (pressed === "publish" && !context.act) return;
+    if (pressed) {
+      event.preventDefault();
+      chooseTool(toolRef.current === pressed ? null : pressed);
+      return;
+    }
     const key = viewKey(event);
     if (!key) return;
     event.preventDefault();
@@ -605,7 +834,132 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        <div className="flex-1" />
+        <div className="pointer-events-auto flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="three-d-measure"
+            aria-pressed={tool === "measure"}
+            title="Measure the distance between two points on the ground (M)"
+            onClick={() => chooseTool(tool === "measure" ? null : "measure")}
+            className={`${PILL_BUTTON} px-2.5 text-[12px] ${
+              tool === "measure"
+                ? "bg-indigo-50 text-indigo-700"
+                : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+            }`}
+          >
+            Measure
+          </button>
+          {act && (
+            <div className="flex items-center">
+              <button
+                type="button"
+                data-testid="three-d-publish"
+                aria-pressed={tool === "publish"}
+                title={`${PUBLISH_LABELS[publish.type]} on ${
+                  publish.type === "point"
+                    ? publish.pointTopic
+                    : publish.type === "pose"
+                      ? publish.poseTopic
+                      : publish.poseEstimateTopic
+                } by clicking the ground (P)`}
+                onClick={() =>
+                  chooseTool(tool === "publish" ? null : "publish")
+                }
+                className={`${PILL_BUTTON} rounded-r-none pr-1.5 pl-2.5 text-[12px] ${
+                  tool === "publish"
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                }`}
+              >
+                {PUBLISH_LABELS[publish.type]}
+              </button>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  data-testid="three-d-publish-type"
+                  aria-label="What a click publishes"
+                  className={`${PILL_BUTTON} rounded-l-none pr-2 pl-1 text-[12px] ${
+                    tool === "publish"
+                      ? "bg-indigo-50 text-indigo-700"
+                      : "text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"
+                  }`}
+                >
+                  ▾
+                </DropdownMenuTrigger>
+                <DropdownMenuContent className="w-48">
+                  <DropdownMenuRadioGroup
+                    value={publish.type}
+                    onValueChange={(value: string) => {
+                      setConfig((now) => ({
+                        ...now,
+                        publish: {
+                          ...(now.publish ?? {}),
+                          type: value as PublishType,
+                        },
+                      }));
+                      publishRef.current = {
+                        ...publishRef.current,
+                        type: value as PublishType,
+                      };
+                      chooseTool("publish");
+                    }}
+                  >
+                    {(Object.keys(PUBLISH_LABELS) as PublishType[]).map(
+                      (type) => (
+                        <DropdownMenuRadioItem key={type} value={type}>
+                          {PUBLISH_LABELS[type]}
+                        </DropdownMenuRadioItem>
+                      ),
+                    )}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
+        </div>
       </div>
+
+      {(tool || placed.length >= 2 || outcome) && (
+        <div
+          data-testid="three-d-tool"
+          className={`pointer-events-none absolute top-11 right-2 flex w-56 flex-col gap-1 rounded-2xl bg-white/95 px-3 py-2.5 text-[12px] tracking-tight ${FLOATING}`}
+        >
+          {tool && (
+            <p data-testid="three-d-tool-hint" className="text-zinc-500">
+              {toolHint(tool, publish.type, placed.length)}
+              <span className="text-zinc-400"> · Esc to stop</span>
+            </p>
+          )}
+          {tool === "measure" || (tool === null && placed.length >= 2) ? (
+            <dl
+              ref={measureRef}
+              data-testid="three-d-measurement"
+              hidden={placed.length === 0}
+              className="grid grid-cols-[auto_1fr_auto] gap-x-2"
+            >
+              {(["distance", "x", "y", "z"] as const).map((name) => (
+                <div key={name} className="contents">
+                  <dt className="text-zinc-500">{name}</dt>
+                  <dd
+                    data-value={name}
+                    className={`text-right text-zinc-900 ${NUMBER}`}
+                  />
+                  <dd className="text-zinc-500">m</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          {outcome && (
+            <p
+              data-testid="three-d-published"
+              data-ok={outcome.ok}
+              className={outcome.ok ? "text-zinc-500" : "text-zinc-700"}
+            >
+              <InlineCode>{outcome.text}</InlineCode>
+            </p>
+          )}
+        </div>
+      )}
 
       {(status?.waiting || problem) && (
         <p

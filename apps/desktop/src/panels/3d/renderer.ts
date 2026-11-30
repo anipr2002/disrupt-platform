@@ -34,6 +34,7 @@ import type {
 import { INSTANCE_FLOATS } from "@/lib/scene-data/drawing";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import type { FrameEntry, ThreeDAnswer } from "./answer";
+import { groundPoint, type Pose7, type Vec3 } from "./click";
 import { colourValues, parseHex, type Rgba, table } from "./colours";
 import {
   axesVisible,
@@ -65,6 +66,18 @@ const COLOUR = new THREE.Color();
 const UP = new THREE.Vector3();
 const TIP = new THREE.Vector3();
 const TARGET = new THREE.Vector3();
+const RAY = new THREE.Raycaster();
+const NDC = new THREE.Vector2();
+/** Marks of the click tools: indigo, as what is chosen is. */
+const MARK = 0x4f46e5;
+
+/** What the click tools have placed, in the display frame. */
+export interface Marks {
+  /** The points placed, and the one under the pointer last. */
+  points: Vec3[];
+  /** Spheres at the points and a line between them, or an arrow from the first. */
+  kind: "measure" | "point" | "pose";
+}
 
 /** What a section's geometry made, to free when it is built again. */
 interface Built {
@@ -156,6 +169,19 @@ export class ThreeDRenderer {
     elevation: 30,
   };
   private config: ThreeDConfig | null = null;
+  private displayName: string | null = null;
+  /** The click tools' marks, placed by the display frame each frame. */
+  private readonly marks = new THREE.Group();
+  private readonly markMaterial = new THREE.MeshBasicMaterial({
+    color: MARK,
+    depthTest: false,
+  });
+  private readonly markLine = new THREE.LineBasicMaterial({
+    color: MARK,
+    depthTest: false,
+  });
+  private markGeometries: THREE.BufferGeometry[] = [];
+  private shownMarks: Marks | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -181,7 +207,9 @@ export class ThreeDRenderer {
     this.axes.frustumCulled = false;
     this.axes.visible = false;
 
-    this.scene.add(this.content, this.axes);
+    this.marks.matrixAutoUpdate = false;
+    this.marks.renderOrder = 10;
+    this.scene.add(this.content, this.axes, this.marks);
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0xe4e4e7, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.2);
     sun.position.set(-0.4, -0.6, 1);
@@ -260,6 +288,7 @@ export class ThreeDRenderer {
       this.framesKey = head.framesKey;
     }
     this.framePoses = answer.framePoses;
+    this.displayName = head.displayFrame;
     if (head.view) {
       const v = head.view;
       this.viewMatrix.compose(
@@ -351,7 +380,131 @@ export class ThreeDRenderer {
     this.camera.near = Math.max(0.002, distance / 2000);
     this.camera.far = Math.max(1000, distance * 200);
     this.camera.updateProjectionMatrix();
+    this.placeMarks();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Where the display frame is in the fixed frame, or null when it has no place. */
+  displayPose(): Pose7 | null {
+    const name = this.displayName;
+    if (name === null) return null;
+    const at = this.frames.findIndex((f) => f.name === name);
+    // No transform names it: everything is drawn in it, at the origin.
+    if (at < 0) return this.frames.length === 0 ? [0, 0, 0, 0, 0, 0, 1] : null;
+    const o = at * 7;
+    if (o + 7 > this.framePoses.length || Number.isNaN(this.framePoses[o]))
+      return null;
+    return Array.from(this.framePoses.subarray(o, o + 7)) as Pose7;
+  }
+
+  /**
+   * Where the pointer at `x`, `y` (shares of the canvas's width and height from its top
+   * left) meets the display frame's ground, in that frame; null off the ground.
+   */
+  pickGround(x: number, y: number): Vec3 | null {
+    const display = this.displayPose();
+    if (!display) return null;
+    NDC.set(x * 2 - 1, 1 - y * 2);
+    RAY.setFromCamera(NDC, this.camera);
+    const { origin, direction } = RAY.ray;
+    return groundPoint(
+      [origin.x, origin.y, origin.z],
+      [direction.x, direction.y, direction.z],
+      display,
+    );
+  }
+
+  /**
+   * Where a point of the display frame is on the canvas, in CSS pixels from its top
+   * left; null behind the eye or with no display frame.
+   */
+  screenOf(point: Vec3): { x: number; y: number } | null {
+    const display = this.displayPose();
+    if (!display) return null;
+    POSITION.set(...point)
+      .applyQuaternion(
+        QUATERNION.set(display[3], display[4], display[5], display[6]),
+      )
+      .add(TIP.set(display[0], display[1], display[2]))
+      .project(this.camera);
+    if (POSITION.z > 1) return null;
+    return {
+      x: ((POSITION.x + 1) / 2) * this.canvas.clientWidth,
+      y: ((1 - POSITION.y) / 2) * this.canvas.clientHeight,
+    };
+  }
+
+  /** Shows what the click tools have placed, or nothing. */
+  setMarks(marks: Marks | null): void {
+    this.shownMarks = marks;
+    for (const child of [...this.marks.children]) {
+      this.marks.remove(child);
+      if (child instanceof THREE.ArrowHelper) child.dispose();
+    }
+    for (const g of this.markGeometries) g.dispose();
+    this.markGeometries = [];
+    if (!marks || marks.points.length === 0) return;
+    const size = Math.max(0.01, this.orbit.distance / 1000 / 150);
+    if (marks.kind === "pose") {
+      const [from, to] = marks.points;
+      const arrow = new THREE.ArrowHelper(
+        new THREE.Vector3(1, 0, 0),
+        new THREE.Vector3(...from),
+        Math.max(size * 12, 0.3),
+        MARK,
+        size * 4,
+        size * 2.5,
+      );
+      if (to) {
+        const dir = new THREE.Vector3(
+          to[0] - from[0],
+          to[1] - from[1],
+          to[2] - from[2],
+        );
+        if (dir.lengthSq() > 1e-12) arrow.setDirection(dir.normalize());
+      }
+      arrow.traverse((o) => {
+        o.renderOrder = 10;
+        const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+        if (m) m.depthTest = false;
+      });
+      this.marks.add(arrow);
+      return;
+    }
+    const sphere = new THREE.SphereGeometry(size, 16, 12);
+    this.markGeometries.push(sphere);
+    for (const point of marks.points) {
+      const dot = new THREE.Mesh(sphere, this.markMaterial);
+      dot.position.set(...point);
+      dot.renderOrder = 10;
+      this.marks.add(dot);
+    }
+    if (marks.kind === "measure" && marks.points.length >= 2) {
+      const line = new THREE.BufferGeometry().setFromPoints(
+        marks.points.slice(0, 2).map((p) => new THREE.Vector3(...p)),
+      );
+      this.markGeometries.push(line);
+      const drawn = new THREE.Line(line, this.markLine);
+      drawn.renderOrder = 10;
+      this.marks.add(drawn);
+    }
+  }
+
+  /** Whether any click tool's marks are shown. */
+  get hasMarks(): boolean {
+    return this.shownMarks !== null && this.shownMarks.points.length > 0;
+  }
+
+  private placeMarks(): void {
+    const display = this.hasMarks ? this.displayPose() : null;
+    this.marks.visible = display !== null;
+    if (!display) return;
+    this.marks.matrix.compose(
+      POSITION.set(display[0], display[1], display[2]),
+      QUATERNION.set(display[3], display[4], display[5], display[6]),
+      ONE,
+    );
+    this.marks.matrixWorldNeedsUpdate = true;
   }
 
   dispose(): void {
@@ -365,6 +518,9 @@ export class ThreeDRenderer {
     (this.axes.material as THREE.Material).dispose();
     this.grid?.geometry.dispose();
     (this.grid?.material as THREE.Material | undefined)?.dispose();
+    this.setMarks(null);
+    this.markMaterial.dispose();
+    this.markLine.dispose();
     this.renderer.dispose();
   }
 
