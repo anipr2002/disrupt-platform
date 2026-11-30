@@ -1,7 +1,15 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Autocomplete,
+  AutocompleteItem,
+  AutocompleteList,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+} from "@/components/ui/combobox";
 import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { readJson, timeNow, writeJson } from "../publish/json";
@@ -27,7 +35,6 @@ export default function CallServicePanel({
     [],
   );
   const [servicesProblem, setServicesProblem] = useState<string | null>(null);
-  const listId = useId();
 
   useEffect(() => setText(config.requestPayload), [config.requestPayload]);
 
@@ -107,23 +114,35 @@ export default function CallServicePanel({
       className="flex size-full flex-col gap-2 overflow-hidden px-3 py-2 text-[13px]"
     >
       <div className="flex shrink-0 items-center gap-2">
-        <input
-          aria-label="Service"
-          list={listId}
+        <Autocomplete
+          items={services}
+          itemToStringValue={(s: { name: string }) => s.name}
           value={config.serviceName ?? ""}
-          placeholder="Service, such as /reset"
-          onChange={(event) =>
-            setConfig((c) => ({ ...c, serviceName: event.target.value }))
+          onValueChange={(name) =>
+            setConfig((c) => ({ ...c, serviceName: name }))
           }
-          className={`h-7 min-w-0 flex-1 rounded-full bg-zinc-100 px-3 text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`}
-        />
-        <datalist id={listId}>
-          {services.map((s) => (
-            <option key={s.name} value={s.name}>
-              {s.type}
-            </option>
-          ))}
-        </datalist>
+          openOnInputClick
+        >
+          <ComboboxInput
+            aria-label="Service"
+            placeholder="Service, such as /reset"
+            variant="pill"
+            className="flex-1"
+          />
+          <ComboboxContent>
+            <ComboboxEmpty>No service matches.</ComboboxEmpty>
+            <AutocompleteList>
+              {(s: { name: string; type: string }) => (
+                <AutocompleteItem key={s.name} value={s}>
+                  <span className="min-w-0 flex-1 truncate">{s.name}</span>
+                  <span className="shrink-0 truncate text-[12px] text-zinc-400">
+                    {s.type}
+                  </span>
+                </AutocompleteItem>
+              )}
+            </AutocompleteList>
+          </ComboboxContent>
+        </Autocomplete>
         {type && (
           <span className="max-w-[40%] shrink-0 truncate text-xs text-zinc-400">
             {type}

@@ -15,6 +15,13 @@ import { healthOf, partStateWords } from "@/lib/workbench/health";
 import { kindOf } from "@/lib/workbench/machine";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
 import {
+  Autocomplete,
+  AutocompleteItem,
+  AutocompleteList,
+  ComboboxContent,
+  ComboboxInput,
+} from "../ui/combobox";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -220,24 +227,32 @@ function AddComponent({
             ))}
           </SelectContent>
         </Select>
-        <input
-          aria-label="Model"
-          placeholder="Model, as namespace:family:name"
-          list={`models-${kind}`}
-          autoComplete="off"
-          spellCheck={false}
+        <Autocomplete
+          items={models}
           value={model}
-          onChange={(event) => {
-            setModel(event.target.value);
+          onValueChange={(next) => {
+            setModel(next);
             setProblem(null);
           }}
-          className={FIELD}
-        />
-        <datalist id={`models-${kind}`}>
-          {models.map((m) => (
-            <option key={m} value={m} />
-          ))}
-        </datalist>
+          openOnInputClick
+        >
+          <ComboboxInput
+            aria-label="Model"
+            placeholder="Model, as namespace:family:name"
+            spellCheck={false}
+            trigger={models.length > 0}
+            className="flex-1"
+          />
+          <ComboboxContent>
+            <AutocompleteList>
+              {(m: string) => (
+                <AutocompleteItem key={m} value={m}>
+                  {m}
+                </AutocompleteItem>
+              )}
+            </AutocompleteList>
+          </ComboboxContent>
+        </Autocomplete>
       </div>
       <input
         aria-label="Name"
