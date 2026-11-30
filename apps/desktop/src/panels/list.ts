@@ -21,6 +21,7 @@ import sourceInfo from "./source-info";
 import stateTransitions from "./state-transitions";
 import table from "./table";
 import teleop from "./teleop";
+import topicGraph from "./topic-graph";
 import transformTree from "./transform-tree";
 
 export const PANELS: readonly AnyPanel[] = [
@@ -36,6 +37,7 @@ export const PANELS: readonly AnyPanel[] = [
   diagnosticSummary,
   diagnosticStatus,
   transformTree,
+  topicGraph,
   teleop,
   publish,
   callService,
