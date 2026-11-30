@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { TriangleArrowRight2Icon } from "@/components/icons/bulk.generated";
 import { RawRenderer } from "@/components/live/raw-renderer";
 import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import { startTopicDrag } from "@/lib/dashboard/topic-drag";
 import {
   type MessageNode,
   type Opened,
@@ -52,6 +53,9 @@ export default function RawMessagesPanel({
   const asked = useMemo(() => readPath(topicPath), [topicPath]);
   const stepsKey = JSON.stringify(asked.steps);
 
+  const schemaOf = useRef((_: string): string => "");
+  schemaOf.current = (name) =>
+    context.topics.find((t) => t.name === name)?.schemaName ?? "";
   const treeRef = useRef<HTMLDivElement>(null);
   const iconRef = useRef<HTMLSpanElement>(null);
   const headRef = useRef<HTMLParagraphElement>(null);
@@ -96,6 +100,29 @@ export default function RawMessagesPanel({
       return [...openedForSteps(steps), ...inPart];
     };
 
+    // A field's name dragged out carries its path, onto a Plot or the dashboard.
+    const press = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      const row = target?.closest<HTMLElement>('[role="treeitem"]');
+      if (!row || !target?.closest("[data-label]")) return;
+      // A name is grabbed, not selected; values stay selectable to copy.
+      event.preventDefault();
+      const key = row.dataset.key ?? "";
+      const inPart = key === "" ? [] : key.split("\u0001");
+      const path = [
+        ...steps.map(String),
+        ...(wrapped ? inPart.slice(1) : inPart),
+      ]
+        .map((step) => (/^\d+$/.test(step) ? `[${step}]` : `.${step}`))
+        .join("");
+      startTopicDrag(event, {
+        topic,
+        schema: schemaOf.current(topic),
+        path: `${topic}${path}`,
+        numeric: row.dataset.kind === "number" || row.dataset.kind === "bool",
+      });
+    };
+    tree.addEventListener("pointerdown", press);
     data.want([topic]);
     const restarts = (
       data as { onRestart?: (listener: () => void) => () => void }
@@ -170,6 +197,7 @@ export default function RawMessagesPanel({
       restarted?.();
       if (timer) clearTimeout(timer);
       cancelAnimationFrame(frame);
+      tree.removeEventListener("pointerdown", press);
       renderer.dispose();
     };
   }, [data, asked.topic, stepsKey]);
@@ -223,7 +251,7 @@ export default function RawMessagesPanel({
         role="tree"
         aria-label={`Latest message on ${topicPath}`}
         data-testid="raw-tree"
-        className="min-h-0 flex-1 overflow-auto pb-3"
+        className="min-h-0 flex-1 overflow-auto pb-3 [&_[data-label]]:cursor-grab"
       />
     </div>
   );

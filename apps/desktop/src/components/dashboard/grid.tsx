@@ -642,6 +642,8 @@ export function DashboardGrid({
       if (source.kind === "new") {
         source.item.onStart?.();
         fresh = source.item.make();
+        // A press on text, such as a field's name, may have begun selecting it.
+        window.getSelection()?.removeAllRanges();
       }
       const holder = capture ?? container;
       try {
