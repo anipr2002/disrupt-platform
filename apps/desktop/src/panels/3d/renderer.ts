@@ -26,6 +26,7 @@ import type {
   Instances,
   Lines,
   Model,
+  Picture,
   Points,
   Text,
   Triangles,
@@ -43,6 +44,7 @@ import {
   type TopicConfig,
 } from "./config";
 import { MESH_GREY, MeshCache } from "./meshes";
+import { pictureMesh } from "./picture";
 
 const GRID = 0xe4e4e7; // zinc-200
 const GRID_CENTRE = 0xd4d4d8; // zinc-300
@@ -70,6 +72,14 @@ interface Built {
   materials: THREE.Material[];
   textures: THREE.Texture[];
   instanced: THREE.InstancedMesh[];
+  /** Camera pictures' textures and materials, kept for the section's next picture. */
+  pictures: PictureLook[];
+}
+
+/** A camera picture's texture and the material showing it. */
+interface PictureLook {
+  texture: THREE.DataTexture;
+  material: THREE.MeshBasicMaterial;
 }
 
 const emptyBuilt = (): Built => ({
@@ -77,6 +87,7 @@ const emptyBuilt = (): Built => ({
   materials: [],
   textures: [],
   instanced: [],
+  pictures: [],
 });
 
 /** One section as drawn: what it was built from, its objects and what they hold. */
@@ -125,6 +136,8 @@ export class ThreeDRenderer {
   private built: Built = emptyBuilt();
   private pool: THREE.Points[] = [];
   private poolUsed = 0;
+  /** The section's pictures' textures as last built, to fill with its next pictures. */
+  private spare: PictureLook[] = [];
   private frames: FrameEntry[] = [];
   private framesKey: string | null = null;
   private framePoses: Float32Array<ArrayBufferLike> = new Float32Array(0);
@@ -363,6 +376,9 @@ export class ThreeDRenderer {
     const pool = old?.pool ?? [];
     if (old) {
       for (const object of old.objects) this.content.remove(object);
+      // A camera's next picture is the size of its last: its texture is filled again
+      // rather than made anew, so the GPU's memory for it is kept.
+      this.spare = old.built.pictures.splice(0);
       this.free(old.built);
     }
     this.built = emptyBuilt();
@@ -374,6 +390,10 @@ export class ThreeDRenderer {
       this.content.add(object);
       return object;
     });
+    for (const left of this.spare.splice(0)) {
+      left.texture.dispose();
+      left.material.dispose();
+    }
     // Points it had and no longer draws.
     for (const points of pool.splice(this.poolUsed)) {
       points.removeFromParent();
@@ -433,6 +453,10 @@ export class ThreeDRenderer {
     for (const m of built.materials) m.dispose();
     for (const t of built.textures) t.dispose();
     for (const i of built.instanced) i.dispose();
+    for (const p of built.pictures) {
+      p.texture.dispose();
+      p.material.dispose();
+    }
   }
 
   private placeGrid(config: ThreeDConfig): void {
@@ -554,6 +578,7 @@ export class ThreeDRenderer {
       if (drawn) object.add(drawn);
     }
     for (const grid of group.grids) object.add(this.grid2d(grid, settings));
+    for (const picture of group.pictures) object.add(this.picture(picture));
     object.updateMatrixWorld(true);
     return object;
   }
@@ -903,6 +928,52 @@ export class ThreeDRenderer {
     holder.scale.set(...model.scale);
     holder.add(object);
     return holder;
+  }
+
+  /** A camera's picture, stretched over the surface its calibration places it on. */
+  private picture(picture: Picture): THREE.Object3D {
+    const { uvs, index } = pictureMesh(picture.columns, picture.rows);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute(
+      "position",
+      new THREE.BufferAttribute(picture.positions, 3),
+    );
+    geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    geometry.setIndex(new THREE.BufferAttribute(index, 1));
+    this.built.geometries.push(geometry);
+    const { width, height, pixels } = picture;
+    const at = this.spare.findIndex(
+      (p) =>
+        p.texture.image.width === width && p.texture.image.height === height,
+    );
+    let look: PictureLook;
+    if (at >= 0) {
+      [look] = this.spare.splice(at, 1);
+      // A view onto the answer: uploaded as it arrived, row 0 at the top.
+      look.texture.image = { data: pixels, width, height };
+      look.texture.needsUpdate = true;
+    } else {
+      const texture = new THREE.DataTexture(pixels, width, height);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.magFilter = THREE.LinearFilter;
+      texture.minFilter = THREE.LinearFilter;
+      texture.generateMipmaps = false;
+      texture.needsUpdate = true;
+      const material = new THREE.MeshBasicMaterial({
+        map: texture,
+        side: THREE.DoubleSide,
+      });
+      look = { texture, material };
+    }
+    const [r, g, b, a] = picture.tint;
+    look.material.color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+    if (look.material.transparent !== a < 255) {
+      look.material.transparent = a < 255;
+      look.material.needsUpdate = true;
+    }
+    look.material.opacity = a / 255;
+    this.built.pictures.push(look);
+    return new THREE.Mesh(geometry, look.material);
   }
 
   private grid2d(grid: Grid, settings: TopicConfig): THREE.Object3D {

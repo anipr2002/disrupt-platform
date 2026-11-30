@@ -30,16 +30,21 @@ import {
 import type { PanelProps, Topic } from "../context";
 import { decodeAnswer, type FrameEntry, type ThreeDAnswer } from "./answer";
 import {
+  CAMERA_INFO_DEFAULTS,
+  cameraInfoFor,
   cameraOf,
   DEFAULT_CAMERA,
   DEFAULT_POINT_SIZE,
   DEFAULT_URDF,
   hasPoints,
+  IMAGE_DEFAULTS,
   isDrawn,
   kindOf,
   orbitOf,
+  startsHidden,
   type ThreeDConfig,
-  topicVisible,
+  type TopicConfig,
+  topicShown,
   urdfLayer,
 } from "./config";
 import { ThreeDRenderer } from "./renderer";
@@ -82,13 +87,17 @@ function question(
   const urdf = urdfLayer(config)?.layer ?? DEFAULT_URDF;
   const asked: Record<string, unknown> = {};
   for (const topic of topics) {
-    if (!isDrawn(kindOf(topic.schemaName))) continue;
+    const kind = kindOf(topic.schemaName);
+    if (!isDrawn(kind)) continue;
     const settings = config.topics?.[topic.name];
     asked[topic.name] = {
-      visible: topicVisible(settings),
+      visible: topicShown(kind, settings),
       colorMode: settings?.colorMode ?? null,
       colorField: settings?.colorField ?? null,
       decayTime: settings?.decayTime ?? 0,
+      ...(kind === "image" || kind === "camera_info"
+        ? cameraQuestion(topic.name, kind, settings, topics)
+        : {}),
     };
   }
   return {
@@ -110,6 +119,25 @@ function question(
   };
 }
 
+/** What the processor needs of a camera topic's settings, Foxglove's defaults filled in. */
+function cameraQuestion(
+  name: string,
+  kind: "image" | "camera_info",
+  settings: TopicConfig | undefined,
+  topics: readonly Topic[],
+) {
+  const defaults = kind === "image" ? IMAGE_DEFAULTS : CAMERA_INFO_DEFAULTS;
+  return {
+    distance: settings?.distance ?? defaults.distance,
+    planarProjectionFactor:
+      settings?.planarProjectionFactor ?? defaults.planarProjectionFactor,
+    color: settings?.color ?? defaults.color,
+    ...(kind === "image"
+      ? { cameraInfoTopic: cameraInfoFor(name, settings, topics) }
+      : { width: settings?.width ?? CAMERA_INFO_DEFAULTS.width }),
+  };
+}
+
 /** The topics the panel needs: transforms, joint states, its URDF and what it draws. */
 function wantedTopics(
   config: ThreeDConfig,
@@ -120,12 +148,22 @@ function wantedTopics(
     urdf.visible !== false && (urdf.sourceType ?? "topic") === "topic"
       ? urdf.topic || "/robot_description"
       : null;
+  // A picture shown needs its calibration, shown or not.
+  const calibrations = new Set<string>();
+  for (const topic of topics) {
+    const settings = config.topics?.[topic.name];
+    if (kindOf(topic.schemaName) !== "image") continue;
+    if (!topicShown("image", settings)) continue;
+    const info = cameraInfoFor(topic.name, settings, topics);
+    if (info) calibrations.add(info);
+  }
   return topics
     .filter((topic) => {
       const kind = kindOf(topic.schemaName);
       if (kind === "transforms" || kind === "joints") return true;
       if (kind === "description") return topic.name === urdfTopic;
-      return isDrawn(kind) && topicVisible(config.topics?.[topic.name]);
+      if (calibrations.has(topic.name)) return true;
+      return isDrawn(kind) && topicShown(kind, config.topics?.[topic.name]);
     })
     .map((topic) => topic.name);
 }
@@ -377,12 +415,28 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
       topics: {
         ...(now.topics ?? {}),
         ...Object.fromEntries(
-          added.map((t) => [
-            t.name,
-            hasPoints(kindOf(t.schemaName))
-              ? { visible: true, pointSize: DEFAULT_POINT_SIZE }
-              : { visible: true },
-          ]),
+          added.map((t) => {
+            const kind = kindOf(t.schemaName);
+            if (startsHidden(kind)) {
+              // Foxglove writes the calibration it chose into a picture's settings.
+              const info =
+                kind === "image"
+                  ? cameraInfoFor(t.name, undefined, topics)
+                  : null;
+              return [
+                t.name,
+                info
+                  ? { visible: false, cameraInfoTopic: info }
+                  : { visible: false },
+              ];
+            }
+            return [
+              t.name,
+              hasPoints(kind)
+                ? { visible: true, pointSize: DEFAULT_POINT_SIZE }
+                : { visible: true },
+            ];
+          }),
         ),
       },
     }));

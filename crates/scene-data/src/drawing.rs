@@ -87,6 +87,8 @@ pub struct Group {
     pub points: Vec<Points>,
     /// Grids, as textures.
     pub grids: Vec<Grid>,
+    /// Camera pictures, each a texture on a surface.
+    pub pictures: Vec<Picture>,
 }
 
 impl Group {
@@ -107,6 +109,7 @@ impl Group {
             models: Vec::new(),
             points: Vec::new(),
             grids: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 
@@ -121,6 +124,7 @@ impl Group {
             && self.models.is_empty()
             && self.points.is_empty()
             && self.grids.is_empty()
+            && self.pictures.is_empty()
     }
 
     /// The instances of one kind of shape.
@@ -382,4 +386,29 @@ pub struct Grid {
     pub colour_field: String,
     /// What the cells hold, `width` × `height` of them, row by row.
     pub cells: GridCells,
+}
+
+/// A camera's picture on a surface in the group's frame, as Foxglove's 3D panel shows an
+/// image topic placed by its calibration: a mesh of `columns × rows` cells whose vertices
+/// are where pixels of the picture lie, and the picture stretched across it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    /// Who drew it.
+    pub owner: u32,
+    /// The picture's pixels across.
+    pub width: u32,
+    /// The picture's rows.
+    pub height: u32,
+    /// Cells across the mesh.
+    pub columns: u32,
+    /// Cells down the mesh.
+    pub rows: u32,
+    /// What the picture is multiplied by: Foxglove's `color`, white for the picture as it is.
+    pub tint: Rgba,
+    /// x, y and z of each vertex, `(columns + 1) × (rows + 1)` of them, row by row from
+    /// the picture's top left corner: vertex `(i, j)` is where the picture's point
+    /// `(i / columns, j / rows)` of its width and height lies.
+    pub positions: Vec<f32>,
+    /// Red, green, blue and alpha of each pixel, row 0 the top.
+    pub pixels: Vec<u8>,
 }

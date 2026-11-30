@@ -17,6 +17,8 @@
 //!   poses as arrows and a path as a line.
 //! - [`Markers`] and [`Entities`] hold what `visualization_msgs/Marker(Array)` and
 //!   `foxglove.SceneUpdate` add and delete, and draw what is held at a time.
+//! - [`Calibration`] reads a camera's calibration, [`frustum`] draws it as Foxglove does,
+//!   and [`picture`] places a camera's picture by it, on a mesh ([`Picture`]).
 //! - [`Topic`] does either by a channel's schema name ([`Kind::of`]).
 //! - [`encode`] writes a drawing in the binary layout the renderer reads
 //!   (`apps/desktop/src/lib/scene-data/drawing.ts`), described in the module `wire`.
@@ -29,6 +31,7 @@
 //! The crate does no I/O and runs no async. A million-point cloud takes milliseconds of
 //! one core, so callers keep it off async threads.
 
+mod camera;
 mod cloud;
 mod drawing;
 mod entities;
@@ -45,11 +48,15 @@ mod thin;
 mod topic;
 mod wire;
 
+pub use camera::{
+    Calibration, CameraModel, PICTURE_CELLS, Projection, frustum, is_calibration, is_picture,
+    picture,
+};
 pub use cloud::{compressed_point_cloud, foxglove_point_cloud, point_cloud2};
 pub use disrupt_clouds::{Pose, Time};
 pub use drawing::{
-    Drawing, Grid, GridCells, Group, Instance, LineKind, Lines, Model, PointColours, PointField,
-    Points, Rgba, Shape, Text, Triangles, VertexColours,
+    Drawing, Grid, GridCells, Group, Instance, LineKind, Lines, Model, Picture, PointColours,
+    PointField, Points, Rgba, Shape, Text, Triangles, VertexColours,
 };
 pub use entities::Entities;
 pub use grid::{MOST_CELLS, foxglove_grid, occupancy_grid};
