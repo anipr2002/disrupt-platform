@@ -8,6 +8,7 @@ import callService from "./call-service";
 import diagnosticStatus from "./diagnostic-status-panel";
 import diagnosticSummary from "./diagnostic-summary";
 import gauge from "./gauge";
+import variableSlider from "./global-variable-slider";
 import image from "./image";
 import indicator from "./indicator";
 import markdown from "./markdown";
@@ -43,5 +44,6 @@ export const PANELS: readonly AnyPanel[] = [
   callService,
   parameters,
   markdown,
+  variableSlider,
   sourceInfo,
 ];
