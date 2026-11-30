@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PathStart } from "@/components/live/path-field";
 import {
   Autocomplete,
   AutocompleteItem,
@@ -160,6 +161,18 @@ export default function PublishPanel({ context }: PanelProps<PublishConfig>) {
       <p className="px-3 py-2 text-[13px] text-zinc-500">
         Publish needs a live connection that can publish.
       </p>
+    );
+  }
+
+  if (topic === "") {
+    return (
+      <PathStart
+        words="Publish messages on a topic, one the source offers or a new one."
+        wants="topic"
+        topics={topics}
+        newWords="new topic"
+        onCommit={(next) => setConfig((now) => ({ ...now, topicName: next }))}
+      />
     );
   }
 

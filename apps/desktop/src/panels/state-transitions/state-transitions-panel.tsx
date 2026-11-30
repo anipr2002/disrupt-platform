@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PathStart } from "@/components/live/path-field";
 import { clockTime } from "@/components/trace-panel/axis";
 import { NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
@@ -224,6 +225,26 @@ export default function StateTransitionsPanel({
   }, [paths, rangeS]);
 
   const height = paths.length * (LABEL_PX + BAR_PX + GAP_PX) + AXIS_PX + GAP_PX;
+
+  if (paths.length === 0 && (config.paths ?? []).length === 0) {
+    return (
+      <PathStart
+        words="Show values over time as runs of states."
+        wants="value"
+        data={data}
+        topics={context.topics}
+        onCommit={(next) =>
+          context.setConfig((now) => ({
+            ...now,
+            paths: [
+              ...(now.paths ?? []),
+              { value: next, enabled: true, timestampMethod: "receiveTime" },
+            ],
+          }))
+        }
+      />
+    );
+  }
 
   return (
     <div

@@ -11,7 +11,7 @@ import { findTopics } from "@/lib/live/topics";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import { XIcon } from "../icons/bulk.generated";
 import { FLOATING, FOCUS, PRESS } from "../ui/styles";
-import { PathField } from "./path-field";
+import { askThrough, PathField } from "./path-field";
 
 /** What a bridge's own panel shows, as chosen. */
 export type LiveChosen =
@@ -49,6 +49,7 @@ export function LivePicker({
   const [paths, setPaths] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const kind = editing?.kind === "raw_messages" ? "raw_messages" : "plot";
+  const ask = useMemo(() => askThrough(link), [link]);
 
   useEffect(() => {
     if (!editing) return;
@@ -177,10 +178,13 @@ export function LivePicker({
                   </ul>
                 )}
                 <PathField
-                  link={link}
-                  full={paths.length >= MOST_SIGNALS}
+                  value=""
+                  wants="number"
+                  ask={ask}
+                  adds
+                  inline
                   autoFocus
-                  onAdd={(path) => setPaths((now) => addPath(now, path))}
+                  onCommit={(path) => setPaths((now) => addPath(now, path))}
                 />
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-zinc-400">

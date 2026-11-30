@@ -7,7 +7,6 @@
  */
 
 import type { FrameNode } from "../charts/flame";
-import { decodeAnswer, isAnswer } from "./answer";
 import {
   type BridgeProblem,
   type BridgeReply,
@@ -45,6 +44,7 @@ import {
   recordedPlanFromWire,
   type WireRecordedPlan,
 } from "../scene/recorded-plans";
+import { decodeAnswer, isAnswer } from "./answer";
 import {
   type Board,
   type BoardSeen,
@@ -654,6 +654,12 @@ export interface MadeMachines {
   machines: MadeMachine[];
 }
 
+/** A Foxglove layout kept as a dashboard, and what of it the app does not show. */
+export interface ImportedLayout extends KeptDashboards {
+  /** What of the layout is not shown, in words; empty when everything is. */
+  unshown: string[];
+}
+
 /** A machine's dashboards, as the engine keeps them. */
 export interface KeptDashboards {
   /** False when this app keeps no dashboards; then every machine has none. */
@@ -1062,6 +1068,16 @@ type TextReply =
       dashboards: unknown[] | null;
     }
   | {
+      type: "imported";
+      id: number;
+      kept: boolean;
+      revision: number;
+      shown: string | null;
+      dashboards: unknown[] | null;
+      unshown: string[];
+    }
+  | { type: "layout"; id: number; text: string }
+  | {
       type: "config_versions";
       id: number;
       kept: boolean;
@@ -1230,6 +1246,8 @@ export class DataLink {
     number,
     Pending<KeptDashboards>
   >();
+  private readonly layoutImports = new Map<number, Pending<ImportedLayout>>();
+  private readonly layoutExports = new Map<number, Pending<string>>();
   private readonly versionLists = new Map<number, Pending<ConfigVersionList>>();
   private readonly versionTexts = new Map<number, Pending<string>>();
   private readonly shellOpens = new Map<number, Pending<number>>();
@@ -1352,6 +1370,8 @@ export class DataLink {
       this.madeLists.size +
       this.mades.size +
       this.dashboardReplies.size +
+      this.layoutImports.size +
+      this.layoutExports.size +
       this.versionLists.size +
       this.versionTexts.size +
       this.shellOpens.size +
@@ -1589,6 +1609,40 @@ export class DataLink {
       type: "delete_dashboard",
       machine,
       dashboard: id,
+    });
+  }
+
+  /**
+   * Keeps the Foxglove layout `text` as the dashboard `dashboard` of `machine`, called
+   * `name`, and shows it if `show`; says what of it is not shown. Refused, saying why,
+   * when `text` is not a layout.
+   */
+  importLayout(
+    machine: string,
+    dashboard: string,
+    name: string,
+    text: string,
+    show = true,
+  ): Promise<ImportedLayout> {
+    return this.request(this.layoutImports, {
+      type: "import_layout",
+      machine,
+      dashboard,
+      name,
+      text,
+      show,
+    });
+  }
+
+  /**
+   * `dashboard` of `machine` as a Foxglove layout's text: written into the layout it was
+   * imported from, byte for byte where nothing changed, else into one of its own.
+   */
+  exportLayout(machine: string, dashboard: unknown): Promise<string> {
+    return this.request(this.layoutExports, {
+      type: "export_layout",
+      machine,
+      dashboard,
     });
   }
 
@@ -2654,6 +2708,16 @@ export class DataLink {
         shown: reply.shown,
         dashboards: reply.dashboards,
       });
+    } else if (reply.type === "imported") {
+      settle(this.layoutImports, reply.id, {
+        kept: reply.kept,
+        revision: reply.revision,
+        shown: reply.shown,
+        dashboards: reply.dashboards,
+        unshown: reply.unshown,
+      });
+    } else if (reply.type === "layout") {
+      settle(this.layoutExports, reply.id, reply.text);
     } else if (reply.type === "config_versions") {
       settle(this.versionLists, reply.id, {
         kept: reply.kept,
@@ -2919,6 +2983,8 @@ export class DataLink {
       this.madeLists,
       this.mades,
       this.dashboardReplies,
+      this.layoutImports,
+      this.layoutExports,
       this.versionLists,
       this.versionTexts,
       this.shellOpens,

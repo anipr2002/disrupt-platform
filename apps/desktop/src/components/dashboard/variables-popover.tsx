@@ -3,6 +3,7 @@
 import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
+import { onVariableAsked } from "@/lib/dashboard/ask-variable";
 import {
   isVariableName,
   kindOf,
@@ -36,6 +37,16 @@ export function VariablesPopover({
   onChange: (next: Variables) => void;
 }) {
   const [open, setOpen] = useState(false);
+  /** A name asked for from elsewhere (`askForVariable`), to fill in; `n` tells asks apart. */
+  const [asked, setAsked] = useState({ name: "", n: 0 });
+  useEffect(
+    () =>
+      onVariableAsked((name) => {
+        setAsked((now) => ({ name, n: now.n + 1 }));
+        setOpen(true);
+      }),
+    [],
+  );
   const names = Object.keys(variables);
   const set = (name: string, value: unknown) =>
     onChange({ ...variables, [name]: value });
@@ -89,6 +100,9 @@ export function VariablesPopover({
               </ul>
             )}
             <Adder
+              key={asked.n}
+              initialName={asked.name}
+              focus={asked.n > 0}
               taken={(name) => Object.hasOwn(variables, name)}
               onAdd={set}
             />
@@ -172,13 +186,19 @@ function Row({
 
 /** A new variable: a name a path can use, and its first value. */
 function Adder({
+  initialName = "",
+  focus = false,
   taken,
   onAdd,
 }: {
+  /** A name asked for, filled in. */
+  initialName?: string;
+  /** Asked for from elsewhere: the field to fill next takes the keyboard. */
+  focus?: boolean;
   taken: (name: string) => boolean;
   onAdd: (name: string, value: unknown) => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initialName);
   const [value, setValue] = useState("");
   const trimmed = name.trim();
   const problem =
@@ -203,6 +223,8 @@ function Adder({
       <div className="flex items-center gap-1.5">
         <input
           aria-label="New variable's name"
+          // biome-ignore lint/a11y/noAutofocus: asked for, to name a new variable
+          autoFocus={focus && initialName === ""}
           placeholder="name"
           value={name}
           onChange={(event) => setName(event.target.value)}
@@ -210,6 +232,8 @@ function Adder({
         />
         <input
           aria-label="New variable's value"
+          // biome-ignore lint/a11y/noAutofocus: asked for, with its name given
+          autoFocus={focus && initialName !== ""}
           placeholder="value: 2, robot1, [1, 2]"
           value={value}
           onChange={(event) => setValue(event.target.value)}

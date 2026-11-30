@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PathStart } from "@/components/live/path-field";
 import { NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { useResolvedPath } from "../variables";
@@ -130,7 +131,15 @@ export default function GaugePanel({ context }: PanelProps<GaugeConfig>) {
       className="flex size-full flex-col items-center justify-center overflow-hidden p-2 text-[13px]"
     >
       {!path ? (
-        <p className="text-zinc-500">Choose a message path in settings.</p>
+        <PathStart
+          words="Show one number on a dial."
+          wants="number"
+          data={data}
+          topics={context.topics}
+          onCommit={(next) =>
+            context.setConfig((now) => ({ ...now, path: next }))
+          }
+        />
       ) : (
         <>
           <svg

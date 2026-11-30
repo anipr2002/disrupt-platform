@@ -1,3 +1,4 @@
+import { diagnosticSummaryHooks } from "../hooks";
 import { definePanel } from "../registry";
 import { DIAGNOSTIC_SCHEMAS, LEVELS } from "./statuses";
 
@@ -48,5 +49,6 @@ export default definePanel<DiagnosticSummaryConfig>({
       step: 1,
     },
   ],
+  ...diagnosticSummaryHooks,
   load: () => import("./diagnostic-summary-panel"),
 });
