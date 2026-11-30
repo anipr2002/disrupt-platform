@@ -166,7 +166,7 @@ describe("paletteItems", () => {
   it("offers to connect to a machine while nothing is connected", () => {
     const items = paletteItems(state());
 
-    expect(labels(items)).toContain("Connect to a machine…");
+    expect(labels(items)).toContain("Connect to a viam-server…");
     expect(labels(items)).not.toContain("Switch machine…");
   });
 
@@ -188,7 +188,7 @@ describe("paletteItems", () => {
 
     expect(labels(items)).toContain("Switch machine…");
     expect(labels(items)).toContain("Disconnect bench:8080");
-    expect(labels(items)).not.toContain("Connect to a machine…");
+    expect(labels(items)).not.toContain("Connect to a viam-server…");
   });
 
   it("offers nothing to disconnect from while idle", () => {
