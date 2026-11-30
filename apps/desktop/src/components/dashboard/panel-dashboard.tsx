@@ -18,6 +18,7 @@ import {
   type Config,
   changePanel,
   findPanel,
+  insertIntoPage,
   type Node,
   type Panel,
   removePage,
@@ -322,6 +323,8 @@ export function PanelDashboard({
     anchor: Element | null;
     near: string | null;
     instant: boolean;
+    /** A Tab panel's empty tab to add into, instead of beside a panel. */
+    page?: { tab: string; page: number };
   } | null>(null);
   const emptyButton = useRef<HTMLButtonElement>(null);
   const gridHandle = useRef<GridHandle>(null);
@@ -344,9 +347,20 @@ export function PanelDashboard({
       id: freshPanelId(base, layoutRef.current, randomId),
     } as Panel;
   };
-  const add = (made: NewPanel, near: string | null) => {
+  const add = (
+    made: NewPanel,
+    near: string | null,
+    page?: { tab: string; page: number },
+  ) => {
     const now = layoutRef.current;
     const panel = withId(made);
+    if (page) {
+      const next = insertIntoPage(now, panel, page.tab, page.page);
+      if (next === now) return;
+      change(next);
+      onFocus(panel.id);
+      return;
+    }
     // Beside the panel whose "+" was pressed; from the bar, beside the largest, so
     // panels added one after another do not each halve the last.
     const spot = spotFor(
@@ -419,6 +433,14 @@ export function PanelDashboard({
         <TabPanelBar
           panel={panel}
           onLayout={(edit) => change(edit(layoutRef.current))}
+          onAdd={(anchor, instant, page) =>
+            setMenu({
+              anchor,
+              near: null,
+              instant,
+              page: { tab: panel.id, page },
+            })
+          }
         />
       );
     }
@@ -578,7 +600,7 @@ export function PanelDashboard({
         onChoose={(item, pointer) => {
           // A click slides the rest aside for it; Enter does not.
           if (pointer) gridHandle.current?.slideNext();
-          add(item.make(), menu?.near ?? null);
+          add(item.make(), menu?.near ?? null, menu?.page);
         }}
         onDragStart={(event, item) =>
           gridHandle.current?.dragNew(event, {
@@ -613,9 +635,12 @@ const PAGE_TAB =
 function TabPanelBar({
   panel,
   onLayout,
+  onAdd,
 }: {
   panel: TabPanel;
   onLayout: (edit: (layout: Node | null) => Node | null) => void;
+  /** Opens "Add panel" at `anchor` to add one into tab `page`. */
+  onAdd: (anchor: Element, instant: boolean, page: number) => void;
 }) {
   const [renaming, setRenaming] = useState<number | null>(null);
   const [title, setTitle] = useState("");
@@ -725,12 +750,26 @@ function TabPanelBar({
         </p>
       ) : (
         !panel.tabs[panel.active]?.layout && (
-          <p
+          <div
             data-testid="tab-panel-empty"
-            className="pointer-events-none px-3 py-2 text-[13px] text-zinc-500"
+            className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center"
           >
-            Drag a panel's tab here to put it in this tab.
-          </p>
+            <p className="text-[13px] text-zinc-500">
+              Nothing in this tab yet. Add a panel, or drag one here by its
+              title.
+            </p>
+            <button
+              type="button"
+              data-testid="tab-panel-add-first"
+              onClick={(event) =>
+                onAdd(event.currentTarget, event.detail === 0, panel.active)
+              }
+              className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
+            >
+              <PlusIcon className="size-3.5" />
+              Add panel
+            </button>
+          </div>
         )
       )}
     </div>
