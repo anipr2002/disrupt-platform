@@ -11,7 +11,7 @@ import {
 import type { View } from "@/components/trace-panel/view";
 import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
 import { useDroppedFiles } from "@/lib/live/open-files";
-import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
+import { keepHomeWay, sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { useBridge } from "@/lib/live/use-bridge";
 import type { PlotCursor } from "@/lib/scene/moment";
 import { meshSetsOf } from "@/lib/scene/robot-meshes";
@@ -517,8 +517,8 @@ export function Workbench() {
   // The command palette reaches what the sidebar, the header and the popover offer.
   const home = useRef<{
     focusAddress: () => void;
-    /** Shows the form to connect to a bridge or open a recording, when the page has one. */
-    openSource?: (what: "bridge" | "recording") => void;
+    /** Shows the form to connect to a bridge or open a recording. */
+    openSource: (what: "bridge" | "recording") => void;
   }>(null);
   // Making a machine, asked for from the palette, shows its form on the home screen.
   const [newAsked, setNewAsked] = useState(false);
@@ -623,6 +623,8 @@ export function Workbench() {
         go("machines");
       },
       openMachine: () => {
+        // Kept first, so a home screen not shown yet opens on it.
+        keepHomeWay("viam");
         go("machines");
         home.current?.focusAddress();
       },
@@ -641,9 +643,9 @@ export function Workbench() {
       newId: () => crypto.randomUUID(),
       dashboard: (does) => dashboardCommands.current?.(does),
       openSource: (what) => {
+        keepHomeWay(what === "bridge" ? "bridge" : "files");
         go("machines");
-        if (home.current?.openSource) home.current.openSource(what);
-        else home.current?.focusAddress();
+        home.current?.openSource(what);
       },
       source: (kind, url) => {
         const opening =

@@ -90,7 +90,10 @@ interface Props {
   newAsked: boolean;
   onNewTaken: () => void;
   /** For putting the keyboard in the address field from elsewhere. */
-  ref?: Ref<{ focusAddress: () => void }>;
+  ref?: Ref<{
+    focusAddress: () => void;
+    openSource: (what: "bridge" | "recording") => void;
+  }>;
   /** The ROS bridge connected, and those connected to before. */
   bridges: BridgeControls;
   /** Shows the page of the ROS bridge connected or being reached. */
@@ -170,6 +173,11 @@ export function MachinesPage({
       setWay("viam");
       // After the form above has given way to the field.
       requestAnimationFrame(() => field.current?.focus());
+    },
+    // The way's form takes the keyboard as it shows.
+    openSource: (what) => {
+      setAdding(false);
+      setWay(what === "bridge" ? "bridge" : "files");
     },
   }));
 
