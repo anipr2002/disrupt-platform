@@ -1,12 +1,13 @@
 import { definePanel } from "../registry";
 import type { Setting } from "../settings";
-import { DEFAULT_IMAGE, IMAGE_SCHEMAS, type ImageConfig } from "./image";
+import { DEFAULT_IMAGE, type ImageConfig, PICTURE_SCHEMAS } from "./image";
 
 export type { ImageConfig } from "./image";
 
 /**
  * A camera's latest picture, decoded and scaled in Rust to the size the panel shows
- * it. Annotations, calibration and compressed video are not shown yet.
+ * it; or its compressed video (H.264, H.265, VP9, AV1), decoded by the window's own
+ * video decoder through WebCodecs. Annotations and calibration are not shown yet.
  */
 export default definePanel<ImageConfig>({
   type: "Image",
@@ -60,7 +61,7 @@ export default definePanel<ImageConfig>({
         input: "topic",
         key: ["imageMode", "imageTopic"],
         label: "Topic",
-        schemas: IMAGE_SCHEMAS,
+        schemas: PICTURE_SCHEMAS,
       },
       {
         input: "group",
