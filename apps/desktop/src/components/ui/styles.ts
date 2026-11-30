@@ -40,3 +40,26 @@ export const ICON_BUTTON = `relative grid size-7 place-items-center rounded-lg t
 
 /** A pill-shaped button with words on it, 28 pixels tall with a 40 pixel press area. */
 export const PILL_BUTTON = `relative flex h-7 shrink-0 items-center rounded-full text-[13px] whitespace-nowrap after:absolute after:inset-x-0 after:-inset-y-1.5 ${PRESS} ${FOCUS}`;
+
+/**
+ * The floating list every dropdown opens: a menu, a select, a combobox. It grows from
+ * its trigger in 150 ms and shrinks back faster; opened from the keyboard
+ * (`data-instant`, set by Base UI or by the component) or for someone who asks for
+ * less motion, it appears at once. It never grows past the room the window has left
+ * (`--available-height`), and scrolls inside instead.
+ */
+export const DROPDOWN_POPUP = `max-h-[min(24rem,var(--available-height))] min-w-(--anchor-width) overflow-y-auto overscroll-contain rounded-2xl bg-white p-1 text-[13px] tracking-tight text-zinc-700 outline-none origin-(--transform-origin) transition-[opacity,scale] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-100 data-starting-style:scale-95 data-starting-style:opacity-0 data-instant:transition-none motion-reduce:transition-none ${FLOATING}`;
+
+/**
+ * One row of a dropdown. The row the pointer or the arrows are on is shaded; the one
+ * chosen is indigo and ticked; the rest are grey.
+ */
+export const DROPDOWN_ITEM =
+  "relative flex min-h-8 cursor-default items-center gap-2 rounded-xl px-2.5 py-1.5 outline-none select-none data-highlighted:bg-zinc-100 data-highlighted:text-zinc-900 data-disabled:pointer-events-none data-disabled:opacity-40 data-selected:text-indigo-600 data-checked:text-indigo-600";
+
+/** A quiet heading over a group of rows. */
+export const DROPDOWN_LABEL =
+  "px-2.5 pt-2 pb-1 text-[12px] text-zinc-400 select-none";
+
+/** A hairline between groups of rows. */
+export const DROPDOWN_SEPARATOR = "mx-2.5 my-1 h-px bg-zinc-100";
