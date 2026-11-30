@@ -5079,3 +5079,19 @@ hours took two cores.
 - When a WebKit test hangs, sample `Playwright.app` (the browser process), not only the
   page's. `reading-values.spec.ts:342`, which sweeps a live plot 82 times, failed the same
   way in full runs and is worth the same stress method.
+
+## 2026-12-01: camera pictures in 3D, clicked points and audio
+
+- Reusing a camera's texture between pictures took the frame after each new picture
+  (796 KB at 15 Hz, decoded at 512 px wide as Foxglove does) from 8 ms p95 to 1 ms.
+- A topic advertised at the first click loses that first message to ROS discovery: the
+  3D panel advertises its clicked-point topic while it is open, as Foxglove does (one
+  type at a time, so an unused panel makes one publisher).
+- Live log times jitter by a few milliseconds, so audio is kept continuous within 40 ms
+  rather than by exact times: re-syncs fell from 606 of 1,500 chunks to 1 of 2,999, with
+  a sync error p95 of 2.6 ms on a recording and 12.8 ms live, and no drift over 60 s.
+  Playback uses an `AudioContext` with plain buffers; an AudioWorklet from `blob:` would
+  be blocked by the window's `script-src 'self'`.
+- The Audio panel's settings keys (`topic`, `color`, `volume`, `mute`, `preservePitch`,
+  `windowSize`) were taken from Foxglove's documentation, not a real layout: check them
+  against one.
