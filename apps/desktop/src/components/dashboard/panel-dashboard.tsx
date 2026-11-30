@@ -28,6 +28,11 @@ import {
 } from "@/lib/dashboard/layout";
 import { freshPanelId, panelTitle } from "@/lib/dashboard/panels";
 import { spotFor } from "@/lib/dashboard/placement";
+import {
+  arrange,
+  suggestionLabel,
+  suggestPanels,
+} from "@/lib/dashboard/suggest";
 import { VariableStore, type Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import { actFor } from "@/lib/live/panel-act";
@@ -38,7 +43,7 @@ import { foxgloveName } from "@/panels/names";
 import { findDefinition } from "@/panels/registry";
 import { SettingsPanel } from "@/panels/settings/settings-panel";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
-import { FOCUS, PILL_BUTTON } from "../ui/styles";
+import { FOCUS, HAIRLINE, PILL_BUTTON } from "../ui/styles";
 import { DashboardGrid, type GridHandle, ROOM } from "./grid";
 import {
   type MenuItem,
@@ -241,6 +246,8 @@ export function PanelDashboard({
   const [topics, setTopics] = useState<readonly Topic[]>([]);
   const wantsTopics = useMemo(
     () =>
+      // An empty dashboard offers panels made from them.
+      layout === null ||
       JSON.stringify(layout).includes('"kind":"panel"') ||
       editing !== undefined,
     [layout, editing],
@@ -297,6 +304,10 @@ export function PanelDashboard({
   );
 
   // ── Adding panels ───────────────────────────────────────────────────────────────
+  const suggestions = useMemo(
+    () => (layout === null ? suggestPanels(PANELS, source.kind, topics) : []),
+    [layout, source.kind, topics],
+  );
   const items = useMemo(
     () => menuItems(PANELS, source.kind, extra),
     [source.kind, extra],
@@ -403,29 +414,89 @@ export function PanelDashboard({
         }}
         empty={
           <div className="absolute inset-0 grid place-items-center">
-            <div className="flex max-w-xs flex-col items-center gap-3 text-center">
-              <p className="text-[13px] text-pretty text-zinc-500">
-                Nothing on this dashboard yet. Add a panel, or drag one from the
-                menu onto the page; then drag a panel by its title onto
-                another's edge to split the page, or onto its middle to stack
-                them.
-              </p>
-              <button
-                ref={emptyButton}
-                type="button"
-                data-testid="dashboard-add-first"
-                onClick={(event) =>
-                  setMenu({
-                    anchor: emptyButton.current,
-                    near: null,
-                    instant: event.detail === 0,
-                  })
-                }
-                className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
-              >
-                <PlusIcon className="size-3.5" />
-                Add panel
-              </button>
+            <div className="flex max-w-lg flex-col items-center gap-4 px-4 text-center">
+              <p className="text-[13px] text-zinc-500">Nothing here yet</p>
+              {suggestions.length > 0 && (
+                <div
+                  data-testid="dashboard-suggestions"
+                  className="flex flex-wrap justify-center gap-2"
+                >
+                  {suggestions.map((suggestion) => (
+                    <button
+                      key={suggestion.type}
+                      type="button"
+                      data-testid="dashboard-suggestion"
+                      data-type={suggestion.type}
+                      title={`Add ${suggestion.title} of ${suggestion.topics.join(", ")}`}
+                      onClick={() =>
+                        add(
+                          {
+                            kind: "panel",
+                            type: suggestion.type,
+                            config: suggestion.config,
+                          },
+                          null,
+                        )
+                      }
+                      className={`${PILL_BUTTON} ${HAIRLINE} max-w-72 gap-1.5 px-3 hover:bg-zinc-50`}
+                    >
+                      <span className="shrink-0 text-zinc-500">
+                        {suggestion.title}
+                      </span>
+                      <span className="min-w-0 truncate text-zinc-900">
+                        {suggestionLabel(suggestion)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  ref={emptyButton}
+                  type="button"
+                  data-testid="dashboard-add-first"
+                  onClick={(event) =>
+                    setMenu({
+                      anchor: emptyButton.current,
+                      near: null,
+                      instant: event.detail === 0,
+                    })
+                  }
+                  className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
+                >
+                  <PlusIcon className="size-3.5" />
+                  Add panel
+                </button>
+                {suggestions.length > 1 && (
+                  <button
+                    type="button"
+                    data-testid="dashboard-suggestions-all"
+                    onClick={() => {
+                      const made: Panel[] = [];
+                      for (const suggestion of suggestions) {
+                        const panel: Panel = {
+                          kind: "panel",
+                          id: freshPanelId(
+                            suggestion.type,
+                            arrange(made),
+                            randomId,
+                          ),
+                          type: suggestion.type,
+                          config: suggestion.config,
+                        };
+                        made.push(panel);
+                      }
+                      change(arrange(made));
+                      if (made[0]) onFocus(made[0].id);
+                    }}
+                    className={`${PILL_BUTTON} px-3 text-zinc-700 hover:bg-zinc-100`}
+                  >
+                    {suggestions.length === 2
+                      ? "Add both"
+                      : `Add all ${suggestions.length}`}
+                  </button>
+                )}
+              </div>
               {empty}
             </div>
           </div>
