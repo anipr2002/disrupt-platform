@@ -55,12 +55,16 @@ export interface ToggleField extends Base {
 export interface SelectField extends Base {
   input: "select";
   options: readonly { value: string | number | boolean; label: string }[];
+  /** The value the panel uses while none is chosen, shown as the default. */
+  fallback?: string | number | boolean;
 }
 
 /** A colour, as Foxglove writes one: `#rrggbb`, or `#rrggbbaa` with `alpha`. */
 export interface ColourField extends Base {
   input: "colour";
   alpha?: boolean;
+  /** The colour used while none is chosen, by the row of a list it is in. */
+  automatic?: (row: number) => string;
 }
 
 /** Two colours, the ends of a gradient, as `["#rrggbb", "#rrggbb"]`. */

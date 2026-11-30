@@ -1,3 +1,4 @@
+import { SERIES_COLORS } from "@/lib/workbench/palette";
 import { definePanel } from "../registry";
 import { DEFAULT_PLOT, NEW_PATH, type PlotConfig, rowTitle } from "./config";
 
@@ -34,7 +35,12 @@ export default definePanel<PlotConfig>({
           label: "Label",
           placeholder: "The path",
         },
-        { input: "colour", key: "color", label: "Colour" },
+        {
+          input: "colour",
+          key: "color",
+          label: "Colour",
+          automatic: (row) => SERIES_COLORS[row % SERIES_COLORS.length],
+        },
         { input: "toggle", key: "enabled", label: "Shown" },
       ],
     },

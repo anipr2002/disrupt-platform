@@ -21,6 +21,9 @@ import type { Topic } from "../context";
 import { type Field, shownValue, take } from "../settings";
 import { TF_SCHEMAS, type Frame as TreeFrame } from "../transform-tree/tree";
 
+/** What a number can be on its way to being typed: a sign, digits, a point, an exponent. */
+const NUMBER_SO_FAR = /^\s*[-+]?((\d+\.?\d*|\.\d*)([eE][-+]?\d*)?)?\s*$/;
+
 const INPUT = `h-8 w-full min-w-0 rounded-lg bg-zinc-100 px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`;
 
 /** What every field is given. */
@@ -33,14 +36,20 @@ export interface FieldProps {
   topics: readonly Topic[];
   /** The data link, to check message paths; none where the source has no topics. */
   link: DataLink | null;
+  /** The row of a list the field is in, if it is in one. */
+  row?: number;
 }
 
 /** One field of a panel's settings, its label beside it, drawn for its kind. */
 export function SettingsField(props: FieldProps) {
   const { field } = props;
   const id = useId();
+  // Paths, topics and frames take the whole width, their label above, as one field.
   const wide =
-    (field.input === "text" && field.multiline) || field.input === "path";
+    (field.input === "text" && field.multiline) ||
+    field.input === "path" ||
+    field.input === "topic" ||
+    field.input === "frame";
   return (
     <div
       data-testid="settings-field"
@@ -48,20 +57,25 @@ export function SettingsField(props: FieldProps) {
       data-input={field.input}
       className={clsx(
         "gap-x-3 gap-y-1 px-3 py-1.5",
-        wide ? "flex flex-col" : "grid grid-cols-[7rem_1fr] items-center",
+        wide
+          ? "flex flex-col"
+          : "grid grid-cols-[minmax(0,9fr)_minmax(0,11fr)] items-center",
       )}
     >
-      <label htmlFor={id} className="truncate text-[13px] text-zinc-500">
+      <label
+        htmlFor={id}
+        className="text-[13px] leading-snug text-pretty text-zinc-500"
+      >
         {field.label}
       </label>
       <div className="min-w-0">
         <Input {...props} id={id} />
-        {field.help && (
-          <p className="pt-1 text-[12px] text-pretty text-zinc-400">
-            {field.help}
-          </p>
-        )}
       </div>
+      {field.help && (
+        <p className="col-span-2 text-[12px] leading-snug text-pretty text-zinc-400">
+          {field.help}
+        </p>
+      )}
     </div>
   );
 }
@@ -149,7 +163,7 @@ function NumberInput({
   const unit = field.input === "number" ? field.unit : undefined;
   return (
     <div>
-      <div className="flex items-center gap-1.5">
+      <div className="flex h-8 min-w-0 items-center rounded-lg bg-zinc-100 focus-within:ring-2 focus-within:ring-indigo-300">
         <input
           id={id}
           value={text}
@@ -158,6 +172,8 @@ function NumberInput({
           placeholder={field.input === "number" ? field.placeholder : undefined}
           aria-invalid={problem !== null}
           onChange={(event) => {
+            // Only what can become a number is let in, so letters never land here.
+            if (!NUMBER_SO_FAR.test(event.target.value)) return;
             setText(event.target.value);
             const taken = take(field, event.target.value);
             if (taken.ok) {
@@ -167,9 +183,13 @@ function NumberInput({
               setProblem(taken.problem);
             }
           }}
-          className={`${INPUT} ${NUMBER}`}
+          className={`h-full w-full min-w-0 flex-1 bg-transparent px-2.5 text-[13px] text-zinc-900 outline-none placeholder:font-sans placeholder:tracking-tight placeholder:text-zinc-400 ${NUMBER}`}
         />
-        {unit && <span className="text-[13px] text-zinc-400">{unit}</span>}
+        {unit && (
+          <span className="shrink-0 pr-2.5 text-[13px] text-zinc-400">
+            {unit}
+          </span>
+        )}
       </div>
       {problem && (
         <p
@@ -222,6 +242,7 @@ function SelectInput({
 }: FieldProps & { id: string }) {
   if (field.input !== "select") return null;
   const current = field.options.find((o) => o.value === value);
+  const fallback = field.options.find((o) => o.value === field.fallback);
   return (
     <Select<string | number | boolean>
       value={current ? current.value : null}
@@ -231,7 +252,9 @@ function SelectInput({
       items={field.options}
     >
       <SelectTrigger id={id}>
-        <SelectValue placeholder="Choose…" />
+        <SelectValue
+          placeholder={fallback ? `${fallback.label} (default)` : "Choose…"}
+        />
       </SelectTrigger>
       <SelectContent>
         {field.options.map((option) => (
@@ -250,14 +273,18 @@ function ColourInput({
   value,
   onChange,
   id,
+  row,
 }: FieldProps & { id: string }) {
   const kept = String(shownValue(field, value));
+  const automatic =
+    field.input === "colour" ? field.automatic?.(row ?? 0) : undefined;
   return (
     <ColourPair
       id={id}
       label={field.label}
       value={kept}
-      onChange={(next) => onChange(next)}
+      automatic={automatic}
+      onChange={(next) => onChange(next === "" ? undefined : next)}
     />
   );
 }
@@ -266,16 +293,19 @@ function ColourPair({
   id,
   label,
   value,
+  automatic,
   onChange,
 }: {
   id?: string;
   label: string;
   value: string;
+  /** The colour in use while none is chosen, shown in the swatch. */
+  automatic?: string;
   onChange: (value: string) => void;
 }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  const swatch = value.slice(0, 7) || "#000000";
+  const swatch = value.slice(0, 7) || automatic?.slice(0, 7) || "#000000";
   return (
     <div className="flex items-center gap-2">
       <label
@@ -283,7 +313,7 @@ function ColourPair({
           "relative size-6 shrink-0 cursor-pointer overflow-hidden rounded-md shadow-[inset_0_0_0_1px_rgba(0,0,0,0.1)]",
           PRESS,
         )}
-        style={{ backgroundColor: value || "transparent" }}
+        style={{ backgroundColor: value || automatic || "transparent" }}
       >
         <input
           type="color"
@@ -296,18 +326,23 @@ function ColourPair({
       <input
         id={id}
         value={text}
-        placeholder="#rrggbb"
+        placeholder={automatic ? "Automatic" : "#rrggbb"}
         spellCheck={false}
         autoComplete="off"
         onChange={(event) => {
           setText(event.target.value);
+          // Emptied: back to the automatic colour, where there is one.
+          if (event.target.value.trim() === "" && automatic) {
+            onChange("");
+            return;
+          }
           const taken = take(
             { input: "colour", key: "", label },
             event.target.value,
           );
           if (taken.ok) onChange(String(taken.value));
         }}
-        className={`${INPUT} ${NUMBER}`}
+        className={`${INPUT} ${NUMBER} placeholder:font-sans placeholder:tracking-tight`}
       />
     </div>
   );
