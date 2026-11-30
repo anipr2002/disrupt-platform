@@ -226,6 +226,12 @@ export function PanelMenu({
                 } else if (event.key === "ArrowUp") {
                   event.preventDefault();
                   setAt((now) => Math.max(now - 1, 0));
+                } else if (event.key === "Home" && query === "") {
+                  event.preventDefault();
+                  setAt(0);
+                } else if (event.key === "End" && query === "") {
+                  event.preventDefault();
+                  setAt(Math.max(found.length - 1, 0));
                 } else if (event.key === "Enter") {
                   event.preventDefault();
                   choose(found[at], false);
@@ -255,7 +261,7 @@ export function PanelMenu({
                     onClick={(event) => choose(item, event.detail > 0)}
                     className={clsx(
                       "flex w-full cursor-grab flex-col rounded-xl px-2.5 py-1.5 text-left active:cursor-grabbing",
-                      index === at && "bg-zinc-50",
+                      index === at && "bg-zinc-100",
                       FOCUS,
                     )}
                   >
