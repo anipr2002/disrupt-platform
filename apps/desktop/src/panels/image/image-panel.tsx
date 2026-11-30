@@ -65,6 +65,9 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const headRef = useRef<HTMLParagraphElement>(null);
   const noteRef = useRef<HTMLParagraphElement>(null);
+  // Read when video starts, to say which moment its keyframe is sought before.
+  const momentRef = useRef(context.moment);
+  momentRef.current = context.moment;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when the colours changed
   useEffect(() => {
@@ -260,7 +263,15 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
     });
     // For measuring from outside: what the player counted.
     (canvas as unknown as { __video?: VideoPlayer }).__video = player;
-    say(`Waiting for a keyframe on ${topic}`);
+    // In a recording the processor reads back from the keyframe before the moment
+    // shown; live, the next keyframe has to come.
+    const moment = momentRef.current;
+    const shownNs = moment.live() ? null : moment.now();
+    say(
+      shownNs === null
+        ? `Waiting for a keyframe on ${topic}`
+        : `Finding the keyframe before ${clockText(shownNs, utcOffsetMinutes())}…`,
+    );
 
     const resized = new ResizeObserver(() => fit());
     resized.observe(area);

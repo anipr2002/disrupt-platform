@@ -10,9 +10,10 @@
 //! (`bitstream::no_reordering`), or the decoder holds frames back. For
 //! each topic a panel wants it holds the frames since the latest keyframe
 //! ([`bitstream`]), up to [`MOST_HELD`] bytes. A live topic's first picture waits for
-//! its next keyframe. After a seek in a recording, the frames from the keyframe before
-//! the moment shown are read from the file, looking back 5 s and doubling to 60 s as
-//! Foxglove does, so the panel can decode up to that moment.
+//! its next keyframe. In a recording, after a seek and when a topic is first wanted
+//! (paused or playing), the frames from the keyframe before the moment shown are read
+//! from the file, looking back 5 s and doubling to 60 s as Foxglove does, so the panel
+//! can decode up to that moment instead of waiting for the next keyframe.
 //!
 //! Asked `{"topic":"/camera/h264","after":"41"}`, it answers with the frames after
 //! `after`, the `seq` of the last frame the panel was given, waiting up to
@@ -186,6 +187,18 @@ struct State {
     now: Option<u64>,
     /// Counts restarts, so a panel waiting for newer frames is answered at once.
     restarts: u64,
+}
+
+impl State {
+    /// Whether `topic` has nothing to decode from yet and has not been read back since
+    /// the last restart: in a recording, the keyframe before is in the file.
+    fn wants_read_back(&self, topic: &str) -> bool {
+        !self.read_back.contains(topic)
+            && self
+                .streams
+                .get(topic)
+                .is_none_or(|stream| stream.frames.is_empty())
+    }
 }
 
 /// Video's processor.
@@ -403,6 +416,7 @@ impl Processor for Videos {
     fn take(&self, messages: &[Message]) {
         let mut state = lock(&self.state);
         let mut any = false;
+        let recording = self.source.recording().is_some();
         for message in messages {
             if !is_video(&message.topic) {
                 continue;
@@ -413,6 +427,14 @@ impl Processor for Videos {
                     .map_or(message.log_time, |now| now.max(message.log_time)),
             );
             let name = Arc::clone(&message.topic.name);
+            // A topic first wanted in a recording starts at a frame the decoder cannot
+            // start from: read back from the keyframe before it, this frame included,
+            // rather than wait for the next keyframe, which may be seconds away.
+            if recording && state.wants_read_back(&name) {
+                self.read_back(&mut state, &message.topic, message.log_time);
+                any = true;
+                continue;
+            }
             let stream = state
                 .streams
                 .entry(Arc::clone(&name))
@@ -496,10 +518,10 @@ impl Processor for Videos {
         if !state.asked.contains(&topic.name) {
             state.asked.insert(Arc::clone(&topic.name));
         }
-        // A recording shown before this panel asked: read back to the moment shown.
+        // A recording shown before this panel asked, or whose frames since then hold no
+        // keyframe: read back to the moment shown.
         if self.source.recording().is_some()
-            && !state.read_back.contains(&topic.name)
-            && !state.streams.contains_key(&topic.name)
+            && state.wants_read_back(&topic.name)
             && let Some(now) = state.now
         {
             self.read_back(&mut state, &topic, now);
