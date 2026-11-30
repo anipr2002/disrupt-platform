@@ -8,7 +8,6 @@ export function Page({
   title,
   description,
   action,
-  wide = false,
   children,
 }: {
   title: string;
@@ -16,15 +15,11 @@ export function Page({
   description?: ReactNode;
   /** The area's main action, level with the title on its right. */
   action?: ReactNode;
-  /** Contents laid out across the window, such as a grid of panels, not in a column. */
-  wide?: boolean;
   children: ReactNode;
 }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div
-        className={`mx-auto px-6 pt-6 pb-16 text-[13px] text-zinc-900 ${wide ? "max-w-6xl" : "max-w-2xl"}`}
-      >
+      <div className="mx-auto max-w-2xl px-6 pt-6 pb-16 text-[13px] text-zinc-900">
         <div className="flex items-center justify-between gap-4">
           <h1 className="text-balance text-xl font-semibold tracking-tighter">
             {title}

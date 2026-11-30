@@ -169,7 +169,7 @@ describe("sidebarSections", () => {
       ),
     ).toEqual([
       [null, ["Machines"]],
-      [null, ["Factory floor", "Agents", "Recordings"]],
+      [null, ["Agents", "Recordings"]],
     ]);
   });
 
@@ -185,7 +185,7 @@ describe("sidebarSections", () => {
     ).toEqual([
       [null, ["Machines"]],
       ["localhost:18080", ["Timeline", "Control"]],
-      [null, ["Factory floor", "Agents"]],
+      [null, ["Agents"]],
     ]);
   });
 
@@ -203,7 +203,7 @@ describe("sidebarSections", () => {
       [null, ["Machines"]],
       ["localhost:18080", ["Timeline"]],
       ["localhost:8765", ["Live"]],
-      [null, ["Factory floor", "Agents"]],
+      [null, ["Agents"]],
     ]);
   });
 });

@@ -40,7 +40,6 @@ test("lists the app's areas, and no machine's pages while none is open", async (
 }) => {
   await expect(sidebar(page).getByRole("link")).toHaveText([
     "Machines",
-    "Factory floor",
     "Agents",
   ]);
   await expect(page.getByTestId("sidebar-machine")).toHaveCount(0);
@@ -80,32 +79,6 @@ test("goes to an area from the sidebar", async ({ page }) => {
   await expect(title(page, "Agents")).toBeVisible();
   await expect(place(page, "Agents")).toHaveAttribute("aria-current", "page");
   await expect(page.getByLabel("Machine address")).toHaveCount(0);
-});
-
-test("shows every robot on the factory floor, the one that is down first with its warning", async ({
-  page,
-}) => {
-  await place(page, "Factory floor").click();
-
-  await expect(title(page, "Factory floor")).toBeVisible();
-  await expect(place(page, "Factory floor")).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
-  // With nothing known, only the made-up robot that is down; never the demo.
-  const panels = page
-    .getByRole("list", { name: "Robots" })
-    .getByTestId("floor-panel");
-  await expect(panels).toHaveCount(1);
-  await expect(panels.first()).toHaveAttribute("data-state", "down");
-  await expect(panels.first()).toContainText("welder-2");
-  await expect(panels.first().getByRole("alert")).toHaveText(
-    "welder-2 is down",
-  );
-  await expect(page.getByTestId("floor-summary")).toHaveText(
-    "1 robot · 1 warning",
-  );
-  await page.screenshot({ path: "test-results/factory-floor.png" });
 });
 
 test("comes back to the same place after a reload", async ({ page }) => {

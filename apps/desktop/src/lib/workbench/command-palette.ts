@@ -85,7 +85,6 @@ const PLACE_KEYWORDS: Record<Route, string> = {
   logs: "log errors warnings viam-server output search",
   configure: "edit configuration config json",
   connect: "address api key code sdk python go typescript",
-  floor: "factory floor robots fleet all machines down warnings overview",
   agents: "agent access rules allow ask refuse mcp",
   recordings: "record replay playback keep mcap",
   live: "ros bridge topics raw messages plot foxglove problems",
