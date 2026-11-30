@@ -123,3 +123,9 @@ export function periodMs(rate: number): number {
   const safe = Number.isFinite(rate) ? rate : 1;
   return 1000 / Math.min(RATE_MOST, Math.max(RATE_LEAST, safe));
 }
+
+/** The fields some button sets, in a `Twist`'s order: what the panel says it sends. */
+export function drivenFields(config: TeleopConfig): TwistField[] {
+  const set = new Set(DIRECTIONS.map((d) => buttonOf(config, d)?.field));
+  return TWIST_FIELDS.filter((field) => set.has(field));
+}
