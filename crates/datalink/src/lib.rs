@@ -108,7 +108,7 @@
 //! | `{"type":"source_close","id":95}` | text: a `source` reply, `idle` |
 //! | `{"type":"source","id":96}` | text: `{"type":"source","id":96,"kind","state","name","url","paths","problem","server":{"name","protocol","ros_distro","ros","capabilities"},"since_ns":"…","topics":n,"problems":n,"epoch":n,"playback":{"start_ns","end_ns","at_ns","playing","speed","looping"},"attempts":n,"retry_ns":"…"}`; `playback` only for files; `attempts` (failed since opened or lost) and `retry_ns` (when the next attempt starts, null while one is made) for a live source not connected |
 //! | `{"type":"source_topics","id":97}` | text: `{"type":"source_topics","id":97,"topics":[{"topic","schema","encoding","schema_encoding","problem","subscribed","rate_hz","messages"}]}`, by name |
-//! | `{"type":"source_problems","id":98}` | text: `{"type":"source_problems","id":98,"problems":[{"level","kind","topic","message","count","from_ns","until_ns"}]}` |
+//! | `{"type":"source_problems","id":98}` | text: `{"type":"source_problems","id":98,"problems":[{"level","kind","topic","message","count","from_ns","until_ns","action","checked_ns"}]}` |
 //! | `{"type":"source_want","id":99,"panel":"plot-1","topics":["/odom"]}` | text: `{"type":"source_wanted","id":99}`: the topics that panel needs now, replacing what it said before; none forgets the panel |
 //! | `{"type":"source_ask","id":100,"panel":"raw-1","processor":"raw_messages","body":{"topic":"/scan"}}` | text: `{"type":"source_answer","id":100,"epoch":n,"body":{…}}`, the processor's answer, or binary, laid out as `source.rs` says, for bulk data. Each processor documents its own `body` (`disrupt_live::processor`) |
 //! | `{"type":"playback","id":101,"playing":true,"seek_ns":"…","speed":2,"looping":false}` | text: `{"type":"playback","id":101,"playback":{…},"epoch":n}`; every field optional; files only |
@@ -119,6 +119,7 @@
 //! | `{"type":"source_call","id":106,"service":"/set_flag","request":{"data":true}}` | text: `{"type":"source_called","id":106,"response":{…}}`, the service's answer as JSON |
 //! | `{"type":"source_parameters","id":107,"names":["/node.speed"]}` | text: `{"type":"source_parameters","id":107,"parameters":[{"name","value"}]}`; no names for every parameter |
 //! | `{"type":"source_set_parameters","id":108,"parameters":[{"name":"/node.speed","value":2.5}]}` | text: a `source_parameters` reply with them as the source then has them |
+//! | `{"type":"source_check_bridge","id":110}` | text: a `source_problems` reply once the ROS 2 foxglove_bridge connected to has said again how many messages it keeps per topic, which is remembered in place of what it said before; an `error` saying why when it cannot be asked. While it answers, the bridge sends nothing to anyone for about a second |
 //! | `{"type":"source_stop","id":109}` | text: `{"type":"source_stopped","id":109,"zeroed":["/cmd_vel"],"unadvertised":["/cmd_vel"],"failed":[{"topic","why"}],"cannot":"…"}`, at once |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
@@ -461,12 +462,17 @@
 //! server's own, gone when it takes it back; rosbridge's refusals and warnings from its
 //! log), `lost` (a stretch without a connection, `until_ns` null while it lasts),
 //! `keeps_one` (a ROS 2 bridge keeping one message per topic, read from its
-//! `get_parameters` service on connecting), `unreadable`, `duplicate`, `decoding` (with
+//! `get_parameters` service the first time it is connected to and remembered, since the
+//! bridge sends nothing to anyone while it answers), `bridge_unchecked` (that bridge
+//! could not be asked, and why), `unreadable`, `duplicate`, `decoding` (with
 //! `count`), `late` (messages that came after a later one and are left out of a plot),
 //! `held_back` (this app stopped reading the server from `from_ns` to `until_ns`,
 //! `count` times, and it may have dropped messages then), `fell_behind` (a panel's
 //! processor could not keep up, so messages were left out of it) or `file` (a file that
-//! had to be read through, or could not be read).
+//! had to be read through, or could not be read). `action` is what the person can do
+//! about it from the list, or null: `check_bridge` (on `keeps_one` and
+//! `bridge_unchecked`) is `source_check_bridge`, and `checked_ns` says when the bridge
+//! was last asked, null when it could not be.
 //!
 //! These requests are answered out of order, like `image`; match replies by `id`.
 //!
@@ -510,6 +516,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
+pub use disrupt_live::BridgeChecks;
 pub use protocol::{Agents, Link};
 use protocol::{Reply, View};
 
@@ -519,8 +526,23 @@ use protocol::{Reply, View};
 /// Returns only if the listener itself fails. A failure on one connection is logged
 /// and ends that connection alone.
 pub async fn serve(link: Arc<Link>, listener: TcpListener, token: Arc<str>) -> std::io::Result<()> {
+    serve_remembering(link, listener, token, Arc::new(BridgeChecks::off())).await
+}
+
+/// As [`serve`], remembering what each ROS 2 foxglove_bridge says about how many
+/// messages it keeps in `checks`, so that a bridge is asked once and not on every
+/// connection (asking stops it sending to everyone for about a second).
+pub async fn serve_remembering(
+    link: Arc<Link>,
+    listener: TcpListener,
+    token: Arc<str>,
+    checks: Arc<BridgeChecks>,
+) -> std::io::Result<()> {
     // The source, shared by every renderer and kept while serving.
-    let sources = Arc::new(disrupt_live::Sources::new(Arc::clone(&link.engine))?);
+    let sources = Arc::new(disrupt_live::Sources::remembering(
+        Arc::clone(&link.engine),
+        checks,
+    )?);
     // Ends when serving does.
     let recording = tokio::spawn(video::record_pictures(
         Arc::clone(&link.connector),

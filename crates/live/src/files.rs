@@ -464,6 +464,7 @@ impl Files {
                 count: None,
                 from_ns: None,
                 until_ns: None,
+                action: None,
             });
         }
         if let Some(why) = &lock(&self.shared.clock).failed {
@@ -475,6 +476,7 @@ impl Files {
                 count: None,
                 from_ns: None,
                 until_ns: None,
+                action: None,
             });
         }
         for topic in self.cards.topics.values() {
@@ -487,6 +489,7 @@ impl Files {
                     count: None,
                     from_ns: None,
                     until_ns: None,
+                    action: None,
                 });
             }
         }
@@ -501,6 +504,7 @@ impl Files {
                 count: None,
                 from_ns: None,
                 until_ns: None,
+                action: None,
             });
         }
         out

@@ -413,6 +413,7 @@ impl Processor for Log {
                 count: Some(kept.failed),
                 from_ns: None,
                 until_ns: None,
+                action: None,
             })
             .collect()
     }

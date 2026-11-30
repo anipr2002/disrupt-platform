@@ -13,7 +13,7 @@
 //! |---|---|
 //! | A message | `{"t":"message","fields":[["name",node],…]}`, in the schema's order |
 //! | A whole number | `{"t":"int","v":"-3"}`: as text, since 64-bit numbers do not fit in a JavaScript number |
-//! | A floating-point number | `{"t":"float","v":1.5}`; `"NaN"`, `"inf"` or `"-inf"` as text |
+//! | A floating-point number | `{"t":"float","v":1.5}`; `"NaN"`, `"Infinity"` or `"-Infinity"` as text, as JavaScript and Foxglove write them |
 //! | A boolean | `{"t":"bool","v":true}` |
 //! | Text | `{"t":"string","v":"…"}`, with `"len"` its length in characters when cut |
 //! | Nothing | `{"t":"null"}` |
@@ -79,17 +79,7 @@ impl Walk<'_> {
             Value::Bool(b) => json!({"t": "bool", "v": b}),
             Value::Int(i) => json!({"t": "int", "v": i.to_string()}),
             Value::UInt(u) => json!({"t": "int", "v": u.to_string()}),
-            Value::Float(f) => {
-                if f.is_finite() {
-                    json!({"t": "float", "v": f})
-                } else if f.is_nan() {
-                    json!({"t": "float", "v": "NaN"})
-                } else if *f > 0.0 {
-                    json!({"t": "float", "v": "inf"})
-                } else {
-                    json!({"t": "float", "v": "-inf"})
-                }
-            }
+            Value::Float(f) => json!({"t": "float", "v": disrupt_decode::float_json(*f)}),
             Value::String(text) => {
                 let len = text.chars().count();
                 if len > MOST_TEXT {
@@ -182,8 +172,8 @@ mod tests {
             summarise(&odd, &[])["items"],
             json!([
                 {"t": "float", "v": "NaN"},
-                {"t": "float", "v": "inf"},
-                {"t": "float", "v": "-inf"}
+                {"t": "float", "v": "Infinity"},
+                {"t": "float", "v": "-Infinity"}
             ])
         );
     }

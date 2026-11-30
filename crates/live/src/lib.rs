@@ -49,11 +49,14 @@
 //! server's own statuses (rosbridge's refusals and warnings read from its log),
 //! channels that cannot be read, messages that would not decode or be read, the
 //! stretches without a connection, the times this app held the server back, a ROS 2
-//! bridge set to keep one message per topic, files that had to be read through, and
-//! panels that fell behind. No count of what a server dropped is promised (rule 13 of
+//! bridge set to keep one message per topic (asked once per bridge and remembered in
+//! [`BridgeChecks`], since asking stops the bridge for everyone; asked again with
+//! [`Sources::check_bridge`]), files that had to be read through, and panels that fell
+//! behind. No count of what a server dropped is promised (rule 13 of
 //! `docs/plan.md`).
 
 mod act;
+pub mod checks;
 mod encode;
 mod files;
 pub mod graph;
@@ -72,11 +75,12 @@ mod topic;
 mod testing;
 
 pub use act::{Called, Parameter, Published, Stopped};
+pub use checks::{BridgeChecks, Checked};
 pub use files::{Playback, PlaybackChange, PlayerStats, SPEEDS};
 pub use graph::{Graph, GraphState};
 pub use live::{Protocol, normalise_url, port_of};
 pub use path::{PathCheck, PathProblem, Suggestion};
-pub use problems::{Kind as ProblemKind, Level, Problem};
+pub use problems::{Action as ProblemAction, Kind as ProblemKind, Level, Problem};
 pub use source::{Recorded, SourceView};
 pub use sources::{Kind, LiveError, ServerSummary, Sources, State, Status, TopicInfo, Viewer};
 pub use summary::Opened;

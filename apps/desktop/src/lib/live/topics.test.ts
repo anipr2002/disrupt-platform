@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { BridgeProblem, BridgeTopic } from "./bridge";
 import {
+  checked,
+  checkedText,
+  checkLabel,
   clockText,
   findTopics,
   lastedText,
@@ -30,6 +33,8 @@ const problem = (over: Partial<BridgeProblem>): BridgeProblem => ({
   count: null,
   fromNs: null,
   untilNs: null,
+  action: null,
+  checkedNs: null,
   ...over,
 });
 
@@ -146,5 +151,46 @@ describe("problemWhen", () => {
   it("should give a moment alone, and nothing without one", () => {
     expect(problemWhen(problem({ fromNs: from }), 0)).toBe("14:00:00.000");
     expect(problemWhen(problem({}), 0)).toBeNull();
+  });
+});
+
+describe("checkedText", () => {
+  const at = (day: number, hours: number) =>
+    BigInt(Date.UTC(2026, 10, day, hours, 5, 9, 900)) * 1_000_000n;
+
+  const text = (from: bigint, now: bigint, offset: number) =>
+    checkedText(checked(from, now, offset));
+
+  it("should say the time to the second when it was checked today", () => {
+    expect(checked(at(30, 14), at(30, 18), 0)).toEqual({
+      day: null,
+      time: "14:05:09",
+    });
+    expect(text(at(30, 14), at(30, 18), 0)).toBe("Checked today at 14:05:09");
+  });
+
+  it("should say the date when it was checked on another day", () => {
+    expect(checked(at(28, 14), at(30, 18), 0)).toEqual({
+      day: "28 Nov 2026",
+      time: "14:05:09",
+    });
+    expect(text(at(28, 14), at(30, 18), 0)).toBe(
+      "Checked on 28 Nov 2026 at 14:05:09",
+    );
+  });
+
+  it("should tell days apart on the viewer's clock, not UTC's", () => {
+    // 23:05 UTC on the 29th is 00:05 on the 30th an hour east, the same day as now.
+    expect(text(at(29, 23), at(30, 1), 60)).toBe("Checked today at 00:05:09");
+    expect(text(at(29, 23), at(30, 1), 0)).toBe(
+      "Checked on 29 Nov 2026 at 23:05:09",
+    );
+  });
+});
+
+describe("checkLabel", () => {
+  it("should ask again a bridge that said, and check one that could not be asked", () => {
+    expect(checkLabel(1n)).toBe("Check again");
+    expect(checkLabel(null)).toBe("Check this bridge");
   });
 });

@@ -186,6 +186,9 @@ describe("shownOf and arrayOfMore", () => {
 describe("valueText", () => {
   it("should name numbers JSON cannot hold and say how long cut text was", () => {
     expect(valueText({ t: "float", v: "NaN" })).toBe("NaN");
+    // As the engine names them, which is how JavaScript and Foxglove write them.
+    expect(valueText({ t: "float", v: "Infinity" })).toBe("Infinity");
+    expect(valueText({ t: "float", v: "-Infinity" })).toBe("-Infinity");
     expect(valueText({ t: "string", v: "ab", len: 1200 })).toBe(
       '"ab"… (1,200 characters)',
     );

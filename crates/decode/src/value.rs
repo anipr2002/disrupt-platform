@@ -30,6 +30,30 @@ pub enum Value {
     Null,
 }
 
+/// What a number JSON cannot hold is called, as JavaScript writes it, and so as
+/// Foxglove shows it: `NaN`, `Infinity` or `-Infinity`. Rust's own `inf` would be a
+/// spelling the person sees nowhere else. `None` for a finite number.
+pub fn non_finite_name(f: f64) -> Option<&'static str> {
+    if f.is_nan() {
+        Some("NaN")
+    } else if f == f64::INFINITY {
+        Some("Infinity")
+    } else if f == f64::NEG_INFINITY {
+        Some("-Infinity")
+    } else {
+        None
+    }
+}
+
+/// A number as JSON: itself where JSON can hold it, otherwise its name as text
+/// ([`non_finite_name`]).
+pub fn float_json(f: f64) -> Json {
+    match non_finite_name(f) {
+        Some(name) => Json::String(name.into()),
+        None => Number::from_f64(f).map_or(Json::Null, Json::Number),
+    }
+}
+
 impl Value {
     /// ROS 1's time or duration, as `{sec, nsec}`.
     pub(crate) fn time(sec: i64, nsec: u32) -> Self {
@@ -68,16 +92,15 @@ impl Value {
     }
 
     /// The value as JSON, as Raw Messages shows it. Numbers JSON cannot hold (NaN and the
-    /// infinities) become their names as text, so that they are seen rather than lost.
+    /// infinities) become their names as text, so that they are seen rather than lost
+    /// (see [`float_json`]).
     pub fn to_json(&self) -> Json {
         match self {
             Value::Null => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
             Value::Int(i) => Json::from(*i),
             Value::UInt(u) => Json::from(*u),
-            Value::Float(f) => {
-                Number::from_f64(*f).map_or_else(|| Json::String(f.to_string()), Json::Number)
-            }
+            Value::Float(f) => float_json(*f),
             Value::String(s) => Json::String(s.clone()),
             Value::Bytes(bytes) => Json::Array(bytes.iter().map(|b| Json::from(*b)).collect()),
             Value::Array(items) => Json::Array(items.iter().map(Value::to_json).collect()),
@@ -88,5 +111,33 @@ impl Value {
                     .collect::<Map<_, _>>(),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn to_json_should_name_numbers_json_cannot_hold_as_javascript_does() {
+        let value = Value::Array(vec![
+            Value::Float(f64::INFINITY),
+            Value::Float(f64::NEG_INFINITY),
+            Value::Float(f64::NAN),
+            Value::Float(-0.5),
+        ]);
+
+        assert_eq!(
+            value.to_json(),
+            json!(["Infinity", "-Infinity", "NaN", -0.5])
+        );
+    }
+
+    #[test]
+    fn non_finite_name_should_be_none_for_a_finite_number() {
+        assert_eq!(non_finite_name(f64::MAX), None);
+        assert_eq!(non_finite_name(0.0), None);
     }
 }

@@ -4,13 +4,16 @@
 //! 1 as installed, so a burst of messages becomes its last message and the bridge says
 //! nothing (`docs/learnings.md`, 2026-11-28). It leaves its own parameters out of the
 //! protocol's, but answers ROS 2's `/<node>/get_parameters` service, which it lists among
-//! the services it offers. So on connecting, the app asks every foxglove_bridge node it
-//! finds there for its `min_qos_depth` and `port`, and says what a depth of one will do.
+//! the services it offers. So the app asks every foxglove_bridge node it finds there for
+//! its `min_qos_depth` and `port`, and says what a depth of one will do; once for each
+//! bridge, since the bridge stops sending to everyone while it answers (see
+//! [`crate::checks`]).
 //!
 //! Every bridge on a robot lists every node's services, so which node this app reached
 //! is told by its port; where ports are forwarded (as from a container) none matches,
 //! and if the bridges differ the warning says it cannot tell which.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use disrupt_decode::{Decoder, Value};
@@ -18,6 +21,9 @@ use disrupt_foxglove_ws::{Client, Service};
 
 /// How long to wait for the bridge to list its services after connecting.
 pub const SERVICES_WAIT: Duration = Duration::from_secs(5);
+
+/// How long each bridge node is given to answer.
+const ANSWER_WAIT: Duration = Duration::from_secs(2);
 
 /// The fix, said with every warning.
 const FIX: &str = "Start it with `min_qos_depth:=1000` to keep them.";
@@ -116,66 +122,114 @@ fn bridge_node(service: &Service) -> Option<&str> {
         .then_some(node)
 }
 
-/// Asks the bridges a connection lists what they keep, and says what to warn about.
-pub(crate) async fn check(client: &Client, port: Option<u16>) -> Option<String> {
+/// The `get_parameters` services of the foxglove_bridge nodes a connection lists, waiting
+/// up to [`SERVICES_WAIT`] for the list; none when it is not a ROS 2 foxglove_bridge.
+/// Listing them costs the bridge nothing; calling them is what stops it.
+pub(crate) async fn bridge_services(client: &Client) -> Vec<Arc<Service>> {
     let deadline = tokio::time::Instant::now() + SERVICES_WAIT;
-    let services = loop {
+    loop {
         let services: Vec<_> = client
             .services()
             .into_iter()
             .filter(|service| bridge_node(service).is_some())
             .collect();
         if !services.is_empty() {
-            break services;
+            return services;
         }
         if tokio::time::Instant::now() >= deadline || client.is_closed() {
-            return None;
+            return Vec::new();
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    }
+}
+
+/// The names of the bridge nodes `services` belong to, sorted, each once.
+pub(crate) fn nodes(services: &[Arc<Service>]) -> Vec<String> {
+    let mut nodes: Vec<String> = services
+        .iter()
+        .filter_map(|service| bridge_node(service))
+        .map(str::to_string)
+        .collect();
+    nodes.sort();
+    nodes.dedup();
+    nodes
+}
+
+/// Asks each bridge node in `services` what it keeps, and says what to warn about for a
+/// connection to `port`. Stops every bridge sending for about a second while it
+/// answers, so it is asked once and remembered. Fails, saying why, when none answered.
+pub(crate) async fn ask(
+    client: &Client,
+    services: &[Arc<Service>],
+    port: Option<u16>,
+) -> Result<Option<String>, String> {
     let mut bridges = Vec::new();
+    let mut why = String::from("no bridge offers a `get_parameters` service to ask");
     for service in services {
-        let Some(node) = bridge_node(&service) else {
+        let Some(node) = bridge_node(service) else {
             continue;
         };
         let Some(response) = &service.response else {
+            why = format!("`{}` does not say what it answers", service.name);
             continue;
         };
-        let Ok(decoder) = Decoder::new(
+        let decoder = match Decoder::new(
             "cdr",
             &response.schema.name,
             &response.schema.encoding,
             &response.schema.data,
-        ) else {
-            continue;
+        ) {
+            Ok(decoder) => decoder,
+            Err(error) => {
+                why = format!("`{}`'s answer cannot be read: {error}", service.name);
+                continue;
+            }
         };
         let asked = tokio::time::timeout(
-            Duration::from_secs(2),
+            ANSWER_WAIT,
             client.call_service(service.id, "cdr", &request(&["min_qos_depth", "port"])),
         )
         .await;
-        let Ok(Ok(answer)) = asked else {
-            continue;
+        let answer = match asked {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(error)) => {
+                why = format!("`{}` refused: {error}", service.name);
+                continue;
+            }
+            Err(_) => {
+                why = format!(
+                    "`{}` did not answer within {} s",
+                    service.name,
+                    ANSWER_WAIT.as_secs()
+                );
+                continue;
+            }
         };
-        let Ok(value) = decoder.decode(&answer.payload) else {
-            continue;
+        let value = match decoder.decode(&answer.payload) {
+            Ok(value) => value,
+            Err(error) => {
+                why = format!("`{}`'s answer cannot be read: {error}", service.name);
+                continue;
+            }
         };
         let read = integers(&value);
-        if let Some(Some(depth)) = read.first() {
-            bridges.push(Bridge {
+        match read.first() {
+            Some(Some(depth)) => bridges.push(Bridge {
                 node: node.to_string(),
                 depth: *depth,
                 port: read.get(1).copied().flatten(),
-            });
+            }),
+            _ => why = format!("`{node}` has no integer `min_qos_depth`"),
         }
     }
-    warning(&bridges, port)
+    if bridges.is_empty() {
+        return Err(why);
+    }
+    Ok(warning(&bridges, port))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     fn bridge(node: &str, depth: i64, port: i64) -> Bridge {
@@ -272,6 +326,37 @@ mod tests {
         )]);
 
         assert_eq!(integers(&response), [Some(1), None, Some(8765)]);
+    }
+
+    fn service(id: u32, name: &str, service_type: &str) -> Arc<Service> {
+        Arc::new(Service {
+            id,
+            name: name.into(),
+            service_type: service_type.into(),
+            request: None,
+            response: None,
+        })
+    }
+
+    #[test]
+    fn nodes_should_name_each_bridge_once_sorted_and_nothing_else() {
+        let parameters = "rcl_interfaces/srv/GetParameters";
+        let services = [
+            service(1, "/foxglove_bridge_deep/get_parameters", parameters),
+            service(2, "/foxglove_bridge/get_parameters", parameters),
+            service(3, "/foxglove_bridge/get_parameters", parameters),
+            service(4, "/fixture/get_parameters", parameters),
+            service(
+                5,
+                "/foxglove_bridge/set_parameters",
+                "rcl_interfaces/srv/SetParameters",
+            ),
+        ];
+
+        assert_eq!(
+            nodes(&services),
+            ["foxglove_bridge", "foxglove_bridge_deep"]
+        );
     }
 
     #[test]

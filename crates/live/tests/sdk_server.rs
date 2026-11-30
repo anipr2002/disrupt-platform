@@ -14,7 +14,8 @@ use std::time::Duration;
 use disrupt_engine::Engine;
 use disrupt_live::processor::Answer;
 use disrupt_live::{
-    Level, LiveError, Parameter, ProblemKind as Kind, Protocol, Sources, State, Viewer,
+    BridgeChecks, Checked, Level, LiveError, Parameter, ProblemAction, ProblemKind as Kind,
+    Protocol, Sources, State, Viewer,
 };
 use foxglove::websocket::service::{Service, ServiceSchema};
 use foxglove::websocket::{
@@ -1203,4 +1204,398 @@ async fn source_that_cannot_be_reached_should_count_its_attempts_and_say_when_it
     );
     assert_eq!((reached.attempts, reached.retry_ns), (0, None));
     drop(server);
+}
+
+// ── How many messages a ROS 2 foxglove_bridge keeps, asked once ────────────────────────
+
+/// `rcl_interfaces/srv/GetParameters`'s response, as foxglove_bridge on ROS 2 describes it.
+const GET_PARAMETERS_RESPONSE: &str = "\
+rcl_interfaces/msg/ParameterValue[] values
+================================================================================
+MSG: rcl_interfaces/msg/ParameterValue
+uint8 type
+bool bool_value
+int64 integer_value
+float64 double_value
+string string_value
+byte[] byte_array_value
+bool[] bool_array_value
+int64[] integer_array_value
+float64[] double_array_value
+string[] string_array_value
+";
+
+/// CDR as ROS 2 writes it, little endian, aligned from after its 4-byte header.
+struct Cdr(Vec<u8>);
+
+impl Cdr {
+    fn new() -> Self {
+        Self(vec![0x00, 0x01, 0x00, 0x00])
+    }
+
+    fn align(&mut self, to: usize) {
+        while !(self.0.len() - 4).is_multiple_of(to) {
+            self.0.push(0);
+        }
+    }
+
+    fn u8(&mut self, value: u8) {
+        self.0.push(value);
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.align(4);
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn i64(&mut self, value: i64) {
+        self.align(8);
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn f64(&mut self, value: f64) {
+        self.align(8);
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// A `GetParameters` response holding one integer parameter, `depth`.
+fn parameters_answer(depth: i64) -> Vec<u8> {
+    let mut cdr = Cdr::new();
+    cdr.u32(1);
+    cdr.u8(2); // rcl_interfaces/ParameterType: an integer
+    cdr.u8(0);
+    cdr.i64(depth);
+    cdr.f64(0.0);
+    cdr.u32(1); // an empty string: its terminating zero
+    cdr.u8(0);
+    for _ in 0..5 {
+        cdr.u32(0);
+    }
+    cdr.0
+}
+
+/// A bridge node's `get_parameters` service, as foxglove_bridge on ROS 2 lists it: says
+/// it keeps `depth` messages, or refuses with `refusal` when one is set, and counts
+/// every call.
+#[derive(Clone, Default)]
+struct BridgeNode {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    depth: Arc<std::sync::atomic::AtomicI64>,
+    refusal: Arc<Mutex<Option<String>>>,
+}
+
+impl BridgeNode {
+    fn keeping(depth: i64) -> Self {
+        let node = Self::default();
+        node.keeps(depth);
+        node
+    }
+
+    fn keeps(&self, depth: i64) {
+        self.depth.store(depth, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn service(&self, node: &str) -> Service {
+        let schema = ServiceSchema::new("rcl_interfaces/srv/GetParameters")
+            .with_request(
+                "cdr",
+                foxglove::Schema::new(
+                    "rcl_interfaces/srv/GetParameters_Request",
+                    "ros2msg",
+                    b"string[] names".to_vec(),
+                ),
+            )
+            .with_response(
+                "cdr",
+                foxglove::Schema::new(
+                    "rcl_interfaces/srv/GetParameters_Response",
+                    "ros2msg",
+                    GET_PARAMETERS_RESPONSE.as_bytes().to_vec(),
+                ),
+            );
+        let this = self.clone();
+        Service::builder(format!("/{node}/get_parameters"), schema).handler_fn(move |_| {
+            this.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match this.refusal.lock().expect("not poisoned").clone() {
+                Some(why) => Err(why),
+                None => Ok(parameters_answer(
+                    this.depth.load(std::sync::atomic::Ordering::SeqCst),
+                )),
+            }
+        })
+    }
+
+    async fn server(&self, node: &str) -> Server {
+        self.server_on(0, node).await
+    }
+
+    async fn server_on(&self, port: u16, node: &str) -> Server {
+        let service = self.service(node);
+        server_with(port, move |s| {
+            s.capabilities([Offers::Services])
+                .supported_encodings(["cdr"])
+                .services([service])
+        })
+        .await
+    }
+}
+
+fn remembering(folder: &std::path::Path) -> Sources {
+    Sources::remembering(
+        Arc::new(Engine::new(100)),
+        Arc::new(BridgeChecks::at(folder)),
+    )
+    .expect("the processors start")
+}
+
+fn keeps_one(sources: &Sources) -> Option<disrupt_live::Problem> {
+    sources
+        .problems()
+        .into_iter()
+        .find(|problem| problem.kind == Kind::KeepsOne)
+}
+
+/// Waits until the source lists the bridge's service, by when it has decided whether to
+/// ask, and a little longer, for an answer that is not coming.
+async fn settled(sources: &Sources) {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if let Ok(listed) = sources.services().await
+                && !listed.is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the bridge's service is listed in time");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+#[tokio::test]
+async fn bridge_should_be_asked_once_and_what_it_said_shown_on_the_next_connection() {
+    let node = BridgeNode::keeping(1);
+    let server = node.server("foxglove_bridge").await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let first = remembering(folder.path());
+    first
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    let said = until("the bridge's depth read", || keeps_one(&first)).await;
+    first.close();
+
+    let later = remembering(folder.path());
+    later
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    let shown = until("what it said, remembered", || keeps_one(&later)).await;
+    settled(&later).await;
+
+    assert_eq!(node.calls(), 1, "asked again");
+    assert!(
+        shown.message.contains("min_qos_depth:=1000"),
+        "{}",
+        shown.message
+    );
+    assert_eq!(shown.action, said.action);
+    assert!(
+        matches!(
+            shown.action,
+            Some(ProblemAction::CheckBridge {
+                checked_ns: Some(_)
+            })
+        ),
+        "{:?}",
+        shown.action
+    );
+}
+
+#[tokio::test]
+async fn bridge_should_not_be_asked_again_when_the_connection_is_made_again() {
+    let node = BridgeNode::keeping(1);
+    let mut server = node.server("foxglove_bridge").await;
+    let port = server.port;
+    let sources = sources();
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("the bridge's depth read", || keeps_one(&sources)).await;
+    let epoch = sources.status().epoch;
+
+    if let Some(handle) = server.handle.take() {
+        handle.stop().detach_all();
+    }
+    until("the connection lost", || {
+        (sources.status().state == State::Reconnecting).then_some(())
+    })
+    .await;
+    // The same port again, as a bridge restarted on the robot would be.
+    let _again = node.server_on(port, "foxglove_bridge").await;
+    until("connected again", || {
+        let status = sources.status();
+        (status.state == State::Connected && status.epoch > epoch).then_some(())
+    })
+    .await;
+    settled(&sources).await;
+
+    assert_eq!(node.calls(), 1, "asked again on reconnecting");
+    assert!(keeps_one(&sources).is_some());
+}
+
+#[tokio::test]
+async fn check_again_should_ask_the_bridge_and_remember_what_it_says_now() {
+    let node = BridgeNode::keeping(1);
+    let server = node.server("foxglove_bridge").await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let sources = remembering(folder.path());
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("the bridge's depth read", || keeps_one(&sources)).await;
+
+    node.keeps(1000);
+    sources.check_bridge().await.expect("asked");
+
+    assert_eq!(node.calls(), 2);
+    assert!(keeps_one(&sources).is_none(), "{:?}", sources.problems());
+    let url = disrupt_live::normalise_url(&server.url(), 8765).expect("an address");
+    let kept = BridgeChecks::at(folder.path())
+        .recall(&url)
+        .expect("remembered");
+    assert_eq!(kept.warning, None);
+    assert_eq!(kept.nodes, ["foxglove_bridge"]);
+}
+
+#[tokio::test]
+async fn bridge_that_refuses_should_offer_a_check_and_remember_nothing() {
+    let node = BridgeNode::keeping(1);
+    *node.refusal.lock().expect("not poisoned") = Some("the node is busy".into());
+    let server = node.server("foxglove_bridge").await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let sources = remembering(folder.path());
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+
+    let unchecked = until("the bridge not asked", || {
+        sources
+            .problems()
+            .into_iter()
+            .find(|problem| problem.kind == Kind::BridgeUnchecked)
+    })
+    .await;
+    let url = disrupt_live::normalise_url(&server.url(), 8765).expect("an address");
+
+    assert!(
+        unchecked.message.contains("the node is busy"),
+        "{}",
+        unchecked.message
+    );
+    assert_eq!(unchecked.level, Level::Info);
+    assert_eq!(
+        unchecked.action,
+        Some(ProblemAction::CheckBridge { checked_ns: None })
+    );
+    assert_eq!(BridgeChecks::at(folder.path()).recall(&url), None);
+
+    // Asked again once it answers, what it says replaces the offer.
+    *node.refusal.lock().expect("not poisoned") = None;
+    sources.check_bridge().await.expect("asked");
+    assert!(keeps_one(&sources).is_some());
+    assert!(BridgeChecks::at(folder.path()).recall(&url).is_some());
+}
+
+#[tokio::test]
+async fn check_again_that_fails_should_say_why_and_keep_what_was_said_before() {
+    let node = BridgeNode::keeping(1);
+    let server = node.server("foxglove_bridge").await;
+    let sources = sources();
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("the bridge's depth read", || keeps_one(&sources)).await;
+
+    *node.refusal.lock().expect("not poisoned") = Some("the node is busy".into());
+    let refused = sources.check_bridge().await;
+
+    assert!(
+        matches!(&refused, Err(LiveError::Source(why)) if why.contains("the node is busy")),
+        "{refused:?}"
+    );
+    assert!(keeps_one(&sources).is_some(), "{:?}", sources.problems());
+}
+
+#[tokio::test]
+async fn another_bridge_at_a_remembered_address_should_be_asked() {
+    let node = BridgeNode::keeping(1);
+    let server = node.server("foxglove_bridge_new").await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let url = disrupt_live::normalise_url(&server.url(), 8765).expect("an address");
+    BridgeChecks::at(folder.path())
+        .remember(Checked {
+            url: url.clone(),
+            nodes: vec!["foxglove_bridge_old".into()],
+            warning: None,
+            checked_ns: 1,
+        })
+        .expect("kept");
+    let sources = remembering(folder.path());
+
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    until("the new bridge's depth read", || keeps_one(&sources)).await;
+
+    assert_eq!(node.calls(), 1);
+    let kept = BridgeChecks::at(folder.path())
+        .recall(&url)
+        .expect("remembered");
+    assert_eq!(kept.nodes, ["foxglove_bridge_new"]);
+}
+
+#[tokio::test]
+async fn server_with_no_bridge_to_ask_should_forget_what_its_address_said() {
+    // Not a ROS 2 foxglove_bridge: it offers no `get_parameters` service.
+    let server = server().await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let url = disrupt_live::normalise_url(&server.url(), 8765).expect("an address");
+    BridgeChecks::at(folder.path())
+        .remember(Checked {
+            url: url.clone(),
+            nodes: vec!["foxglove_bridge".into()],
+            warning: Some("keeps one".into()),
+            checked_ns: 1,
+        })
+        .expect("kept");
+    let sources = remembering(folder.path());
+
+    sources
+        .connect(Protocol::Foxglove, &server.url())
+        .expect("connects");
+    // Shown at once, then taken back once no bridge lists a service to ask.
+    until("what it said, remembered", || keeps_one(&sources)).await;
+    until("taken back", || keeps_one(&sources).is_none().then_some(())).await;
+
+    assert_eq!(BridgeChecks::at(folder.path()).recall(&url), None);
+    let refused = sources.check_bridge().await;
+    assert!(
+        matches!(&refused, Err(LiveError::NotOffered(why)) if why.contains("get_parameters")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn check_again_with_no_source_should_be_refused_saying_so() {
+    let refused = sources().check_bridge().await;
+
+    assert!(
+        matches!(refused, Err(LiveError::NotConnected)),
+        "{refused:?}"
+    );
 }

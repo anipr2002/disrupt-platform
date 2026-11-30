@@ -86,6 +86,9 @@ export interface BridgeTopic {
 
 export type ProblemLevel = "info" | "warning" | "error";
 
+/** What the person can do about a problem from the list. */
+export type ProblemAction = "check_bridge";
+
 export interface BridgeProblem {
   level: ProblemLevel;
   kind: string;
@@ -94,6 +97,10 @@ export interface BridgeProblem {
   count: number | null;
   fromNs: bigint | null;
   untilNs: bigint | null;
+  /** What the person can do about it: `check_bridge` asks the bridge again. */
+  action: ProblemAction | null;
+  /** When the bridge was last asked, for `check_bridge`; null if it could not be. */
+  checkedNs: bigint | null;
 }
 
 /** One value of a message, as the data link cuts it down (`disrupt_live::summary`). */
@@ -203,6 +210,8 @@ export interface WireProblems {
     count: number | null;
     from_ns: string | null;
     until_ns: string | null;
+    action?: ProblemAction | null;
+    checked_ns?: string | null;
   }[];
 }
 
@@ -308,6 +317,8 @@ export function readProblems(reply: WireProblems): BridgeProblem[] {
     count: p.count,
     fromNs: big(p.from_ns),
     untilNs: big(p.until_ns),
+    action: p.action ?? null,
+    checkedNs: big(p.checked_ns ?? null),
   }));
 }
 

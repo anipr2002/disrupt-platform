@@ -61,7 +61,7 @@ mod testing;
 mod value;
 
 pub use definition::{Constant, Definitions, Field, FieldType, MessageType, Primitive, Repeat};
-pub use value::Value;
+pub use value::{Value, float_json, non_finite_name};
 
 use std::sync::Arc;
 

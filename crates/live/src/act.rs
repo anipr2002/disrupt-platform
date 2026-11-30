@@ -7,7 +7,7 @@
 //! (`1.0`) is set as a floating-point parameter, one without (`1`) as an integer, which
 //! ROS 2 tells apart.
 
-use serde_json::{Map, Number, Value as Json};
+use serde_json::{Map, Value as Json};
 
 use disrupt_foxglove_ws::ParameterValue;
 
@@ -53,9 +53,7 @@ pub struct Stopped {
 pub(crate) fn json_of(value: &ParameterValue) -> Json {
     match value {
         ParameterValue::Integer(n) => Json::from(*n),
-        ParameterValue::Float(f) => {
-            Number::from_f64(*f).map_or_else(|| Json::String(f.to_string()), Json::Number)
-        }
+        ParameterValue::Float(f) => disrupt_decode::float_json(*f),
         ParameterValue::Bool(b) => Json::Bool(*b),
         ParameterValue::String(text) => Json::String(text.clone()),
         ParameterValue::Bytes(bytes) => Json::Array(bytes.iter().map(|b| Json::from(*b)).collect()),
@@ -133,6 +131,17 @@ mod tests {
     fn number_with_a_fraction_should_be_set_as_a_float_and_one_without_as_an_integer() {
         assert_eq!(value_of(&json!(1.0)), Ok(Some(ParameterValue::Float(1.0))));
         assert_eq!(value_of(&json!(1)), Ok(Some(ParameterValue::Integer(1))));
+    }
+
+    #[test]
+    fn parameter_json_cannot_hold_should_be_named_as_javascript_does() {
+        let value = ParameterValue::Array(vec![
+            ParameterValue::Float(f64::INFINITY),
+            ParameterValue::Float(f64::NEG_INFINITY),
+            ParameterValue::Float(f64::NAN),
+        ]);
+
+        assert_eq!(json_of(&value), json!(["Infinity", "-Infinity", "NaN"]));
     }
 
     #[test]

@@ -27,8 +27,8 @@ use std::sync::Arc;
 
 use disrupt_live::processor::Answer;
 use disrupt_live::{
-    Kind, Parameter, Playback, PlaybackChange, Problem, Protocol, Sources, Status, Stopped,
-    TopicInfo, Viewer,
+    Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction, Protocol, Sources, Status,
+    Stopped, TopicInfo, Viewer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ use crate::protocol::Reply;
 pub(crate) const ANSWER_MAGIC: u32 = u32::from_le_bytes(*b"DPA1");
 
 /// Every request of this module, by `type`.
-const TYPES: [&str; 16] = [
+const TYPES: [&str; 17] = [
     "source_open",
     "source_close",
     "source",
@@ -56,6 +56,7 @@ const TYPES: [&str; 16] = [
     "source_parameters",
     "source_set_parameters",
     "source_stop",
+    "source_check_bridge",
 ];
 
 /// A parameter, as it travels.
@@ -150,6 +151,9 @@ pub(crate) enum Request {
         parameters: Vec<WireParameter>,
     },
     SourceStop {
+        id: u32,
+    },
+    SourceCheckBridge {
         id: u32,
     },
 }
@@ -269,6 +273,8 @@ struct WireProblem<'a> {
     count: Option<u64>,
     from_ns: Option<String>,
     until_ns: Option<String>,
+    action: Option<&'static str>,
+    checked_ns: Option<String>,
 }
 
 fn problems_reply(id: u32, problems: &[Problem]) -> Reply {
@@ -282,6 +288,10 @@ fn problems_reply(id: u32, problems: &[Problem]) -> Reply {
             count: problem.count,
             from_ns: problem.from_ns.map(|ns| ns.to_string()),
             until_ns: problem.until_ns.map(|ns| ns.to_string()),
+            action: problem.action.map(ProblemAction::name),
+            checked_ns: problem.action.and_then(|action| match action {
+                ProblemAction::CheckBridge { checked_ns } => checked_ns.map(|ns| ns.to_string()),
+            }),
         })
         .collect();
     text(&json!({"type": "source_problems", "id": id, "problems": problems}))
@@ -480,6 +490,10 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
             }
         }
         Request::SourceStop { id } => stopped_reply(id, &sources.stop().await),
+        Request::SourceCheckBridge { id } => match sources.check_bridge().await {
+            Ok(()) => problems_reply(id, &sources.problems()),
+            Err(e) => error(Some(id), e.to_string()),
+        },
     }
 }
 
@@ -523,6 +537,47 @@ mod tests {
                 .is_some_and(|m| m.contains("malformed request")),
             "{reply}"
         );
+    }
+
+    #[test]
+    fn problem_the_person_can_check_again_should_say_so_and_when_it_was_checked() {
+        let problem = |action| Problem {
+            level: disrupt_live::Level::Warning,
+            kind: disrupt_live::ProblemKind::KeepsOne,
+            topic: None,
+            message: "keeps one".into(),
+            count: None,
+            from_ns: None,
+            until_ns: None,
+            action,
+        };
+        let problems = [
+            problem(Some(ProblemAction::CheckBridge {
+                checked_ns: Some(1_764_000_000_000_000_001),
+            })),
+            problem(Some(ProblemAction::CheckBridge { checked_ns: None })),
+            problem(None),
+        ];
+
+        let Reply::Text(reply) = problems_reply(9, &problems) else {
+            panic!("text");
+        };
+        let reply: Value = serde_json::from_str(&reply).expect("JSON");
+
+        assert_eq!(reply["problems"][0]["action"], "check_bridge");
+        // As a string: JavaScript's numbers cannot hold every nanosecond.
+        assert_eq!(reply["problems"][0]["checked_ns"], "1764000000000000001");
+        assert_eq!(reply["problems"][1]["action"], "check_bridge");
+        assert_eq!(reply["problems"][1]["checked_ns"], Value::Null);
+        assert_eq!(reply["problems"][2]["action"], Value::Null);
+    }
+
+    #[test]
+    fn parse_should_take_a_check_of_the_bridge() {
+        assert!(matches!(
+            parse(r#"{"type":"source_check_bridge","id":4}"#),
+            Some(Ok(Request::SourceCheckBridge { id: 4 }))
+        ));
     }
 
     /// The bytes in `fixtures/answer.bin` are what the renderer's decoder is tested

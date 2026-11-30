@@ -405,3 +405,28 @@ async fn bad_address_and_unknown_topic_should_be_refused_saying_why() {
     assert_eq!(malformed["type"], "error");
     assert_eq!(idle["state"], "idle");
 }
+
+#[tokio::test]
+async fn check_of_a_server_that_is_no_ros_2_bridge_should_be_refused_saying_why() {
+    let bench = bench().await;
+    let (mut socket, _, _) = link().await;
+    ask(
+        &mut socket,
+        json!({"type": "source_open", "id": 1, "kind": "foxglove", "url": bench.url}),
+    )
+    .await;
+    until(&mut socket, 100, json!({"type": "source"}), |reply| {
+        (reply["state"] == "connected").then_some(())
+    })
+    .await;
+
+    let refused = ask(&mut socket, json!({"type": "source_check_bridge", "id": 2})).await;
+
+    assert_eq!(refused["type"], "error");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no foxglove_bridge `get_parameters` service")),
+        "{refused}"
+    );
+}

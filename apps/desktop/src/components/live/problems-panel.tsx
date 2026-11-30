@@ -4,7 +4,13 @@ import { clsx } from "clsx";
 import { useEffect, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeProblem } from "@/lib/live/bridge";
-import { LEVEL_WORDS, problemWhen } from "@/lib/live/topics";
+import {
+  type Checked,
+  checked,
+  checkLabel,
+  LEVEL_WORDS,
+  problemWhen,
+} from "@/lib/live/topics";
 import { LEVEL_LOOK } from "../trace-panel/log-look";
 import { InlineCode } from "../ui/inline-code";
 import { NUMBER, PILL_BUTTON } from "../ui/styles";
@@ -121,6 +127,13 @@ export function ProblemsPanel({
               {when && (
                 <p className={`text-[11px] text-zinc-400 ${NUMBER}`}>{when}</p>
               )}
+              {problem.action === "check_bridge" && (
+                <CheckBridge
+                  link={link}
+                  checkedNs={problem.checkedNs}
+                  onChecked={setProblems}
+                />
+              )}
             </li>
           );
         })}
@@ -218,5 +231,78 @@ function Fix({ label, text }: { label: string; text: string }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/**
+ * Asks the bridge again how many messages it keeps per topic. It is asked once, the
+ * first time it is connected to, and remembered: while it answers it sends nothing to
+ * anyone for about a second, so it is asked again only from here.
+ */
+function CheckBridge({
+  link,
+  checkedNs,
+  onChecked,
+}: {
+  link: DataLink;
+  checkedNs: bigint | null;
+  onChecked: (problems: BridgeProblem[]) => void;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const check = () => {
+    setChecking(true);
+    setFailed(null);
+    link
+      .sourceCheckBridge()
+      .then(onChecked)
+      .catch((error: unknown) =>
+        setFailed(error instanceof Error ? error.message : String(error)),
+      )
+      .finally(() => setChecking(false));
+  };
+  const when =
+    checkedNs === null
+      ? null
+      : checked(checkedNs, BigInt(Date.now()) * 1_000_000n, utcOffsetMinutes());
+  return (
+    <div className="mt-0.5 flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        {when && <CheckedWhen when={when} />}
+        <button
+          tabIndex={0}
+          type="button"
+          data-testid="problem-check-bridge"
+          disabled={checking}
+          onClick={check}
+          title="Asks the bridge how many messages it keeps per topic. While it answers, it sends nothing to anyone for about a second."
+          className={`${PILL_BUTTON} ml-auto h-6 px-2 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:text-zinc-400`}
+        >
+          {checking ? "Checking…" : checkLabel(checkedNs)}
+        </button>
+      </div>
+      {failed && (
+        <p
+          data-testid="problem-check-failed"
+          className="text-[12px] text-pretty text-zinc-500"
+        >
+          <InlineCode>{failed}</InlineCode>
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** When the bridge was last asked, its numbers in mono and its words in Inter. */
+function CheckedWhen({ when }: { when: Checked }) {
+  const number = (text: string) => <span className={NUMBER}>{text}</span>;
+  return (
+    <span
+      data-testid="problem-checked"
+      className="min-w-0 truncate text-[11px] text-zinc-400"
+    >
+      Checked {when.day === null ? "today" : <>on {number(when.day)}</>} at{" "}
+      {number(when.time)}
+    </span>
   );
 }
