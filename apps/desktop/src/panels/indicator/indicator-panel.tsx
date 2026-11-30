@@ -1,5 +1,6 @@
 "use client";
 
+import { PathStart } from "@/components/live/path-field";
 import { NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import { useValues, valueText } from "../gauge/values";
@@ -26,9 +27,15 @@ export default function IndicatorPanel({
 
   if (!path) {
     return (
-      <p className="px-3 py-2 text-[13px] text-zinc-500">
-        Choose a message path in settings.
-      </p>
+      <PathStart
+        words="Show one value's state as a light."
+        wants="value"
+        data={data}
+        topics={context.topics}
+        onCommit={(next) =>
+          context.setConfig((now) => ({ ...now, path: next }))
+        }
+      />
     );
   }
 

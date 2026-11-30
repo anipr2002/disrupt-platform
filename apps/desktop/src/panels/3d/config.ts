@@ -369,6 +369,41 @@ function topicSettings(topic: string, entry: TopicConfig): Setting {
   };
 }
 
+/** The one field saying where a URDF is read from, for how it is read. */
+function urdfSourceField(sourceType: string): Setting[] {
+  switch (sourceType) {
+    case "url":
+      return [
+        {
+          input: "text",
+          key: "url",
+          label: "URL",
+          placeholder: "https://, package:// or file://",
+        },
+      ];
+    case "filePath":
+      return [
+        {
+          input: "text",
+          key: "filePath",
+          label: "File",
+          placeholder: "/path/to/robot.urdf",
+        },
+      ];
+    case "topic":
+      return [
+        {
+          input: "topic",
+          key: "topic",
+          label: "Topic",
+          schemas: ["std_msgs/String", "std_msgs/msg/String"],
+        },
+      ];
+    default:
+      return [];
+  }
+}
+
 /** The 3D panel's settings tree for `config`. */
 export function settingsTree(config: ThreeDConfig): SettingsTree {
   const tree: Setting[] = [
@@ -377,10 +412,10 @@ export function settingsTree(config: ThreeDConfig): SettingsTree {
       label: "Frame",
       children: [
         {
-          input: "text",
+          input: "frame",
           key: "followTf",
           label: "Display frame",
-          placeholder: "base_link, odom, map, or the largest tree",
+          placeholder: "Picked from those heard",
           help: "Everything is drawn where this frame's tree places it.",
         },
         {
@@ -425,24 +460,8 @@ export function settingsTree(config: ThreeDConfig): SettingsTree {
             { value: "param", label: "Parameter" },
           ],
         },
-        {
-          input: "topic",
-          key: "topic",
-          label: "Topic",
-          schemas: ["std_msgs/String", "std_msgs/msg/String"],
-        },
-        {
-          input: "text",
-          key: "url",
-          label: "URL",
-          placeholder: "https://, package:// or file://",
-        },
-        {
-          input: "text",
-          key: "filePath",
-          label: "File",
-          placeholder: "/path/to/robot.urdf",
-        },
+        // Only where it is read from, as chosen above.
+        ...urdfSourceField(urdf.layer.sourceType ?? "topic"),
         {
           input: "select",
           key: "displayMode",

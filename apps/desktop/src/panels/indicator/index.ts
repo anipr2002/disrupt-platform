@@ -20,12 +20,7 @@ export default definePanel<IndicatorConfig>({
     ],
   },
   settings: () => [
-    {
-      input: "text",
-      key: "path",
-      label: "Message path",
-      placeholder: "/status.ready",
-    },
+    { input: "path", key: "path", label: "Message path", leaf: true },
     {
       input: "select",
       key: "style",

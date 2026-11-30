@@ -23,6 +23,7 @@ export default definePanel<ImageConfig>({
         input: "select",
         key: ["imageMode", "colorMode"],
         label: "Colour mode",
+        fallback: "gradient",
         options: [
           { value: "gradient", label: "Gradient" },
           { value: "colormap", label: "Colour map" },
@@ -33,6 +34,7 @@ export default definePanel<ImageConfig>({
             input: "select",
             key: ["imageMode", "colorMap"],
             label: "Colour map",
+            fallback: "turbo",
             options: [
               { value: "turbo", label: "Turbo" },
               { value: "rainbow", label: "Rainbow" },
@@ -64,11 +66,17 @@ export default definePanel<ImageConfig>({
         label: "Topic",
         schemas: PICTURE_SCHEMAS,
       },
-      {
-        input: "group",
-        label: "Pictures of one channel",
-        children: colours,
-      },
+      // Only for a camera chosen, and folded: most pictures have three channels.
+      ...(config.imageMode?.imageTopic
+        ? [
+            {
+              input: "group" as const,
+              label: "Pictures of one channel",
+              children: colours,
+              collapsed: true,
+            },
+          ]
+        : []),
       {
         input: "group",
         label: "View",
@@ -77,6 +85,7 @@ export default definePanel<ImageConfig>({
             input: "select",
             key: ["imageMode", "rotation"],
             label: "Rotation",
+            fallback: 0,
             options: [
               { value: 0, label: "0°" },
               { value: 90, label: "90°" },

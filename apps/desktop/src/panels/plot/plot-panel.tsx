@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PathStart } from "@/components/live/path-field";
 import { timeTicks } from "@/components/trace-panel/axis";
 import {
   columnAt,
@@ -32,6 +33,7 @@ import { useResolvedPaths } from "../variables";
 import {
   extentOf,
   fixedRange,
+  NEW_PATH,
   type PlotConfig,
   shownSeries,
   windowOf,
@@ -562,10 +564,21 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           >
             Follow newest
           </button>
-          {series.length === 0 && (
-            <p className="absolute inset-0 grid place-items-center px-6 text-center text-[13px] text-pretty text-zinc-500">
-              No series yet. Add a message path in this panel's settings.
-            </p>
+          {config.paths.length === 0 && (
+            <div className="absolute inset-0 bg-white">
+              <PathStart
+                words="Plot numbers from messages over time."
+                wants="number"
+                data={data}
+                topics={context.topics}
+                onCommit={(path) =>
+                  context.setConfig((now) => ({
+                    ...now,
+                    paths: [...now.paths, { ...NEW_PATH, value: path }],
+                  }))
+                }
+              />
+            </div>
           )}
         </div>
         {config.showXAxisLabels && (

@@ -2,7 +2,8 @@
 
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef } from "react";
-import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import { PathStart } from "@/components/live/path-field";
+import { NUMBER } from "@/components/ui/styles";
 import { clockText } from "@/lib/live/topics";
 import type { PanelProps } from "../context";
 import {
@@ -330,33 +331,25 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
 
   if (topic === "") {
     return (
-      <div className="flex size-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <p className="text-[13px] text-pretty text-zinc-500">
-          {choices.length > 0
+      <PathStart
+        words={
+          choices.length > 0
             ? "Choose a camera."
-            : "The source has no topics of pictures."}
-        </p>
-        {choices.length > 0 && (
-          <div className="flex max-w-md flex-wrap justify-center gap-1.5">
-            {choices.slice(0, 12).map((choice) => (
-              <button
-                key={choice.name}
-                type="button"
-                data-testid="image-choose-topic"
-                onClick={() =>
-                  setConfig((now) => ({
-                    ...now,
-                    imageMode: { ...now.imageMode, imageTopic: choice.name },
-                  }))
-                }
-                className={`${PILL_BUTTON} bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200 ${FOCUS}`}
-              >
-                {choice.name}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+            : "The source has no topics of pictures."
+        }
+        wants="topic"
+        topics={context.topics}
+        choices={choices.map((c) => ({ text: c.name, detail: c.schemaName }))}
+        placeholder="/camera"
+        most={12}
+        stepTestId="image-choose-topic"
+        onCommit={(next) =>
+          setConfig((now) => ({
+            ...now,
+            imageMode: { ...now.imageMode, imageTopic: next },
+          }))
+        }
+      />
     );
   }
 
