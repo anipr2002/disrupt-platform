@@ -476,6 +476,10 @@ struct Inner {
     subscribed: HashMap<u64, u32>,
     book: Book,
     reached_before: bool,
+    /// Attempts that failed since the source was opened or lost.
+    attempts: u32,
+    /// When the next attempt starts, nanoseconds since 1970; `None` while one is made.
+    retry_ns: Option<i64>,
     /// The topics this app publishes on: what type each is, kept across reconnections,
     /// and its publication on the connection now, if made.
     publishing: BTreeMap<String, (String, Option<Publication>)>,
@@ -570,6 +574,8 @@ impl Live {
             problems: 0,
             epoch,
             playback: None,
+            attempts: inner.attempts,
+            retry_ns: inner.retry_ns,
         }
     }
 
@@ -1446,6 +1452,7 @@ async fn run(shared: Arc<Shared>) {
             } else {
                 State::Connecting
             };
+            inner.retry_ns = None;
         }
         let reached = tokio::time::timeout(CONNECT_TIMEOUT, connect(shared.protocol, &shared.url))
             .await
@@ -1464,6 +1471,9 @@ async fn run(shared: Arc<Shared>) {
             }
             Err(error) => shared.failed(error),
         }
+        let wait_ns = i64::try_from(wait.as_nanos()).unwrap_or(i64::MAX);
+        let retry_ns = now_ns().saturating_add(wait_ns);
+        lock(&shared.inner).retry_ns = Some(retry_ns);
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(MOST_WAIT);
     }
@@ -1486,6 +1496,8 @@ impl Shared {
         inner.reached_before = true;
         inner.state = State::Connected;
         inner.problem = None;
+        inner.attempts = 0;
+        inner.retry_ns = None;
         inner.since_ns = Some(now);
         inner.server = Some(client.summary());
         inner.client = Some(client.clone());
@@ -1515,7 +1527,9 @@ impl Shared {
 
     /// Reaching the server failed; the stretch without it, if it was lost, goes on.
     fn failed(&self, why: String) {
-        lock(&self.inner).problem = Some(why);
+        let mut inner = lock(&self.inner);
+        inner.problem = Some(why);
+        inner.attempts = inner.attempts.saturating_add(1);
     }
 
     fn lost(&self, why: String) {
@@ -1523,6 +1537,7 @@ impl Shared {
         let mut inner = lock(&self.inner);
         inner.state = State::Reconnecting;
         inner.since_ns = Some(now);
+        inner.attempts = 0;
         inner.client = None;
         inner.book.lost(now, why.clone());
         inner.problem = Some(why);

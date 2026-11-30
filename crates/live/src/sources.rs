@@ -164,6 +164,12 @@ pub struct Status {
     pub epoch: u64,
     /// For files, where playback is.
     pub playback: Option<Playback>,
+    /// For a live source not connected: the attempts to reach it that failed since it
+    /// was opened or lost, so a person can see it is still being tried.
+    pub attempts: u32,
+    /// For a live source not connected: when the next attempt starts, in nanoseconds
+    /// since 1970; `None` while one is under way or when connected.
+    pub retry_ns: Option<i64>,
 }
 
 impl Status {
@@ -181,6 +187,8 @@ impl Status {
             problems: 0,
             epoch,
             playback: None,
+            attempts: 0,
+            retry_ns: None,
         }
     }
 }

@@ -419,6 +419,8 @@ impl Files {
             problems: 0,
             epoch,
             playback: Some(self.shared.playback(&clock)),
+            attempts: 0,
+            retry_ns: None,
         }
     }
 
