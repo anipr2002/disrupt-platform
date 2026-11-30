@@ -16,8 +16,9 @@ import {
  * The timeline, through the engine of `playwright.live.config.ts`: on a recording made
  * fresh for the run by `e2e/fixtures/make_timeline_recording.py` (twenty seconds; a
  * `/steady` topic at 100 Hz with a dropout made on purpose from 7.250 s to 9.750 s,
- * `/slow` at 2 Hz, thirty `/lane/<n>` topics at 10 Hz and a `/rosout` with an error at
- * 12.500 s), and on foxglove_bridge.
+ * `/slow` at 2 Hz, thirty `/lane/<n>` topics at 10 Hz, a `/rosout` with an error at
+ * 12.500 s, a camera of PNGs changing colour every five seconds and real H.264), and
+ * on foxglove_bridge.
  * Each test opens a copy of its own.
  */
 
@@ -106,7 +107,7 @@ test("the timeline shows a track for every topic, with its schema and exact coun
 }) => {
   await openTimeline(page, "rows");
 
-  await expect(page.getByTestId("timeline")).toContainText("33 topics");
+  await expect(page.getByTestId("timeline")).toContainText("35 topics");
   const first = page.getByTestId("timeline-row").first();
   await expect(first).toHaveAttribute("data-topic", "/lane/0");
   await expect(first).toContainText("demo.Lane");
@@ -275,6 +276,12 @@ test("a track is selected by its name and the arrows, and its menu pins, hides a
   // by the keyboard, which scrolls it in.
   await names.focus();
   await page.keyboard.press("End");
+  await expect(row(page, "/video/h264")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
   await expect(row(page, "/steady")).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowUp");
   await expect(row(page, "/slow")).toHaveAttribute("aria-selected", "true");
@@ -422,6 +429,83 @@ test("a value's envelope is drawn along its track, chosen from its menu or as a 
   await expect(lane).toHaveAttribute("data-drawn", "messages");
   await expect(lane.getByTestId("timeline-row-value-path")).toHaveCount(0);
 });
+
+test("a camera's pictures and a video's keyframes are drawn along their tracks", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "film");
+  await pause(page);
+  await page.getByTestId("timeline-names").focus();
+  await page.keyboard.press("End");
+  const camera = row(page, "/video/camera");
+  await expect(camera).toHaveAttribute("data-film", /^[1-9]/, {
+    timeout: 15_000,
+  });
+
+  // Each picture where it was taken: red in the first five seconds, blue from ten.
+  const track = await trackBox(page, "/video/camera");
+  const around = async (ms: number) => ({
+    ...track,
+    x: (await xOf(canvas, ms)) - 15,
+    width: 30,
+  });
+  await expect
+    .poll(async () => colourShare(page, await around(2_000), "#ef4444"))
+    .toBeGreaterThan(10);
+  await expect
+    .poll(async () => colourShare(page, await around(12_000), "#3b82f6"))
+    .toBeGreaterThan(10);
+  expect(await colourShare(page, await around(2_000), "#3b82f6")).toBe(0);
+
+  // The video's keyframes, decoded by WebCodecs as the Image panel's are.
+  await expect(row(page, "/video/h264")).toHaveAttribute(
+    "data-film",
+    /^[1-9]/,
+    {
+      timeout: 15_000,
+    },
+  );
+  // Zoomed in on its second, the test pattern's colours fill its track.
+  const video = await trackBox(page, "/video/h264");
+  await page.mouse.move(await xOf(canvas, 2_500), video.y + video.height / 2);
+  await page.keyboard.down(MOD);
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -300);
+  await page.keyboard.up(MOD);
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeLessThan(4_000);
+  await expect
+    .poll(async () => saturatedShare(page, await trackBox(page, "/video/h264")))
+    .toBeGreaterThan(5);
+  await page.screenshot({ path: "test-results/timeline-film.png" });
+});
+
+/** How many strongly coloured pixels of `box` there are, per pixel of its width. */
+async function saturatedShare(
+  page: Page,
+  box: { x: number; y: number; width: number; height: number },
+): Promise<number> {
+  const png = await page.screenshot({ clip: box });
+  return page.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("no 2D context");
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    let strong = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const top = Math.max(data[i], data[i + 1], data[i + 2]);
+      const bottom = Math.min(data[i], data[i + 1], data[i + 2]);
+      if (top - bottom > 80) strong++;
+    }
+    return strong / image.width;
+  }, png.toString("base64"));
+}
 
 test("the timeline is summoned and put away with Cmd J, and keeps its height", async ({
   page,

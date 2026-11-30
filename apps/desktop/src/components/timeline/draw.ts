@@ -41,7 +41,7 @@ const ZINC_500 = "#71717a";
 const INDIGO = "#6366f1";
 
 /** Room above and below what a track draws inside its row. */
-const ROW_PAD = 3;
+export const ROW_PAD = 3;
 const RADIUS = 3;
 
 /** A track as the canvas needs it. */
@@ -80,6 +80,27 @@ export interface Held {
   loadingValues: boolean;
 }
 
+/** A track's filmstrip as last answered: its slots and the pictures held. */
+export interface FilmRow {
+  /** The slots asked about, as `slotsFor` placed them. */
+  key: string;
+  /** Each slot's time, in ms from `origin`. */
+  ms: number[];
+  origin: bigint;
+  /** The picture each slot shows, by its log time; 0 for none. */
+  logs: bigint[];
+  /** Pictures held, by log time, oldest first. */
+  pictures: Map<bigint, HTMLCanvasElement>;
+  /** Pictures being decoded. */
+  pending: Set<bigint>;
+  /** Width over height of its pictures; 16:9 until one is seen. */
+  aspect: number;
+  /** Asked again with nothing new: what is missing cannot be made. */
+  settled: boolean;
+  /** When to ask again while a video's keyframes are being found, or 0. */
+  againAt: number;
+}
+
 /** Everything one frame draws. */
 export interface Scene {
   width: number;
@@ -96,6 +117,8 @@ export interface Scene {
   playheadMs: number | null;
   /** The time under the pointer, and its words, or null when it is elsewhere. */
   hover: { ms: number; text: string } | null;
+  /** Each camera's filmstrip, by topic. */
+  film: ReadonlyMap<string, FilmRow>;
 }
 
 /** Keeps what an answer said, ready to draw. */
@@ -243,7 +266,9 @@ function drawTrack(
     held && track.valueColor && signal !== undefined
       ? held.frame?.series.find((f) => f.signalId === signal)
       : undefined;
-  if (held && series && track.valueColor)
+  const film = s.film.get(track.topic);
+  if (film && film.pictures.size > 0) drawFilm(ctx, s, film, clips, top, inner);
+  else if (held && series && track.valueColor)
     drawEnvelope(ctx, s, held, series, track.valueColor, clips, top, inner);
   else if (held && levels) drawLevels(ctx, s, held, levels, top, inner);
   else if (held && answered !== undefined)
@@ -302,6 +327,37 @@ function drawEnvelope(
     const y1 = yOf(lo);
     ctx.fillRect(x, y0 - 0.5, 1, Math.max(1, y1 - y0 + 1));
   }
+}
+
+/**
+ * A filmstrip: in each slot, the picture it shows, a pixel apart, only where the topic
+ * has messages, so a camera's dropout stays a gap rather than its last picture repeated.
+ */
+function drawFilm(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  film: FilmRow,
+  clips: Range[],
+  top: number,
+  inner: number,
+) {
+  const shift = msOf(film.origin, s.origin);
+  const slotPx = inner * film.aspect;
+  const inside = (ms: number) =>
+    clips.some((c) => ms >= c.startMs && ms <= c.endMs);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, top, s.width, inner);
+  ctx.clip();
+  for (let i = 0; i < film.ms.length; i++) {
+    const picture = film.pictures.get(film.logs[i]);
+    const ms = film.ms[i] + shift;
+    if (!picture || !inside(ms)) continue;
+    const x = xAt(s.view, s.width, ms);
+    if (x > s.width || x + slotPx < 0) continue;
+    ctx.drawImage(picture, Math.round(x), top, Math.round(slotPx), inner);
+  }
+  ctx.restore();
 }
 
 /** The order levels are drawn in, so the most severe is drawn last, over the rest. */

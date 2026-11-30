@@ -23,7 +23,7 @@
 //! | 4 | `DFS1` |
 //! | 4 | `u32` slots, as many as times asked |
 //! | 4 | `u32` pictures that follow |
-//! | 4 | `u32` zero |
+//! | 4 | `u32` flags: [`FINDING_KEYS`] while a video topic's keyframes are being found |
 //! | 8 × slots | `u64` the log time of the picture each slot shows, 0 for none |
 //!
 //! then each picture not in `have` (log times the timeline holds already), once:
@@ -57,6 +57,8 @@ use super::{lock, partition};
 
 /// What a filmstrip answer starts with.
 pub const FILM_MAGIC: &[u8; 4] = b"DFS1";
+/// An answer's flag: the video topic's keyframes are still being found, so ask again.
+pub const FINDING_KEYS: u32 = 1;
 /// The most slots one question asks for: more than a screen holds at any height.
 pub const MOST_SLOTS: usize = 512;
 /// The most pictures made for one answer; the rest wait for the next question.
@@ -104,13 +106,13 @@ impl Made {
 }
 
 /// An answer, laid out as `DFS1` (see the module's comment).
-pub fn encode(slots: &[u64], pictures: &[(u64, Made)]) -> Vec<u8> {
+pub fn encode(slots: &[u64], pictures: &[(u64, Made)], finding: bool) -> Vec<u8> {
     let u32_of = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes();
     let mut out = Vec::new();
     out.extend_from_slice(FILM_MAGIC);
     out.extend_from_slice(&u32_of(slots.len()));
     out.extend_from_slice(&u32_of(pictures.len()));
-    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&if finding { FINDING_KEYS } else { 0 }.to_le_bytes());
     for slot in slots {
         out.extend_from_slice(&slot.to_le_bytes());
     }
@@ -231,7 +233,7 @@ impl Film {
             match self.keys(source, asked.topic, recording) {
                 Some(keys) => keys,
                 // Nothing to show until the keyframes are found: every slot empty.
-                None => return Ok(encode(&vec![0; asked.slots.len()], &[])),
+                None => return Ok(encode(&vec![0; asked.slots.len()], &[], true)),
             }
         } else {
             Arc::from(times)
@@ -271,7 +273,7 @@ impl Film {
             };
             pictures.push((log_ns, made));
         }
-        Ok(encode(&slots, &pictures))
+        Ok(encode(&slots, &pictures, false))
     }
 
     /// The picture or keyframe of `topic` logged at `log_ns`, made to fit `height`.
@@ -413,7 +415,7 @@ mod tests {
             ),
         ];
 
-        let bytes = encode(&[0, 10, 30], &pictures);
+        let bytes = encode(&[0, 10, 30], &pictures, false);
 
         let mut expected = b"DFS1".to_vec();
         for n in [3u32, 2, 0] {
@@ -460,7 +462,7 @@ mod tests {
             ),
         ];
 
-        let bytes = encode(&[0, t, t + 1], &pictures);
+        let bytes = encode(&[0, t, t + 1], &pictures, false);
 
         crate::testing::fixture("answers/film.bin", &bytes);
     }

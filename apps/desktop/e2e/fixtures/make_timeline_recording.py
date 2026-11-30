@@ -8,6 +8,11 @@ advance, all JSON:
 - `/slow` (demo.Slow) at 2 Hz, never quiet. 41 messages.
 - `/lane/0` to `/lane/29` (demo.Lane) at 10 Hz, more topics than the timeline shows at
   its first height, so its rows must scroll. 201 messages each.
+- `/video/camera` (foxglove.CompressedImage): a 16 × 9 PNG of one colour twice a second,
+  red for the first five seconds, then green, blue and amber. 41 messages.
+- `/video/h264` (foxglove.CompressedVideo): the ten frames of x264's test stream in
+  `crates/live/fixtures/video/`, ten a second from 2.000 s, keyframes at 2.000 s and
+  2.500 s. 10 messages.
 - `/rosout` (foxglove.Log): info from `/arm` every second, debug from `/arm` at 3.000 s,
   a warning from `/camera` at 5.000 s ("late frame") and an error from `/arm` at
   12.500 s ("joint 3 over its limit"). 24 messages.
@@ -17,8 +22,12 @@ Each topic's schema says its one field, `at_ms`, so a path to it can be plotted.
 Usage: uv run --with mcap==1.6.0 python -I make_timeline_recording.py out.mcap
 """
 
+import base64
 import json
+import os
+import struct
 import sys
+import zlib
 
 from mcap.writer import CompressionType, Writer
 
@@ -32,6 +41,52 @@ AT_MS = b'{"type":"object","properties":{"at_ms":{"type":"number"}}}'
 
 def schema(w, name, definition=AT_MS):
     return w.register_schema(name, "jsonschema", definition)
+
+
+CAMERA = (
+    b'{"type":"object","properties":{"format":{"type":"string"},'
+    b'"data":{"type":"string","contentEncoding":"base64"}}}'
+)
+VIDEO = (
+    b'{"type":"object","properties":{"timestamp":{"type":"object","properties":'
+    b'{"sec":{"type":"integer"},"nsec":{"type":"integer"}}},"format":{"type":"string"},'
+    b'"data":{"type":"string","contentEncoding":"base64"}}}'
+)
+COLOURS = [(239, 68, 68), (34, 197, 94), (59, 130, 246), (245, 158, 11)]
+H264 = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "../../../../crates/live/fixtures/video/h264-x264.h264",
+)
+
+
+def png(rgb, width=16, height=9):
+    """A PNG of one colour."""
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    rows = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def access_units(stream):
+    """An Annex B stream cut at each access unit delimiter, start code included."""
+    starts = []
+    i = 0
+    while i + 4 <= len(stream):
+        if stream[i : i + 3] == b"\x00\x00\x01":
+            if stream[i + 3] & 0x1F == 9:
+                starts.append(i - 1 if i > 0 and stream[i - 1] == 0 else i)
+            i += 3
+        else:
+            i += 1
+    return [stream[a:b] for a, b in zip(starts, starts[1:] + [len(stream)])]
 
 
 def main(path):
@@ -66,6 +121,18 @@ def main(path):
         said[12_500] = (4, "/arm", "joint 3 over its limit")
         for ms in said:
             messages.append((ms, rosout))
+        camera = w.register_channel(
+            "/video/camera", "json", schema(w, "foxglove.CompressedImage", CAMERA)
+        )
+        video = w.register_channel(
+            "/video/h264", "json", schema(w, "foxglove.CompressedVideo", VIDEO)
+        )
+        for i in range(LENGTH_S * 2 + 1):
+            messages.append((i * 500, camera))
+        with open(H264, "rb") as f:
+            units = access_units(f.read())
+        for i in range(len(units)):
+            messages.append((2_000 + i * 100, video))
         messages.sort(key=lambda m: (m[0], m[1]))
         for ms, channel in messages:
             t = START_NS + ms * MS
@@ -78,6 +145,18 @@ def main(path):
                     "name": name,
                     "file": "",
                     "line": 0,
+                }
+            elif channel == camera:
+                colour = COLOURS[min(3, ms // 5_000)]
+                data = {
+                    "format": "png",
+                    "data": base64.b64encode(png(colour)).decode(),
+                }
+            elif channel == video:
+                data = {
+                    "timestamp": {"sec": t // 1_000_000_000, "nsec": t % 1_000_000_000},
+                    "format": "h264",
+                    "data": base64.b64encode(units[(ms - 2_000) // 100]).decode(),
                 }
             else:
                 data = {"at_ms": ms}

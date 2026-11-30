@@ -107,17 +107,26 @@ test("the timeline on 1.3 million messages: first draw, frame gaps, memory", asy
       await row.hover();
       await menu.click();
       await page.getByTestId("timeline-row-value").click();
-      const field = page.getByTestId("timeline-value-path").locator("input");
+      const field = page.getByTestId("timeline-value-path");
       await field.fill("/bench/1000hz/0.v");
       await field.press("Enter");
       await expect(envelope.first()).toBeVisible({ timeout: 30_000 });
       extras.push("envelope");
     }
-    for (const kind of ["logs", "filmstrip"]) {
-      const marked = page.locator(
-        `[data-testid="timeline-row"][data-drawn="${kind}"]`,
-      );
-      if ((await marked.count()) > 0) extras.push(kind);
+    const names = page.getByTestId("timeline-names");
+    for (const [kind, marked] of [
+      ["logs", '[data-testid="timeline-row"][data-drawn="logs"]'],
+      ["filmstrip", '[data-testid="timeline-row"][data-film]'],
+    ]) {
+      // The rows are scrolled through so each kind's row is in view once.
+      for (const top of [0, 1e6]) {
+        await names.evaluate((n, y) => n.scrollTo(0, y), top);
+        await page.waitForTimeout(1_500);
+        if ((await page.locator(marked).count()) > 0) {
+          extras.push(kind);
+          break;
+        }
+      }
     }
   }
   await page.waitForTimeout(1_000);

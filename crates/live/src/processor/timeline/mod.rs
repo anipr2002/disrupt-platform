@@ -599,7 +599,7 @@ impl Timeline {
             .ok_or_else(|| format!("the source has no topic `{name}`"))?;
         let (Some(recorded), Some(recording)) = (self.recorded(), self.source.recording()) else {
             // A live source's pictures are not kept: nothing to show.
-            return Ok(film::encode(&vec![0; slots.len()], &[]));
+            return Ok(film::encode(&vec![0; slots.len()], &[], false));
         };
         let recorded = recorded?;
         let times = recorded.tracks.get(name).map_or(&[][..], |t| &t.times);
@@ -1372,6 +1372,10 @@ mod tests {
         let (_folder, _feed, timeline) = filmed();
 
         let mut answer = film_of(&*timeline, "/video", &[1_050, 1_450, 1_550], &[]);
+        assert_eq!(
+            u32::from_le_bytes(answer[12..16].try_into().expect("four")),
+            film::FINDING_KEYS
+        );
         for _ in 0..200 {
             if read_film(&answer).0 != [0, 0, 0] {
                 break;

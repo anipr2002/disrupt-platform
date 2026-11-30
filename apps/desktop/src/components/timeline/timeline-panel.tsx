@@ -17,8 +17,9 @@ import {
 } from "@/lib/live/playback-time";
 import { readDensity } from "@/lib/timeline/density";
 import { type Plotted, valueFor } from "@/lib/timeline/envelope";
+import { Pacer, readFilm, slotsFor } from "@/lib/timeline/film";
 import { zoomKey } from "@/lib/timeline/keys";
-import { kindOfTrack } from "@/lib/timeline/kinds";
+import { kindOfTrack, type TrackKind } from "@/lib/timeline/kinds";
 import {
   type Listing,
   readListing,
@@ -73,7 +74,15 @@ import {
   NUMBER,
   PILL_BUTTON,
 } from "../ui/styles";
-import { type DrawnTrack, draw, type Held, hold } from "./draw";
+import {
+  type DrawnTrack,
+  draw,
+  type FilmRow,
+  type Held,
+  hold,
+  ROW_PAD,
+} from "./draw";
+import { imageOf } from "./film-pictures";
 
 /** One track's row. */
 export const ROW_HEIGHT = 28;
@@ -92,6 +101,15 @@ const LIVE_SPAN_MS = 60_000;
 const VALUES_EVERY_MS = 1000;
 /** The most buckets the engine gives a frame (`MAX_BUCKETS`). */
 const MOST_BUCKETS = 16_384;
+
+/** How often a filmstrip may be asked for: ten times a second at most, never back to back. */
+const FILM_EVERY_MS = 100;
+/** The pixel between two pictures of a filmstrip. */
+const FILM_GAP_PX = 1;
+/** The most pictures one filmstrip holds; the oldest go first. */
+const FILM_MOST_HELD = 400;
+/** The most pictures held that a question says it has. */
+const FILM_MOST_HAVE = 256;
 
 /** How far either side of the pointer a log message is looked for, in pixels. */
 const SAID_REACH_PX = 3;
@@ -491,6 +509,112 @@ export function TimelinePanel({
     [data, link, live, onError],
   );
 
+  // ── Filmstrips ────────────────────────────────────────────────────────────────
+  const filmRef = useRef(new Map<string, FilmRow>());
+  const pacerRef = useRef(new Pacer(FILM_EVERY_MS));
+  useEffect(() => {
+    void sourceKey;
+    filmRef.current = new Map();
+  }, [sourceKey]);
+  const kindsRef = useRef(new Map<string, TrackKind>());
+  kindsRef.current = useMemo(
+    () =>
+      new Map(
+        (listing?.tracks ?? []).map((t) => [t.topic, kindOfTrack(t.schema)]),
+      ),
+    [listing],
+  );
+  /**
+   * Asks for one camera's pictures across `view`, if any row in sight lacks them and
+   * the pacer lets a question go: a recording's only, since a live source keeps none.
+   */
+  const askFilm = useCallback(
+    (view: View, width: number, dpr: number) => {
+      const origin = originRef.current;
+      const pacer = pacerRef.current;
+      const now = performance.now();
+      if (live || origin === null || !pacer.ready(now)) return;
+      const inner = ROW_HEIGHT - 2 * ROW_PAD;
+      for (const topic of visibleRef.current) {
+        const kind = kindsRef.current.get(topic);
+        if (kind !== "picture" && kind !== "video") continue;
+        let row = filmRef.current.get(topic);
+        if (!row) {
+          row = {
+            key: "",
+            ms: [],
+            origin,
+            logs: [],
+            pictures: new Map(),
+            pending: new Set(),
+            aspect: 16 / 9,
+            settled: false,
+            againAt: 0,
+          };
+          filmRef.current.set(topic, row);
+        }
+        const film = row;
+        const slots = slotsFor(
+          view,
+          width,
+          Math.round(inner * film.aspect) + FILM_GAP_PX,
+        );
+        const key = `${origin}|${slots.stepMs}|${slots.ms[0]}|${slots.ms.length}`;
+        const missing = film.logs.some(
+          (log) =>
+            log !== 0n && !film.pictures.has(log) && !film.pending.has(log),
+        );
+        const again = film.againAt > 0 && now >= film.againAt;
+        if (key === film.key && !again && (film.settled || !missing)) continue;
+        pacer.start(now);
+        const height = Math.max(1, Math.round(inner * dpr));
+        data
+          .ask("timeline", {
+            what: "film",
+            topic,
+            times_ns: slots.ms.map((ms) => nsOf(ms, origin).toString()),
+            height,
+            have: [...film.pictures.keys()].slice(-FILM_MOST_HAVE).map(String),
+          })
+          .then((body) => {
+            if (!(body instanceof ArrayBuffer)) return;
+            if (originRef.current !== origin) return;
+            const answer = readFilm(body);
+            const fresh = answer.pictures.filter(
+              (p) => !film.pictures.has(p.logNs) && !film.pending.has(p.logNs),
+            );
+            film.settled = key === film.key && fresh.length === 0;
+            film.key = key;
+            film.ms = slots.ms;
+            film.origin = origin;
+            film.logs = answer.slots;
+            film.againAt = answer.finding ? performance.now() + 250 : 0;
+            for (const picture of fresh) {
+              film.pending.add(picture.logNs);
+              void imageOf(picture, height).then((image) => {
+                film.pending.delete(picture.logNs);
+                if (!image) return;
+                film.pictures.set(picture.logNs, image.canvas);
+                film.aspect = image.aspect;
+                for (const old of film.pictures.keys()) {
+                  if (film.pictures.size <= FILM_MOST_HELD) break;
+                  film.pictures.delete(old);
+                }
+                markFilm(scroller.current, topic, film.pictures.size);
+              });
+            }
+          })
+          .catch(() => {
+            film.settled = true;
+            film.key = key;
+          })
+          .finally(() => pacer.done());
+        return;
+      }
+    },
+    [data, live],
+  );
+
   // ── Drawing, every frame ──────────────────────────────────────────────────────
   const tracksRef = useRef<DrawnTrack[]>([]);
   useEffect(() => {
@@ -571,6 +695,7 @@ export function TimelinePanel({
         held: heldRef.current,
         origin,
         playheadMs: head,
+        film: filmRef.current,
         hover:
           hover === null
             ? null
@@ -580,6 +705,7 @@ export function TimelinePanel({
               },
       });
       askCounts(shown, width);
+      askFilm(shown, width, dpr);
       // For tests and measurements: what is shown, without asking React.
       const from = shown.startMs.toFixed(3);
       if (canvas.dataset.fromMs !== from) canvas.dataset.fromMs = from;
@@ -607,6 +733,7 @@ export function TimelinePanel({
     };
   }, [
     askCounts,
+    askFilm,
     currentView,
     playheadMs,
     live,
@@ -1324,6 +1451,14 @@ function timeText(
   if (live) return clockText(ns);
   const into = elapsedText(ns - origin, shape);
   return clocked ? `${into} · ${clockText(ns)}` : into;
+}
+
+/** Writes how many pictures a row's filmstrip holds, for tests and measurements. */
+function markFilm(names: HTMLElement | null, topic: string, count: number) {
+  const row = names?.querySelector<HTMLElement>(
+    `[data-topic="${CSS.escape(topic)}"]`,
+  );
+  if (row) row.dataset.film = String(count);
 }
 
 /** Writes each row's gaps and what it draws, as the latest answer has them, for tests to read. */
