@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG as DEFAULT_3D } from "./3d/config";
 import type { Dropped } from "./describe";
 import {
+  audioHooks,
   callServiceHooks,
   diagnosticStatusHooks,
   diagnosticSummaryHooks,
@@ -175,6 +176,22 @@ describe("Raw Messages and Table", () => {
     expect(describeOf(rawMessagesHooks, cfg({ topicPath: "/odom" }))).toBe(
       "/odom",
     );
+  });
+});
+
+describe("Audio", () => {
+  it("should be titled by its topic", () => {
+    expect(describeOf(audioHooks, cfg({ topic: "/mic" }))).toBe("/mic");
+    expect(describeOf(audioHooks, cfg({}))).toBeNull();
+  });
+
+  it("should take a topic of raw audio dropped on it, and nothing else", () => {
+    expect(
+      dropOn(audioHooks, cfg({}), topic("/mic", "foxglove.RawAudio"))?.topic,
+    ).toBe("/mic");
+    expect(
+      dropOn(audioHooks, cfg({}), topic("/camera", "sensor_msgs/msg/Image")),
+    ).toBeNull();
   });
 });
 

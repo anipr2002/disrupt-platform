@@ -80,6 +80,14 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
         { keys: [cmd, "Scroll"], does: "Zoom the tracks around the pointer" },
       ],
     },
+    {
+      title: "3D panel",
+      shortcuts: [
+        { keys: ["M"], does: "Measure between two points on the ground" },
+        { keys: ["P"], does: "Publish a clicked point or pose" },
+        { keys: ["Esc"], does: "Stop measuring or publishing" },
+      ],
+    },
   ];
 }
 

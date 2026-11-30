@@ -78,6 +78,7 @@
 //! const { count } = (await data.ask("counts", { topic: "/odom" })) as { count: number };
 //! ```
 
+mod audio;
 mod diagnostics;
 pub(crate) mod dispatch;
 mod frames;
@@ -142,6 +143,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("video", video::make),
     // The timeline: every topic as a track of where its messages are, and its gaps.
     ("timeline", timeline::make),
+    // Audio: raw audio's samples handed on to play, and its waveform per pixel.
+    ("audio", audio::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.

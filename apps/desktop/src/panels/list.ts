@@ -4,6 +4,7 @@
  */
 
 import threeD from "./3d";
+import audio from "./audio";
 import callService from "./call-service";
 import diagnosticStatus from "./diagnostic-status-panel";
 import diagnosticSummary from "./diagnostic-summary";
@@ -41,6 +42,7 @@ export const PANELS: readonly AnyPanel[] = [
   transformTree,
   topicGraph,
   map,
+  audio,
   teleop,
   publish,
   callService,

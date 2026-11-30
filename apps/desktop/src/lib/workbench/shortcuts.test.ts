@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sceneKey } from "@/lib/scene/tools";
+import { clickKey } from "@/panels/3d/click";
 import { isTimelineKey, zoomKey } from "../timeline/keys";
 import { isPaletteKey } from "./command-palette";
 import { isSaveKey } from "./config";
@@ -43,6 +44,7 @@ describe("shortcutGroups", () => {
       "Machines",
       "Recordings",
       "Timeline",
+      "3D panel",
     ]);
   });
 
@@ -111,6 +113,19 @@ describe("shortcutGroups", () => {
     expect(
       isTimelineKey(pressOf(keysFor(mac, "Show or hide the timeline")), mac),
     ).toBe(true);
+  });
+
+  it("should list the keys the 3D panel's click tools take", () => {
+    expect(
+      clickKey(
+        pressOf(keysFor(true, "Measure between two points on the ground")),
+      ),
+    ).toBe("measure");
+    expect(
+      clickKey(pressOf(keysFor(true, "Publish a clicked point or pose"))),
+    ).toBe("publish");
+    expect(clickKey(pressOf(["Escape"]))).toBe("escape");
+    expect(keysFor(true, "Stop measuring or publishing")).toEqual(["Esc"]);
   });
 
   it("should list the keys the tracks zoom with", () => {

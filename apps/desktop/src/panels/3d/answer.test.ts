@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SCENE_DATA_VERSION } from "@/lib/scene-data/drawing";
 import { decodeAnswer, type Head } from "./answer";
 
 /** Little-endian bytes, written as the Rust side writes them. */
@@ -75,7 +76,7 @@ type Pose = [number, number, number, number, number, number, number];
  */
 function drawing(out: Bytes, frame: string | null, problems: string[] = []) {
   out.ascii("DSCN");
-  out.u32(1);
+  out.u32(SCENE_DATA_VERSION);
   out.u32(frame === null ? 0 : 1);
   out.u32(problems.length);
   for (const problem of problems) out.string(problem);

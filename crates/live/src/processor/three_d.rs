@@ -74,8 +74,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use disrupt_decode::Value;
 use disrupt_scene_data::{
-    self as scene, ColourBy, Drawing, Group, Instance, Kind as SceneKind, Model, PointOptions,
-    Pose, Rgba, Time,
+    self as scene, Calibration, CameraModel, ColourBy, Drawing, Group, Instance, Kind as SceneKind,
+    Model, PointOptions, Pose, Projection, Rgba, Time,
 };
 use disrupt_transforms::{
     Buffer, Follow, Kind as TfKind, Placement, Transform, TransformStamped, carries_transforms,
@@ -107,6 +107,13 @@ const MOST_FRAMES: usize = 10_000;
 const MAGIC: &[u8; 4] = b"D3D2";
 /// A URDF part without a colour of its own: zinc-300, as the Scene draws shapes.
 const UNCOLOURED: Rgba = Rgba([212, 212, 216, 255]);
+/// The widest a camera's picture is sent to be drawn in 3D, as Foxglove's panel scales
+/// one: its pixels lie metres away, rarely larger than this on screen.
+const PICTURE_WIDTH: u32 = 512;
+/// A calibration's frustum, as Foxglove colours one: `rgba(124, 107, 255, 1)`.
+const FRUSTUM: Rgba = Rgba([124, 107, 255, 255]);
+/// A frustum's lines, in metres, as Foxglove draws them.
+const FRUSTUM_WIDTH: f32 = 0.01;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -175,6 +182,141 @@ impl Kept {
         };
         drawn.map_err(|e| e.to_string())
     }
+}
+
+/// A camera's picture, as it was shown for drawing in 3D: its pixels at
+/// [`PICTURE_WIDTH`], and the frame and stamp it was taken in.
+struct Shown {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    frame_id: String,
+    stamp: Time,
+}
+
+/// A camera's latest picture as it arrived, and how it was shown, made once when first
+/// drawn.
+struct KeptPicture {
+    topic: Arc<Topic>,
+    data: Bytes,
+    shown: Mutex<Option<Arc<Result<Shown, String>>>>,
+    /// What it last drew, and the key of what it was drawn with.
+    drawn: Mutex<Option<(String, PictureDrawing)>>,
+}
+
+/// A picture topic to draw: its latest picture and version, and the calibration its
+/// settings name with that calibration's version, or why there is none.
+type PictureAsked = (
+    String,
+    Arc<KeptPicture>,
+    u64,
+    Result<(Arc<Calibration>, u64), String>,
+);
+
+/// A picture placed by a calibration, or why it cannot be.
+type PictureDrawing = Arc<Result<Group, String>>;
+
+impl KeptPicture {
+    /// The picture on the surface `calibration` places it on, made once for each change
+    /// of calibration or settings.
+    fn drawing(
+        &self,
+        calibration: &Calibration,
+        key: &str,
+        projection: &Projection,
+        tint: Rgba,
+    ) -> PictureDrawing {
+        let mut drawn = lock(&self.drawn);
+        if let Some((was, made)) = drawn.as_ref()
+            && was == key
+        {
+            return Arc::clone(made);
+        }
+        let made = Arc::new(self.draw(calibration, projection, tint));
+        *drawn = Some((key.to_string(), Arc::clone(&made)));
+        made
+    }
+
+    fn draw(
+        &self,
+        calibration: &Calibration,
+        projection: &Projection,
+        tint: Rgba,
+    ) -> Result<Group, String> {
+        let model = CameraModel::new(calibration).map_err(|e| e.to_string())?;
+        let shown = self.shown();
+        let shown = shown.as_ref().as_ref().map_err(Clone::clone)?;
+        let mut group = scene::picture(
+            calibration,
+            &model,
+            projection,
+            (shown.width, shown.height, shown.pixels.clone()),
+            tint,
+            shown.stamp,
+        );
+        // Placed in the picture's own frame, as Foxglove places it.
+        if !shown.frame_id.is_empty() {
+            group.frame_id.clone_from(&shown.frame_id);
+        }
+        Ok(group)
+    }
+
+    fn shown(&self) -> Arc<Result<Shown, String>> {
+        let mut shown = lock(&self.shown);
+        if let Some(made) = shown.as_ref() {
+            return Arc::clone(made);
+        }
+        let made = Arc::new(self.show());
+        *shown = Some(Arc::clone(&made));
+        made
+    }
+
+    fn show(&self) -> Result<Shown, String> {
+        let decoder = self.topic.decoder.as_ref().map_err(Clone::clone)?;
+        let value = decoder.decode(&self.data).map_err(|e| e.to_string())?;
+        let picture = disrupt_images::Picture::from_message(&value).map_err(|e| e.to_string())?;
+        let shown = disrupt_images::render(
+            &picture,
+            &disrupt_images::Request::fit(PICTURE_WIDTH, u32::MAX),
+        )
+        .map_err(|e| e.to_string())?;
+        // A ROS picture's header, or a Foxglove one's own fields.
+        let (frame_id, stamp) = match value.get("header") {
+            Some(header) => (header.get("frame_id"), header.get("stamp")),
+            None => (value.get("frame_id"), value.get("timestamp")),
+        };
+        let frame_id = match frame_id {
+            Some(Value::String(f)) => f.clone(),
+            _ => String::new(),
+        };
+        let stamp = stamp
+            .map(|t| Time {
+                sec: t.get("sec").and_then(Value::as_f64).unwrap_or(0.0) as i64,
+                nsec: t.get("nsec").and_then(Value::as_f64).unwrap_or(0.0) as i64,
+            })
+            .unwrap_or_default();
+        Ok(Shown {
+            width: shown.width,
+            height: shown.height,
+            pixels: shown.pixels,
+            frame_id,
+            stamp,
+        })
+    }
+}
+
+/// A camera topic: its calibrations, or its pictures.
+enum Camera {
+    Calibration(Result<Arc<Calibration>, String>),
+    Picture(Arc<KeptPicture>),
+}
+
+/// The latest message of a camera topic, and how many came.
+struct CameraTopic {
+    latest: Camera,
+    /// Changes with every message.
+    version: u64,
+    messages: u64,
 }
 
 /// One topic the panel draws.
@@ -249,6 +391,9 @@ struct State {
     /// The latest joint positions and their stamp.
     joints: Option<(Vec<(String, f64)>, i64)>,
     topics: HashMap<Arc<str>, Drawn>,
+    /// Calibrations and pictures of cameras, by topic: a picture is drawn by another
+    /// topic's calibration, so neither is drawn until asked.
+    cameras: HashMap<Arc<str>, CameraTopic>,
     refused: BTreeMap<String, Refusals>,
     /// The longest decay any panel asked for, by topic, so enough is kept.
     decay_ns: HashMap<Arc<str>, i64>,
@@ -317,6 +462,10 @@ impl State {
         let joints = is_joint_state(schema);
         let description = is_string(schema);
         let drawn = SceneKind::of(schema);
+        if scene::is_picture(schema) || scene::is_calibration(schema) {
+            self.take_camera(message);
+            return;
+        }
         if !transforms && !joints && !description && drawn.is_none() {
             return;
         }
@@ -424,6 +573,64 @@ impl State {
         self.changed();
     }
 
+    /// Keeps a camera's latest picture as it arrived, to show when drawn, or its latest
+    /// calibration, read now: it is small, and every picture drawn by it needs it.
+    fn take_camera(&mut self, message: &Message) {
+        let topic = &message.topic;
+        let latest = if scene::is_picture(&topic.schema) {
+            Camera::Picture(Arc::new(KeptPicture {
+                topic: Arc::clone(topic),
+                data: message.data.clone(),
+                shown: Mutex::new(None),
+                drawn: Mutex::new(None),
+            }))
+        } else {
+            let read = topic
+                .decoder
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|d| d.decode(&message.data).map_err(|e| e.to_string()))
+                .and_then(|v| Calibration::from_message(&v).map_err(|e| e.to_string()));
+            // The same calibration again, as cameras send one with every picture, changes
+            // nothing drawn.
+            if let (
+                Ok(now),
+                Some(CameraTopic {
+                    latest: Camera::Calibration(Ok(was)),
+                    messages,
+                    ..
+                }),
+            ) = (&read, self.cameras.get_mut(&topic.name))
+                && now.width == was.width
+                && now.height == was.height
+                && now.frame_id == was.frame_id
+                && now.distortion_model == was.distortion_model
+                && now.d == was.d
+                && now.k == was.k
+                && now.p == was.p
+                && now.binning == was.binning
+                && now.roi_offset == was.roi_offset
+            {
+                *messages += 1;
+                return;
+            }
+            Camera::Calibration(read.map(Arc::new))
+        };
+        let version = self.seq + 1;
+        let entry = self
+            .cameras
+            .entry(Arc::clone(&topic.name))
+            .or_insert(CameraTopic {
+                latest: Camera::Calibration(Err(String::new())),
+                version,
+                messages: 0,
+            });
+        entry.latest = latest;
+        entry.version = version;
+        entry.messages += 1;
+        self.changed();
+    }
+
     fn fail(&mut self, topic: &str, drawn: Option<SceneKind>, why: String) {
         match drawn {
             Some(kind) => self
@@ -459,9 +666,39 @@ struct TopicSettings {
     color_field: Option<String>,
     /// Seconds.
     decay_time: Option<f64>,
+    /// A picture's calibration topic, Foxglove's `cameraInfoTopic`.
+    camera_info_topic: Option<String>,
+    /// Metres from the camera a picture or frustum is drawn at; 1 by default.
+    distance: Option<f64>,
+    /// 0 (the default) puts a picture on a sphere round the camera, 1 on a plane.
+    planar_projection_factor: Option<f64>,
+    /// A frustum's lines, in metres.
+    width: Option<f64>,
+    /// A picture's tint or a frustum's colour, as Foxglove writes colours.
+    color: Option<String>,
 }
 
 impl TopicSettings {
+    fn projection(&self) -> Projection {
+        let distance = self.distance.filter(|d| d.is_finite() && *d > 0.0);
+        let planar = self
+            .planar_projection_factor
+            .filter(|p| p.is_finite())
+            .map(|p| p.clamp(0.0, 1.0));
+        Projection {
+            distance: distance.unwrap_or(1.0),
+            planar: planar.unwrap_or(0.0),
+        }
+    }
+
+    /// The colour the settings give, or `fallback` when they give none that reads.
+    fn colour(&self, fallback: Rgba) -> Rgba {
+        self.color
+            .as_deref()
+            .and_then(parse_colour)
+            .unwrap_or(fallback)
+    }
+
     fn options(&self, budget: usize) -> PointOptions {
         let field = self.color_field.clone().filter(|f| !f.is_empty());
         let colour = match (self.color_mode.as_deref(), field) {
@@ -773,6 +1010,62 @@ impl ThreeD {
             cloud_drawings.insert(topic.clone(), (drawings, format!("{options:?}")));
         }
 
+        // Pictures likewise: each shown and placed once, outside the lock, by the
+        // calibration its settings name.
+        let pictures: Vec<PictureAsked> = {
+            let state = lock(&self.state);
+            visible
+                .iter()
+                .filter_map(|(topic, settings)| {
+                    let camera = state.cameras.get(topic.as_str())?;
+                    let Camera::Picture(kept) = &camera.latest else {
+                        return None;
+                    };
+                    let calibration = match settings
+                        .camera_info_topic
+                        .as_deref()
+                        .filter(|t| !t.is_empty())
+                    {
+                        None => Err("No CameraInfo topic found".to_string()),
+                        Some(name) => match state.cameras.get(name) {
+                            Some(CameraTopic {
+                                latest: Camera::Calibration(Ok(c)),
+                                version,
+                                ..
+                            }) => Ok((Arc::clone(c), *version)),
+                            Some(CameraTopic {
+                                latest: Camera::Calibration(Err(why)),
+                                ..
+                            }) => Err(format!("The CameraInfo on `{name}` cannot be read: {why}")),
+                            _ => Err(format!("No CameraInfo received on `{name}`")),
+                        },
+                    };
+                    Some((
+                        (*topic).clone(),
+                        Arc::clone(kept),
+                        camera.version,
+                        calibration,
+                    ))
+                })
+                .collect()
+        };
+        let mut picture_drawings: HashMap<String, (String, Result<PictureDrawing, String>)> =
+            HashMap::new();
+        for (topic, kept, version, calibration) in &pictures {
+            let settings = &question.topics[topic.as_str()];
+            let projection = settings.projection();
+            let tint = settings.colour(Rgba([255, 255, 255, 255]));
+            let made = match calibration {
+                Ok((calibration, calibration_version)) => {
+                    let key = format!("{calibration_version}:{projection:?}:{tint:?}");
+                    let drawing = kept.drawing(calibration, &key, &projection, tint);
+                    (format!("{version}:{key}"), Ok(drawing))
+                }
+                Err(why) => (format!("{version}:none"), Err(why.clone())),
+            };
+            picture_drawings.insert(topic.clone(), made);
+        }
+
         let mut guard = lock(&self.state);
         let state = &mut *guard;
         let now = now_ns();
@@ -879,11 +1172,21 @@ impl ThreeD {
             let offered = self.source.topic(topic);
             let schema = offered.as_ref().map(|t| t.schema.clone());
             let kind = schema.as_deref().and_then(SceneKind::of);
+            let camera = schema.as_deref().and_then(|s| {
+                if scene::is_picture(s) {
+                    Some("image")
+                } else if scene::is_calibration(s) {
+                    Some("camera_info")
+                } else {
+                    None
+                }
+            });
             let mut problems: Vec<String> = Vec::new();
             let mut fields: Vec<Json> = Vec::new();
             let (mut points, mut of) = (0usize, 0usize);
             if let Some(schema) = schema.as_deref()
                 && kind.is_none()
+                && camera.is_none()
             {
                 problems.push(format!("`{schema}` is not a message the 3D panel draws"));
             }
@@ -906,7 +1209,47 @@ impl ThreeD {
             }
             let mut groups: Vec<Cow<'_, Group>> = Vec::new();
             let mut version = String::from("none");
-            if shown && let Some(held) = held {
+            let held_camera = state.cameras.get(topic.as_str());
+            if shown && let Some((key, made)) = picture_drawings.get(topic.as_str()) {
+                version = format!("picture:{key}");
+                match made {
+                    Ok(made) => match made.as_ref() {
+                        Ok(group) => groups.push(Cow::Borrowed(group)),
+                        Err(why) => problems.push(why.clone()),
+                    },
+                    Err(why) => problems.push(why.clone()),
+                }
+            } else if shown
+                && let Some(CameraTopic {
+                    latest: Camera::Calibration(calibration),
+                    version: made,
+                    ..
+                }) = held_camera
+            {
+                let projection = settings.projection();
+                let colour = settings.colour(FRUSTUM);
+                let width = settings
+                    .width
+                    .filter(|w| w.is_finite() && *w > 0.0)
+                    .map_or(FRUSTUM_WIDTH, |w| w as f32);
+                version = format!("frustum:{made}:{projection:?}:{colour:?}:{width}");
+                match calibration.as_ref().map_err(Clone::clone).and_then(|c| {
+                    CameraModel::new(c)
+                        .map(|m| (c, m))
+                        .map_err(|e| e.to_string())
+                }) {
+                    Ok((c, model)) => {
+                        groups.push(Cow::Owned(scene::frustum(
+                            c,
+                            &model,
+                            &projection,
+                            width,
+                            colour,
+                        )));
+                    }
+                    Err(why) => problems.push(format!("The CameraInfo cannot be drawn: {why}")),
+                }
+            } else if shown && let Some(held) = held {
                 if held.holds_markers() {
                     let made = held.held.drawing(now, budget);
                     let primitives: usize = made.groups.iter().map(primitive_count).sum();
@@ -984,8 +1327,8 @@ impl ThreeD {
             topics_json.push(json!({
                 "topic": topic,
                 "schema": schema,
-                "kind": kind.map(kind_name),
-                "messages": held.map_or(0, |h| h.messages),
+                "kind": kind.map(kind_name).or(camera),
+                "messages": held.map_or(0, |h| h.messages) + held_camera.map_or(0, |c| c.messages),
                 "points": points,
                 "of": of,
                 "fields": fields,
@@ -1176,6 +1519,50 @@ fn primitive_count(group: &Group) -> usize {
         + group.grids.len()
 }
 
+/// A colour as Foxglove writes one in its settings: `#rgb`, `#rrggbb`, `#rrggbbaa`, or
+/// `rgba(r, g, b, a)` with `a` from 0 to 1.
+fn parse_colour(text: &str) -> Option<Rgba> {
+    let text = text.trim();
+    if let Some(hex) = text.strip_prefix('#') {
+        let digit = |i: usize, n: usize| u8::from_str_radix(hex.get(i..i + n)?, 16).ok();
+        return match hex.len() {
+            3 => Some(Rgba([
+                digit(0, 1)? * 17,
+                digit(1, 1)? * 17,
+                digit(2, 1)? * 17,
+                255,
+            ])),
+            6 => Some(Rgba([digit(0, 2)?, digit(2, 2)?, digit(4, 2)?, 255])),
+            8 => Some(Rgba([
+                digit(0, 2)?,
+                digit(2, 2)?,
+                digit(4, 2)?,
+                digit(6, 2)?,
+            ])),
+            _ => None,
+        };
+    }
+    let inner = text
+        .strip_prefix("rgba(")
+        .or_else(|| text.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let parts: Vec<f64> = inner
+        .split(',')
+        .map(|p| p.trim().parse::<f64>().ok())
+        .collect::<Option<_>>()?;
+    let channel = |v: f64| v.clamp(0.0, 255.0).round() as u8;
+    match parts.as_slice() {
+        [r, g, b] => Some(Rgba([channel(*r), channel(*g), channel(*b), 255])),
+        [r, g, b, a] => Some(Rgba([
+            channel(*r),
+            channel(*g),
+            channel(*b),
+            channel(a * 255.0),
+        ])),
+        _ => None,
+    }
+}
+
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1327,6 +1714,7 @@ impl Processor for ThreeD {
         state.published.clear();
         state.joints = None;
         state.topics.clear();
+        state.cameras.clear();
         state.refused.clear();
         state.placement = Placement::new();
         state.fallback_frame = None;
@@ -1609,6 +1997,217 @@ mod tests {
         let (head, _) = drawing(&*three_d, asking(&["/sonar"]));
 
         assert_eq!(head["fixedFrame"], "sonar");
+    }
+
+    fn calibration_topic() -> Arc<Topic> {
+        testing::json_topic("/cam/info", "foxglove.CameraCalibration")
+    }
+
+    fn picture_topic() -> Arc<Topic> {
+        testing::json_topic("/cam/image", "foxglove.RawImage")
+    }
+
+    /// A 4 × 2 camera in `cam` whose focal length is 2 pixels, so its picture's corners
+    /// on the plane a metre out are at x ±1, y ±0.5.
+    fn calibration(fx: f64) -> Message {
+        let data = json!({
+            "timestamp": {"sec": 1, "nsec": 0},
+            "frame_id": "cam",
+            "width": 4,
+            "height": 2,
+            "distortion_model": "",
+            "D": [],
+            "K": [fx, 0, 2, 0, fx, 1, 0, 0, 1],
+            "R": [1, 0, 0, 0, 1, 0, 0, 0, 1],
+            "P": [fx, 0, 2, 0, 0, fx, 1, 0, 0, 0, 1, 0],
+        });
+        testing::message(
+            &calibration_topic(),
+            1_000_000_000,
+            data.to_string().into_bytes(),
+        )
+    }
+
+    /// A 4 × 2 picture in `cam`, every pixel the colour (10, 20, 30).
+    fn picture() -> Message {
+        let pixels: Vec<u8> = [10, 20, 30].repeat(8);
+        let data = json!({
+            "timestamp": {"sec": 1, "nsec": 0},
+            "frame_id": "cam",
+            "width": 4,
+            "height": 2,
+            "encoding": "rgb8",
+            "step": 12,
+            "data": pixels,
+        });
+        testing::message(
+            &picture_topic(),
+            1_000_000_000,
+            data.to_string().into_bytes(),
+        )
+    }
+
+    fn cameras() -> (crate::source::Feed, Arc<dyn Processor>) {
+        let feed = testing::feed();
+        feed.open(
+            Some("ws://robot:8765".into()),
+            None,
+            vec![calibration_topic(), picture_topic(), tf_topic()],
+        );
+        let three_d = make(&testing::context(&feed));
+        (feed, three_d)
+    }
+
+    fn asking_cameras(picture: Json, info: Json) -> Json {
+        json!({
+            "topics": {"/cam/image": picture, "/cam/info": info},
+            "urdf": {"visible": false},
+        })
+    }
+
+    #[test]
+    fn calibration_should_be_drawn_as_its_frustum_in_its_frame() {
+        let (_feed, three_d) = cameras();
+        three_d.take(&[calibration(2.0)]);
+
+        let (head, poses) = drawing(
+            &*three_d,
+            asking_cameras(
+                json!({"visible": false}),
+                json!({"visible": true, "distance": 1, "planarProjectionFactor": 1}),
+            ),
+        );
+
+        let info = &head["topics"][1];
+        assert_eq!(info["topic"], "/cam/info");
+        assert_eq!(info["kind"], "camera_info");
+        assert_eq!(info["messages"], 1);
+        assert_eq!(info["problems"], json!([]));
+        assert_eq!(head["sections"][1]["groups"], 1);
+        assert_eq!(head["fixedFrame"], "cam");
+        assert_eq!(poses.len(), 1);
+    }
+
+    #[test]
+    fn same_calibration_again_should_leave_the_frustum_as_it_was() {
+        let (_feed, three_d) = cameras();
+        three_d.take(&[calibration(2.0)]);
+        let asked = asking_cameras(json!({"visible": false}), json!({"visible": true}));
+        let (first, _) = drawing(&*three_d, asked.clone());
+
+        three_d.take(&[calibration(2.0)]);
+        let (again, _) = drawing(&*three_d, asked.clone());
+        three_d.take(&[calibration(3.0)]);
+        let (other, _) = drawing(&*three_d, asked);
+
+        assert_eq!(again["topics"][1]["messages"], 2);
+        assert_eq!(
+            again["sections"][1]["version"],
+            first["sections"][1]["version"]
+        );
+        assert_ne!(
+            other["sections"][1]["version"],
+            first["sections"][1]["version"]
+        );
+    }
+
+    #[test]
+    fn picture_should_be_drawn_by_the_calibration_its_settings_name() {
+        let (_feed, three_d) = cameras();
+        three_d.take(&[calibration(2.0), picture()]);
+
+        let bytes = testing::ask_binary(
+            &*three_d,
+            asking_cameras(
+                json!({"visible": true, "cameraInfoTopic": "/cam/info", "color": "#ffffff"}),
+                json!({"visible": false}),
+            ),
+        );
+        let (head, _) = drawing(
+            &*three_d,
+            asking_cameras(
+                json!({"visible": true, "cameraInfoTopic": "/cam/info"}),
+                json!({"visible": false}),
+            ),
+        );
+
+        let image = &head["topics"][0];
+        assert_eq!(image["kind"], "image");
+        assert_eq!(image["problems"], json!([]));
+        assert_eq!(head["sections"][0]["groups"], 1);
+        // The picture's pixels are in the drawing, as RGBA.
+        let pixels = [10u8, 20, 30, 255].repeat(8);
+        assert!(bytes.windows(pixels.len()).any(|w| w == pixels.as_slice()));
+    }
+
+    #[test]
+    fn picture_should_say_when_its_calibration_has_not_come() {
+        let (_feed, three_d) = cameras();
+        three_d.take(&[picture()]);
+
+        let (head, _) = drawing(
+            &*three_d,
+            asking_cameras(
+                json!({"visible": true, "cameraInfoTopic": "/cam/info"}),
+                json!({"visible": false}),
+            ),
+        );
+
+        assert_eq!(
+            head["topics"][0]["problems"],
+            json!(["No CameraInfo received on `/cam/info`"])
+        );
+        assert_eq!(head["sections"][0]["groups"], 0);
+    }
+
+    #[test]
+    fn picture_should_say_when_no_calibration_topic_is_named() {
+        let (_feed, three_d) = cameras();
+        three_d.take(&[picture()]);
+
+        let (head, _) = drawing(
+            &*three_d,
+            asking_cameras(json!({"visible": true}), json!({"visible": false})),
+        );
+
+        assert_eq!(
+            head["topics"][0]["problems"],
+            json!(["No CameraInfo topic found"])
+        );
+    }
+
+    #[test]
+    fn calibration_foxglove_cannot_place_should_say_why() {
+        let (_feed, three_d) = cameras();
+        let mut fisheye = calibration(2.0);
+        let mut value: Json = serde_json::from_slice(&fisheye.data).expect("JSON");
+        value["distortion_model"] = json!("equidistant");
+        fisheye.data = value.to_string().into_bytes().into();
+        three_d.take(&[fisheye]);
+
+        let (head, _) = drawing(
+            &*three_d,
+            asking_cameras(json!({"visible": false}), json!({"visible": true})),
+        );
+
+        let problems = head["topics"][1]["problems"].to_string();
+        assert!(problems.contains("equidistant"), "{problems}");
+    }
+
+    #[test]
+    fn parse_colour_should_read_foxglove_hex_and_rgba() {
+        assert_eq!(parse_colour("#ffffff"), Some(Rgba([255, 255, 255, 255])));
+        assert_eq!(parse_colour("#0a141e80"), Some(Rgba([10, 20, 30, 128])));
+        assert_eq!(parse_colour("#f00"), Some(Rgba([255, 0, 0, 255])));
+        assert_eq!(
+            parse_colour("rgba(124, 107, 255, 1)"),
+            Some(Rgba([124, 107, 255, 255]))
+        );
+        assert_eq!(
+            parse_colour("rgba(0, 0, 0, 0.5)"),
+            Some(Rgba([0, 0, 0, 128]))
+        );
+        assert_eq!(parse_colour("teal"), None);
     }
 
     /// A drawing answer with a frame tree, a topic placed through it, one that nothing

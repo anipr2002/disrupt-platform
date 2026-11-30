@@ -6,6 +6,7 @@
 
 import type { ThreeDConfig } from "./3d/config";
 import { isDrawn, kindOf } from "./3d/config";
+import { AUDIO_SCHEMAS, type AudioConfig } from "./audio/audio";
 import type { CallServiceConfig } from "./call-service";
 import {
   type Dropped,
@@ -117,6 +118,14 @@ const topicPath = <Config extends { topicPath: string }>(): Hooks<Config> => ({
 });
 export const rawMessagesHooks = topicPath<RawMessagesConfig>();
 export const tableHooks = topicPath<TableConfig>();
+
+export const audioHooks: Hooks<AudioConfig> = {
+  describe: (config) => text(config.topic) ?? null,
+  acceptDrop: (config, dropped) =>
+    dropped.path || !schemaIn(dropped.schema, AUDIO_SCHEMAS)
+      ? null
+      : { ...config, topic: dropped.topic },
+};
 
 export const imageHooks: Hooks<ImageConfig> = {
   describe: (config) => topicOf(config) || null,

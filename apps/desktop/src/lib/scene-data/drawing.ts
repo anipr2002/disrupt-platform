@@ -10,7 +10,7 @@
 
 const MAGIC = 0x4e435344; // "DSCN"
 /** The version of the layout this reader reads. */
-export const SCENE_DATA_VERSION = 1;
+export const SCENE_DATA_VERSION = 2;
 
 const CUBES = 1;
 const SPHERES = 2;
@@ -21,6 +21,7 @@ const TEXTS = 6;
 const MODELS = 7;
 const POINTS = 8;
 const GRID = 9;
+const PICTURE = 10;
 
 /** Bytes one instance takes. */
 export const INSTANCE_BYTES = 56;
@@ -160,6 +161,24 @@ export interface Grid {
   cells: GridCells;
 }
 
+/**
+ * A camera's picture on a surface: a mesh of `columns × rows` cells, its vertices row by
+ * row from the picture's top left, and the picture stretched across it.
+ */
+export interface Picture {
+  owner: number;
+  width: number;
+  height: number;
+  columns: number;
+  rows: number;
+  /** What the picture is multiplied by, RGBA bytes. */
+  tint: Uint8Array;
+  /** x, y and z of each of `(columns + 1) × (rows + 1)` vertices. */
+  positions: Float32Array;
+  /** RGBA of each pixel, row 0 the top. */
+  pixels: Uint8Array;
+}
+
 /** Everything in one frame at one stamp. */
 export interface Group {
   frameId: string;
@@ -179,6 +198,7 @@ export interface Group {
   models: Model[];
   points: Points[];
   grids: Grid[];
+  pictures: Picture[];
 }
 
 export interface Drawing {
@@ -441,6 +461,18 @@ function grid(c: Cursor): Grid {
   };
 }
 
+function picture(c: Cursor): Picture {
+  const owner = c.u32();
+  const width = c.u32();
+  const height = c.u32();
+  const columns = c.u32();
+  const rows = c.u32();
+  const tint = c.bytes(4);
+  const positions = c.floats((columns + 1) * (rows + 1) * 3);
+  const pixels = c.bytes(width * height * 4);
+  return { owner, width, height, columns, rows, tint, positions, pixels };
+}
+
 function group(c: Cursor): Group {
   const frameId = c.string();
   const stampSec = c.i64();
@@ -473,6 +505,7 @@ function group(c: Cursor): Group {
     models: [],
     points: [],
     grids: [],
+    pictures: [],
   };
   for (let i = c.u32(); i > 0; i--) {
     const tag = c.u32();
@@ -506,6 +539,9 @@ function group(c: Cursor): Group {
         break;
       case GRID:
         out.grids.push(grid(body));
+        break;
+      case PICTURE:
+        out.pictures.push(picture(body));
         break;
       // A section this reader does not know is skipped by its length.
     }

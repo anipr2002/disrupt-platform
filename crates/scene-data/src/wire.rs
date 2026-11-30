@@ -8,7 +8,7 @@
 //! ```text
 //! header
 //!      0  4  magic            "DSCN" (0x4e435344 read as a u32)
-//!      4  4  version          1
+//!      4  4  version          2
 //!      8  4  group count
 //!     12  4  problem count
 //!     16     problems         strings
@@ -85,6 +85,16 @@
 //!            cells            occupancy: u8 × 4 × 256 palette, then u8 × width × height
 //!                             and zeros to four; values: f32 × width × height;
 //!                             RGBA: u8 × 4 × width × height
+//! tag 10 picture
+//!      0  4  owner
+//!      4  4  width            pixels across
+//!      8  4  height           rows of pixels
+//!     12  4  columns          cells across the mesh
+//!     16  4  rows             cells down the mesh
+//!     20  4  tint             u8 × 4
+//!     24     positions        f32 × 3 × (columns + 1) × (rows + 1), row by row from
+//!                             the picture's top left
+//!            pixels           u8 × 4 × width × height, row 0 the top
 //! ```
 //!
 //! The renderer's reader is `apps/desktop/src/lib/scene-data/drawing.ts`. Change both
@@ -99,7 +109,7 @@ use crate::drawing::{GridCells, Group, Instance, LineKind, PointColours, Rgba, V
 pub const MAGIC: u32 = u32::from_le_bytes(*b"DSCN");
 
 /// The version of the layout.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Section tags.
 const CUBES: u32 = 1;
@@ -111,6 +121,7 @@ const TEXTS: u32 = 6;
 const MODELS: u32 = 7;
 const POINTS: u32 = 8;
 const GRID: u32 = 9;
+const PICTURE: u32 = 10;
 
 /// A buffer being written.
 struct Out(Vec<u8>);
@@ -220,6 +231,10 @@ fn group_estimate(g: &Group) -> usize {
             .iter()
             .map(|grid| grid.width as usize * grid.height as usize * 4 + 1100)
             .sum::<usize>()
+        + g.pictures
+            .iter()
+            .map(|p| p.pixels.len() + p.positions.len() * 4 + 32)
+            .sum::<usize>()
 }
 
 fn sections(group: &Group) -> usize {
@@ -233,6 +248,7 @@ fn sections(group: &Group) -> usize {
         + group.triangles.len()
         + group.points.len()
         + group.grids.len()
+        + group.pictures.len()
 }
 
 fn write_group(out: &mut Out, group: &Group) {
@@ -390,6 +406,22 @@ fn write_group_at(out: &mut Out, group: &Group, pose: &Pose) {
             }
         });
     }
+    for picture in &group.pictures {
+        out.section(PICTURE, |out| {
+            for v in [
+                picture.owner,
+                picture.width,
+                picture.height,
+                picture.columns,
+                picture.rows,
+            ] {
+                out.u32(v);
+            }
+            out.rgba(picture.tint);
+            out.f32s(&picture.positions);
+            out.0.extend_from_slice(&picture.pixels);
+        });
+    }
 }
 
 fn write_instance(out: &mut Out, i: &Instance) {
@@ -416,7 +448,7 @@ fn write_colours(out: &mut Out, colours: &VertexColours) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drawing::{Grid, Lines, Model, PointField, Points, Text, Triangles};
+    use crate::drawing::{Grid, Lines, Model, Picture, PointField, Points, Text, Triangles};
     use disrupt_clouds::Time;
 
     fn instance(n: f32, colour: [u8; 4]) -> Instance {
@@ -637,6 +669,19 @@ mod tests {
                 "colour",
             ),
         ];
+        // A picture two pixels by one on a mesh of one cell, its corners a metre away.
+        group.pictures = vec![Picture {
+            owner: 2,
+            width: 2,
+            height: 1,
+            columns: 1,
+            rows: 1,
+            tint: Rgba([255, 255, 255, 200]),
+            positions: vec![
+                -0.5, -0.25, 1.0, 0.5, -0.25, 1.0, -0.5, 0.25, 1.0, 0.5, 0.25, 1.0,
+            ],
+            pixels: vec![255, 0, 0, 255, 0, 0, 255, 255],
+        }];
         let empty = Group::new("bäse", Time { sec: -1, nsec: 0 });
         Drawing {
             groups: vec![group, empty],
