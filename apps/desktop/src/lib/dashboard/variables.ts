@@ -188,3 +188,42 @@ export class VariableStore {
     for (const listener of this.listeners) listener();
   }
 }
+
+/** What a variable's value is, in words, as the Variables list says it. */
+export function kindOf(value: unknown): string {
+  if (typeof value === "number") return "number";
+  if (typeof value === "boolean") return "boolean";
+  if (typeof value === "string") return "text";
+  if (Array.isArray(value)) return "list";
+  if (value === null) return "null";
+  return "object";
+}
+
+/** A value as it is written to be edited: JSON, but text bare where it reads as text. */
+export function textOfValue(value: unknown): string {
+  if (typeof value === "string") {
+    const read = valueOfText(value);
+    return typeof read === "string" && read === value
+      ? value
+      : JSON.stringify(value);
+  }
+  return JSON.stringify(value) ?? "";
+}
+
+/**
+ * What a person typed as a value: JSON where it is JSON (`2`, `true`, `"a"`, `[1, 2]`,
+ * `{"x": 1}`), else the text as typed, so `robot1` needs no quotes.
+ */
+export function valueOfText(text: string): unknown {
+  const trimmed = text.trim();
+  if (trimmed === "") return "";
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+/** Whether `name` can be named in a message path, as `$name`. */
+export const isVariableName = (name: string): boolean =>
+  /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);

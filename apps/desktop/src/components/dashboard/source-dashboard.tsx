@@ -49,6 +49,7 @@ import { PanelDashboard, type PanelDashboardHandle } from "./panel-dashboard";
 import { BRIDGE_PANELS } from "./panel-menu";
 import { PlotPanel, Plots, PlotsLayer } from "./plots";
 import { DashboardSwitcher } from "./switcher";
+import { VariablesPopover } from "./variables-popover";
 
 const NO_VARIABLES: Variables = {};
 
@@ -425,6 +426,12 @@ export const SourceDashboard = forwardRef<
         <PlusIcon className="size-3.5" />
         Add panel
       </button>
+      {shown && (
+        <VariablesPopover
+          variables={shown.globalVariables ?? NO_VARIABLES}
+          onChange={changeVariables}
+        />
+      )}
       {state.problem && (
         <span className="min-w-0 truncate text-[13px] text-zinc-500">
           {state.problem}
