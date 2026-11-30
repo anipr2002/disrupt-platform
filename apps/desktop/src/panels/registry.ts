@@ -18,7 +18,11 @@
  *      drawn; given the source's topics where there are any, for a tree that lists
  *      them as Foxglove's Map does;
  *    - `load`: `() => import("./<type>-panel")`, its component, fetched with
- *      `next/dynamic` the first time a dashboard shows one.
+ *      `next/dynamic` the first time a dashboard shows one;
+ *    - `describe(config)`, optional: the topic or path it shows, for its title
+ *      (`Raw Messages · /odom`);
+ *    - `acceptDrop(config, dropped)`, optional: its settings with a topic or path dragged
+ *      onto it, or null when it cannot use it (`describe.ts` has the helpers).
  * 3. Its component takes `{ context }` (`PanelProps`, `context.ts`): its settings and
  *    `setConfig`, the source's topics, the moment shown, and `data`, through which it
  *    says which topics it wants and asks its own Rust processor for what it draws, sized
@@ -36,6 +40,7 @@
 import uFuzzy from "@leeoniya/ufuzzy";
 import type { ComponentType } from "react";
 import type { PanelProps, SourceKind, Topic } from "./context";
+import type { Dropped } from "./describe";
 import { foxgloveName } from "./names";
 import type { SettingsTree } from "./settings";
 
@@ -57,6 +62,17 @@ export interface PanelDefinition<
   settings: (config: Config, topics?: readonly Topic[]) => SettingsTree;
   /** Its component, fetched the first time a dashboard shows one. */
   load: () => Promise<{ default: ComponentType<PanelProps<Config>> }>;
+  /**
+   * What it shows, in a few words for its title beside its name, such as the topic or
+   * path it reads (`/odom`, `/odom.twist.twist.linear.x +2`); null when it shows nothing
+   * chosen yet, or nothing one topic names.
+   */
+  describe?: (config: Config) => string | null;
+  /**
+   * Its settings with a topic or message path dropped on it (`describe.ts`): Plot adds a
+   * series, a panel of one topic takes it; null when it cannot use what was dropped.
+   */
+  acceptDrop?: (config: Config, dropped: Dropped) => Config | null;
 }
 
 /** A definition of any panel, as the list holds them. */
@@ -131,4 +147,39 @@ export function configOf<Config extends object>(
   kept: Record<string, unknown>,
 ): Config {
   return { ...structuredClone(definition.defaultConfig), ...kept } as Config;
+}
+
+/**
+ * What a panel is called on its tab: a title Foxglove's layout gave it
+ * (`foxglovePanelTitle`), else its name, and what it shows (`describe`), if anything.
+ */
+export function headingOf(
+  panels: readonly AnyPanel[],
+  type: string,
+  kept: Record<string, unknown>,
+): { name: string; shows: string | null } {
+  const own = kept.foxglovePanelTitle;
+  if (typeof own === "string" && own.trim() !== "")
+    return { name: own.trim(), shows: null };
+  const definition = findDefinition(panels, type);
+  const name = definition?.title ?? foxgloveName(type);
+  if (!definition?.describe) return { name, shows: null };
+  try {
+    return { name, shows: definition.describe(configOf(definition, kept)) };
+  } catch {
+    // A layout's settings of a shape the panel does not expect name nothing.
+    return { name, shows: null };
+  }
+}
+
+/** The settings of a panel of `type` with `dropped` on it, or null when it cannot use it. */
+export function dropOnto(
+  panels: readonly AnyPanel[],
+  type: string,
+  kept: Record<string, unknown>,
+  dropped: Dropped,
+): Record<string, unknown> | null {
+  const definition = findDefinition(panels, type);
+  if (!definition?.acceptDrop) return null;
+  return definition.acceptDrop(configOf(definition, kept), dropped);
 }

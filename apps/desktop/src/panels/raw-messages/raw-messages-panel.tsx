@@ -2,8 +2,14 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { TriangleArrowRight2Icon } from "@/components/icons/bulk.generated";
+import {
+  askThroughPanel,
+  PathField,
+  PathStart,
+} from "@/components/live/path-field";
 import { RawRenderer } from "@/components/live/raw-renderer";
-import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import { NUMBER } from "@/components/ui/styles";
+import { startTopicDrag } from "@/lib/dashboard/topic-drag";
 import {
   type MessageNode,
   type Opened,
@@ -50,8 +56,12 @@ export default function RawMessagesPanel({
     typeof config.topicPath === "string" ? config.topicPath : "",
   );
   const asked = useMemo(() => readPath(topicPath), [topicPath]);
+  const ask = useMemo(() => askThroughPanel(data), [data]);
   const stepsKey = JSON.stringify(asked.steps);
 
+  const schemaOf = useRef((_: string): string => "");
+  schemaOf.current = (name) =>
+    context.topics.find((t) => t.name === name)?.schemaName ?? "";
   const treeRef = useRef<HTMLDivElement>(null);
   const iconRef = useRef<HTMLSpanElement>(null);
   const headRef = useRef<HTMLParagraphElement>(null);
@@ -96,6 +106,29 @@ export default function RawMessagesPanel({
       return [...openedForSteps(steps), ...inPart];
     };
 
+    // A field's name dragged out carries its path, onto a Plot or the dashboard.
+    const press = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      const row = target?.closest<HTMLElement>('[role="treeitem"]');
+      if (!row || !target?.closest("[data-label]")) return;
+      // A name is grabbed, not selected; values stay selectable to copy.
+      event.preventDefault();
+      const key = row.dataset.key ?? "";
+      const inPart = key === "" ? [] : key.split("\u0001");
+      const path = [
+        ...steps.map(String),
+        ...(wrapped ? inPart.slice(1) : inPart),
+      ]
+        .map((step) => (/^\d+$/.test(step) ? `[${step}]` : `.${step}`))
+        .join("");
+      startTopicDrag(event, {
+        topic,
+        schema: schemaOf.current(topic),
+        path: `${topic}${path}`,
+        numeric: row.dataset.kind === "number" || row.dataset.kind === "bool",
+      });
+    };
+    tree.addEventListener("pointerdown", press);
     data.want([topic]);
     const restarts = (
       data as { onRestart?: (listener: () => void) => () => void }
@@ -170,39 +203,37 @@ export default function RawMessagesPanel({
       restarted?.();
       if (timer) clearTimeout(timer);
       cancelAnimationFrame(frame);
+      tree.removeEventListener("pointerdown", press);
       renderer.dispose();
     };
   }, [data, asked.topic, stepsKey]);
 
   if (asked.topic === "") {
-    const choices = context.topics.slice(0, 12);
     return (
-      <div className="flex size-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <p className="text-[13px] text-pretty text-zinc-500">
-          {choices.length > 0
-            ? "Choose a topic."
-            : "The source has no topics yet."}
-        </p>
-        <div className="flex max-w-md flex-wrap justify-center gap-1.5">
-          {choices.map((choice) => (
-            <button
-              key={choice.name}
-              type="button"
-              onClick={() =>
-                setConfig((now) => ({ ...now, topicPath: choice.name }))
-              }
-              className={`${PILL_BUTTON} bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200 ${FOCUS}`}
-            >
-              {choice.name}
-            </button>
-          ))}
-        </div>
-      </div>
+      <PathStart
+        words="Show a topic's latest message, or a part of it."
+        wants="any"
+        ask={ask}
+        topics={context.topics}
+        most={12}
+        onCommit={(next) => setConfig((now) => ({ ...now, topicPath: next }))}
+      />
     );
   }
 
   return (
     <div data-testid="raw-messages" className="flex size-full flex-col">
+      {/* The topic or path shown, changed in place, as in Foxglove's panel. */}
+      <div className="shrink-0 px-2 pt-2">
+        <PathField
+          value={typeof config.topicPath === "string" ? config.topicPath : ""}
+          wants="any"
+          ask={ask}
+          testId="raw-path"
+          panelFocus
+          onCommit={(next) => setConfig((now) => ({ ...now, topicPath: next }))}
+        />
+      </div>
       <span ref={iconRef} hidden>
         <TriangleArrowRight2Icon className="size-2.5" />
       </span>
@@ -223,7 +254,7 @@ export default function RawMessagesPanel({
         role="tree"
         aria-label={`Latest message on ${topicPath}`}
         data-testid="raw-tree"
-        className="min-h-0 flex-1 overflow-auto pb-3"
+        className="min-h-0 flex-1 overflow-auto pb-3 [&_[data-label]]:cursor-grab"
       />
     </div>
   );

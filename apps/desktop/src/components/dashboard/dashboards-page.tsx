@@ -24,6 +24,7 @@ import {
   removePanel,
 } from "@/lib/dashboard/layout";
 import { freshPanelId, type Offer, panelTitle } from "@/lib/dashboard/panels";
+import { spotFor } from "@/lib/dashboard/placement";
 import { DashboardStore } from "@/lib/dashboard/store";
 import type {
   DataLink,
@@ -269,11 +270,10 @@ export function DashboardsPage({
       ...chosen,
       id: freshPanelId(chosen.kind, now, randomId),
     } as Panel;
-    // Beside the panel the keyboard is in, along its longer side.
+    // Beside the panel the keyboard is in, else the largest, along its longer side.
     const near = focused && findPanel(now, focused) ? focused : null;
-    const rect = near ? placedRef.current?.panels.get(near) : undefined;
-    const zone = rect && rect.height > rect.width ? "bottom" : "right";
-    changeLayout(addPanel(now, panel, near, zone));
+    const spot = spotFor(placedRef.current, near);
+    changeLayout(addPanel(now, panel, spot.near, spot.zone));
     setFocused(panel.id);
   };
 

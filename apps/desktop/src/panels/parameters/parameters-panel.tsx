@@ -196,6 +196,8 @@ export default function ParametersPanel({
                     <td className="px-3 py-0.5">
                       <input
                         aria-label={`Value of ${p.name}`}
+                        // The whole value under the pointer; the field cuts it with an ellipsis.
+                        title={isEditing ? undefined : typedOf(p.value)}
                         value={isEditing ? editing.typed : typedOf(p.value)}
                         spellCheck={false}
                         onFocus={() =>
@@ -220,7 +222,7 @@ export default function ParametersPanel({
                           }
                         }}
                         className={clsx(
-                          "h-6 w-full rounded-md bg-transparent px-1.5 text-[12px] text-zinc-900 hover:bg-zinc-50 focus:bg-zinc-100",
+                          "h-6 w-full text-ellipsis rounded-md bg-transparent px-1.5 text-[12px] text-zinc-900 hover:bg-zinc-50 focus:bg-zinc-100",
                           recent && !isEditing && "bg-indigo-50",
                           NUMBER,
                           FOCUS,

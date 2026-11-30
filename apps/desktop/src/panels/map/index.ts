@@ -1,3 +1,4 @@
+import { mapHooks } from "../hooks";
 import { definePanel } from "../registry";
 import { DEFAULT_MAP, type MapConfig, settingsTree } from "./config";
 
@@ -16,5 +17,6 @@ export default definePanel<MapConfig>({
   sources: ["bridge", "rosbridge", "file"],
   defaultConfig: DEFAULT_MAP,
   settings: settingsTree,
+  ...mapHooks,
   load: () => import("./map-panel"),
 });

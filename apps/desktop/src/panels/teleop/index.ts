@@ -1,3 +1,4 @@
+import { teleopHooks } from "../hooks";
 import { definePanel } from "../registry";
 import type { Setting } from "../settings";
 import {
@@ -62,5 +63,6 @@ export default definePanel<TeleopConfig>({
       }),
     ),
   ],
+  ...teleopHooks,
   load: () => import("./teleop-panel"),
 });

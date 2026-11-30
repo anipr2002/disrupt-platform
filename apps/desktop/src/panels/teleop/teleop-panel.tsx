@@ -10,29 +10,33 @@ import {
   useState,
 } from "react";
 import {
-  ArrowDown2Icon,
-  ArrowLeft2Icon,
-  ArrowRight2Icon,
-  ArrowUp2Icon,
+  ArrowDown1Icon,
+  ArrowLeft1Icon,
+  ArrowRight1Icon,
+  ArrowUp1Icon,
 } from "@/components/icons/bulk.generated";
 import { FOCUS, NUMBER, PRESS } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import {
   type Direction,
+  drivenFields,
   KEYS,
   periodMs,
   type TeleopConfig,
   twistOf,
   twistSchema,
-  twistWords,
   ZERO,
 } from "./twist";
 
+/** A velocity with two decimals, a figure space holding a minus sign's room. */
+const speed = (value: number) =>
+  `${value < 0 ? "" : "\u2007"}${value.toFixed(2)}`;
+
 const ARROWS: Record<Direction, ComponentType<SVGProps<SVGSVGElement>>> = {
-  up: ArrowUp2Icon,
-  down: ArrowDown2Icon,
-  left: ArrowLeft2Icon,
-  right: ArrowRight2Icon,
+  up: ArrowUp1Icon,
+  down: ArrowDown1Icon,
+  left: ArrowLeft1Icon,
+  right: ArrowRight1Icon,
 };
 
 const PLACE: Record<Direction, string> = {
@@ -215,25 +219,45 @@ export default function TeleopPanel({ context }: PanelProps<TeleopConfig>) {
                 FOCUS,
               )}
             >
-              <Arrow className="size-5" />
+              <Arrow className="size-7" />
             </button>
           );
         })}
       </div>
-      <p className={`h-5 text-zinc-500 ${NUMBER}`} data-testid="teleop-sending">
-        {holding ? (
-          <span className="text-indigo-700">{twistWords(twist) || "zero"}</span>
-        ) : (
-          <span className="font-sans tracking-tight">
-            Hold an arrow key or button. Space or Esc stops, as Stop above does.
-          </span>
-        )}
+      {/* What is sent, always shown so nothing moves when a direction is held. */}
+      <p
+        data-testid="teleop-sending"
+        className="flex h-5 flex-wrap items-baseline justify-center gap-x-4 text-zinc-400"
+      >
+        {drivenFields(config).map((field) => {
+          const [part, axis] = field.split("-") as [
+            "linear" | "angular",
+            "x" | "y" | "z",
+          ];
+          const value = twist[part][axis];
+          return (
+            <span key={field} className="whitespace-nowrap">
+              {part}.{axis}{" "}
+              <span
+                className={clsx(
+                  NUMBER,
+                  holding && value !== 0 ? "text-indigo-700" : "text-zinc-900",
+                )}
+              >
+                {speed(value)}
+              </span>{" "}
+              {part === "linear" ? "m/s" : "rad/s"}
+            </span>
+          );
+        })}
       </p>
-      <p className="text-xs text-zinc-400">
+      <p className="text-center text-xs text-pretty text-zinc-400">
+        Hold an arrow key or button. Space or Esc stops, as Stop above does.
         Sent{" "}
         <span ref={sentCount} className={NUMBER}>
           0
         </span>
+        .
       </p>
       {refusal && (
         <p role="alert" className="w-full text-pretty text-red-700">

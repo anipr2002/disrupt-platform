@@ -1,3 +1,4 @@
+import { callServiceHooks } from "../hooks";
 import { definePanel } from "../registry";
 
 /** Foxglove's settings for its Service Call panel. */
@@ -51,5 +52,6 @@ export default definePanel<CallServiceConfig>({
     },
     { input: "text", key: "buttonTooltip", label: "Button tooltip" },
   ],
+  ...callServiceHooks,
   load: () => import("./call-service-panel"),
 });

@@ -1,3 +1,4 @@
+import { tableHooks } from "../hooks";
 import { ANY_SOURCE, definePanel } from "../registry";
 import type { TableConfig } from "./shape";
 
@@ -12,12 +13,12 @@ export default definePanel<TableConfig>({
   defaultConfig: { topicPath: "" },
   settings: () => [
     {
-      input: "text",
+      input: "path",
       key: "topicPath",
       label: "Message path",
-      placeholder: "/diagnostics.status",
       help: "A topic shows its whole message; a path into it, that part.",
     },
   ],
+  ...tableHooks,
   load: () => import("./table-panel"),
 });

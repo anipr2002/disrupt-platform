@@ -1,16 +1,13 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useEffect, useId, useState } from "react";
-import { PathField as MessagePathField } from "@/components/live/path-field";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
-  Autocomplete,
-  AutocompleteItem,
-  AutocompleteList,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-} from "@/components/ui/combobox";
+  askThrough,
+  type Choice,
+  PathField,
+  topicChoices,
+} from "@/components/live/path-field";
 import {
   Select,
   SelectContent,
@@ -22,6 +19,10 @@ import { FOCUS, NUMBER, PRESS } from "@/components/ui/styles";
 import type { DataLink } from "@/lib/datalink/client";
 import type { Topic } from "../context";
 import { type Field, shownValue, take } from "../settings";
+import { TF_SCHEMAS, type Frame as TreeFrame } from "../transform-tree/tree";
+
+/** What a number can be on its way to being typed: a sign, digits, a point, an exponent. */
+const NUMBER_SO_FAR = /^\s*[-+]?((\d+\.?\d*|\.\d*)([eE][-+]?\d*)?)?\s*$/;
 
 const INPUT = `h-8 w-full min-w-0 rounded-lg bg-zinc-100 px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 ${FOCUS}`;
 
@@ -35,14 +36,20 @@ export interface FieldProps {
   topics: readonly Topic[];
   /** The data link, to check message paths; none where the source has no topics. */
   link: DataLink | null;
+  /** The row of a list the field is in, if it is in one. */
+  row?: number;
 }
 
 /** One field of a panel's settings, its label beside it, drawn for its kind. */
 export function SettingsField(props: FieldProps) {
   const { field } = props;
   const id = useId();
+  // Paths, topics and frames take the whole width, their label above, as one field.
   const wide =
-    (field.input === "text" && field.multiline) || field.input === "path";
+    (field.input === "text" && field.multiline) ||
+    field.input === "path" ||
+    field.input === "topic" ||
+    field.input === "frame";
   return (
     <div
       data-testid="settings-field"
@@ -50,20 +57,25 @@ export function SettingsField(props: FieldProps) {
       data-input={field.input}
       className={clsx(
         "gap-x-3 gap-y-1 px-3 py-1.5",
-        wide ? "flex flex-col" : "grid grid-cols-[7rem_1fr] items-center",
+        wide
+          ? "flex flex-col"
+          : "grid grid-cols-[minmax(0,9fr)_minmax(0,11fr)] items-center",
       )}
     >
-      <label htmlFor={id} className="truncate text-[13px] text-zinc-500">
+      <label
+        htmlFor={id}
+        className="text-[13px] leading-snug text-pretty text-zinc-500"
+      >
         {field.label}
       </label>
       <div className="min-w-0">
         <Input {...props} id={id} />
-        {field.help && (
-          <p className="pt-1 text-[12px] text-pretty text-zinc-400">
-            {field.help}
-          </p>
-        )}
       </div>
+      {field.help && (
+        <p className="col-span-2 text-[12px] leading-snug text-pretty text-zinc-400">
+          {field.help}
+        </p>
+      )}
     </div>
   );
 }
@@ -86,6 +98,8 @@ function Input(props: FieldProps & { id: string }) {
       return <TopicInput {...props} />;
     case "path":
       return <PathInput {...props} />;
+    case "frame":
+      return <FrameInput {...props} />;
   }
 }
 
@@ -149,7 +163,7 @@ function NumberInput({
   const unit = field.input === "number" ? field.unit : undefined;
   return (
     <div>
-      <div className="flex items-center gap-1.5">
+      <div className="flex h-8 min-w-0 items-center rounded-lg bg-zinc-100 focus-within:ring-2 focus-within:ring-indigo-300">
         <input
           id={id}
           value={text}
@@ -158,6 +172,8 @@ function NumberInput({
           placeholder={field.input === "number" ? field.placeholder : undefined}
           aria-invalid={problem !== null}
           onChange={(event) => {
+            // Only what can become a number is let in, so letters never land here.
+            if (!NUMBER_SO_FAR.test(event.target.value)) return;
             setText(event.target.value);
             const taken = take(field, event.target.value);
             if (taken.ok) {
@@ -167,9 +183,13 @@ function NumberInput({
               setProblem(taken.problem);
             }
           }}
-          className={`${INPUT} ${NUMBER}`}
+          className={`h-full w-full min-w-0 flex-1 bg-transparent px-2.5 text-[13px] text-zinc-900 outline-none placeholder:font-sans placeholder:tracking-tight placeholder:text-zinc-400 ${NUMBER}`}
         />
-        {unit && <span className="text-[13px] text-zinc-400">{unit}</span>}
+        {unit && (
+          <span className="shrink-0 pr-2.5 text-[13px] text-zinc-400">
+            {unit}
+          </span>
+        )}
       </div>
       {problem && (
         <p
@@ -222,6 +242,7 @@ function SelectInput({
 }: FieldProps & { id: string }) {
   if (field.input !== "select") return null;
   const current = field.options.find((o) => o.value === value);
+  const fallback = field.options.find((o) => o.value === field.fallback);
   return (
     <Select<string | number | boolean>
       value={current ? current.value : null}
@@ -231,7 +252,9 @@ function SelectInput({
       items={field.options}
     >
       <SelectTrigger id={id}>
-        <SelectValue placeholder="Choose…" />
+        <SelectValue
+          placeholder={fallback ? `${fallback.label} (default)` : "Choose…"}
+        />
       </SelectTrigger>
       <SelectContent>
         {field.options.map((option) => (
@@ -250,14 +273,18 @@ function ColourInput({
   value,
   onChange,
   id,
+  row,
 }: FieldProps & { id: string }) {
   const kept = String(shownValue(field, value));
+  const automatic =
+    field.input === "colour" ? field.automatic?.(row ?? 0) : undefined;
   return (
     <ColourPair
       id={id}
       label={field.label}
       value={kept}
-      onChange={(next) => onChange(next)}
+      automatic={automatic}
+      onChange={(next) => onChange(next === "" ? undefined : next)}
     />
   );
 }
@@ -266,16 +293,19 @@ function ColourPair({
   id,
   label,
   value,
+  automatic,
   onChange,
 }: {
   id?: string;
   label: string;
   value: string;
+  /** The colour in use while none is chosen, shown in the swatch. */
+  automatic?: string;
   onChange: (value: string) => void;
 }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  const swatch = value.slice(0, 7) || "#000000";
+  const swatch = value.slice(0, 7) || automatic?.slice(0, 7) || "#000000";
   return (
     <div className="flex items-center gap-2">
       <label
@@ -283,7 +313,7 @@ function ColourPair({
           "relative size-6 shrink-0 cursor-pointer overflow-hidden rounded-md shadow-[inset_0_0_0_1px_rgba(0,0,0,0.1)]",
           PRESS,
         )}
-        style={{ backgroundColor: value || "transparent" }}
+        style={{ backgroundColor: value || automatic || "transparent" }}
       >
         <input
           type="color"
@@ -296,18 +326,23 @@ function ColourPair({
       <input
         id={id}
         value={text}
-        placeholder="#rrggbb"
+        placeholder={automatic ? "Automatic" : "#rrggbb"}
         spellCheck={false}
         autoComplete="off"
         onChange={(event) => {
           setText(event.target.value);
+          // Emptied: back to the automatic colour, where there is one.
+          if (event.target.value.trim() === "" && automatic) {
+            onChange("");
+            return;
+          }
           const taken = take(
             { input: "colour", key: "", label },
             event.target.value,
           );
           if (taken.ok) onChange(String(taken.value));
         }}
-        className={`${INPUT} ${NUMBER}`}
+        className={`${INPUT} ${NUMBER} placeholder:font-sans placeholder:tracking-tight`}
       />
     </div>
   );
@@ -340,7 +375,7 @@ function GradientInput({
   );
 }
 
-/** A topic of the source, offered by name; one of another schema is not offered. */
+/** A topic of the source, offered by name from those of the schemas it reads. */
 function TopicInput({
   field,
   value,
@@ -348,44 +383,29 @@ function TopicInput({
   topics,
   id,
 }: FieldProps & { id: string }) {
+  const schemas = field.input === "topic" ? field.schemas : undefined;
+  const choices = useMemo(
+    () => topicChoices(topics, schemas),
+    [topics, schemas],
+  );
   if (field.input !== "topic") return null;
-  const offered = field.schemas
-    ? topics.filter((t) => field.schemas?.includes(t.schemaName))
-    : topics;
   return (
-    <Autocomplete
-      items={offered}
-      itemToStringValue={(topic: Topic) => topic.name}
+    <PathField
+      id={id}
       value={String(shownValue(field, value) ?? "")}
-      onValueChange={(next) => onChange(next)}
-      openOnInputClick
-    >
-      <ComboboxInput
-        id={id}
-        placeholder="/topic"
-        spellCheck={false}
-        autoComplete="off"
-      />
-      <ComboboxContent>
-        <ComboboxEmpty>No topic of this kind matches.</ComboboxEmpty>
-        <AutocompleteList>
-          {(topic: Topic) => (
-            <AutocompleteItem key={topic.name} value={topic}>
-              <span className="min-w-0 flex-1 truncate">{topic.name}</span>
-              <span className="shrink-0 truncate text-[12px] text-zinc-400">
-                {topic.schemaName}
-              </span>
-            </AutocompleteItem>
-          )}
-        </AutocompleteList>
-      </ComboboxContent>
-    </Autocomplete>
+      onCommit={(next) => onChange(next === "" ? undefined : next)}
+      wants="topic"
+      choices={choices}
+      newWords={field.fresh ? "new topic" : "not offered yet"}
+      placeholder={field.placeholder}
+      label={field.label}
+    />
   );
 }
 
 /**
- * A message path. Where the source can check paths, it is typed in the same field a
- * plot's paths are, which Rust checks at each key; the path kept is shown above it.
+ * A message path, edited in place in the one field every panel asks for paths in,
+ * which Rust checks at each key where the source can check paths.
  */
 function PathInput({
   field,
@@ -394,41 +414,76 @@ function PathInput({
   link,
   id,
 }: FieldProps & { id: string }) {
-  const kept = String(shownValue(field, value) ?? "");
-  if (!link) {
-    return (
-      <input
-        id={id}
-        value={kept}
-        placeholder="/topic.field"
-        spellCheck={false}
-        autoComplete="off"
-        onChange={(event) => onChange(event.target.value)}
-        className={INPUT}
-      />
-    );
-  }
+  const ask = useMemo(() => (link ? askThrough(link) : null), [link]);
+  if (field.input !== "path") return null;
   return (
-    <div className="flex flex-col gap-1.5">
-      {kept && (
-        <div className="flex items-center gap-2">
-          <code className="min-w-0 flex-1 truncate font-mono text-[12px] tracking-normal text-zinc-900">
-            {kept}
-          </code>
-          <button
-            type="button"
-            onClick={() => onChange(undefined)}
-            className={`h-7 shrink-0 rounded-full px-2.5 text-[13px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PRESS} ${FOCUS}`}
-          >
-            Clear
-          </button>
-        </div>
-      )}
-      <MessagePathField
-        link={link}
-        onAdd={(path) => onChange(path)}
-        full={false}
-      />
-    </div>
+    <PathField
+      id={id}
+      value={String(shownValue(field, value) ?? "")}
+      onCommit={(next) => onChange(next)}
+      wants={field.numeric ? "number" : field.leaf ? "value" : "any"}
+      ask={ask}
+      placeholder={field.placeholder}
+      label={field.label}
+    />
+  );
+}
+
+/** How often the frames offered are asked for again while the field is shown. */
+const FRAMES_EVERY_MS = 2000;
+
+/** A coordinate frame, offered from the transforms the source has sent. */
+function FrameInput({
+  field,
+  value,
+  onChange,
+  topics,
+  link,
+  id,
+}: FieldProps & { id: string }) {
+  const [frames, setFrames] = useState<Choice[]>([]);
+  const tf = useMemo(
+    () =>
+      topics
+        .filter((t) => TF_SCHEMAS.includes(t.schemaName))
+        .map((t) => t.name),
+    [topics],
+  );
+  useEffect(() => {
+    if (!link || tf.length === 0) return;
+    let live = true;
+    const look = () =>
+      link
+        .sourceAsk("settings-frames", "transform_tree", { topics: tf })
+        .then(({ body }) => {
+          if (!live) return;
+          const heard = ((body as { frames?: TreeFrame[] }).frames ?? []).map(
+            (frame) => ({
+              text: frame.frame,
+              detail: frame.parent ? `under ${frame.parent}` : "root",
+            }),
+          );
+          setFrames(heard);
+        })
+        .catch(() => {});
+    void look();
+    const timer = setInterval(look, FRAMES_EVERY_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [link, tf]);
+  if (field.input !== "frame") return null;
+  return (
+    <PathField
+      id={id}
+      value={String(shownValue(field, value) ?? "")}
+      onCommit={(next) => onChange(next === "" ? undefined : next)}
+      wants="topic"
+      choices={frames}
+      newWords={frames.length > 0 ? "not heard yet" : undefined}
+      placeholder={field.placeholder}
+      label={field.label}
+    />
   );
 }

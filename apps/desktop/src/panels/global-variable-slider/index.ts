@@ -1,3 +1,4 @@
+import { sliderHooks } from "../hooks";
 import { ANY_SOURCE, definePanel } from "../registry";
 import type { SliderConfig } from "./slider";
 
@@ -24,5 +25,6 @@ export default definePanel<SliderConfig>({
     { input: "number", key: ["sliderProps", "max"], label: "Highest value" },
     { input: "number", key: ["sliderProps", "step"], label: "Step", min: 0 },
   ],
+  ...sliderHooks,
   load: () => import("./slider-panel"),
 });

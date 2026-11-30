@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { XIcon } from "@/components/icons/bulk.generated";
 import { FOCUS, ICON_BUTTON, PRESS } from "@/components/ui/styles";
 import type { DataLink } from "@/lib/datalink/client";
@@ -151,9 +151,11 @@ function SettingView({ setting, ...props }: TreeProps & { setting: Setting }) {
   if (setting.input === "list")
     return <ListView setting={setting} {...props} />;
   const path = [...base, ...keyPath(setting.key)];
+  const row = [...base].reverse().find((key) => typeof key === "number");
   return (
     <SettingsField
       field={setting}
+      row={typeof row === "number" ? row : undefined}
       value={getAt(config, path)}
       onChange={(value) =>
         onChange(setAt(config, path, value) as Record<string, unknown>)
@@ -197,6 +199,17 @@ function ListView({ setting, ...props }: TreeProps & { setting: List }) {
   const { base, config, onChange } = props;
   const at = [...base, ...keyPath(setting.key)];
   const rows = rowsAt(config, at);
+  const rowEls = useRef<(HTMLDivElement | null)[]>([]);
+  // A row just added: its first field takes the keyboard once it is on the page.
+  const focusRow = useRef<number | null>(null);
+  useEffect(() => {
+    const index = focusRow.current;
+    if (index === null || index >= rows.length) return;
+    focusRow.current = null;
+    rowEls.current[index]
+      ?.querySelector<HTMLElement>("input, textarea, button[role=switch]")
+      ?.focus();
+  });
   const full = setting.most !== undefined && rows.length >= setting.most;
   const change = (next: unknown) => onChange(next as Record<string, unknown>);
   return (
@@ -208,6 +221,9 @@ function ListView({ setting, ...props }: TreeProps & { setting: List }) {
         <div
           // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the list
           key={index}
+          ref={(node) => {
+            rowEls.current[index] = node;
+          }}
           data-testid="settings-row"
           className="mx-2 mb-1 rounded-xl bg-zinc-50/70 py-1"
         >
@@ -240,9 +256,10 @@ function ListView({ setting, ...props }: TreeProps & { setting: List }) {
         <button
           type="button"
           disabled={full}
-          onClick={() =>
-            change(addRow(config, at, setting.make(), setting.most))
-          }
+          onClick={() => {
+            focusRow.current = rows.length;
+            change(addRow(config, at, setting.make(), setting.most));
+          }}
           className={QUIET}
         >
           {setting.addLabel}

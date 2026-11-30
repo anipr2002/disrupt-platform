@@ -5,7 +5,7 @@
 
 import type { PlotCursor } from "@/lib/scene/moment";
 import { PANELS } from "@/panels/list";
-import { titleOf } from "@/panels/registry";
+import { headingOf } from "@/panels/registry";
 import { type Node, type Panel, type PanelKind, panelsOf } from "./layout";
 
 /** What each kind of panel is called, in the picker and on a tab with nothing chosen. */
@@ -53,10 +53,46 @@ export function panelTitle(panel: Panel): string {
       return panel.component;
     case "raw_messages":
       return panel.topic;
-    case "panel":
-      return titleOf(PANELS, panel.type);
+    case "panel": {
+      const { name, shows } = headingOf(PANELS, panel.type, panel.config);
+      return shows ? `${name} · ${shows}` : name;
+    }
     default:
       return KIND_TITLES[panel.kind];
+  }
+}
+
+/**
+ * A panel's tab heading in two parts: its name, quiet, and what it shows, such as
+ * `Raw Messages` and `/odom`; or a title of its own and nothing beside it.
+ */
+export function panelHeading(panel: Panel): {
+  name: string;
+  shows: string | null;
+} {
+  switch (panel.kind) {
+    case "panel":
+      return headingOf(PANELS, panel.type, panel.config);
+    case "plot":
+    case "readings": {
+      const [first, ...rest] = panel.signals;
+      return {
+        name: KIND_TITLES[panel.kind],
+        shows: first
+          ? rest.length
+            ? `${first} +${rest.length}`
+            : first
+          : null,
+      };
+    }
+    case "camera":
+      return { name: KIND_TITLES.camera, shows: panel.camera || null };
+    case "control":
+      return { name: KIND_TITLES.control, shows: panel.component || null };
+    case "raw_messages":
+      return { name: KIND_TITLES.raw_messages, shows: panel.topic || null };
+    default:
+      return { name: KIND_TITLES[panel.kind], shows: null };
   }
 }
 
@@ -75,7 +111,7 @@ export function panelTooltip(panel: Panel): string {
     case "raw_messages":
       return `Raw messages: ${panel.topic}`;
     case "panel":
-      return titleOf(PANELS, panel.type);
+      return panelTitle(panel);
     case "tab":
       return panel.tabs.length === 1
         ? "Tab panel of 1 tab"

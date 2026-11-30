@@ -1,3 +1,4 @@
+import { threeDHooks } from "../hooks";
 import { definePanel } from "../registry";
 import { DEFAULT_CONFIG, settingsTree, type ThreeDConfig } from "./config";
 
@@ -13,5 +14,6 @@ export default definePanel<ThreeDConfig>({
   sources: ["bridge", "rosbridge", "file"],
   defaultConfig: DEFAULT_CONFIG,
   settings: settingsTree,
+  ...threeDHooks,
   load: () => import("./three-d-panel"),
 });

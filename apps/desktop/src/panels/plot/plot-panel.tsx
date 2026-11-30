@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PathStart } from "@/components/live/path-field";
 import { timeTicks } from "@/components/trace-panel/axis";
 import {
   columnAt,
@@ -32,6 +33,7 @@ import { useResolvedPaths } from "../variables";
 import {
   extentOf,
   fixedRange,
+  NEW_PATH,
   type PlotConfig,
   shownSeries,
   windowOf,
@@ -45,6 +47,8 @@ const STATUS_EVERY_MS = 1000;
 const MAX_BUCKETS = 8192;
 /** Room each time label needs, in CSS pixels. */
 const TIME_TICK_SPACING = 140;
+/** Half the width of one character of a time label, 11 px Inter, in CSS pixels. */
+const LABEL_HALF_CHAR = 3.3;
 /** Room each value label needs. */
 const VALUE_TICK_SPACING = 30;
 /** How far the pointer moves before a press on a plot pans it. */
@@ -240,8 +244,16 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         '[data-testid="plot-readout"]',
       )) {
         const reading = byPath.get(span.dataset.path ?? "");
-        if (reading) writeReading(span, describeAt(reading));
-        else if (span.dataset.text !== undefined) {
+        if (reading) {
+          // "gap" is the trace panel's word; here nothing came in that column of time.
+          const said = describeAt(reading);
+          const none = said === "gap";
+          writeReading(span, none ? "no data" : said);
+          span.classList.toggle("text-zinc-400", none);
+          span.classList.toggle("text-zinc-900", !none);
+          // Words stay in Inter; only numbers are set in mono.
+          span.classList.toggle("font-mono", !none);
+        } else if (span.dataset.text !== undefined) {
           // Nothing to read: the reading's fixed-width boxes give their room back.
           span.replaceChildren();
           delete span.dataset.text;
@@ -348,7 +360,24 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
             utcOffsetNs(),
           );
           run.ticks = ticks.map((t) => t.x);
-          if (timeRef.current) writeTimeAxis(timeRef.current, ticks);
+          const axis = timeRef.current;
+          if (axis) {
+            writeTimeAxis(axis, ticks);
+            // A label that would be cut by either edge is moved inside it, its grid line
+            // staying where it is.
+            ticks.forEach((t, i) => {
+              const label = axis.children[i] as HTMLElement | undefined;
+              if (!label) return;
+              const half = t.label.length * LABEL_HALF_CHAR + 2;
+              const x = t.x * box.width;
+              label.style.translate =
+                x < half
+                  ? `${-x}px 0`
+                  : x > box.width - half
+                    ? `${box.width - x - half * 2}px 0`
+                    : "";
+            });
+          }
         }
         const follow = followRef.current;
         if (follow) follow.hidden = view.endNs === null;
@@ -538,15 +567,19 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
             "focus-visible:shadow-[inset_0_0_0_2px_rgba(165,180,252,1)]",
           )}
         >
+          {/* No grid or axes until there is a series: a made-up range says nothing. */}
           <canvas
             ref={canvasRef}
             aria-hidden
-            className="pointer-events-none absolute inset-0 size-full"
+            className={clsx(
+              "pointer-events-none absolute inset-0 size-full",
+              series.length === 0 && "invisible",
+            )}
           />
           <div
             ref={valueRef}
             data-testid="value-axis"
-            hidden={!config.showYAxisLabels}
+            hidden={!config.showYAxisLabels || series.length === 0}
             className="pointer-events-none absolute inset-y-0 left-3 text-[11px] tabular-nums text-zinc-400"
           />
           <div
@@ -562,17 +595,31 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           >
             Follow newest
           </button>
-          {series.length === 0 && (
-            <p className="absolute inset-0 grid place-items-center px-6 text-center text-[13px] text-pretty text-zinc-500">
-              No series yet. Add a message path in this panel's settings.
-            </p>
+          {config.paths.length === 0 && (
+            <div className="absolute inset-0 bg-white">
+              <PathStart
+                words="Plot numbers from messages over time."
+                wants="number"
+                data={data}
+                topics={context.topics}
+                onCommit={(path) =>
+                  context.setConfig((now) => ({
+                    ...now,
+                    paths: [...now.paths, { ...NEW_PATH, value: path }],
+                  }))
+                }
+              />
+            </div>
           )}
         </div>
         {config.showXAxisLabels && (
           <div
             ref={timeRef}
             data-testid="plot-time-axis"
-            className="relative h-6 shrink-0 overflow-hidden text-[11px] tabular-nums text-zinc-400"
+            className={clsx(
+              "relative h-6 shrink-0 overflow-hidden text-[11px] tabular-nums text-zinc-400",
+              series.length === 0 && "invisible",
+            )}
           />
         )}
       </div>

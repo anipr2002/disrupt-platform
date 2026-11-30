@@ -2,7 +2,8 @@
 
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef } from "react";
-import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import { PathStart } from "@/components/live/path-field";
+import { NUMBER } from "@/components/ui/styles";
 import { clockText } from "@/lib/live/topics";
 import type { PanelProps } from "../context";
 import {
@@ -113,10 +114,11 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
       shown = picture;
       canvas.hidden = false;
       place();
-      head.textContent = `${picture.fullWidth} × ${picture.fullHeight} · ${clockText(
-        picture.logTimeNs,
-        utcOffsetMinutes(),
-      )} · ${picture.bytes.toLocaleString("en-US")} bytes`;
+      writeHead(head, [
+        `${picture.fullWidth} × ${picture.fullHeight}`,
+        clockText(picture.logTimeNs, utcOffsetMinutes()),
+        `${picture.bytes.toLocaleString("en-US")} bytes`,
+      ]);
     };
 
     const resized = new ResizeObserver(() => {
@@ -250,11 +252,12 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
       shown: (shown) => {
         canvas.hidden = false;
         if (!note.hidden) say("");
-        head.textContent = `${shown.width} × ${shown.height} · ${formatName(
-          shown.codec,
-        )} · ${clockText(shown.logTimeNs, utcOffsetMinutes())} · ${shown.bytes.toLocaleString(
-          "en-US",
-        )} bytes`;
+        writeHead(head, [
+          `${shown.width} × ${shown.height}`,
+          clockText(shown.logTimeNs, utcOffsetMinutes()),
+          formatName(shown.codec),
+          `${shown.bytes.toLocaleString("en-US")} bytes`,
+        ]);
       },
       say,
     });
@@ -330,33 +333,25 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
 
   if (topic === "") {
     return (
-      <div className="flex size-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <p className="text-[13px] text-pretty text-zinc-500">
-          {choices.length > 0
+      <PathStart
+        words={
+          choices.length > 0
             ? "Choose a camera."
-            : "The source has no topics of pictures."}
-        </p>
-        {choices.length > 0 && (
-          <div className="flex max-w-md flex-wrap justify-center gap-1.5">
-            {choices.slice(0, 12).map((choice) => (
-              <button
-                key={choice.name}
-                type="button"
-                data-testid="image-choose-topic"
-                onClick={() =>
-                  setConfig((now) => ({
-                    ...now,
-                    imageMode: { ...now.imageMode, imageTopic: choice.name },
-                  }))
-                }
-                className={`${PILL_BUTTON} bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200 ${FOCUS}`}
-              >
-                {choice.name}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+            : "The source has no topics of pictures."
+        }
+        wants="topic"
+        topics={context.topics}
+        choices={choices.map((c) => ({ text: c.name, detail: c.schemaName }))}
+        placeholder="/camera"
+        most={12}
+        stepTestId="image-choose-topic"
+        onCommit={(next) =>
+          setConfig((now) => ({
+            ...now,
+            imageMode: { ...now.imageMode, imageTopic: next },
+          }))
+        }
+      />
     );
   }
 
@@ -374,7 +369,7 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
         ref={headRef}
         data-testid="image-head"
         title="The picture's own size, when it was logged, and the message's size"
-        className={`h-6 shrink-0 truncate px-3 pt-1 text-[11px] text-zinc-400 ${NUMBER}`}
+        className={`@container h-6 shrink-0 truncate px-3 pt-1 text-[11px] text-zinc-400 ${NUMBER}`}
       />
       <div ref={areaRef} className="relative min-h-0 flex-1 overflow-hidden">
         <canvas
@@ -397,4 +392,29 @@ export default function ImagePanel({ context }: PanelProps<ImageConfig>) {
       </div>
     </div>
   );
+}
+
+/**
+ * Each part of the line over the picture shows only where the panel has room, the last
+ * first to go: a narrow panel keeps the size and the time and drops the byte count.
+ */
+const HEAD_ROOM = ["", "", "hidden @[22rem]:inline", "hidden @[30rem]:inline"];
+
+/** Writes the line over the picture, its parts kept as spans so each can drop out. */
+function writeHead(head: HTMLElement, parts: readonly string[]): void {
+  if (head.childElementCount !== parts.length) {
+    head.replaceChildren(
+      ...parts.map((_, i) => {
+        const span = document.createElement("span");
+        const room = HEAD_ROOM[Math.min(i, HEAD_ROOM.length - 1)];
+        if (room) span.className = room;
+        return span;
+      }),
+    );
+  }
+  parts.forEach((part, i) => {
+    const text = i === 0 ? part : ` · ${part}`;
+    const span = head.children[i] as HTMLElement;
+    if (span.textContent !== text) span.textContent = text;
+  });
 }

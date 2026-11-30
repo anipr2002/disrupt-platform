@@ -3,6 +3,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { startTopicDrag } from "@/lib/dashboard/topic-drag";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeTopic, SourceKind } from "@/lib/live/bridge";
 import { type Connection, serverName } from "@/lib/live/connection";
@@ -148,10 +149,17 @@ export function TopicsPanel({
                     disabled={!readable}
                     title={
                       readable
-                        ? `Show the latest message on ${topic.topic}`
+                        ? `Show the latest message on ${topic.topic}, or drag it onto a panel`
                         : undefined
                     }
                     onClick={() => onShow(topic.topic)}
+                    onPointerDown={(event) =>
+                      readable &&
+                      startTopicDrag(event.nativeEvent, {
+                        topic: topic.topic,
+                        schema: topic.schema,
+                      })
+                    }
                     className={clsx(
                       "flex size-full min-w-0 flex-col justify-center gap-0.5 rounded-lg px-2 text-left",
                       FOCUS,

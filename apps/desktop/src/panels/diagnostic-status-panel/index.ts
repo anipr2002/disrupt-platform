@@ -1,4 +1,5 @@
 import { DIAGNOSTIC_SCHEMAS } from "../diagnostic-summary/statuses";
+import { diagnosticStatusHooks } from "../hooks";
 import { definePanel } from "../registry";
 
 /** Foxglove's settings for its Diagnostics – Detail panel. */
@@ -43,5 +44,6 @@ export default definePanel<DiagnosticStatusConfig>({
       step: 1,
     },
   ],
+  ...diagnosticStatusHooks,
   load: () => import("./diagnostic-status-panel"),
 });

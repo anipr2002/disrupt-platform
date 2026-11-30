@@ -18,6 +18,7 @@ import {
   type Config,
   changePanel,
   findPanel,
+  insertIntoPage,
   type Node,
   type Panel,
   removePage,
@@ -27,18 +28,27 @@ import {
   type TabPanel,
 } from "@/lib/dashboard/layout";
 import { freshPanelId, panelTitle } from "@/lib/dashboard/panels";
+import { spotFor } from "@/lib/dashboard/placement";
+import {
+  arrange,
+  suggestionLabel,
+  suggestPanels,
+} from "@/lib/dashboard/suggest";
+import { followTopicDrags } from "@/lib/dashboard/topic-drag";
 import { VariableStore, type Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import { actFor } from "@/lib/live/panel-act";
 import type { PanelData, PanelMoment, Source, Topic } from "@/panels/context";
+import type { Dropped } from "@/panels/describe";
+import { panelTypeFor } from "@/panels/hooks";
 import { type PanelEnvironment, RegistryPanel } from "@/panels/host";
 import { PANELS } from "@/panels/list";
 import { foxgloveName } from "@/panels/names";
-import { findDefinition } from "@/panels/registry";
+import { dropOnto, findDefinition, titleOf } from "@/panels/registry";
 import { SettingsPanel } from "@/panels/settings/settings-panel";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
 import { SidePanel } from "../ui/side-panel";
-import { FOCUS, PILL_BUTTON } from "../ui/styles";
+import { FOCUS, HAIRLINE, PILL_BUTTON } from "../ui/styles";
 import { DashboardGrid, type GridHandle, ROOM } from "./grid";
 import {
   type MenuItem,
@@ -48,6 +58,9 @@ import {
 } from "./panel-menu";
 
 const NONE: Variables = {};
+
+/** Panels a topic dropped on adds to, rather than replaces what they show. */
+const ADDS_TO = new Set(["Plot", "StateTransitions", "3D", "map"]);
 
 /** The most arrangements kept to undo. */
 const MOST_UNDO = 100;
@@ -241,6 +254,8 @@ export function PanelDashboard({
   const [topics, setTopics] = useState<readonly Topic[]>([]);
   const wantsTopics = useMemo(
     () =>
+      // An empty dashboard offers panels made from them.
+      layout === null ||
       JSON.stringify(layout).includes('"kind":"panel"') ||
       editing !== undefined,
     [layout, editing],
@@ -297,6 +312,10 @@ export function PanelDashboard({
   );
 
   // ── Adding panels ───────────────────────────────────────────────────────────────
+  const suggestions = useMemo(
+    () => (layout === null ? suggestPanels(PANELS, source.kind, topics) : []),
+    [layout, source.kind, topics],
+  );
   const items = useMemo(
     () => menuItems(PANELS, source.kind, extra),
     [source.kind, extra],
@@ -305,6 +324,8 @@ export function PanelDashboard({
     anchor: Element | null;
     near: string | null;
     instant: boolean;
+    /** A Tab panel's empty tab to add into, instead of beside a panel. */
+    page?: { tab: string; page: number };
   } | null>(null);
   const emptyButton = useRef<HTMLButtonElement>(null);
   const gridHandle = useRef<GridHandle>(null);
@@ -327,22 +348,75 @@ export function PanelDashboard({
       id: freshPanelId(base, layoutRef.current, randomId),
     } as Panel;
   };
-  const add = (made: NewPanel, near: string | null) => {
+  const add = (
+    made: NewPanel,
+    near: string | null,
+    page?: { tab: string; page: number },
+  ) => {
     const now = layoutRef.current;
     const panel = withId(made);
-    const at = near && findPanel(now, near) ? near : focusedRef.current;
-    const rect = at ? placedRef.current?.panels.get(at) : undefined;
-    const zone = rect && rect.height > rect.width ? "bottom" : "right";
-    const next = addPanel(
-      now,
-      panel,
-      at && findPanel(now, at) ? at : null,
-      zone,
+    if (page) {
+      const next = insertIntoPage(now, panel, page.tab, page.page);
+      if (next === now) return;
+      change(next);
+      onFocus(panel.id);
+      return;
+    }
+    // Beside the panel whose "+" was pressed; from the bar, beside the largest, so
+    // panels added one after another do not each halve the last.
+    const spot = spotFor(
+      placedRef.current,
+      near && findPanel(now, near) ? near : null,
     );
+    const next = addPanel(now, panel, spot.near, spot.zone);
     if (next === now) return;
     change(next);
     onFocus(panel.id);
   };
+
+  // ── Topics and paths dragged in ─────────────────────────────────────────────────
+  /** A new panel for what was dropped: the one its schema suits (`panelTypeFor`). */
+  const panelFromDrop = (dropped: Dropped): NewPanel => {
+    const suited = findDefinition(PANELS, panelTypeFor(dropped));
+    const type =
+      suited?.sources.includes(source.kind) === true
+        ? suited.type
+        : "RawMessages";
+    const config =
+      dropOnto(PANELS, type, {}, dropped) ??
+      (findDefinition(PANELS, type)?.defaultConfig as Config | undefined) ??
+      {};
+    return { kind: "panel", type, config };
+  };
+  const dragTopic = (event: PointerEvent, dropped: Dropped) => {
+    const made = panelFromDrop(dropped);
+    gridHandle.current?.dragNew(event, {
+      title: dropped.path ?? dropped.topic,
+      type: made.kind === "panel" ? titleOf(PANELS, made.type) : "",
+      make: () => withId(made),
+      onto: (target) => {
+        if (target.kind !== "panel") return null;
+        const config = dropOnto(PANELS, target.type, target.config, dropped);
+        if (!config) return null;
+        const title = titleOf(PANELS, target.type);
+        return {
+          panel: { ...target, config },
+          action: ADDS_TO.has(target.type)
+            ? `Add to ${title}`
+            : `Show in ${title}`,
+        };
+      },
+    });
+  };
+  const dragTopicNow = useRef(dragTopic);
+  dragTopicNow.current = dragTopic;
+  useEffect(
+    () =>
+      followTopicDrags((event, dropped) =>
+        dragTopicNow.current(event, dropped),
+      ),
+    [],
+  );
 
   // ── Drawing panels ──────────────────────────────────────────────────────────────
   const draw = (panel: Panel): ReactNode => {
@@ -360,6 +434,14 @@ export function PanelDashboard({
         <TabPanelBar
           panel={panel}
           onLayout={(edit) => change(edit(layoutRef.current))}
+          onAdd={(anchor, instant, page) =>
+            setMenu({
+              anchor,
+              near: null,
+              instant,
+              page: { tab: panel.id, page },
+            })
+          }
         />
       );
     }
@@ -405,29 +487,89 @@ export function PanelDashboard({
         }}
         empty={
           <div className="absolute inset-0 grid place-items-center">
-            <div className="flex max-w-xs flex-col items-center gap-3 text-center">
-              <p className="text-[13px] text-pretty text-zinc-500">
-                Nothing on this dashboard yet. Add a panel, or drag one from the
-                menu onto the page; then drag a panel by its title onto
-                another's edge to split the page, or onto its middle to stack
-                them.
-              </p>
-              <button
-                ref={emptyButton}
-                type="button"
-                data-testid="dashboard-add-first"
-                onClick={(event) =>
-                  setMenu({
-                    anchor: emptyButton.current,
-                    near: null,
-                    instant: event.detail === 0,
-                  })
-                }
-                className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
-              >
-                <PlusIcon className="size-3.5" />
-                Add panel
-              </button>
+            <div className="flex max-w-lg flex-col items-center gap-4 px-4 text-center">
+              <p className="text-[13px] text-zinc-500">Nothing here yet</p>
+              {suggestions.length > 0 && (
+                <div
+                  data-testid="dashboard-suggestions"
+                  className="flex flex-wrap justify-center gap-2"
+                >
+                  {suggestions.map((suggestion) => (
+                    <button
+                      key={suggestion.type}
+                      type="button"
+                      data-testid="dashboard-suggestion"
+                      data-type={suggestion.type}
+                      title={`Add ${suggestion.title} of ${suggestion.topics.join(", ")}`}
+                      onClick={() =>
+                        add(
+                          {
+                            kind: "panel",
+                            type: suggestion.type,
+                            config: suggestion.config,
+                          },
+                          null,
+                        )
+                      }
+                      className={`${PILL_BUTTON} ${HAIRLINE} max-w-72 gap-1.5 px-3 hover:bg-zinc-50`}
+                    >
+                      <span className="shrink-0 text-zinc-500">
+                        {suggestion.title}
+                      </span>
+                      <span className="min-w-0 truncate text-zinc-900">
+                        {suggestionLabel(suggestion)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  ref={emptyButton}
+                  type="button"
+                  data-testid="dashboard-add-first"
+                  onClick={(event) =>
+                    setMenu({
+                      anchor: emptyButton.current,
+                      near: null,
+                      instant: event.detail === 0,
+                    })
+                  }
+                  className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
+                >
+                  <PlusIcon className="size-3.5" />
+                  Add panel
+                </button>
+                {suggestions.length > 1 && (
+                  <button
+                    type="button"
+                    data-testid="dashboard-suggestions-all"
+                    onClick={() => {
+                      const made: Panel[] = [];
+                      for (const suggestion of suggestions) {
+                        const panel: Panel = {
+                          kind: "panel",
+                          id: freshPanelId(
+                            suggestion.type,
+                            arrange(made),
+                            randomId,
+                          ),
+                          type: suggestion.type,
+                          config: suggestion.config,
+                        };
+                        made.push(panel);
+                      }
+                      change(arrange(made));
+                      if (made[0]) onFocus(made[0].id);
+                    }}
+                    className={`${PILL_BUTTON} px-3 text-zinc-700 hover:bg-zinc-100`}
+                  >
+                    {suggestions.length === 2
+                      ? "Add both"
+                      : `Add all ${suggestions.length}`}
+                  </button>
+                )}
+              </div>
               {empty}
             </div>
           </div>
@@ -466,7 +608,7 @@ export function PanelDashboard({
         onChoose={(item, pointer) => {
           // A click slides the rest aside for it; Enter does not.
           if (pointer) gridHandle.current?.slideNext();
-          add(item.make(), menu?.near ?? null);
+          add(item.make(), menu?.near ?? null, menu?.page);
         }}
         onDragStart={(event, item) =>
           gridHandle.current?.dragNew(event, {
@@ -501,9 +643,12 @@ const PAGE_TAB =
 function TabPanelBar({
   panel,
   onLayout,
+  onAdd,
 }: {
   panel: TabPanel;
   onLayout: (edit: (layout: Node | null) => Node | null) => void;
+  /** Opens "Add panel" at `anchor` to add one into tab `page`. */
+  onAdd: (anchor: Element, instant: boolean, page: number) => void;
 }) {
   const [renaming, setRenaming] = useState<number | null>(null);
   const [title, setTitle] = useState("");
@@ -613,12 +758,26 @@ function TabPanelBar({
         </p>
       ) : (
         !panel.tabs[panel.active]?.layout && (
-          <p
+          <div
             data-testid="tab-panel-empty"
-            className="pointer-events-none px-3 py-2 text-[13px] text-zinc-500"
+            className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center"
           >
-            Drag a panel's tab here to put it in this tab.
-          </p>
+            <p className="text-[13px] text-zinc-500">
+              Nothing in this tab yet. Add a panel, or drag one here by its
+              title.
+            </p>
+            <button
+              type="button"
+              data-testid="tab-panel-add-first"
+              onClick={(event) =>
+                onAdd(event.currentTarget, event.detail === 0, panel.active)
+              }
+              className={`${PILL_BUTTON} gap-1 bg-zinc-900 pr-3 pl-2 font-medium text-white hover:bg-zinc-700 ${FOCUS}`}
+            >
+              <PlusIcon className="size-3.5" />
+              Add panel
+            </button>
+          </div>
         )
       )}
     </div>

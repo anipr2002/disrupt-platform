@@ -16,9 +16,11 @@ import { createPortal } from "react-dom";
 import { type Aim, aimAt, type TabExtent } from "@/lib/dashboard/landing";
 import {
   activate as activateIn,
+  changePanel,
   type DividerPlace,
   dragDivider,
   evenSizes,
+  findPanel,
   type Landing,
   landMoved,
   landPanel,
@@ -39,20 +41,25 @@ import {
   type Way,
   type Zone,
 } from "@/lib/dashboard/layout";
-import { KIND_TITLES, panelTitle, panelTooltip } from "@/lib/dashboard/panels";
+import {
+  KIND_TITLES,
+  panelHeading,
+  panelTitle,
+  panelTooltip,
+} from "@/lib/dashboard/panels";
 import {
   GearSettingIcon,
-  MaximizeIcon,
   MinimizeIcon,
   MoreIcon,
   PencilIcon,
-  PlusIcon,
   XIcon,
 } from "../icons/bulk.generated";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { FLOATING, FOCUS, ICON_BUTTON } from "../ui/styles";
@@ -86,6 +93,12 @@ export interface NewPanelDrag {
   make: () => Panel;
   /** Called once the press has become a drag, so the menu it came from can close. */
   onStart?: () => void;
+  /**
+   * What dropping it on the middle of `target` makes of that panel instead of adding a
+   * new one, with the words for it (`"Add to Plot"`), or null where it goes in as a new
+   * tab. A topic dragged onto a Plot adds a series this way.
+   */
+  onto?: (target: Panel) => { panel: Panel; action: string } | null;
 }
 
 /** What the dashboard around the grid can ask of it. */
@@ -115,6 +128,44 @@ const zoneName = (landing: Landing) =>
     : landing.kind === "edge"
       ? `edge-${landing.edge}`
       : landing.kind;
+
+/** What letting go of a dragged panel does there, as the card beside the pointer says it. */
+function actionOf(landing: Landing): string {
+  switch (landing.kind) {
+    case "zone":
+      return ZONE_ACTIONS[landing.zone];
+    case "strip":
+      return "Stack as tab";
+    case "edge":
+      return `Along the ${landing.edge} edge`;
+    case "page":
+      return "Into this tab";
+    case "whole":
+      return "";
+  }
+}
+
+const ZONE_ACTIONS: Record<Zone, string> = {
+  left: "Split left",
+  right: "Split right",
+  top: "Split above",
+  bottom: "Split below",
+  center: "Stack as tab",
+};
+
+/**
+ * Takes the click a drag from outside the grid ends in, so the row it started on, such
+ * as a topic's, does not also take it as a press.
+ */
+function swallowClick() {
+  const swallow = (event: MouseEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+  };
+  window.addEventListener("click", swallow, { capture: true, once: true });
+  // A drop with no click after it leaves nothing waiting.
+  setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+}
 
 /** How far an arrow key moves a divider, as a share of its split; Shift moves more. */
 const KEY_STEP = 0.02;
@@ -455,6 +506,10 @@ export function DashboardGrid({
     let fresh: Panel | null = null;
     let aimKey: string | null = null;
     let aim: Aim | null = null;
+    /** A panel a new one is dropped into, as it would become (`NewPanelDrag.onto`). */
+    let into: { target: string; panel: Panel } | null = null;
+    /** What the card beside the pointer says when nothing is aimed at. */
+    let restingType = "";
     const tabs = new Map<string, TabExtent[]>();
     const dimmed: HTMLElement[] = [];
 
@@ -480,10 +535,21 @@ export function DashboardGrid({
       return found;
     };
 
+    /** Says on the card what letting go here does, measured again for its new width. */
+    const sayAction = (action: string) => {
+      const typeEl = previewTypeRef.current;
+      if (!typeEl || typeEl.textContent === action) return;
+      typeEl.textContent = action;
+      typeEl.hidden = action === "";
+      size = { width: preview.offsetWidth, height: preview.offsetHeight };
+    };
+
     const hideAim = () => {
       aim = null;
+      into = null;
       overlay.hidden = true;
       caret.hidden = true;
+      sayAction(restingType);
     };
 
     /** Outlines where the panel would land, when it changes; never at every move. */
@@ -500,6 +566,29 @@ export function DashboardGrid({
       aimKey = key;
       if (!found) return hideAim();
       const tree = layoutRef.current;
+      // The middle of a panel that can take what is dragged takes it into itself.
+      const onto = source.kind === "new" ? source.item.onto : undefined;
+      if (
+        onto &&
+        found.landing.kind === "zone" &&
+        found.landing.zone === "center"
+      ) {
+        const target = findPanel(tree, found.landing.target);
+        const made = target ? onto(target) : null;
+        const rect = target && placedNow.current.panels.get(target.id);
+        if (target && made && rect) {
+          overlay.hidden = false;
+          overlay.dataset.zone = "into";
+          overlay.dataset.target = target.id;
+          placeElement(overlay, rect);
+          caret.hidden = true;
+          aim = found;
+          into = { target: target.id, panel: made.panel };
+          sayAction(made.action);
+          return;
+        }
+      }
+      into = null;
       const id = movingId ?? fresh?.id;
       const next = movingId
         ? landMoved(tree, movingId, found.landing)
@@ -523,6 +612,15 @@ export function DashboardGrid({
       caret.hidden = !found.caret;
       if (found.caret) placeElement(caret, found.caret);
       aim = found;
+      // A panel made from a topic says which panel it will be, then where.
+      const action = actionOf(found.landing);
+      sayAction(
+        !action
+          ? restingType
+          : onto && restingType
+            ? `${restingType} · ${action.toLowerCase()}`
+            : action,
+      );
     };
 
     /** Puts the card just off the pointer, on the side with room for it. */
@@ -544,6 +642,8 @@ export function DashboardGrid({
       if (source.kind === "new") {
         source.item.onStart?.();
         fresh = source.item.make();
+        // A press on text, such as a field's name, may have begun selecting it.
+        window.getSelection()?.removeAllRanges();
       }
       const holder = capture ?? container;
       try {
@@ -571,9 +671,10 @@ export function DashboardGrid({
       const type =
         source.kind === "move" ? typeTitle(source.panel) : source.item.type;
       if (previewTitleRef.current) previewTitleRef.current.textContent = title;
+      restingType = type === title ? "" : type;
       if (previewTypeRef.current) {
-        previewTypeRef.current.textContent = type === title ? "" : type;
-        previewTypeRef.current.hidden = type === title;
+        previewTypeRef.current.textContent = restingType;
+        previewTypeRef.current.hidden = restingType === "";
       }
       preview.hidden = false;
       size = { width: preview.offsetWidth, height: preview.offsetHeight };
@@ -612,14 +713,22 @@ export function DashboardGrid({
         return;
       }
       const landing = drop ? aim?.landing : undefined;
+      const dropInto = drop ? into : null;
       hideAim();
       preview.hidden = true;
       shield.hidden = true;
       (capture ?? container).style.cursor = "";
       delete container.dataset.dragging;
       for (const element of dimmed) delete element.dataset.dragSource;
-      if (!landing) return;
+      if (!capture) swallowClick();
       const tree = layoutRef.current;
+      if (dropInto) {
+        const next = changePanel(tree, dropInto.target, () => dropInto.panel);
+        if (next !== tree) onLayout(next);
+        onFocus(dropInto.target);
+        return;
+      }
+      if (!landing) return;
       const panel = source.kind === "move" ? source.panel : source.item.make();
       const next =
         source.kind === "move"
@@ -735,6 +844,21 @@ export function DashboardGrid({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  /**
+   * Marks the stack of the panel under the pointer, so its header's icons show while the
+   * pointer is over the panel's body as well as its tabs. Written on the element, so a
+   * hover renders nothing.
+   */
+  const hoverStack = (id: string, on: boolean) => {
+    const stack = placedNow.current.stacks.find(
+      (s) => s.panels[s.active]?.id === id,
+    );
+    const element = stack && stackEls.current.get(pathKey(stack.path));
+    if (!element) return;
+    if (on) element.dataset.hover = "";
+    else delete element.dataset.hover;
+  };
+
   const allPanels = panelsOf(layout);
   const focusedStack = focused
     ? placed.stacks.find((s) => s.panels.some((p) => p.id === focused))
@@ -830,55 +954,41 @@ export function DashboardGrid({
                       }
                       className={clsx(
                         // A grip: the grabbing hand, and a hairline under the title on hover.
-                        "relative flex h-full max-w-56 shrink-0 cursor-grab touch-none items-center truncate px-3 text-[13px] whitespace-nowrap transition-opacity duration-150 ease-out after:pointer-events-none after:absolute after:inset-x-3 after:bottom-1.5 after:h-px after:bg-zinc-300 after:opacity-0 after:transition-opacity after:duration-150 hover:after:opacity-100 active:cursor-grabbing data-drag-source:opacity-40 data-drag-source:after:opacity-0! motion-reduce:transition-none",
+                        "relative flex h-full max-w-80 min-w-16 cursor-grab overflow-hidden touch-none items-center px-3 text-[13px] whitespace-nowrap transition-opacity duration-150 ease-out after:pointer-events-none after:absolute after:inset-x-3 after:bottom-1.5 after:h-px after:bg-zinc-300 after:opacity-0 after:transition-opacity after:duration-150 hover:after:opacity-100 active:cursor-grabbing data-drag-source:opacity-40 data-drag-source:after:opacity-0! motion-reduce:transition-none",
+                        // The tab shown keeps its words longest as the stack narrows.
                         active
                           ? isFocused
-                            ? "text-indigo-600"
-                            : "text-zinc-900"
-                          : "text-zinc-400 hover:text-zinc-700",
+                            ? "shrink text-indigo-600"
+                            : "shrink text-zinc-900"
+                          : "shrink-[8] text-zinc-400 hover:text-zinc-700",
                         FOCUS,
                       )}
                     >
-                      <span className="truncate">{panelTitle(panel)}</span>
+                      <Heading
+                        panel={panel}
+                        active={active}
+                        // Crowded, a tab not shown says only what it shows.
+                        brief={
+                          !active &&
+                          stack.rect.width / stack.panels.length < BRIEF_BELOW
+                        }
+                      />
                     </button>
                   );
                 })}
               </div>
               {shown && (
                 <div
-                  className={clsx(
-                    // Over the tabs' right end, so a narrow stack's tabs keep their room.
-                    "absolute top-0 right-0 flex h-8 items-center gap-0.5 bg-white pr-1 pl-1 transition-opacity duration-150 motion-reduce:transition-none",
-                    isFocused || maximised
-                      ? "opacity-100"
-                      : "pointer-events-none opacity-0 group-focus-within/stack:pointer-events-auto group-focus-within/stack:opacity-100 group-hover/stack:pointer-events-auto group-hover/stack:opacity-100",
-                  )}
+                  data-testid="panel-toolbar"
+                  className="flex h-8 shrink-0 items-center gap-0.5 pl-1"
                 >
-                  {onAddBeside && (
-                    <button
-                      type="button"
-                      data-testid="panel-add-beside"
-                      aria-label={`Add a panel beside ${panelTitle(shown)}`}
-                      title="Add a panel beside it"
-                      onClick={(event) =>
-                        onAddBeside(
-                          shown,
-                          event.currentTarget,
-                          event.detail === 0,
-                        )
-                      }
-                      className={ICON_BUTTON}
-                    >
-                      <PlusIcon className="size-3.5" />
-                    </button>
-                  )}
                   {editable(shown) && (
                     <button
                       type="button"
                       aria-label={`Change what ${panelTitle(shown)} shows`}
                       title="Change what it shows"
                       onClick={() => onEdit(shown)}
-                      className={ICON_BUTTON}
+                      className={clsx(HEADER_ICON, onHover(isFocused))}
                     >
                       <PencilIcon className="size-3.5" />
                     </button>
@@ -891,43 +1001,58 @@ export function DashboardGrid({
                       aria-keyshortcuts=","
                       title="Settings (,)"
                       onClick={() => onSettings(shown)}
-                      className={ICON_BUTTON}
+                      className={clsx(
+                        HEADER_ICON,
+                        // Always there, faint, so the way into settings is never hidden.
+                        !isFocused &&
+                          "opacity-40 group-focus-within/stack:opacity-100 group-hover/stack:opacity-100 group-data-hover/stack:opacity-100",
+                      )}
                     >
                       <GearSettingIcon className="size-3.5" />
                     </button>
                   )}
-                  {onSplit && (
-                    <SplitMenu
-                      title={panelTitle(shown)}
-                      onSplit={(zone, pointer) => {
-                        if (pointer) slideNext();
-                        onSplit(shown, zone);
-                      }}
-                    />
+                  {maximised === shown.id && (
+                    <button
+                      type="button"
+                      aria-label={`Restore ${panelTitle(shown)}`}
+                      aria-pressed
+                      aria-keyshortcuts={
+                        mac ? "Meta+Shift+Enter" : "Control+Shift+Enter"
+                      }
+                      title={`Restore (${mac ? "⇧⌘↩" : "Ctrl+Shift+Enter"})`}
+                      onClick={() => onMaximise(null)}
+                      className={HEADER_ICON}
+                    >
+                      <MinimizeIcon className="size-3.5" />
+                    </button>
                   )}
-                  <button
-                    type="button"
-                    aria-label={
-                      maximised === shown.id
-                        ? `Restore ${panelTitle(shown)}`
-                        : `Maximise ${panelTitle(shown)}`
+                  <PanelMoreMenu
+                    title={panelTitle(shown)}
+                    hidden={onHover(isFocused || maximised === shown.id)}
+                    mac={mac}
+                    maximised={maximised === shown.id}
+                    onAddBeside={
+                      onAddBeside
+                        ? (anchor, fromKeys) =>
+                            onAddBeside(shown, anchor, fromKeys)
+                        : undefined
                     }
-                    aria-pressed={maximised === shown.id}
-                    aria-keyshortcuts={
-                      mac ? "Meta+Shift+Enter" : "Control+Shift+Enter"
+                    onSplit={
+                      onSplit
+                        ? (zone, pointer) => {
+                            if (pointer) slideNext();
+                            onSplit(shown, zone);
+                          }
+                        : undefined
                     }
-                    title={`${maximised === shown.id ? "Restore" : "Fill the page"} (${mac ? "⇧⌘↩" : "Ctrl+Shift+Enter"})`}
-                    onClick={() =>
+                    onMaximise={() =>
                       onMaximise(maximised === shown.id ? null : shown.id)
                     }
-                    className={ICON_BUTTON}
-                  >
-                    {maximised === shown.id ? (
-                      <MinimizeIcon className="size-3.5" />
-                    ) : (
-                      <MaximizeIcon className="size-3.5" />
-                    )}
-                  </button>
+                    onClose={(pointer) => {
+                      if (pointer) slideNext();
+                      onClose(shown.id);
+                    }}
+                  />
                   <button
                     type="button"
                     aria-label={`Close ${panelTitle(shown)}`}
@@ -937,7 +1062,10 @@ export function DashboardGrid({
                       if (event.detail > 0) slideNext();
                       onClose(shown.id);
                     }}
-                    className={ICON_BUTTON}
+                    className={clsx(
+                      HEADER_ICON,
+                      onHover(isFocused || maximised === shown.id),
+                    )}
                   >
                     <XIcon className="size-3.5" />
                   </button>
@@ -965,6 +1093,8 @@ export function DashboardGrid({
             aria-label={panelTooltip(panel)}
             tabIndex={-1}
             hidden={!rect}
+            onPointerEnter={() => hoverStack(panel.id, true)}
+            onPointerLeave={() => hoverStack(panel.id, false)}
             onPointerDownCapture={() => onFocus(panel.id)}
             onFocusCapture={() => onFocus(panel.id)}
             className={clsx(
@@ -1140,39 +1270,157 @@ const EDGE_OF: Record<Way, Exclude<Zone, "center">> = {
   down: "bottom",
 };
 
-/** Foxglove's Split right and Split down: a copy of the panel, with its settings, beside it. */
-function SplitMenu({
+/** The panel header's icons: zinc-500, a step darker than the app's quiet icons. */
+const HEADER_ICON = ICON_BUTTON.replace("text-zinc-400", "text-zinc-500");
+
+/**
+ * Shown while the stack is hovered or holds the keyboard, else invisible but keeping its
+ * room, so the tabs never run under the icons.
+ */
+const onHover = (always: boolean) =>
+  always
+    ? undefined
+    : "pointer-events-none opacity-0 group-focus-within/stack:pointer-events-auto group-focus-within/stack:opacity-100 group-hover/stack:pointer-events-auto group-hover/stack:opacity-100 group-data-hover/stack:pointer-events-auto group-data-hover/stack:opacity-100";
+
+/**
+ * A panel's ⋮ menu: add a panel beside it, Foxglove's Split right and Split down (a copy
+ * with its settings), fill the page, close.
+ */
+function PanelMoreMenu({
   title,
+  hidden,
+  mac,
+  maximised,
+  onAddBeside,
   onSplit,
+  onMaximise,
+  onClose,
 }: {
   title: string;
+  /** Classes that hide it until the stack is hovered. */
+  hidden: string | undefined;
+  mac: boolean;
+  maximised: boolean;
+  onAddBeside?: (anchor: Element, fromKeys: boolean) => void;
   /** `pointer`: chosen by a click, not a key. */
-  onSplit: (zone: "right" | "bottom", pointer: boolean) => void;
+  onSplit?: (zone: "right" | "bottom", pointer: boolean) => void;
+  onMaximise: () => void;
+  onClose: (pointer: boolean) => void;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
+        ref={trigger}
         data-testid="panel-more"
         aria-label={`More for ${title}`}
-        title="Split"
-        className={ICON_BUTTON}
+        title="More"
+        className={clsx(HEADER_ICON, hidden)}
       >
         <MoreIcon className="size-3.5" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem
-          data-testid="panel-split-right"
-          onClick={(event) => onSplit("right", event.detail > 0)}
-        >
-          Split right
+      <DropdownMenuContent align="end" className="min-w-52">
+        {onAddBeside && (
+          <DropdownMenuItem
+            data-testid="panel-add-beside"
+            onClick={(event) => {
+              const anchor = trigger.current;
+              const fromKeys = event.detail === 0;
+              // Once this menu has gone, so the panel menu takes the keyboard.
+              if (anchor)
+                requestAnimationFrame(() => onAddBeside(anchor, fromKeys));
+            }}
+          >
+            Add panel beside…
+          </DropdownMenuItem>
+        )}
+        {onSplit && (
+          <>
+            <DropdownMenuItem
+              data-testid="panel-split-right"
+              onClick={(event) => onSplit("right", event.detail > 0)}
+            >
+              Split right
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              data-testid="panel-split-down"
+              onClick={(event) => onSplit("bottom", event.detail > 0)}
+            >
+              Split down
+            </DropdownMenuItem>
+          </>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem data-testid="panel-maximise" onClick={onMaximise}>
+          {maximised ? "Restore" : "Fill the page"}
+          <DropdownMenuShortcut>
+            {mac ? "⇧⌘↩" : "Ctrl+Shift+Enter"}
+          </DropdownMenuShortcut>
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem
-          data-testid="panel-split-down"
-          onClick={(event) => onSplit("bottom", event.detail > 0)}
+          data-testid="panel-close"
+          onClick={(event) => onClose(event.detail > 0)}
         >
-          Split down
+          Close
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** Narrower than this a tab, a tab not shown drops its panel's name. */
+const BRIEF_BELOW = 200;
+
+/** Keeps a path's end in view as it is cut short from its start: `…/camera/rgb`. */
+const LRM = "\u200e";
+
+/**
+ * A tab's title: the panel's name, quiet beside what it shows, and what it shows in the
+ * tab's own colour, cut short from its start so the end of a long path stays.
+ */
+function Heading({
+  panel,
+  active,
+  brief,
+}: {
+  panel: Panel;
+  active: boolean;
+  /** Only what it shows, without its name. */
+  brief: boolean;
+}) {
+  const { name, shows } = panelHeading(panel);
+  if (!shows) return <span className="truncate">{name}</span>;
+  if (brief)
+    return (
+      <span className="min-w-0 truncate [direction:rtl]">
+        {LRM}
+        {shows}
+        {LRM}
+      </span>
+    );
+  return (
+    <span className="flex min-w-0 items-baseline">
+      {/* The name gives way first: what it shows is what tells two panels apart. */}
+      <span
+        className={clsx(
+          "max-w-fit min-w-6 shrink-[100] truncate",
+          active && "text-zinc-400",
+        )}
+      >
+        {name}
+      </span>
+      <span
+        aria-hidden
+        className={clsx("shrink-0 px-1", active && "text-zinc-300")}
+      >
+        ·
+      </span>
+      <span className="min-w-0 truncate [direction:rtl]">
+        {LRM}
+        {shows}
+        {LRM}
+      </span>
+    </span>
   );
 }

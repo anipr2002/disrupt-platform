@@ -20,7 +20,8 @@ import { FOCUS, HAIRLINE, PILL_BUTTON } from "../ui/styles";
 
 /**
  * The machine's dashboards, the one shown named on its button: switch to another, make
- * a new one, and rename, copy or delete the one shown. Renaming turns the button into
+ * a new one, and rename, copy or delete the one shown; where given, open a Foxglove
+ * layout as a new one and save the one shown as one. Renaming turns the button into
  * the name to type, in place; deleting asks once more, in a submenu.
  */
 export function DashboardSwitcher({
@@ -31,6 +32,8 @@ export function DashboardSwitcher({
   onRename,
   onDuplicate,
   onDelete,
+  onImport,
+  onExport,
 }: {
   dashboards: readonly Dashboard[];
   shown: Dashboard | null;
@@ -39,6 +42,10 @@ export function DashboardSwitcher({
   onRename: (name: string) => void;
   onDuplicate: () => void;
   onDelete: () => void;
+  /** Opens a Foxglove layout file as a new dashboard. */
+  onImport?: () => void;
+  /** Saves the dashboard shown as a Foxglove layout file. */
+  onExport?: () => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState("");
@@ -109,7 +116,6 @@ export function DashboardSwitcher({
         )}
       >
         <span className="truncate">{shown?.name ?? "Dashboards"}</span>
-        <span className="text-zinc-400 tabular-nums">{dashboards.length}</span>
         <ArrowDown2Icon aria-hidden className="size-3.5 text-zinc-400" />
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -135,7 +141,9 @@ export function DashboardSwitcher({
           ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={onNew}>New</DropdownMenuItem>
+        <DropdownMenuItem data-testid="dashboard-new" onClick={onNew}>
+          New dashboard
+        </DropdownMenuItem>
         {shown && (
           <>
             <DropdownMenuItem
@@ -145,11 +153,11 @@ export function DashboardSwitcher({
                 keepFocus.current = true;
               }}
             >
-              Rename
+              Rename…
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onDuplicate}>Duplicate</DropdownMenuItem>
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Delete</DropdownMenuSubTrigger>
+              <DropdownMenuSubTrigger>Delete…</DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-56">
                 <DropdownMenuItem
                   data-testid="dashboard-delete-confirm"
@@ -161,6 +169,17 @@ export function DashboardSwitcher({
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           </>
+        )}
+        {(onImport || (onExport && shown)) && <DropdownMenuSeparator />}
+        {onImport && (
+          <DropdownMenuItem data-testid="dashboard-import" onClick={onImport}>
+            Import Foxglove layout…
+          </DropdownMenuItem>
+        )}
+        {onExport && shown && (
+          <DropdownMenuItem data-testid="dashboard-export" onClick={onExport}>
+            Export as Foxglove layout…
+          </DropdownMenuItem>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
