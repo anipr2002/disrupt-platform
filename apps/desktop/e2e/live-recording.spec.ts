@@ -19,8 +19,9 @@ async function shownSeconds(page: Page): Promise<number> {
 
 /**
  * What a Plot's legend reads under the pointer, by path: as in Foxglove, it says a value
- * only for the time under the pointer. A recording's plot ends at the cursor, so the
- * cursor goes to the end first and the pointer near the right, where there is data.
+ * only for the time under the pointer, unless asked for the values at the cursor. The
+ * recording is shown whole, so the pointer goes to 16.6 s of its 20, where neither the
+ * sine nor the cosine is near zero.
  */
 async function readUnderPointer(page: Page): Promise<Record<string, string>> {
   await page.getByTestId("playback-track").focus();
@@ -28,7 +29,7 @@ async function readUnderPointer(page: Page): Promise<Record<string, string>> {
   const body = page.getByTestId("plot-body");
   const box = await body.boundingBox();
   if (!box) throw new Error("the plot is not on screen");
-  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2);
+  await page.mouse.move(box.x + box.width * 0.83, box.y + box.height / 2);
   const readouts = page.getByTestId("plot-readout");
   await expect(readouts.first()).toHaveText(/\d/, { timeout: 10_000 });
   return Object.fromEntries(
@@ -95,6 +96,73 @@ test("a suggestion puts its one panel on the dashboard, showing its data", async
   const read = await readUnderPointer(page);
   expect(read[COSINE]).toMatch(SINE_READING);
   expect(read[SINE]).toMatch(SINE_READING);
+});
+
+/** Where a Plot's line at the cursor is, as a share of the plot's width. */
+async function playheadAt(page: Page): Promise<number> {
+  const head = page.getByTestId("plot-playhead");
+  await expect(head).toBeVisible();
+  const [line, body] = await Promise.all([
+    head.boundingBox(),
+    page.getByTestId("plot-body").boundingBox(),
+  ]);
+  if (!line || !body) throw new Error("the plot is not on screen");
+  return (line.x - body.x) / body.width;
+}
+
+test("a Plot shows the whole recording, with a line at the cursor, and reads there", async ({
+  page,
+}) => {
+  await openRecording(page, recording("plot-whole"));
+  await page
+    .locator('[data-testid="dashboard-suggestion"][data-type="Plot"]')
+    .click();
+  await expect(page.getByTestId("plot-readout")).toHaveCount(2);
+  await pauseAtStart(page);
+
+  // All twenty seconds, as Foxglove shows a recording: the cursor at the left edge,
+  // then a quarter of the way along at 5 s, not at the right edge of a window ending
+  // there.
+  await expect.poll(() => playheadAt(page)).toBeLessThan(0.02);
+  const track = page.getByTestId("playback-track");
+  await track.focus();
+  for (let i = 0; i < 10; i++) await page.keyboard.press("Alt+ArrowRight");
+  await expect.poll(() => shownSeconds(page)).toBe(5);
+  await expect.poll(() => playheadAt(page)).toBeGreaterThan(0.23);
+  expect(await playheadAt(page)).toBeLessThan(0.27);
+
+  // Away from the pointer the legend says nothing until asked for the values at the
+  // moment shown; then it reads at the cursor, 5 s in: sin(2.5 pi) and cos(2.5 pi).
+  await page.mouse.move(0, 0);
+  const readouts = page.getByTestId("plot-readout");
+  await expect(readouts.first()).toHaveText("");
+  await page.getByTestId("panel-settings-open").click();
+  await page
+    .getByRole("switch", { name: "Values at the moment shown" })
+    .click();
+  await page.keyboard.press("Escape");
+  const reads = async (path: string) =>
+    Number(
+      (
+        await page
+          .locator(`[data-testid="plot-readout"][data-path="${path}"]`)
+          .textContent()
+      )?.replace("−", "-") || Number.NaN,
+    );
+  await expect.poll(() => reads(SINE)).toBeCloseTo(1, 3);
+  expect(await reads(COSINE)).toBeCloseTo(0, 3);
+  await page.screenshot({ path: "test-results/live-plot-whole.png" });
+
+  // Moved by hand it stays where it was put; double-click shows it whole again.
+  const body = page.getByTestId("plot-body");
+  await body.focus();
+  await page.keyboard.press("+");
+  const follow = page.getByRole("button", { name: "Show whole recording" });
+  await expect(follow).toBeVisible();
+  await body.dblclick();
+  await expect(follow).toBeHidden();
+  await expect.poll(() => playheadAt(page)).toBeGreaterThan(0.23);
+  expect(await playheadAt(page)).toBeLessThan(0.27);
 });
 
 /**

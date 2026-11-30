@@ -4,6 +4,7 @@
  * React and the canvas.
  */
 
+import type { View } from "@/components/trace-panel/view";
 import type { Frame } from "@/lib/datalink/frame";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 
@@ -41,7 +42,10 @@ export interface PlotConfig {
   isSynced: boolean;
   /** `timestamp`; `index` and the custom x axes are kept but not drawn yet. */
   xAxisVal: string;
-  /** Seconds shown, ending at the newest; the app's ten when left out. */
+  /**
+   * Seconds shown, ending at the moment shown. Left out, a recording is shown whole,
+   * as Foxglove shows it, and a live source the app's ten seconds up to the newest.
+   */
   followingViewWidth?: number;
   sidebarDimension?: number;
 }
@@ -161,15 +165,67 @@ export function extentOf(
   return lo <= hi ? { lo, hi } : null;
 }
 
-/** The app's window when the layout gives none: ten seconds. */
+/** The app's window when the layout gives none, while live: ten seconds. */
 export const DEFAULT_WINDOW_NS = 10e9;
+
+/** `followingViewWidth` in seconds when the layout gives a usable one. */
+function followingWidth(config: PlotConfig): number | null {
+  const seconds = config.followingViewWidth;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+    ? seconds
+    : null;
+}
 
 /** The span of time shown, in nanoseconds, from `followingViewWidth` in seconds. */
 export function windowOf(config: PlotConfig): number {
-  const seconds = config.followingViewWidth;
-  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
-    ? Math.round(seconds * 1e9)
-    : DEFAULT_WINDOW_NS;
+  const seconds = followingWidth(config);
+  return seconds === null ? DEFAULT_WINDOW_NS : Math.round(seconds * 1e9);
+}
+
+/** The moment a plot is drawn at, as `PanelMoment` gives it. */
+export interface PlotMoment {
+  live: boolean;
+  /** The moment shown: a recording's cursor, or the newest while live. */
+  nowNs: bigint | null;
+  /** A recording's first and last moments; null while live or not yet known. */
+  range: { startNs: bigint; endNs: bigint } | null;
+}
+
+/** The stretch of time a plot draws: `spanNs` up to `t1Ns`, or up to the newest. */
+export interface PlotWindow {
+  spanNs: number;
+  /** The end, excluded; null to end at the newest data. */
+  t1Ns: bigint | null;
+  /** True when it is a recording shown whole, so the cursor moves across it. */
+  whole: boolean;
+}
+
+/**
+ * The stretch of time a plot draws, as Foxglove's Plot chooses it. Moved by hand, it is
+ * where it was moved. Otherwise, with `followingViewWidth` set, that many seconds up to
+ * the moment shown; without it a recording is shown from its first moment to its last
+ * (Foxglove 1.87's `PlotCoordinator`, `#getXResetBounds`), and a live source the app's
+ * ten seconds up to the newest, where Foxglove shows everything since it connected.
+ */
+export function plotWindow(
+  view: View,
+  config: PlotConfig,
+  moment: PlotMoment,
+): PlotWindow {
+  if (view.endNs !== null)
+    return { spanNs: view.spanNs, t1Ns: view.endNs, whole: false };
+  if (moment.live) return { spanNs: view.spanNs, t1Ns: null, whole: false };
+  const range = moment.range;
+  if (
+    followingWidth(config) === null &&
+    range &&
+    range.endNs >= range.startNs
+  ) {
+    // The window excludes its end, so it runs one past the last moment to show it.
+    const t1Ns = range.endNs + 1n;
+    return { spanNs: Number(t1Ns - range.startNs), t1Ns, whole: true };
+  }
+  return { spanNs: view.spanNs, t1Ns: moment.nowNs, whole: false };
 }
 
 /** What a row of the series list is called in the settings. */

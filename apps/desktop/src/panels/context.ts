@@ -49,6 +49,8 @@ export interface PanelMoment {
   now(): bigint | null;
   /** True while the dashboard follows the source live, false while it stands still. */
   live(): boolean;
+  /** A recording's first and last moments; null for a live source or none at all. */
+  range(): { startNs: bigint; endNs: bigint } | null;
   /**
    * Calls `listener` when playback starts or stops following live, or the moment is
    * moved by hand. Not called as a live moment moves on. Gives back how to stop.
@@ -76,6 +78,7 @@ export const NO_DATA: PanelData = {
 export const STILL: PanelMoment = {
   now: () => null,
   live: () => false,
+  range: () => null,
   subscribe: () => () => {},
 };
 

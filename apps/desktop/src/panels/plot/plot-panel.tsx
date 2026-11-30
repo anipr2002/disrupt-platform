@@ -35,6 +35,8 @@ import {
   fixedRange,
   NEW_PATH,
   type PlotConfig,
+  type PlotWindow,
+  plotWindow,
   shownSeries,
   windowOf,
 } from "./config";
@@ -103,7 +105,8 @@ const readingOf = (wire: WireReading): Reading => ({
  * Dragging pans through time, Ctrl or ⌘ with the wheel zooms, and with the keyboard in
  * it the arrows pan and plus and minus zoom; double-click, or the button that shows
  * while not following, goes back to the newest data. Plots that move with the others
- * share one view.
+ * share one view. A recording is shown whole, as Foxglove shows it, unless the layout
+ * sets a following width, with a line at the moment played back.
  */
 export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
   const { config, data, moment, id } = context;
@@ -213,6 +216,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
   const valueRef = useRef<HTMLDivElement>(null);
   const timeRef = useRef<HTMLDivElement>(null);
   const crossRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLDivElement>(null);
   const legendRef = useRef<HTMLDivElement>(null);
   const followRef = useRef<HTMLButtonElement>(null);
   const runRef = useRef({
@@ -221,6 +225,8 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     arrived: undefined as Frame | undefined,
     frame: null as Frame | null,
     ticks: [] as number[],
+    /** What the plot draws now, for gestures to move from. */
+    window: null as PlotWindow | null,
   });
 
   // ── The loop's part for this plot ───────────────────────────────────────────────
@@ -262,25 +268,40 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
       }
     };
 
-    const readings = (shown: Frame, box: DOMRect) => {
+    /** Puts a line at `tNs` across the plot, or hides it when that is not in view. */
+    const placeLine = (
+      line: HTMLElement | null,
+      shown: Frame,
+      box: DOMRect,
+      tNs: bigint | null,
+    ) => {
+      const at = tNs === null ? null : fractionAt(shown.t0Ns, shown.t1Ns, tNs);
+      const inside = at !== null && at >= 0 && at <= 1;
+      if (line) {
+        line.hidden = !inside;
+        if (inside)
+          line.style.transform = `translateX(${(at * box.width).toFixed(1)}px)`;
+      }
+      return inside ? at : null;
+    };
+
+    const readings = (
+      shown: Frame,
+      box: DOMRect,
+      live: boolean,
+      nowNs: bigint | null,
+    ) => {
       const draw = drawRef.current;
       const ids = draw.series.map((s) => s.signalId);
-      const pointerNs = shared.pointerNs;
-      const at =
-        pointerNs === null
-          ? null
-          : fractionAt(shown.t0Ns, shown.t1Ns, pointerNs);
-      const cross = crossRef.current;
-      if (cross) {
-        const inside = at !== null && at >= 0 && at <= 1;
-        cross.hidden = !inside;
-        if (inside)
-          cross.style.transform = `translateX(${(at * box.width).toFixed(1)}px)`;
-      }
+      const at = placeLine(crossRef.current, shown, box, shared.pointerNs);
+      // The moment played back, which a recording shown whole moves across.
+      placeLine(headRef.current, shown, box, live ? null : nowNs);
       if (ids.length === 0) return;
-      const last = shown.t1Ns - BigInt(1);
+      // Away from the pointer, the legend reads at the moment shown, as Foxglove's does
+      // with values in the legend: the cursor of a recording, the newest while live.
+      const last = live || nowNs === null ? shown.t1Ns - BigInt(1) : nowNs;
       const column =
-        at !== null && at >= 0 && at <= 1
+        at !== null
           ? columnAt(shown.t0Ns, shown.t1Ns, shown.buckets, at)
           : draw.config.showPlotValuesInLegend
             ? { t0Ns: last, t1Ns: last }
@@ -317,19 +338,26 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         const view = viewOf();
         const live = moment.live();
         const now = moment.now();
-        const t1 = view.endNs ?? (live ? null : now);
+        const shownWindow = plotWindow(view, draw.config, {
+          live,
+          nowNs: now,
+          range: moment.range(),
+        });
+        run.window = shownWindow;
+        const t1 = shownWindow.t1Ns;
+        const spanNs = shownWindow.spanNs;
         const ids = draw.series.map((s) => s.signalId);
         if (ids.length > 0) {
           const buckets = Math.max(1, Math.min(cols, MAX_BUCKETS));
-          const key = `${view.spanNs}|${t1 ?? "live"}|${buckets}|${ids}`;
+          const key = `${spanNs}|${t1 ?? "live"}|${buckets}|${ids}`;
           // A recording's whole range is read in the background: asked again until done.
-          const following = (view.endNs === null && live) || draw.loading;
+          const following = (t1 === null && live) || draw.loading;
           if (run.pacer.shouldRequest(key, following)) {
             data
               .ask("signals", {
                 frame: {
                   signals: ids,
-                  span_ns: view.spanNs,
+                  span_ns: spanNs,
                   buckets,
                   ...(t1 === null ? {} : { t1_ns: t1.toString() }),
                 },
@@ -380,8 +408,20 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           }
         }
         const follow = followRef.current;
-        if (follow) follow.hidden = view.endNs === null;
-        if (run.frame) readings(run.frame, box);
+        if (follow) {
+          follow.hidden = view.endNs === null;
+          // Where double-click goes back to: the whole recording, or the newest.
+          const words = plotWindow({ ...view, endNs: null }, draw.config, {
+            live,
+            nowNs: now,
+            range: moment.range(),
+          }).whole
+            ? "Show whole recording"
+            : "Follow newest";
+          if (!follow.hidden && follow.textContent !== words)
+            follow.textContent = words;
+        }
+        if (run.frame) readings(run.frame, box, live, now);
         return {
           series: draw.series,
           fixed: fixedRange(draw.config, extentOf(run.frame)),
@@ -411,10 +451,16 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     const act = (gesture: Gesture) => {
       const shown = run.frame;
       if (!shown) return;
-      const next = apply(viewOf(), gesture, {
-        endNs: shown.t1Ns,
-        extent: shown.extent,
-      });
+      const view = viewOf();
+      // A recording shown whole is moved from where it is, as a window held in place.
+      const whole = run.window?.whole ? run.window : null;
+      let next = apply(
+        whole ? { spanNs: whole.spanNs, endNs: whole.t1Ns } : view,
+        gesture,
+        { endNs: shown.t1Ns, extent: shown.extent },
+      );
+      // Back to following, it is shown whole again, and live later as before.
+      if (whole && next.endNs === null) next = view;
       if (drawRef.current.config.isSynced) shared.view = next;
       else ownView.current = next;
     };
@@ -581,6 +627,12 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
             data-testid="value-axis"
             hidden={!config.showYAxisLabels || series.length === 0}
             className="pointer-events-none absolute inset-y-0 left-3 text-[11px] tabular-nums text-zinc-400"
+          />
+          <div
+            ref={headRef}
+            data-testid="plot-playhead"
+            hidden
+            className="pointer-events-none absolute inset-y-0 left-0 w-px bg-indigo-500"
           />
           <div
             ref={crossRef}

@@ -76,7 +76,8 @@ export default definePanel<PlotConfig>({
           unit: "s",
           min: 0.001,
           max: 86_400,
-          placeholder: "10",
+          placeholder: "All",
+          help: "Seconds up to the moment shown. Left empty, a recording is shown whole, and a live source's last 10 s.",
         },
         {
           input: "toggle",
@@ -104,8 +105,8 @@ export default definePanel<PlotConfig>({
         {
           input: "toggle",
           key: "showPlotValuesInLegend",
-          label: "Latest values",
-          help: "Values under the pointer are always shown.",
+          label: "Values at the moment shown",
+          help: "The cursor's while a recording plays, the newest while live. Values under the pointer are always shown.",
         },
       ],
     },

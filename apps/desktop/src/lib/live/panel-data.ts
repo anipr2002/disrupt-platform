@@ -53,6 +53,7 @@ export interface SourcePanelData extends PanelData, PanelRestarts {
 export interface SourceMoment {
   now(): bigint | null;
   live(): boolean;
+  range(): { startNs: bigint; endNs: bigint } | null;
   subscribe(listener: () => void): () => void;
 }
 
@@ -141,6 +142,12 @@ export class SourceSession {
       return BigInt(Date.now()) * 1_000_000n;
     },
     live: () => this.kind !== null && this.kind !== "files",
+    range: () => {
+      const playback = this.clock?.playback;
+      return playback
+        ? { startNs: playback.startNs, endNs: playback.endNs }
+        : null;
+    },
     subscribe: (listener) => {
       this.momentListeners.add(listener);
       return () => this.momentListeners.delete(listener);
