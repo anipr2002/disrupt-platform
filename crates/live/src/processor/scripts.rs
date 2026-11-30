@@ -292,7 +292,18 @@ impl UserScripts {
         for topic in self.source.topics() {
             topics.push(json!({ "name": &*topic.name, "schemaName": topic.schema }));
             if let Ok(decoder) = &topic.decoder {
-                add_datatypes(decoder.definitions(), &mut datatypes);
+                let definitions = decoder.definitions();
+                add_datatypes(definitions, &mut datatypes);
+                // The decoder names a ROS 2 type without its `/msg/`, as Foxglove's
+                // message paths do; the topic keeps the name its schema gave, which
+                // scripts write in `Message<…>` too.
+                if let Some(root) = definitions.types.first()
+                    && root.name != topic.schema
+                    && !datatypes.contains_key(&topic.schema)
+                    && let Some(same) = datatypes.get(&root.name).cloned()
+                {
+                    datatypes.insert(topic.schema.clone(), same);
+                }
             }
         }
         Answer::Json(json!({ "topics": topics, "datatypes": datatypes }))
@@ -621,6 +632,29 @@ mod tests {
             types["datatypes"]["pkg/V"]["definitions"][0],
             json!({"name": "x", "type": "float64", "isArray": false, "isComplex": false})
         );
+    }
+
+    #[test]
+    fn types_should_name_a_ros_2_type_as_its_topic_does_too() {
+        let feed = feed();
+        feed.set_topics([Arc::new(crate::topic::Topic::new(
+            "/sine",
+            "cdr",
+            Some(crate::topic::SchemaRef {
+                name: "std_msgs/msg/Float64",
+                encoding: "ros2msg",
+                data: b"float64 data\n",
+            }),
+        ))]);
+        let scripts = make(&context(&feed));
+
+        let Ok(Answer::Json(types)) = ask(&*scripts, json!({"types": true}), &[]) else {
+            panic!("types are JSON");
+        };
+
+        let field = json!([{"name": "data", "type": "float64", "isArray": false, "isComplex": false}]);
+        assert_eq!(types["datatypes"]["std_msgs/msg/Float64"]["definitions"], field);
+        assert_eq!(types["datatypes"]["std_msgs/Float64"]["definitions"], field);
     }
 
     #[test]

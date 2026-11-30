@@ -28,6 +28,8 @@ export interface PlotStatus {
   problem: string | null;
   /** True while a recording's whole range is still being read into it. */
   loading?: boolean;
+  /** True when it is read as a recording plays, not whole: a user script's output. */
+  played?: boolean;
 }
 
 /** Where playback of files stands, as the engine last said. */

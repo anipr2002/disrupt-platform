@@ -4,8 +4,8 @@
 //!
 //! Asked `{"paths":["/odom.pose.pose.position.x"]}`, it plots those paths for that panel
 //! from now on, in place of what the panel plotted before, and answers
-//! `{"plots":[{"path","signal","problem","loading"}]}`: the engine signal each path's
-//! numbers go to, named by the path with the source's name as its source, or null with
+//! `{"plots":[{"path","signal","problem","loading","played"}]}`: the engine signal each
+//! path's numbers go to, named by the path with the source's name as its source, or null with
 //! `problem` saying why it is not plotted. Asked `{"check":"/odom.pose.po"}`, it answers
 //! `{"problem":{"message","start","end"},"type_name","replace":[s,e],"suggestions":
 //! [{"text","detail"}]}`, as [`crate::path::check`] says, with offsets in UTF-16 units as
@@ -21,7 +21,9 @@
 //! From files, a path's whole range is read at once, as Foxglove's Plot does, on a
 //! thread of its own: the topic's blocks decompressed across cores by `disrupt_files`,
 //! the number read from each message by the compiled reader. `loading` is true until it
-//! is done. Messages played back are not read again.
+//! is done. Messages played back are not read again. A user script's output is not in
+//! the files, so it is read as it plays, and `played` says so: what the signal holds
+//! grows, and starts again from a seek.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -435,6 +437,7 @@ impl Plot {
                         "signal": plotted.signal.0,
                         "problem": null,
                         "loading": plotted.loading(),
+                        "played": !plotted.whole && plotted.topic.scripted,
                     }),
                     Some(Err(why)) => json!({
                         "path": path,
@@ -1030,6 +1033,7 @@ mod tests {
         plot.take(&[json(150, 6.0)]);
 
         assert_eq!(answer["plots"][0]["loading"], false, "{answer}");
+        assert_eq!(answer["plots"][0]["played"], true, "{answer}");
         assert_eq!(played, [2.0, 4.0]);
         assert!(cleared.is_empty(), "{cleared:?}");
         assert_eq!(samples(&engine, signal), [6.0]);

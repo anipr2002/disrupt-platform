@@ -69,6 +69,11 @@ interface Status {
   signal: number | null;
   problem: string | null;
   loading: boolean;
+  /**
+   * Read as a recording plays rather than whole (a user script's output), so what it
+   * holds grows while the moment stands still.
+   */
+  played: boolean;
 }
 
 interface WireStatus {
@@ -76,6 +81,7 @@ interface WireStatus {
   signal: number | null;
   problem: string | null;
   loading: boolean;
+  played?: boolean;
 }
 
 interface WireSample {
@@ -157,6 +163,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
                     signal: p.signal,
                     problem: p.problem,
                     loading: p.loading,
+                    played: p.played === true,
                   },
                 ]),
               ),
@@ -184,6 +191,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     }[],
     paths: [] as (string | null)[],
     loading: false,
+    played: false,
     config,
   });
   drawRef.current = {
@@ -195,6 +203,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     }),
     paths: series.map((s) => s.path),
     loading: series.some((s) => statuses.get(s.path)?.loading === true),
+    played: series.some((s) => statuses.get(s.path)?.played === true),
     config,
   };
   const signalPath = useMemo(() => {
@@ -361,7 +370,8 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           const buckets = Math.max(1, Math.min(cols, MAX_BUCKETS));
           const key = `${spanNs}|${t1 ?? "live"}|${buckets}|${ids}`;
           // A recording's whole range is read in the background: asked again until done.
-          const following = (t1 === null && live) || draw.loading;
+          const following =
+            (t1 === null && live) || draw.loading || draw.played;
           if (run.pacer.shouldRequest(key, following)) {
             data
               .ask("signals", {
