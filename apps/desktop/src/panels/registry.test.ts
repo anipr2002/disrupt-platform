@@ -36,7 +36,9 @@ describe("the list of panels", () => {
     expect(new Set(types).size).toBe(types.length);
   });
 
-  it("should load each panel's component", async () => {
+  // Imports every panel cold (three.js, xterm, the map's tiles): about 2 s alone, and
+  // past Vitest's 5 s while the whole suite runs beside it.
+  it("should load each panel's component", { timeout: 20_000 }, async () => {
     for (const panel of PANELS) {
       const loaded = await panel.load();
       expect(typeof loaded.default).toBe("function");
