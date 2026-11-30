@@ -164,7 +164,7 @@ export function clipsOf(
   const clips: Range[] = [];
   let from = firstMs;
   for (const gap of sorted) {
-    if (gap.endMs <= from || gap.startMs >= lastMs) continue;
+    if (gap.startMs >= lastMs) continue;
     if (gap.startMs > from) clips.push({ startMs: from, endMs: gap.startMs });
     from = Math.max(from, gap.endMs);
   }
