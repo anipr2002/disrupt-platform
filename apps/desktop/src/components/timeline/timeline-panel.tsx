@@ -1,10 +1,14 @@
 "use client";
 
+import { Popover } from "@base-ui/react/popover";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { panelForDropped } from "@/lib/dashboard/dropped";
+import type { DataLink } from "@/lib/datalink/client";
+import type { Frame } from "@/lib/datalink/frame";
 import type { SourcePanelData, SourceSession } from "@/lib/live/panel-data";
+import { topicOfPath } from "@/lib/live/panel-data";
 import {
   clockText,
   elapsedShape,
@@ -12,6 +16,7 @@ import {
   isClockTime,
 } from "@/lib/live/playback-time";
 import { readDensity } from "@/lib/timeline/density";
+import { type Plotted, valueFor } from "@/lib/timeline/envelope";
 import { zoomKey } from "@/lib/timeline/keys";
 import { kindOfTrack } from "@/lib/timeline/kinds";
 import {
@@ -28,6 +33,7 @@ import {
   moveSelection,
   ROWS_KEY,
   readArrangement,
+  setValue,
   showAll,
   togglePin,
   writeArrangement,
@@ -50,6 +56,7 @@ import type { SourceKind } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
 import { levelLook, levelWords } from "@/panels/ros-out/rows";
 import { MoreIcon } from "../icons/bulk.generated";
+import { askThroughPanel, PathField } from "../live/path-field";
 import { LEVEL_LOOK } from "../trace-panel/log-look";
 import type { View as PlotView } from "../trace-panel/view";
 import {
@@ -80,6 +87,11 @@ const LIVE_EVERY_MS = 200;
 const LIVE_LIST_EVERY_MS = 1000;
 /** A live view's first span, until the person zooms. */
 const LIVE_SPAN_MS = 60_000;
+
+/** How often Plot's processor is asked how each value shown stands. */
+const VALUES_EVERY_MS = 1000;
+/** The most buckets the engine gives a frame (`MAX_BUCKETS`). */
+const MOST_BUCKETS = 16_384;
 
 /** How far either side of the pointer a log message is looked for, in pixels. */
 const SAID_REACH_PX = 3;
@@ -136,6 +148,8 @@ export function TimelinePanel({
   onError,
   panelSource,
   onOpen,
+  link,
+  plotted,
 }: {
   session: SourceSession;
   /** Changes when another source is opened, so its tracks are asked for afresh. */
@@ -154,6 +168,10 @@ export function TimelinePanel({
   panelSource: SourceKind;
   /** Opens a new panel showing a topic, as one dropped on the dashboard would. */
   onOpen: (dropped: Dropped) => void;
+  /** Where the engine's frames of values shown as envelopes are asked for. */
+  link: DataLink;
+  /** Every path a Plot on the dashboard draws, in its colour. */
+  plotted: readonly Plotted[];
 }) {
   const data = useMemo<SourcePanelData>(
     () => session.panel("timeline"),
@@ -229,6 +247,61 @@ export function TimelinePanel({
   visibleRef.current = visible
     .map((row) => tracks[row.index]?.topic)
     .filter((t): t is string => t !== undefined);
+
+  // ── Values shown as envelopes ────────────────────────────────────────────────
+  const [choosingFor, setValueFor] = useState<string | null>(null);
+  const values = useMemo(() => {
+    const shown = new Map<string, Plotted>();
+    for (const t of listing?.tracks ?? []) {
+      const value = valueFor(t.topic, arrangement.values[t.topic], plotted);
+      if (value) shown.set(t.topic, value);
+    }
+    return shown;
+  }, [listing, arrangement, plotted]);
+  const valuesKey = JSON.stringify([...values]);
+  /** Each value's engine signal by topic, as Plot's processor last said. */
+  const signalsRef = useRef({
+    key: "",
+    byTopic: new Map<string, number>(),
+    loading: false,
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when the values changed
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const paths = [...new Set([...values.values()].map((v) => v.path))];
+    data.want([...new Set(paths.map(topicOfPath))]);
+    const ask = () =>
+      data
+        .ask<{
+          plots: { path: string; signal: number | null; loading?: boolean }[];
+        }>("plot", { paths })
+        .then((answer) => {
+          if (stopped || answer instanceof ArrayBuffer) return;
+          const byPath = new Map(answer.plots.map((p) => [p.path, p]));
+          const byTopic = new Map<string, number>();
+          let loading = false;
+          for (const [topic, value] of values) {
+            const plot = byPath.get(value.path);
+            if (plot?.signal === null || plot?.signal === undefined) continue;
+            byTopic.set(topic, plot.signal);
+            loading ||= plot.loading === true;
+          }
+          const key = JSON.stringify([...byTopic, loading]);
+          if (key !== signalsRef.current.key)
+            signalsRef.current = { key, byTopic, loading };
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!stopped && paths.length > 0)
+            timer = setTimeout(ask, VALUES_EVERY_MS);
+        });
+    ask();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [data, valuesKey]);
 
   // ── Where the timeline looks, and the moment ─────────────────────────────────
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -358,25 +431,53 @@ export function TimelinePanel({
         !(live && performance.now() - askedAtRef.current > LIVE_EVERY_MS) &&
         // A log still being read is asked again until its levels come.
         !(
-          held.density.tracks.some((t) => t.readingLevels) &&
+          (held.density.tracks.some((t) => t.readingLevels) ||
+            held.loadingValues) &&
           performance.now() - askedAtRef.current > LIVE_EVERY_MS
-        );
+        ) &&
+        // A value shown or put away is asked for at once.
+        held.signalsKey === signalsRef.current.key;
       if (fresh) return;
       const asked = askFor(view, width);
       askingRef.current = true;
       askedAtRef.current = performance.now();
-      data
-        .ask("timeline", {
+      const values = signalsRef.current;
+      const signals = new Map(
+        topics.flatMap((t) => {
+          const signal = values.byTopic.get(t);
+          return signal === undefined ? [] : [[t, signal] as const];
+        }),
+      );
+      const frame: Promise<Frame | null> =
+        signals.size === 0
+          ? Promise.resolve(null)
+          : link
+              .frame({
+                signals: [...new Set(signals.values())],
+                spanNs: Math.round((asked.endMs - asked.startMs) * 1e6),
+                buckets: Math.min(MOST_BUCKETS, asked.columns),
+                t1Ns: nsOf(asked.endMs, origin),
+              })
+              .catch(() => null);
+      Promise.all([
+        data.ask("timeline", {
           what: "density",
           from_ns: nsOf(asked.startMs, origin).toString(),
           to_ns: nsOf(asked.endMs, origin).toString(),
           columns: asked.columns,
           topics,
-        })
-        .then((body) => {
+        }),
+        frame,
+      ])
+        .then(([body, frame]) => {
           if (!(body instanceof ArrayBuffer)) return;
           if (originRef.current !== origin) return;
-          heldRef.current = hold(asked, origin, topics, readDensity(body));
+          heldRef.current = hold(asked, origin, topics, readDensity(body), {
+            frame,
+            signals,
+            key: values.key,
+            loading: values.loading,
+          });
           answersRef.current += 1;
           markGaps(scroller.current, heldRef.current);
         })
@@ -387,7 +488,7 @@ export function TimelinePanel({
           askingRef.current = false;
         });
     },
-    [data, live, onError],
+    [data, link, live, onError],
   );
 
   // ── Drawing, every frame ──────────────────────────────────────────────────────
@@ -409,8 +510,9 @@ export function TimelinePanel({
           : msOf(t.lastNs, originRef.current ?? origin),
       taken: t.taken,
       selected: t.topic === selected,
+      valueColor: values.get(t.topic)?.color ?? null,
     }));
-  }, [listing, tracks, selected]);
+  }, [listing, tracks, selected, values]);
 
   const shape = useMemo(() => {
     if (!listing || listing.fromNs === null || listing.toNs === null)
@@ -847,9 +949,29 @@ export function TimelinePanel({
                     >
                       {track.topic}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-xs text-zinc-400">
-                      {track.schema}
-                    </span>
+                    {values.has(track.topic) ? (
+                      <span
+                        data-testid="timeline-row-value-path"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs text-zinc-500"
+                      >
+                        <span
+                          aria-hidden
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{
+                            background: values.get(track.topic)?.color,
+                          }}
+                        />
+                        <span className="truncate">
+                          {values
+                            .get(track.topic)
+                            ?.path.slice(track.topic.length)}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="min-w-0 flex-1 truncate text-xs text-zinc-400">
+                        {track.schema}
+                      </span>
+                    )}
                     <span
                       className={`shrink-0 text-xs text-zinc-500 ${NUMBER}`}
                     >
@@ -874,6 +996,11 @@ export function TimelinePanel({
                         arrangeRows((was) => hide(was, track.topic));
                         if (isSelected) setSelected(null);
                       }}
+                      chosenValue={arrangement.values[track.topic] ?? null}
+                      onValue={() => setValueFor(track.topic)}
+                      onNoValue={() =>
+                        arrangeRows((was) => setValue(was, track.topic, null))
+                      }
                     />
                   </div>
                 );
@@ -913,6 +1040,25 @@ export function TimelinePanel({
           }}
           className={`min-w-0 flex-1 cursor-text touch-none ${FOCUS}`}
         />
+        <ValuePopover
+          topic={choosingFor}
+          anchor={
+            choosingFor === null
+              ? null
+              : () => document.getElementById(rowId(choosingFor))
+          }
+          chosen={
+            choosingFor ? (arrangement.values[choosingFor] ?? null) : null
+          }
+          ask={askThroughPanel(data)}
+          onChoose={(path) => {
+            const topic = choosingFor;
+            if (topic && path.startsWith(topic))
+              arrangeRows((was) => setValue(was, topic, path));
+            setValueFor(null);
+          }}
+          onClose={() => setValueFor(null)}
+        />
         {said && originRef.current !== null && (
           <SaidCard
             said={said}
@@ -928,6 +1074,78 @@ export function TimelinePanel({
         )}
       </div>
     </section>
+  );
+}
+
+/**
+ * Where a track's value is chosen: one message path to a number in its topic, through
+ * the one field every path is typed in, beside the track's row.
+ */
+function ValuePopover({
+  topic,
+  anchor,
+  chosen,
+  ask,
+  onChoose,
+  onClose,
+}: {
+  topic: string | null;
+  anchor: (() => Element | null) | null;
+  chosen: string | null;
+  ask: ReturnType<typeof askThroughPanel>;
+  onChoose: (path: string) => void;
+  onClose: () => void;
+}) {
+  // Focused without scrolling: focused as it mounts, before it is placed, or by the
+  // popup in the usual way, the field scrolls the page sideways when the page is wider
+  // than the window, as it is while the Problems panel is put away to the right.
+  const input = useRef<HTMLInputElement | null>(null);
+  return (
+    <Popover.Root
+      open={topic !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <Popover.Portal>
+        <Popover.Positioner
+          anchor={anchor ?? undefined}
+          side="top"
+          align="start"
+          sideOffset={4}
+          className="z-50"
+        >
+          <Popover.Popup
+            initialFocus={() => {
+              input.current?.focus({ preventScroll: true });
+              return false;
+            }}
+            data-testid="timeline-value"
+            className={`w-96 origin-(--transform-origin) rounded-2xl bg-white p-2 text-[13px] tracking-tight text-zinc-900 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none ${FLOATING}`}
+          >
+            <Popover.Title className="px-1 pb-2 text-xs text-zinc-500">
+              A number in {topic} to draw along its track
+            </Popover.Title>
+            {topic !== null && (
+              <PathField
+                value={chosen ?? `${topic}.`}
+                wants="number"
+                ask={ask}
+                inline
+                inputRef={(node) => {
+                  input.current = node;
+                }}
+                testId="timeline-value-path"
+                label={`A number in ${topic}`}
+                onCommit={(path) => {
+                  if (path !== "" && path !== `${topic}.`) onChoose(path);
+                }}
+              />
+            )}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 
@@ -994,6 +1212,9 @@ function RowMenu({
   onOpen,
   onPin,
   onHide,
+  chosenValue,
+  onValue,
+  onNoValue,
 }: {
   track: TrackInfo;
   open: boolean;
@@ -1005,6 +1226,10 @@ function RowMenu({
   onOpen: () => void;
   onPin: () => void;
   onHide: () => void;
+  /** The value chosen for its envelope, or null. */
+  chosenValue: string | null;
+  onValue: () => void;
+  onNoValue: () => void;
 }) {
   const panel = panelForDropped(
     { topic: track.topic, schema: track.schema },
@@ -1029,6 +1254,17 @@ function RowMenu({
         <DropdownMenuItem data-testid="timeline-row-open" onClick={onOpen}>
           Open in {panel.title}
         </DropdownMenuItem>
+        <DropdownMenuItem data-testid="timeline-row-value" onClick={onValue}>
+          {chosenValue ? "Show another value…" : "Show a value…"}
+        </DropdownMenuItem>
+        {chosenValue && (
+          <DropdownMenuItem
+            data-testid="timeline-row-no-value"
+            onClick={onNoValue}
+          >
+            Stop showing {chosenValue.slice(track.topic.length)}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem data-testid="timeline-row-pin" onClick={onPin}>
           {pinned ? "Unpin" : "Pin to top"}
@@ -1102,10 +1338,13 @@ function markGaps(names: HTMLElement | null, held: Held | null) {
       .map((g) => `${g.startMs.toFixed(3)}-${g.endMs.toFixed(3)}`)
       .join(" ");
     const track = held.density.tracks[i];
-    row.dataset.drawn = track?.levels
-      ? "logs"
-      : track?.readingLevels
-        ? "reading-logs"
-        : "messages";
+    row.dataset.envelope = held.frame && held.signals.has(topic) ? topic : "";
+    row.dataset.drawn = held.signals.has(topic)
+      ? "envelope"
+      : track?.levels
+        ? "logs"
+        : track?.readingLevels
+          ? "reading-logs"
+          : "messages";
   });
 }

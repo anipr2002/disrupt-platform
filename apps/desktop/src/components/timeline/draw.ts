@@ -5,7 +5,9 @@
  */
 
 import type { LogLevel } from "@/lib/datalink/client";
+import type { Frame } from "@/lib/datalink/frame";
 import type { Density } from "@/lib/timeline/density";
+import { envelopeOf, extentOfEnvelope } from "@/lib/timeline/envelope";
 import type { Tick } from "@/lib/timeline/ruler";
 import {
   type Asked,
@@ -55,6 +57,8 @@ export interface DrawnTrack {
   taken: boolean;
   /** Whether it is the track selected, outlined in indigo. */
   selected: boolean;
+  /** The colour of the value it shows as an envelope, or null when it shows none. */
+  valueColor: string | null;
 }
 
 /** What one answer of counts covered, kept to draw from while the view moves. */
@@ -66,6 +70,14 @@ export interface Held {
   /** Each track's running totals, worked out once per answer. */
   sums: Float64Array[];
   gaps: GapMs[][];
+  /** The engine's frame of the values shown, over the same stretch, if any. */
+  frame: Frame | null;
+  /** The engine signal of each track's value, by topic. */
+  signals: ReadonlyMap<string, number>;
+  /** Says which signals were asked for, so a change asks again. */
+  signalsKey: string;
+  /** Whether some value was still being read from a recording. */
+  loadingValues: boolean;
 }
 
 /** Everything one frame draws. */
@@ -92,12 +104,22 @@ export function hold(
   origin: bigint,
   topics: string[],
   density: Density,
+  values: {
+    frame: Frame | null;
+    signals: ReadonlyMap<string, number>;
+    key: string;
+    loading: boolean;
+  } = { frame: null, signals: new Map(), key: "", loading: false },
 ): Held {
   return {
     asked,
     origin,
     topics,
     density,
+    frame: values.frame,
+    signals: values.signals,
+    signalsKey: values.key,
+    loadingValues: values.loading,
     sums: density.tracks.map((t) => runningTotals(t.counts)),
     gaps: density.tracks.map((t) =>
       t.gaps.map((g) => ({
@@ -216,7 +238,14 @@ function drawTrack(
     held && answered !== undefined
       ? held.density.tracks[answered]?.levels
       : null;
-  if (held && levels) drawLevels(ctx, s, held, levels, top, inner);
+  const signal = held?.signals.get(track.topic);
+  const series =
+    held && track.valueColor && signal !== undefined
+      ? held.frame?.series.find((f) => f.signalId === signal)
+      : undefined;
+  if (held && series && track.valueColor)
+    drawEnvelope(ctx, s, held, series, track.valueColor, clips, top, inner);
+  else if (held && levels) drawLevels(ctx, s, held, levels, top, inner);
   else if (held && answered !== undefined)
     drawCounts(ctx, s, track, held, answered, gaps, clips, top, inner);
   drawGapLengths(ctx, s, gaps, top, inner);
@@ -230,6 +259,49 @@ function askedNow(s: Scene, held: Held): Asked {
     endMs: held.asked.endMs + shift,
     columns: held.asked.columns,
   };
+}
+
+/**
+ * A value's envelope: in each pixel, a bar from the least to the greatest it was there,
+ * scaled to what is in view, so the signal's shape reads across any zoom. Drawn only
+ * where the topic has messages, so a gap stays white.
+ */
+function drawEnvelope(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  held: Held,
+  series: Frame["series"][number],
+  color: string,
+  clips: Range[],
+  top: number,
+  inner: number,
+) {
+  const envelope = envelopeOf(series, askedNow(s, held), s.view, s.width);
+  const extent = extentOfEnvelope(envelope);
+  if (!extent) return;
+  const room = inner - 6;
+  const flat = extent.hi === extent.lo;
+  const yOf = (v: number) =>
+    flat
+      ? top + inner / 2
+      : top + 3 + room * (1 - (v - extent.lo) / (extent.hi - extent.lo));
+  const inside = new Uint8Array(envelope.min.length);
+  for (const clip of clips) {
+    const from = Math.max(0, Math.floor(xAt(s.view, s.width, clip.startMs)));
+    const to = Math.min(
+      inside.length,
+      Math.ceil(xAt(s.view, s.width, clip.endMs)) + 1,
+    );
+    inside.fill(1, from, to);
+  }
+  ctx.fillStyle = color;
+  for (let x = 0; x < envelope.min.length; x++) {
+    const lo = envelope.min[x];
+    if (Number.isNaN(lo) || !inside[x]) continue;
+    const y0 = yOf(envelope.max[x]);
+    const y1 = yOf(lo);
+    ctx.fillRect(x, y0 - 0.5, 1, Math.max(1, y1 - y0 + 1));
+  }
 }
 
 /** The order levels are drawn in, so the most severe is drawn last, over the rest. */

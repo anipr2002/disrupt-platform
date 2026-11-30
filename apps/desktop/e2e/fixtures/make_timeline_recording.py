@@ -12,6 +12,8 @@ advance, all JSON:
   a warning from `/camera` at 5.000 s ("late frame") and an error from `/arm` at
   12.500 s ("joint 3 over its limit"). 24 messages.
 
+Each topic's schema says its one field, `at_ms`, so a path to it can be plotted.
+
 Usage: uv run --with mcap==1.6.0 python -I make_timeline_recording.py out.mcap
 """
 
@@ -25,8 +27,11 @@ LENGTH_S = 20
 MS = 1_000_000
 
 
-def schema(w, name):
-    return w.register_schema(name, "jsonschema", b'{"type":"object"}')
+AT_MS = b'{"type":"object","properties":{"at_ms":{"type":"number"}}}'
+
+
+def schema(w, name, definition=AT_MS):
+    return w.register_schema(name, "jsonschema", definition)
 
 
 def main(path):
@@ -37,7 +42,9 @@ def main(path):
         steady = w.register_channel("/steady", "json", schema(w, "demo.Steady"))
         slow = w.register_channel("/slow", "json", schema(w, "demo.Slow"))
         lane_schema = schema(w, "demo.Lane")
-        rosout = w.register_channel("/rosout", "json", schema(w, "foxglove.Log"))
+        rosout = w.register_channel(
+            "/rosout", "json", schema(w, "foxglove.Log", b'{"type":"object"}')
+        )
         lanes = [
             w.register_channel(f"/lane/{i}", "json", lane_schema) for i in range(30)
         ]

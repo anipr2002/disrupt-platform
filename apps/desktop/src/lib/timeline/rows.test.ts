@@ -7,6 +7,7 @@ import {
   moveSelection,
   NO_ARRANGEMENT,
   readArrangement,
+  setValue,
   showAll,
   togglePin,
   writeArrangement,
@@ -40,7 +41,9 @@ describe("arrange", () => {
 
   it("should pass over a pinned topic the source does not have", () => {
     expect(
-      topics(arrange(tracks, { pinned: ["/gone", "/d"], hidden: [] })),
+      topics(
+        arrange(tracks, { pinned: ["/gone", "/d"], hidden: [], values: {} }),
+      ),
     ).toEqual(["/d", "/a", "/b", "/c"]);
   });
 
@@ -54,6 +57,15 @@ describe("arrange", () => {
     const done = showAll(hide(hide(NO_ARRANGEMENT, "/a"), "/b"));
 
     expect(topics(arrange(tracks, done))).toHaveLength(4);
+  });
+});
+
+describe("setValue", () => {
+  it("should choose a track's value, and choose none again", () => {
+    const chosen = setValue(NO_ARRANGEMENT, "/odom", "/odom.twist.linear.x");
+
+    expect(chosen.values).toEqual({ "/odom": "/odom.twist.linear.x" });
+    expect(setValue(chosen, "/odom", null).values).toEqual({});
   });
 });
 
@@ -85,11 +97,15 @@ describe("moveSelection", () => {
 
 describe("keeping arrangements", () => {
   it("should read back what was written, per source", () => {
-    const one = { pinned: ["/a"], hidden: ["/b"] };
+    const one = {
+      pinned: ["/a"],
+      hidden: ["/b"],
+      values: { "/odom": "/odom.twist.linear.x" },
+    };
     const kept = writeArrangement(
       writeArrangement(null, "one.mcap", one),
       "ws://two",
-      { pinned: [], hidden: ["/x"] },
+      { pinned: [], hidden: ["/x"], values: {} },
     );
 
     expect(readArrangement(kept, "one.mcap")).toEqual(one);
@@ -101,12 +117,12 @@ describe("keeping arrangements", () => {
     expect(readArrangement("{", "a")).toEqual(NO_ARRANGEMENT);
     expect(
       readArrangement(JSON.stringify({ a: { pinned: [1, "/x"] } }), "a"),
-    ).toEqual({ pinned: ["/x"], hidden: [] });
+    ).toEqual({ pinned: ["/x"], hidden: [], values: {} });
   });
 
   it("should forget a source with nothing done to it", () => {
     const kept = writeArrangement(
-      writeArrangement(null, "a", { pinned: ["/x"], hidden: [] }),
+      writeArrangement(null, "a", { pinned: ["/x"], hidden: [], values: {} }),
       "a",
       NO_ARRANGEMENT,
     );
@@ -117,7 +133,11 @@ describe("keeping arrangements", () => {
   it("should keep only the sources changed most recently", () => {
     let kept: string | null = null;
     for (let i = 0; i <= MOST_KEPT; i++)
-      kept = writeArrangement(kept, `s${i}`, { pinned: ["/a"], hidden: [] });
+      kept = writeArrangement(kept, `s${i}`, {
+        pinned: ["/a"],
+        hidden: [],
+        values: {},
+      });
 
     const all = JSON.parse(kept ?? "{}");
     expect(Object.keys(all)).toHaveLength(MOST_KEPT);

@@ -3,7 +3,9 @@ import { copyFileSync, existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { SERIES_COLORS } from "../src/lib/workbench/palette";
 import {
+  addPanel,
   BridgeProxy,
   connectBridge,
   needsRos,
@@ -318,6 +320,107 @@ test("a log is drawn as ticks in its levels' colours, and the pointer shows what
   // Off the log's row, nothing either.
   await page.mouse.move(await xOf(canvas, 12_500), y - rowBox.height);
   await expect(card).toHaveCount(0);
+});
+
+/**
+ * How many pixels of `box` on screen are close to `hex`, per pixel of its width: about 1
+ * for a line across it, more for a band.
+ */
+async function colourShare(
+  page: Page,
+  box: { x: number; y: number; width: number; height: number },
+  hex: string,
+): Promise<number> {
+  const png = await page.screenshot({ clip: box });
+  return page.evaluate(
+    async ({ base64, hex }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("no 2D context");
+      context.drawImage(image, 0, 0);
+      const wanted = [1, 3, 5].map((at) =>
+        Number.parseInt(hex.slice(at, at + 2), 16),
+      );
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      let close = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const distance =
+          Math.abs(data[i] - wanted[0]) +
+          Math.abs(data[i + 1] - wanted[1]) +
+          Math.abs(data[i + 2] - wanted[2]);
+        if (distance < 48) close++;
+      }
+      return close / image.width;
+    },
+    { base64: png.toString("base64"), hex },
+  );
+}
+
+/** The part of the tracks beside `topic`'s row, on screen. */
+async function trackBox(page: Page, topic: string) {
+  const canvas = await page.getByTestId("timeline-canvas").boundingBox();
+  const named = await row(page, topic).boundingBox();
+  if (!canvas || !named) throw new Error(`${topic}'s track is not on screen`);
+  return { x: canvas.x, y: named.y, width: canvas.width, height: named.height };
+}
+
+test("a value's envelope is drawn along its track, chosen from its menu or as a Plot draws it", async ({
+  page,
+}) => {
+  await openTimeline(page, "envelope");
+  const lane = row(page, "/lane/1");
+  const colour = SERIES_COLORS[0];
+  // Nothing in that colour yet but the playhead, whose indigo is close to it.
+  expect(
+    await colourShare(page, await trackBox(page, "/lane/1"), colour),
+  ).toBeLessThan(0.3);
+
+  // Chosen from its menu, through the one field paths are typed in.
+  await lane.click({ button: "right" });
+  await page.getByTestId("timeline-row-value").click();
+  const field = page.getByTestId("timeline-value-path");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("/lane/1.");
+  // Opening it moved nothing on the page.
+  expect(await page.evaluate(() => document.documentElement.scrollLeft)).toBe(
+    0,
+  );
+  await field.fill("/lane/1.at_ms");
+  await field.press("Enter");
+  await expect(page.getByTestId("timeline-value")).toHaveCount(0);
+  await expect(lane).toHaveAttribute("data-drawn", "envelope", {
+    timeout: 15_000,
+  });
+  await expect(lane.getByTestId("timeline-row-value-path")).toHaveText(
+    ".at_ms",
+  );
+  // Drawn right across the track, in the first series colour.
+  await expect
+    .poll(async () =>
+      colourShare(page, await trackBox(page, "/lane/1"), colour),
+    )
+    .toBeGreaterThan(0.9);
+  await page.screenshot({ path: "test-results/timeline-envelope.png" });
+
+  // A path a Plot draws shows on its topic's track without being chosen.
+  await addPanel(page, "Plot");
+  const start = page.getByTestId("path-start").getByTestId("path-field");
+  await start.fill("/lane/0.at_ms");
+  await start.press("Enter");
+  await expect(row(page, "/lane/0")).toHaveAttribute("data-drawn", "envelope", {
+    timeout: 15_000,
+  });
+
+  // Put away from the same menu.
+  await lane.click({ button: "right" });
+  await page.getByTestId("timeline-row-no-value").click();
+  await expect(lane).toHaveAttribute("data-drawn", "messages");
+  await expect(lane.getByTestId("timeline-row-value-path")).toHaveCount(0);
 });
 
 test("the timeline is summoned and put away with Cmd J, and keeps its height", async ({

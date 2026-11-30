@@ -13,6 +13,7 @@ import {
   type Zone,
 } from "@/lib/dashboard/layout";
 import { freshPanelId } from "@/lib/dashboard/panels";
+import { type PlotConfig, shownSeries } from "@/panels/plot/config";
 import rawMessages from "@/panels/raw-messages";
 import type { PlotStatus } from "./bridge";
 import { topicOfPath } from "./panel-data";
@@ -83,4 +84,17 @@ export function shownTopics(layout: Node | null): Set<string> {
       return path ? [topicOfPath(path)] : [];
     }),
   );
+}
+
+/** Every path a Plot on the dashboard draws, in its colour there, each path once. */
+export function plottedPaths(
+  layout: Node | null,
+): { path: string; color: string }[] {
+  const seen = new Set<string>();
+  return panelsOf(layout).flatMap((panel) => {
+    if (panel.kind !== "panel" || panel.type !== "Plot") return [];
+    return shownSeries(panel.config as unknown as PlotConfig)
+      .filter((series) => !seen.has(series.path) && seen.add(series.path))
+      .map(({ path, color }) => ({ path, color }));
+  });
 }

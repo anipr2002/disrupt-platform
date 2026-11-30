@@ -33,6 +33,7 @@ import {
   topicOfPath,
 } from "@/lib/live/panel-data";
 import {
+  plottedPaths,
   problemsByPath,
   shownTopics,
   showTopic,
@@ -105,6 +106,8 @@ export const SourceDashboard = forwardRef<
     controls: HTMLElement | null;
     /** Told which topics a panel shows, for the topic list to mark. */
     onShownTopics: (topics: ReadonlySet<string>) => void;
+    /** Told every path a Plot draws, in its colour, for the timeline's envelopes. */
+    onPlotted?: (plotted: readonly { path: string; color: string }[]) => void;
     onError: (message: string) => void;
     viewRef: React.RefObject<View>;
     pointerRef: React.RefObject<bigint | null>;
@@ -120,6 +123,7 @@ export const SourceDashboard = forwardRef<
     mac,
     controls,
     onShownTopics,
+    onPlotted,
     onError,
     viewRef,
     pointerRef,
@@ -307,6 +311,8 @@ export const SourceDashboard = forwardRef<
 
   const marked = useMemo(() => shownTopics(layout), [layout]);
   useEffect(() => onShownTopics(marked), [marked, onShownTopics]);
+  const drawnPaths = useMemo(() => plottedPaths(layout), [layout]);
+  useEffect(() => onPlotted?.(drawnPaths), [drawnPaths, onPlotted]);
 
   // ── Choosing panels ─────────────────────────────────────────────────────────────
   // "Add panel" opens the dashboard's own menu. The bridge's own Plot and Raw Messages,

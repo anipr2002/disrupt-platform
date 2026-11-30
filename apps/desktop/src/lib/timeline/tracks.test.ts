@@ -230,10 +230,15 @@ describe("levelsPerPixel", () => {
 
   it("should say nothing outside what was asked", () => {
     expect([
-      ...levelsPerPixel([5, 5], { startMs: 0, endMs: 10, columns: 2 }, {
-        startMs: 20,
-        spanMs: 10,
-      }, 2),
+      ...levelsPerPixel(
+        [5, 5],
+        { startMs: 0, endMs: 10, columns: 2 },
+        {
+          startMs: 20,
+          spanMs: 10,
+        },
+        2,
+      ),
     ]).toEqual([0, 0]);
   });
 });

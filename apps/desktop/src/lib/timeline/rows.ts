@@ -9,9 +9,15 @@
 export interface Arrangement {
   pinned: string[];
   hidden: string[];
+  /** The value each track shows as an envelope, chosen from its menu, by topic. */
+  values: Record<string, string>;
 }
 
-export const NO_ARRANGEMENT: Arrangement = { pinned: [], hidden: [] };
+export const NO_ARRANGEMENT: Arrangement = {
+  pinned: [],
+  hidden: [],
+  values: {},
+};
 
 /** `tracks` as shown: pinned first, then the rest, without the hidden. */
 export function arrange<T extends { topic: string }>(
@@ -55,6 +61,18 @@ export function togglePin(
 export function hide(arrangement: Arrangement, topic: string): Arrangement {
   if (arrangement.hidden.includes(topic)) return arrangement;
   return { ...arrangement, hidden: [...arrangement.hidden, topic] };
+}
+
+/** `topic`'s track showing `path`'s envelope, or none chosen when `path` is null. */
+export function setValue(
+  arrangement: Arrangement,
+  topic: string,
+  path: string | null,
+): Arrangement {
+  const values = { ...arrangement.values };
+  if (path) values[topic] = path;
+  else delete values[topic];
+  return { ...arrangement, values };
 }
 
 /** Every hidden row shown again. */
@@ -102,7 +120,16 @@ export function readArrangement(
     const all = JSON.parse(kept) as Record<string, unknown>;
     const mine = all?.[source] as Record<string, unknown> | undefined;
     if (!mine || typeof mine !== "object") return NO_ARRANGEMENT;
-    return { pinned: strings(mine.pinned), hidden: strings(mine.hidden) };
+    const values: Record<string, string> = {};
+    const chosen = mine.values;
+    if (chosen && typeof chosen === "object" && !Array.isArray(chosen))
+      for (const [topic, path] of Object.entries(chosen))
+        if (typeof path === "string") values[topic] = path;
+    return {
+      pinned: strings(mine.pinned),
+      hidden: strings(mine.hidden),
+      values,
+    };
   } catch {
     return NO_ARRANGEMENT;
   }
@@ -123,7 +150,9 @@ export function writeArrangement(
   }
   delete all[source];
   const empty =
-    arrangement.pinned.length === 0 && arrangement.hidden.length === 0;
+    arrangement.pinned.length === 0 &&
+    arrangement.hidden.length === 0 &&
+    Object.keys(arrangement.values).length === 0;
   if (!empty) all[source] = arrangement;
   const names = Object.keys(all);
   for (const name of names.slice(0, Math.max(0, names.length - MOST_KEPT)))
