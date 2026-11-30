@@ -300,9 +300,14 @@ export async function firstSteps(
 ): Promise<string[]> {
   if (wants === "any" || wants === "topic" || !ask)
     return topics.slice(0, most).map((t) => t.name);
+  // A measurement is what is wanted first; a count or a size only where a topic holds
+  // nothing else, as `std_msgs/Int32`.
+  const FLOAT = /^(float(32|64)|number)$/;
+  let single = false;
   const usable = (detail: string) => {
     const reach = reachOf(detail);
-    return reach === "number" || (wants === "value" && reach === "text");
+    if (reach === "number") return single || FLOAT.test(detail);
+    return wants === "value" && reach === "text" && single;
   };
   let budget = 60;
   const first = async (
@@ -332,12 +337,13 @@ export async function firstSteps(
   );
   // One-field topics first: their one field is what they are for.
   const order = listed
-    .map((topic, i) => ({ topic, single: counts[i] === 1 }))
+    .map((topic, i) => ({ topic, one: counts[i] === 1 }))
     .filter((_, i) => (counts[i] ?? 0) > 0)
-    .sort((a, b) => Number(b.single) - Number(a.single));
+    .sort((a, b) => Number(b.one) - Number(a.one));
   const found: string[] = [];
-  for (const { topic } of order) {
+  for (const { topic, one } of order) {
     if (found.length >= most || budget <= 0) break;
+    single = one;
     const path = await first(topic.name, topic.schemaName, 0);
     if (path) found.push(path);
   }

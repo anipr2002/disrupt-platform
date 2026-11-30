@@ -2,8 +2,13 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { TriangleArrowRight2Icon } from "@/components/icons/bulk.generated";
+import {
+  askThroughPanel,
+  PathField,
+  PathStart,
+} from "@/components/live/path-field";
 import { RawRenderer } from "@/components/live/raw-renderer";
-import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import { NUMBER } from "@/components/ui/styles";
 import {
   type MessageNode,
   type Opened,
@@ -50,6 +55,7 @@ export default function RawMessagesPanel({
     typeof config.topicPath === "string" ? config.topicPath : "",
   );
   const asked = useMemo(() => readPath(topicPath), [topicPath]);
+  const ask = useMemo(() => askThroughPanel(data), [data]);
   const stepsKey = JSON.stringify(asked.steps);
 
   const treeRef = useRef<HTMLDivElement>(null);
@@ -175,34 +181,31 @@ export default function RawMessagesPanel({
   }, [data, asked.topic, stepsKey]);
 
   if (asked.topic === "") {
-    const choices = context.topics.slice(0, 12);
     return (
-      <div className="flex size-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <p className="text-[13px] text-pretty text-zinc-500">
-          {choices.length > 0
-            ? "Choose a topic."
-            : "The source has no topics yet."}
-        </p>
-        <div className="flex max-w-md flex-wrap justify-center gap-1.5">
-          {choices.map((choice) => (
-            <button
-              key={choice.name}
-              type="button"
-              onClick={() =>
-                setConfig((now) => ({ ...now, topicPath: choice.name }))
-              }
-              className={`${PILL_BUTTON} bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200 ${FOCUS}`}
-            >
-              {choice.name}
-            </button>
-          ))}
-        </div>
-      </div>
+      <PathStart
+        words="Show a topic's latest message, or a part of it."
+        wants="any"
+        ask={ask}
+        topics={context.topics}
+        most={12}
+        onCommit={(next) => setConfig((now) => ({ ...now, topicPath: next }))}
+      />
     );
   }
 
   return (
     <div data-testid="raw-messages" className="flex size-full flex-col">
+      {/* The topic or path shown, changed in place, as in Foxglove's panel. */}
+      <div className="shrink-0 px-2 pt-2">
+        <PathField
+          value={typeof config.topicPath === "string" ? config.topicPath : ""}
+          wants="any"
+          ask={ask}
+          testId="raw-path"
+          panelFocus
+          onCommit={(next) => setConfig((now) => ({ ...now, topicPath: next }))}
+        />
+      </div>
       <span ref={iconRef} hidden>
         <TriangleArrowRight2Icon className="size-2.5" />
       </span>

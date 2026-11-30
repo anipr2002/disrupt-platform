@@ -322,7 +322,8 @@ export function PathField({
           }}
           onFocus={() => {
             setFocused(true);
-            setOpen(true);
+            // An empty panel offers its first steps as chips; the list waits for a key.
+            if (!adds || text !== "") setOpen(true);
           }}
           onBlur={() => {
             setFocused(false);
@@ -582,7 +583,8 @@ function justBrought(): boolean {
 export function PathStart({
   words,
   wants,
-  ask = null,
+  ask: given = null,
+  data,
   topics,
   choices,
   newWords,
@@ -590,11 +592,14 @@ export function PathStart({
   placeholder,
   most = 5,
   testId = "path-start",
+  stepTestId = "path-step",
 }: {
   /** One line on what the panel needs, such as `Plot a number from a message`. */
   words: string;
   wants: Wants;
   ask?: PathAsk | null;
+  /** A panel's own data, to check paths through when `ask` is not given. */
+  data?: { ask: (processor: string, body: unknown) => Promise<unknown> };
   /** The source's topics, to suggest from. */
   topics: readonly { name: string; schemaName: string }[];
   /** For `topic`: what may be chosen, when not every topic. */
@@ -604,9 +609,14 @@ export function PathStart({
   placeholder?: string;
   most?: number;
   testId?: string;
+  stepTestId?: string;
 }) {
   const [steps, setSteps] = useState<string[]>([]);
   const [focus] = useState(justBrought);
+  const ask = useMemo(
+    () => given ?? (data && wants !== "topic" ? askThroughPanel(data) : null),
+    [given, data, wants],
+  );
   const offered = useMemo(
     () => choices ?? topicChoices(topics),
     [choices, topics],
@@ -629,44 +639,51 @@ export function PathStart({
   return (
     <div
       data-testid={testId}
-      className="flex size-full min-h-0 flex-col items-center justify-center gap-3 overflow-y-auto px-6 py-4 text-center"
+      // Centred with margins rather than justify, so a panel too short still scrolls to its top.
+      className="@container flex size-full min-h-0 overflow-y-auto"
     >
-      <p className="text-[13px] text-pretty text-zinc-500">
-        {offered.length === 0 && topics.length === 0
-          ? "The source has no topics yet."
-          : words}
-      </p>
-      <div className="w-full max-w-sm text-left">
-        <PathField
-          value=""
-          wants={wants}
-          ask={ask}
-          choices={wants === "topic" ? offered : undefined}
-          newWords={newWords}
-          onCommit={(next) => {
-            if (next !== "") onCommit(next);
-          }}
-          adds
-          autoFocus={focus}
-          panelFocus
-          placeholder={placeholder}
-        />
-      </div>
-      {steps.length > 0 && (
-        <div className="flex max-w-md flex-wrap justify-center gap-1.5">
-          {steps.map((step) => (
-            <button
-              key={step}
-              type="button"
-              data-testid="path-step"
-              onClick={() => onCommit(step)}
-              className={`${PILL_BUTTON} max-w-full bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200 ${FOCUS}`}
-            >
-              <span className="truncate">{step}</span>
-            </button>
-          ))}
+      <div className="m-auto flex w-full max-w-md flex-col items-center gap-3 px-4 py-4 text-center">
+        <p className="text-[13px] text-pretty text-zinc-500 @max-3xs:hidden">
+          {offered.length === 0 && topics.length === 0
+            ? "The source has no topics yet."
+            : words}
+        </p>
+        <div className="w-full max-w-sm text-left">
+          <PathField
+            value=""
+            wants={wants}
+            ask={ask}
+            choices={wants === "topic" ? offered : undefined}
+            newWords={newWords}
+            onCommit={(next) => {
+              if (next !== "") onCommit(next);
+            }}
+            adds
+            autoFocus={focus}
+            panelFocus
+            placeholder={placeholder}
+          />
         </div>
-      )}
+        {steps.length > 0 && (
+          <div className="flex max-w-full flex-wrap justify-center gap-1.5">
+            {steps.map((step, index) => (
+              <button
+                key={step}
+                type="button"
+                data-testid={stepTestId}
+                onClick={() => onCommit(step)}
+                className={clsx(
+                  `${PILL_BUTTON} max-w-full bg-zinc-100 px-3 text-zinc-700 hover:bg-zinc-200 ${FOCUS}`,
+                  // A narrow panel shows the first few, not a wall of them.
+                  index >= 3 && "@max-xs:hidden",
+                )}
+              >
+                <span className="truncate">{step}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
