@@ -597,6 +597,7 @@ export class MapView {
         geometry = {
           zoom: read.zoom,
           origin: read.origin,
+          count: topic.points.length / 2,
           history,
           dots,
           shapes: topic.shapes.map((shape) => ({

@@ -24,6 +24,8 @@ import type { Layer, TileStore } from "./tiles";
 export interface Geometry {
   zoom: number;
   origin: [number, number];
+  /** Points of the history sent, breaks included. */
+  count: number;
   history: Path2D | null;
   /** Each fix as a dot, when every fix in the region was sent and they are few. */
   dots: Path2D | null;
@@ -52,6 +54,8 @@ export interface Frame {
 const EMPTY = "#f4f4f5";
 /** How many levels up a coarser tile is looked for while one loads. */
 const PARENT_LEVELS = 6;
+/** Histories of more points than this are drawn without their pale edge. */
+const MOST_EDGED = 20_000;
 /** Dots are drawn for each fix only when a topic sends at most this many. */
 export const MOST_DOTS = 4000;
 
@@ -70,9 +74,20 @@ export function historyPaths(
   const count = points.length / 2;
   if (count === 0) return { history: null, dots: null };
   const history = new Path2D();
-  history.moveTo(points[0], points[1]);
-  for (let i = 2; i < points.length; i += 2)
-    history.lineTo(points[i], points[i + 1]);
+  // A NaN pair breaks the line: where it came back over what it drew before.
+  let starting = true;
+  for (let i = 0; i < points.length; i += 2) {
+    const x = points[i];
+    const y = points[i + 1];
+    if (Number.isNaN(x)) {
+      starting = true;
+    } else if (starting) {
+      history.moveTo(x, y);
+      starting = false;
+    } else {
+      history.lineTo(x, y);
+    }
+  }
   // A lone fix still shows as a dot of its line.
   if (count === 1) history.lineTo(points[0] + 0.01, points[1]);
   let dots: Path2D | null = null;
@@ -203,7 +218,7 @@ export function paint(
     }
   }
 
-  // Histories, each with a pale edge so it reads on any tile.
+  // Histories.
   for (const topic of frame.topics) {
     const geometry = topic.geometry;
     if (!topic.history || !geometry?.history) continue;
@@ -211,9 +226,12 @@ export function paint(
     const ox = geometry.origin[0] * k - left;
     const oy = geometry.origin[1] * k - top;
     context.setTransform(ratio * k, 0, 0, ratio * k, ratio * ox, ratio * oy);
-    context.strokeStyle = "rgba(255, 255, 255, 0.85)";
-    context.lineWidth = 4 / k;
-    context.stroke(geometry.history);
+    // A pale edge makes a line read on any tile; a dense history is a band without one.
+    if (geometry.count <= MOST_EDGED) {
+      context.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      context.lineWidth = 4 / k;
+      context.stroke(geometry.history);
+    }
     context.strokeStyle = topic.colour;
     context.lineWidth = 2 / k;
     context.stroke(geometry.history);
