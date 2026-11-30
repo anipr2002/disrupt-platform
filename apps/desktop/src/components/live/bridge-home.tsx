@@ -393,6 +393,7 @@ export function BridgeForm({
       <div className="flex items-start gap-2">
         <input
           ref={field}
+          data-address
           data-testid="bridge-address"
           aria-label={
             kind === "rosbridge" ? "rosbridge address" : "Bridge address"
@@ -415,7 +416,9 @@ export function BridgeForm({
           Connect
         </button>
       </div>
-      <Closes title={closes} />
+      <Closes
+        title={closes === url.trim().replace(/^ws:\/\//, "") ? null : closes}
+      />
       <Problem text={problem} />
     </form>
   );
