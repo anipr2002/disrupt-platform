@@ -29,6 +29,13 @@ import { planRuns } from "@/lib/scene/plan-run";
 import { fixed } from "@/lib/scene/pose-text";
 import { whoLine } from "@/lib/scene/recorded-plans";
 import { errorSentence } from "@/lib/workbench/sentence";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { FLOATING, FOCUS, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 
 const none = () => null;
@@ -179,19 +186,25 @@ function GoalForm({
           Move the end of
         </h2>
         {arms.length > 1 ? (
-          <select
-            aria-label="Arm"
+          <Select
             value={arm}
-            onChange={(event) => {
-              setArm(event.target.value);
-              setFields(startFrom(event.target.value));
+            onValueChange={(next) => {
+              if (!next) return;
+              setArm(next);
+              setFields(startFrom(next));
             }}
-            className={`rounded-md bg-zinc-100 px-1.5 py-0.5 text-zinc-900 ${FOCUS}`}
           >
-            {arms.map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
+            <SelectTrigger aria-label="Arm" variant="inline">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {arms.map((name) => (
+                <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         ) : (
           <span className="font-semibold tracking-tighter text-zinc-900">
             {arm}

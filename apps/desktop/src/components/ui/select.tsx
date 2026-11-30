@@ -56,17 +56,20 @@ export function Select<Value, Multiple extends boolean | undefined = false>(
  * - `pill`: a toolbar's filter, a grey pill.
  * - `inline`: a word in a sentence that can be changed.
  * - `ghost`: a quiet button that shades under the pointer, as the playback speed.
+ * - `compact`: a small field in a dense inspector, as the Scene's.
  */
-export type SelectVariant = "field" | "pill" | "inline" | "ghost";
+export type SelectVariant = "field" | "pill" | "inline" | "ghost" | "compact";
 
 const TRIGGER: Record<SelectVariant, string> = {
   field:
-    "h-8 w-full min-w-0 rounded-lg bg-zinc-100 pr-2 pl-2.5 text-zinc-900 hover:bg-zinc-200/60",
-  pill: "h-7 min-w-0 rounded-full bg-zinc-100 pr-2 pl-2.5 text-zinc-700 hover:bg-zinc-200/60",
+    "h-8 w-full min-w-0 rounded-lg bg-zinc-100 pr-2 pl-2.5 text-[13px] text-zinc-900 hover:bg-zinc-200/60",
+  pill: "h-7 min-w-0 rounded-full bg-zinc-100 pr-2 pl-2.5 text-[13px] text-zinc-700 hover:bg-zinc-200/60",
   inline:
-    "min-w-0 rounded-md bg-zinc-100 py-0.5 pr-1 pl-1.5 text-zinc-900 hover:bg-zinc-200/60",
+    "min-w-0 rounded-md bg-zinc-100 py-0.5 pr-1 pl-1.5 text-[13px] text-zinc-900 hover:bg-zinc-200/60",
   ghost:
-    "relative h-7 rounded-full px-2 text-zinc-700 after:absolute after:inset-x-0 after:-inset-y-1.5 hover:bg-zinc-100 data-popup-open:bg-zinc-100",
+    "relative h-7 rounded-full px-2 text-[13px] text-zinc-700 after:absolute after:inset-x-0 after:-inset-y-1.5 hover:bg-zinc-100 data-popup-open:bg-zinc-100",
+  compact:
+    "h-6 min-w-0 rounded-md bg-zinc-50 pr-1 pl-1.5 text-[12px] text-zinc-900 hover:bg-zinc-100",
 };
 
 /** The button that shows the value and opens the list. */
@@ -94,7 +97,7 @@ export function SelectTrigger({
         onPointerDown?.(event);
       }}
       className={clsx(
-        "flex shrink-0 cursor-default items-center justify-between gap-1 text-left text-[13px] tracking-tight whitespace-nowrap select-none data-disabled:pointer-events-none data-disabled:opacity-40",
+        "flex shrink-0 cursor-default items-center justify-between gap-1 text-left tracking-tight whitespace-nowrap select-none data-disabled:pointer-events-none data-disabled:opacity-40",
         TRIGGER[variant],
         PRESS,
         FOCUS,

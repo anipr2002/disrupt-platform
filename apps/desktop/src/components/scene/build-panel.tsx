@@ -23,6 +23,13 @@ import {
   type OrientationType,
 } from "@/lib/scene/orientation";
 import { OBSTACLE_KEY } from "@/lib/scene/tools";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { FLOATING, FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
 import type { BuildMode } from "./use-build-mode";
 
@@ -271,7 +278,7 @@ function NumberField({
 
 const AXES: Array<keyof Vec3> = ["x", "y", "z"];
 
-const SELECT = `h-6 min-w-0 flex-1 rounded-md bg-zinc-50 px-1 text-[12px] text-zinc-900 hover:bg-zinc-100 ${FOCUS}`;
+const _SELECT = `h-6 min-w-0 flex-1 rounded-md bg-zinc-50 px-1 text-[12px] text-zinc-900 hover:bg-zinc-100 ${FOCUS}`;
 
 function Heading({ children }: { children: React.ReactNode }) {
   return (
@@ -360,18 +367,27 @@ export function BuildEditor({
         </Heading>
         <label className="contents">
           <span className="text-zinc-500">parent</span>
-          <select
-            aria-label="Parent"
+          <Select
             value={part.parent}
-            onChange={(event) => onParent(event.target.value)}
-            className={`col-span-2 ${SELECT}`}
+            onValueChange={(parent) => {
+              if (parent) onParent(parent);
+            }}
           >
-            {parents.map((parent) => (
-              <option key={parent} value={parent}>
-                {parent}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              aria-label="Parent"
+              variant="compact"
+              className="col-span-2"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {parents.map((parent) => (
+                <SelectItem key={parent} value={parent}>
+                  {parent}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </label>
 
         <Heading>
@@ -392,26 +408,32 @@ export function BuildEditor({
 
         <label className="contents">
           <span className="text-zinc-500">turn</span>
-          <select
-            aria-label="Turn written as"
+          <Select
             value={type}
-            onChange={(event) =>
-              onChange(
-                withOrientationType(
-                  build,
-                  name,
-                  event.target.value as OrientationType,
-                ),
-              )
-            }
-            className={`col-span-2 ${SELECT}`}
+            onValueChange={(next) => {
+              if (next) onChange(withOrientationType(build, name, next));
+            }}
+            items={(Object.keys(ORIENTATION_NAMES) as OrientationType[]).map(
+              (t) => ({ value: t, label: ORIENTATION_NAMES[t] }),
+            )}
           >
-            {(Object.keys(ORIENTATION_NAMES) as OrientationType[]).map((t) => (
-              <option key={t} value={t}>
-                {ORIENTATION_NAMES[t]}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              aria-label="Turn written as"
+              variant="compact"
+              className="col-span-2"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(Object.keys(ORIENTATION_NAMES) as OrientationType[]).map(
+                (t) => (
+                  <SelectItem key={t} value={t}>
+                    {ORIENTATION_NAMES[t]}
+                  </SelectItem>
+                ),
+              )}
+            </SelectContent>
+          </Select>
         </label>
         {ORIENTATION_FIELDS[type].map((field) => (
           <NumberField
@@ -448,26 +470,33 @@ export function BuildEditor({
           <>
             <label className="contents">
               <span className="text-zinc-500">shape</span>
-              <select
-                aria-label="Shape"
+              <Select<string>
                 value={geometry?.shape.type ?? "none"}
-                onChange={(event) => {
-                  const kind = event.target.value;
+                onValueChange={(kind) => {
+                  if (kind === null) return;
                   if (kind === "none") setGeometry(null);
                   else
                     setShape(
                       reshaped(geometry?.shape ?? null, kind as ShapeType),
                     );
                 }}
-                className={`col-span-2 ${SELECT}`}
               >
-                {!part.obstacle && <option value="none">none</option>}
-                {SHAPE_TYPES.map((kind) => (
-                  <option key={kind} value={kind}>
-                    {kind}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger
+                  aria-label="Shape"
+                  variant="compact"
+                  className="col-span-2"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {!part.obstacle && <SelectItem value="none">none</SelectItem>}
+                  {SHAPE_TYPES.map((kind) => (
+                    <SelectItem key={kind} value={kind}>
+                      {kind}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </label>
             {geometry &&
               SIZES[geometry.shape.type].map(({ key, label }) => (

@@ -26,6 +26,21 @@ import { canPlay, recordingTitle } from "@/lib/workbench/recordings";
 import { errorSentence } from "@/lib/workbench/sentence";
 import { TrashIcon } from "../icons/bulk.generated";
 import { formatNumber } from "../trace-panel/readout";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "../ui/combobox";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { FOCUS, ICON_BUTTON, NUMBER } from "../ui/styles";
 import { FIELD, SECONDARY } from "./connect-form";
 import { PartTitle } from "./page";
@@ -180,35 +195,42 @@ export function FindRecordings({
           void run();
         }}
       >
-        <select
-          aria-label="Signal to look in"
-          value={picked.name}
-          onChange={(event) =>
-            onState({ ...state, signal: event.target.value })
-          }
-          className={`${FIELD} pr-1`}
+        <Combobox
+          items={signals}
+          value={picked}
+          onValueChange={(signal) => {
+            if (signal) onState({ ...state, signal: signal.name });
+          }}
+          itemToStringLabel={(signal: (typeof signals)[number]) => signal.name}
+          isItemEqualToValue={(a, b) => a.name === b.name}
         >
-          {signals.map((signal) => (
-            <option key={signal.name} value={signal.name}>
-              {signal.name}
-            </option>
-          ))}
-        </select>
+          <ComboboxInput aria-label="Signal to look in" className="flex-1" />
+          <ComboboxContent>
+            <ComboboxEmpty>No signal matches.</ComboboxEmpty>
+            <ComboboxList>
+              {(signal: (typeof signals)[number]) => (
+                <ComboboxItem key={signal.name} value={signal}>
+                  {signal.name}
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
         <div className="flex w-24 shrink-0">
-          <select
-            aria-label="Side of the value"
+          <Select
             value={state.side}
-            onChange={(event) =>
-              onState({
-                ...state,
-                side: event.target.value === "below" ? "below" : "above",
-              })
-            }
-            className={`${FIELD} pr-1`}
+            onValueChange={(side) => {
+              if (side) onState({ ...state, side });
+            }}
           >
-            <option value="above">above</option>
-            <option value="below">below</option>
-          </select>
+            <SelectTrigger aria-label="Side of the value">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="above">above</SelectItem>
+              <SelectItem value="below">below</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <div className="flex w-24 shrink-0">
           <input

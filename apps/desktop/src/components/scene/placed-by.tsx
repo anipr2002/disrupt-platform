@@ -1,9 +1,13 @@
 "use client";
 
 import type { BaseChoice, BasePlacing } from "@/lib/datalink/client";
-import { FOCUS } from "../ui/styles";
-
-const SELECT = `h-6 min-w-0 flex-1 rounded-md bg-zinc-50 px-1 text-[12px] text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 ${FOCUS}`;
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 
 /** Why a base is placed by what it is, in words. */
 const WHY: Record<BasePlacing["how"], string> = {
@@ -51,29 +55,41 @@ export function PlacedBy({
     <div data-testid="scene-placed-by" className="flex flex-col gap-1 pt-1">
       <label className="flex items-center gap-2">
         <span className="text-zinc-500">placed by</span>
-        <select
-          aria-label="Placed by"
+        <Select
           value={placing.source ?? NOTHING}
-          onChange={(event) => {
-            const value = event.target.value;
+          onValueChange={(value) => {
+            if (value === null) return;
             onChoose(
               value === AUTOMATIC
                 ? "automatic"
                 : { source: value === NOTHING ? null : value },
             );
           }}
-          className={SELECT}
+          items={[
+            ...offered.map((source) => ({ value: source, label: source })),
+            { value: NOTHING, label: "nothing" },
+            { value: AUTOMATIC, label: "let the app choose" },
+          ]}
         >
-          {offered.map((source) => (
-            <option key={source} value={source}>
-              {source}
-            </option>
-          ))}
-          <option value={NOTHING}>nothing</option>
-          {placing.how === "chosen" && (
-            <option value={AUTOMATIC}>let the app choose</option>
-          )}
-        </select>
+          <SelectTrigger
+            aria-label="Placed by"
+            variant="compact"
+            className="flex-1"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {offered.map((source) => (
+              <SelectItem key={source} value={source}>
+                {source}
+              </SelectItem>
+            ))}
+            <SelectItem value={NOTHING}>nothing</SelectItem>
+            {placing.how === "chosen" && (
+              <SelectItem value={AUTOMATIC}>let the app choose</SelectItem>
+            )}
+          </SelectContent>
+        </Select>
       </label>
       <p
         data-testid="scene-placed-why"

@@ -14,6 +14,13 @@ import {
 import { healthOf, partStateWords } from "@/lib/workbench/health";
 import { kindOf } from "@/lib/workbench/machine";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { FOCUS, PILL_BUTTON } from "../ui/styles";
 import { FIELD, PRIMARY, SECONDARY } from "./connect-form";
 
@@ -188,26 +195,36 @@ function AddComponent({
       }}
     >
       <div className="flex gap-2">
-        <select
-          aria-label="Kind"
-          // biome-ignore lint/a11y/noAutofocus: the form was asked for to pick a kind in
-          autoFocus
+        <Select
           value={kind}
-          onChange={(event) => {
-            const next = event.target.value;
+          onValueChange={(next) => {
+            if (!next) return;
             setKind(next);
             setModel(COMPONENT_KINDS.find((k) => k.kind === next)?.model ?? "");
             if (!named) setName(nextPartName(next, taken));
             setProblem(null);
           }}
-          className={`${FIELD} pr-1`}
+          items={COMPONENT_KINDS.map((k) => ({
+            value: k.kind,
+            label: kindOf(`rdk:component:${k.kind}`),
+          }))}
         >
-          {COMPONENT_KINDS.map((k) => (
-            <option key={k.kind} value={k.kind}>
-              {kindOf(`rdk:component:${k.kind}`)}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            aria-label="Kind"
+            // biome-ignore lint/a11y/noAutofocus: the form was asked for to pick a kind in
+            autoFocus
+            className="flex-1"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {COMPONENT_KINDS.map((k) => (
+              <SelectItem key={k.kind} value={k.kind}>
+                {kindOf(`rdk:component:${k.kind}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <input
           aria-label="Model"
           placeholder="Model, as namespace:family:name"

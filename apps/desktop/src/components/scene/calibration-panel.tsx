@@ -46,6 +46,13 @@ import { compose, ORIGIN, type Placement } from "@/lib/scene/pose";
 import { fixed } from "@/lib/scene/pose-text";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import { errorSentence } from "@/lib/workbench/sentence";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
 
 /** The diff is fetched the first time a calibration is reviewed, as on Configure. */
@@ -702,19 +709,28 @@ export function CalibrationPanel({
       >
         <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1 text-zinc-500">
           <span>The board lies in</span>
-          <select
-            aria-label="Frame the board lies in"
+          <Select
             value={boardFrame}
-            onChange={(event) => {
-              setBoardFrame(event.target.value);
+            onValueChange={(next) => {
+              if (!next) return;
+              setBoardFrame(next);
               setPlaceSaid(true);
             }}
-            className={`rounded-md bg-zinc-100 px-1.5 py-0.5 text-zinc-900 ${FOCUS}`}
           >
-            {frames.map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
+            <SelectTrigger
+              aria-label="Frame the board lies in"
+              variant="inline"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {frames.map((name) => (
+                <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <span>at</span>
         </div>
         <div className="grid grid-cols-4 gap-1.5">
