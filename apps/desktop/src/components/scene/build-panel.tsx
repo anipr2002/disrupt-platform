@@ -365,7 +365,7 @@ export function BuildEditor({
             "As saved"
           )}
         </Heading>
-        <label className="contents">
+        <div className="contents">
           <span className="text-zinc-500">parent</span>
           <Select
             value={part.parent}
@@ -388,7 +388,7 @@ export function BuildEditor({
               ))}
             </SelectContent>
           </Select>
-        </label>
+        </div>
 
         <Heading>
           {part.parent === "world" ? "In the world" : `In ${part.parent}`}
@@ -406,7 +406,7 @@ export function BuildEditor({
           />
         ))}
 
-        <label className="contents">
+        <div className="contents">
           <span className="text-zinc-500">turn</span>
           <Select
             value={type}
@@ -434,7 +434,7 @@ export function BuildEditor({
               )}
             </SelectContent>
           </Select>
-        </label>
+        </div>
         {ORIENTATION_FIELDS[type].map((field) => (
           <NumberField
             key={field.key}
@@ -468,7 +468,7 @@ export function BuildEditor({
 
         {!part.jointed && (
           <>
-            <label className="contents">
+            <div className="contents">
               <span className="text-zinc-500">shape</span>
               <Select<string>
                 value={geometry?.shape.type ?? "none"}
@@ -497,7 +497,7 @@ export function BuildEditor({
                   ))}
                 </SelectContent>
               </Select>
-            </label>
+            </div>
             {geometry &&
               SIZES[geometry.shape.type].map(({ key, label }) => (
                 <NumberField

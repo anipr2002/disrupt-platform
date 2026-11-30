@@ -209,12 +209,7 @@ function AddComponent({
             label: kindOf(`rdk:component:${k.kind}`),
           }))}
         >
-          <SelectTrigger
-            aria-label="Kind"
-            // biome-ignore lint/a11y/noAutofocus: the form was asked for to pick a kind in
-            autoFocus
-            className="flex-1"
-          >
+          <SelectTrigger aria-label="Kind" autoFocus className="flex-1">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

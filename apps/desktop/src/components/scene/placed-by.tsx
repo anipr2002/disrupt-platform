@@ -53,7 +53,7 @@ export function PlacedBy({
   ];
   return (
     <div data-testid="scene-placed-by" className="flex flex-col gap-1 pt-1">
-      <label className="flex items-center gap-2">
+      <div className="flex items-center gap-2">
         <span className="text-zinc-500">placed by</span>
         <Select
           value={placing.source ?? NOTHING}
@@ -90,7 +90,7 @@ export function PlacedBy({
             )}
           </SelectContent>
         </Select>
-      </label>
+      </div>
       <p
         data-testid="scene-placed-why"
         className="text-xs text-pretty text-zinc-500"
