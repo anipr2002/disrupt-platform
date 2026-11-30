@@ -78,8 +78,8 @@
 //! const { count } = (await data.ask("counts", { topic: "/odom" })) as { count: number };
 //! ```
 
-mod diagnostics;
 pub(crate) mod dispatch;
+mod diagnostics;
 mod frames;
 mod image;
 mod log;
