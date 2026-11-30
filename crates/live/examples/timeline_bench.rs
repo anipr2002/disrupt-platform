@@ -271,7 +271,11 @@ fn pictures() -> Result<Vec<Vec<u8>>, Failed> {
 fn write(file: &Path, extra: Extra) -> Result<u64, Failed> {
     let out = std::io::BufWriter::new(std::fs::File::create(file)?);
     let mut writer = mcap::Writer::new(out)?;
-    let schema = writer.add_schema("bench/Sample", "jsonschema", br#"{"type":"object"}"#)?;
+    let schema = writer.add_schema(
+        "bench/Sample",
+        "jsonschema",
+        br#"{"type":"object","properties":{"v":{"type":"number"}}}"#,
+    )?;
     let (rates, seconds) = if extra == Extra::Large {
         (LARGE_RATES, LARGE_SECONDS)
     } else {

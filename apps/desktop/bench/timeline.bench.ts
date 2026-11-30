@@ -99,33 +99,40 @@ test("the timeline on 1.3 million messages: first draw, frame gaps, memory", asy
   );
   const setUp = process.env.BENCH_TIMELINE_SETUP;
   if (setUp !== "none") {
+    const names = page.getByTestId("timeline-names");
+    // The log and the camera pinned to the top, beside the value's track, so every
+    // kind of track is in view while the tracks zoom.
+    for (const topic of ["/camera", "/rosout"]) {
+      const row = page.locator(
+        `[data-testid="timeline-row"][data-topic="${topic}"]`,
+      );
+      await names.evaluate((n) => n.scrollTo(0, 1e6));
+      if ((await row.count()) === 0) continue;
+      await row.click({ button: "right" });
+      await page.getByTestId("timeline-row-pin").click();
+    }
+    await names.evaluate((n) => n.scrollTo(0, 0));
     const row = page.locator(
       '[data-testid="timeline-row"][data-topic="/bench/1000hz/0"]',
     );
-    const menu = row.getByTestId("timeline-row-menu");
-    if ((await menu.count()) > 0) {
-      await row.hover();
-      await menu.click();
-      await page.getByTestId("timeline-row-value").click();
-      const field = page.getByTestId("timeline-value-path");
-      await field.fill("/bench/1000hz/0.v");
-      await field.press("Enter");
-      await expect(envelope.first()).toBeVisible({ timeout: 30_000 });
-      extras.push("envelope");
-    }
-    const names = page.getByTestId("timeline-names");
+    await row.click({ button: "right" });
+    await page.getByTestId("timeline-row-value").click();
+    const field = page.getByTestId("timeline-value-path");
+    await field.fill("/bench/1000hz/0.v");
+    await field.press("Enter");
+    await expect(envelope.first()).toBeVisible({ timeout: 60_000 });
+    extras.push("envelope");
     for (const [kind, marked] of [
       ["logs", '[data-testid="timeline-row"][data-drawn="logs"]'],
       ["filmstrip", '[data-testid="timeline-row"][data-film]'],
     ]) {
-      // The rows are scrolled through so each kind's row is in view once.
-      for (const top of [0, 1e6]) {
-        await names.evaluate((n, y) => n.scrollTo(0, y), top);
-        await page.waitForTimeout(1_500);
-        if ((await page.locator(marked).count()) > 0) {
-          extras.push(kind);
-          break;
-        }
+      try {
+        await expect(page.locator(marked).first()).toBeAttached({
+          timeout: 15_000,
+        });
+        extras.push(kind);
+      } catch {
+        // Not in this recording.
       }
     }
   }

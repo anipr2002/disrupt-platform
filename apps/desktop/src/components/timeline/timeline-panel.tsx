@@ -332,6 +332,8 @@ export function TimelinePanel({
   const listedAt = useRef({ toNs: null as bigint | null, at: 0 });
   const hoverRef = useRef<number | null>(null);
   const answersRef = useRef(0);
+  /** Each camera's filmstrip, by topic. */
+  const filmRef = useRef(new Map<string, FilmRow>());
 
   // Another source starts from nothing.
   useEffect(() => {
@@ -497,7 +499,7 @@ export function TimelinePanel({
             loading: values.loading,
           });
           answersRef.current += 1;
-          markGaps(scroller.current, heldRef.current);
+          markGaps(scroller.current, heldRef.current, filmRef.current);
         })
         .catch((error: unknown) =>
           onError(error instanceof Error ? error.message : String(error)),
@@ -510,7 +512,6 @@ export function TimelinePanel({
   );
 
   // ── Filmstrips ────────────────────────────────────────────────────────────────
-  const filmRef = useRef(new Map<string, FilmRow>());
   const pacerRef = useRef(new Pacer(FILM_EVERY_MS));
   useEffect(() => {
     void sourceKey;
@@ -1462,13 +1463,20 @@ function markFilm(names: HTMLElement | null, topic: string, count: number) {
 }
 
 /** Writes each row's gaps and what it draws, as the latest answer has them, for tests to read. */
-function markGaps(names: HTMLElement | null, held: Held | null) {
+function markGaps(
+  names: HTMLElement | null,
+  held: Held | null,
+  film: ReadonlyMap<string, FilmRow>,
+) {
   if (!names || !held) return;
   held.topics.forEach((topic, i) => {
     const row = names.querySelector<HTMLElement>(
       `[data-topic="${CSS.escape(topic)}"]`,
     );
     if (!row) return;
+    // Rows come and go as the list scrolls: what their filmstrips hold is said again.
+    const pictures = film.get(topic)?.pictures.size;
+    if (pictures) row.dataset.film = String(pictures);
     row.dataset.gaps = held.gaps[i]
       .map((g) => `${g.startMs.toFixed(3)}-${g.endMs.toFixed(3)}`)
       .join(" ");

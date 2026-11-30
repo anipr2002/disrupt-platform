@@ -35,6 +35,7 @@ export default defineConfig({
     ...devices["Desktop Safari"],
     viewport: { width: 1600, height: 1000 },
     deviceScaleFactor: 2,
+    screenshot: "only-on-failure",
   },
   webServer: [
     {
