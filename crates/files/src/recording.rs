@@ -8,7 +8,7 @@ use crate::disk::Disk;
 use crate::index::Index;
 use crate::read::{Kind, Reader};
 use crate::remote::Http;
-use crate::{FileError, Format, Message, Messages, Summary, Topics, bag, db3, mcap, ulog};
+use crate::{FileError, Format, Message, Messages, Summary, Times, Topics, bag, db3, mcap, ulog};
 
 /// What opening a file finds: its index, for reading, and its summary, for showing.
 #[derive(Debug)]
@@ -117,5 +117,13 @@ impl Recording {
     /// `at` only as far as each topic's latest message. Blocks.
     pub fn latest(&self, topics: &Topics, at: u64) -> Result<Vec<Message>, FileError> {
         self.reader.latest(topics, at)
+    }
+
+    /// When every message on each topic was logged, in order, by topic, without decoding
+    /// any: from an MCAP file's message indexes where it keeps them, reading none of its
+    /// chunks, and otherwise from its blocks, decompressed but not decoded, several at
+    /// once on rayon's threads. Holds eight bytes per message. Blocks.
+    pub fn times(&self) -> Result<Times, FileError> {
+        self.reader.times()
     }
 }

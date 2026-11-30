@@ -32,6 +32,10 @@
 //! time", which is how a seek shows latched data (a map, a robot description) at once.
 //! [`Source`] opens several files as one, merged by log time.
 //!
+//! [`Recording::times`] gives when every message on each topic was logged, without
+//! decoding any, for a timeline's tracks: from an MCAP file's message indexes, reading
+//! none of its chunks, and from every other file's blocks.
+//!
 //! ```no_run
 //! use disrupt_files::{Recording, Topics};
 //!
@@ -76,6 +80,7 @@ mod read;
 mod recording;
 mod remote;
 mod source;
+mod times;
 mod ulog;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,6 +95,7 @@ pub use read::{Messages, READ_AHEAD};
 pub use recording::Recording;
 pub use remote::Http;
 pub use source::{Merged, Source};
+pub use times::Times;
 
 /// What kind of file a recording is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

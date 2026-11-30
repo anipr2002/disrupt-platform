@@ -300,7 +300,11 @@ fn describe(
     });
     Ok(Some((
         Opened {
-            index: Index { channels, blocks },
+            index: Index {
+                channels,
+                blocks,
+                ..Index::default()
+            },
             summary,
         },
         compressed,
