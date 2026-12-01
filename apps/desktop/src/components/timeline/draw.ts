@@ -119,6 +119,8 @@ export interface Scene {
   hover: { ms: number; text: string } | null;
   /** Each camera's filmstrip, by topic. */
   film: ReadonlyMap<string, FilmRow>;
+  /** The range chosen, in ms from the origin, or null. */
+  range: Range | null;
 }
 
 /** Keeps what an answer said, ready to draw. */
@@ -197,6 +199,7 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
     height,
     rulerHeight + (last ? last.top + last.height : 0) - s.scrollTop,
   );
+  if (s.range) drawRange(ctx, s, s.range, bottom);
   const hoverX = s.hover ? xAt(s.view, width, s.hover.ms) : -1;
   if (s.hover && hoverX >= 0 && hoverX <= width) {
     const x = Math.round(hoverX * dpr) / dpr;
@@ -223,6 +226,32 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
       ctx.fill();
     }
   }
+}
+
+/**
+ * The range: a band on the ruler and a faint one through the tracks, so what lies inside
+ * still reads, between its two ends in indigo.
+ */
+function drawRange(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  range: Range,
+  bottom: number,
+) {
+  const { width, rulerHeight, dpr } = s;
+  const x0 = xAt(s.view, width, range.startMs);
+  const x1 = xAt(s.view, width, range.endMs);
+  if (x1 < -1 || x0 > width + 1) return;
+  const left = Math.max(-1, x0);
+  const right = Math.min(width + 1, x1);
+  ctx.fillStyle = "rgba(99,102,241,0.14)";
+  ctx.fillRect(left, 0, right - left, rulerHeight - 1);
+  ctx.fillStyle = "rgba(99,102,241,0.05)";
+  ctx.fillRect(left, rulerHeight, right - left, bottom - rulerHeight);
+  ctx.fillStyle = INDIGO;
+  for (const x of [x0, x1 - 1])
+    if (x >= -1 && x <= width)
+      ctx.fillRect(Math.round(x * dpr) / dpr, 0, 1, bottom);
 }
 
 function drawTrack(

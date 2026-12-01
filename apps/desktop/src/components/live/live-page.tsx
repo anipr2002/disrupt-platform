@@ -10,6 +10,7 @@ import { SourceSession } from "@/lib/live/panel-data";
 import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import type { Plotted } from "@/lib/timeline/envelope";
 import { isTimelineKey } from "@/lib/timeline/keys";
+import type { RangeNs } from "@/lib/timeline/range";
 import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
 import {
@@ -190,6 +191,42 @@ export function LivePage({
     },
     [link, session, onPlayback, onError],
   );
+
+  // ── The range: chosen on the timeline or with I and O, drawn by both ────────────
+  const rangeRef = useRef<RangeNs | null>(null);
+  const [hasRange, setHasRange] = useState(false);
+  const zoomToRangeRef = useRef(false);
+  const putRange = useCallback(
+    (next: RangeNs | null, settled: boolean) => {
+      rangeRef.current = next;
+      setHasRange(next !== null);
+      if (!settled) return;
+      // Playback is held to it, in the engine, so it plays and loops just that.
+      link
+        .playback({ rangeNs: next ? [next.fromNs, next.toNs] : null })
+        .then(({ playback, epoch }) => {
+          session.notePlayback(playback);
+          session.noteEpoch(epoch);
+          onPlayback();
+        })
+        .catch((error: unknown) =>
+          onError(error instanceof Error ? error.message : String(error)),
+        );
+    },
+    [link, session, onPlayback, onError],
+  );
+  // Each source starts with the range its engine holds: none when just opened, the
+  // one chosen before when the page was loaded again.
+  const rangeOf = useRef<string | null>(null);
+  const engineRange = status.playback?.rangeNs;
+  useEffect(() => {
+    if (engineRange === undefined || rangeOf.current === key) return;
+    rangeOf.current = key;
+    rangeRef.current = engineRange
+      ? { fromNs: engineRange[0], toNs: engineRange[1] }
+      : null;
+    setHasRange(engineRange !== null);
+  }, [key, engineRange]);
 
   const dashboard = useRef<SourceDashboardHandle>(null);
   const [controls, setControls] = useState<HTMLElement | null>(null);
@@ -510,6 +547,10 @@ export function LivePage({
                 onOpen={(dropped) => dashboard.current?.openDropped(dropped)}
                 link={link}
                 plotted={plotted}
+                mac={mac}
+                rangeRef={files ? rangeRef : undefined}
+                onRange={files ? putRange : undefined}
+                zoomToRangeRef={zoomToRangeRef}
               />
             )}
             {files && status.playback && (
@@ -522,6 +563,14 @@ export function LivePage({
                 pointerRef={pointerRef}
                 onChanged={onPlayback}
                 onError={onError}
+                mac={mac}
+                rangeRef={rangeRef}
+                hasRange={hasRange}
+                onRange={putRange}
+                onZoomToRange={() => {
+                  zoomToRangeRef.current = true;
+                  keepTimeline((was) => ({ ...was, open: true }));
+                }}
               />
             )}
           </div>

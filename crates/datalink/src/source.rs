@@ -117,6 +117,10 @@ pub(crate) enum Request {
         speed: Option<f64>,
         #[serde(default)]
         looping: Option<bool>,
+        /// The stretch playback is held to, as two decimal strings; `null` lets it go,
+        /// and leaving it out keeps it.
+        #[serde(default, deserialize_with = "present")]
+        range_ns: Option<Value>,
     },
     SourceAdvertise {
         id: u32,
@@ -219,6 +223,29 @@ pub(crate) fn encode_answer(id: u32, epoch: u64, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A field that was written, even as `null`, which serde would otherwise take for one
+/// left out.
+fn present<'de, D: serde::Deserializer<'de>>(fields: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(fields).map(Some)
+}
+
+/// A playback range as it travels: `null` for none, or its two ends as decimal strings.
+fn range_of(value: &Value) -> Result<Option<(u64, u64)>, &'static str> {
+    const WRONG: &str = "range_ns must be null or two whole numbers in strings";
+    if value.is_null() {
+        return Ok(None);
+    }
+    let ends: Vec<u64> = value
+        .as_array()
+        .filter(|ends| ends.len() == 2)
+        .ok_or(WRONG)?
+        .iter()
+        .map(|end| end.as_str().and_then(|text| text.parse().ok()))
+        .collect::<Option<_>>()
+        .ok_or(WRONG)?;
+    Ok(Some((ends[0], ends[1])))
+}
+
 fn playback_json(playback: &Playback) -> Value {
     json!({
         "start_ns": playback.start_ns.to_string(),
@@ -227,6 +254,9 @@ fn playback_json(playback: &Playback) -> Value {
         "playing": playback.playing,
         "speed": playback.speed,
         "looping": playback.looping,
+        "range_ns": playback
+            .range_ns
+            .map(|(from, to)| [from.to_string(), to.to_string()]),
     })
 }
 
@@ -425,16 +455,22 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
             seek_ns,
             speed,
             looping,
+            range_ns,
         } => {
             let seek_ns = match seek_ns.as_deref().map(str::parse::<u64>).transpose() {
                 Ok(seek) => seek,
                 Err(_) => return error(Some(id), "seek_ns must be a whole number in a string"),
+            };
+            let range_ns = match range_ns.as_ref().map(range_of).transpose() {
+                Ok(range) => range,
+                Err(why) => return error(Some(id), why),
             };
             match sources.playback(PlaybackChange {
                 playing,
                 seek_ns,
                 speed,
                 looping,
+                range_ns,
             }) {
                 Ok(playback) => text(&json!({
                     "type": "playback",
@@ -560,6 +596,45 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_playback_range_should_be_kept_let_go_or_refused_as_written() {
+        let parsed = |text: &str| match parse(text) {
+            Some(Ok(Request::Playback { range_ns, .. })) => range_ns,
+            other => panic!("{other:?}"),
+        };
+
+        assert_eq!(parsed(r#"{"type":"playback","id":1}"#), None);
+        let null = parsed(r#"{"type":"playback","id":1,"range_ns":null}"#);
+        assert_eq!(null.as_ref().map(range_of), Some(Ok(None)));
+        let both = parsed(r#"{"type":"playback","id":1,"range_ns":["5","9"]}"#);
+        assert_eq!(both.as_ref().map(range_of), Some(Ok(Some((5, 9)))));
+        let wrong = parsed(r#"{"type":"playback","id":1,"range_ns":[5,9]}"#);
+        assert!(wrong.as_ref().map(range_of).is_some_and(|r| r.is_err()));
+    }
+
+    #[test]
+    fn playback_should_travel_with_its_range_in_strings() {
+        let playback = Playback {
+            start_ns: 1,
+            end_ns: 10,
+            at_ns: 2,
+            playing: false,
+            speed: 1.0,
+            looping: true,
+            range_ns: Some((3, 1_763_400_000_000_000_001)),
+        };
+
+        assert_eq!(
+            playback_json(&playback)["range_ns"],
+            json!(["3", "1763400000000000001"])
+        );
+        let none = Playback {
+            range_ns: None,
+            ..playback
+        };
+        assert_eq!(playback_json(&none)["range_ns"], Value::Null);
+    }
 
     #[test]
     fn parse_should_leave_other_requests_alone() {

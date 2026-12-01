@@ -599,3 +599,160 @@ test.describe("on a live source", () => {
     }
   });
 });
+
+/** The range the tracks draw, in ms from the start, or null for none. */
+async function rangeShown(canvas: Locator) {
+  const text = await canvas.getAttribute("data-range");
+  if (!text) return null;
+  const [from, to] = text.split("-").map(Number);
+  return { fromMs: from, toMs: to };
+}
+
+/** The range the playback bar writes: its start, end and length. */
+async function rangeWords(page: Page) {
+  const [from, to, length] = await Promise.all(
+    ["from", "to", "length"].map((part) =>
+      page.getByTestId(`playback-range-${part}`).textContent(),
+    ),
+  );
+  return { from, to, length };
+}
+
+test("dragging along the ruler chooses a range, drawn on the tracks and the bar with its exact ends, and Play plays just that", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "range");
+  await pause(page);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const ruler = box.y + 12;
+
+  // Dragged from about 4 s to about 6 s: each end lands on a whole millisecond.
+  const at = Math.round(await xOf(canvas, 4_000));
+  const to = Math.round(await xOf(canvas, 6_000));
+  const fromMs = Math.round(await msAt(canvas, at));
+  const toMs = Math.round(await msAt(canvas, to));
+  await page.mouse.move(at, ruler);
+  await page.mouse.down();
+  for (let x = at; x <= to; x += 30) await page.mouse.move(x, ruler);
+  await page.mouse.move(to, ruler);
+  await page.mouse.up();
+
+  await expect.poll(() => rangeShown(canvas)).toEqual({ fromMs, toMs });
+  await expect(page.getByTestId("playback-range")).toBeVisible();
+  await expect.poll(() => rangeWords(page)).toEqual({
+    from: (fromMs / 1000).toFixed(3),
+    to: (toMs / 1000).toFixed(3),
+    length: ((toMs - fromMs) / 1000).toFixed(3),
+  });
+  await expect(page.getByTestId("playback-range-band")).toBeVisible();
+  // A drag on the ruler chooses; it does not seek.
+  expect(Math.round(await playbackMs(page))).toBe(0);
+  await page.screenshot({ path: "test-results/timeline-range.png" });
+
+  // Play starts at its start and stops at its end, exactly.
+  await page.getByTestId("play").click();
+  await expect
+    .poll(async () => Math.round(await playbackMs(page)), { timeout: 5_000 })
+    .toBeGreaterThanOrEqual(fromMs);
+  await expect(page.getByTestId("playback-bar")).toHaveAttribute(
+    "data-playing",
+    "false",
+    { timeout: 10_000 },
+  );
+  expect(Math.round(await playbackMs(page))).toBe(toMs);
+
+  // Its end is taken and moved on its own.
+  const end = Math.round(await xOf(canvas, toMs));
+  const later = Math.round(await xOf(canvas, 7_000));
+  const laterMs = Math.round(await msAt(canvas, later));
+  await page.mouse.move(end, ruler);
+  await page.mouse.down();
+  for (let x = end; x <= later; x += 30) await page.mouse.move(x, ruler);
+  await page.mouse.move(later, ruler);
+  await page.mouse.up();
+  await expect
+    .poll(() => rangeShown(canvas))
+    .toEqual({ fromMs, toMs: laterMs });
+
+  // Looping, it plays its stretch over and over.
+  await page.getByTestId("playback-loop").click();
+  await expect(page.getByTestId("playback-loop")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByTestId("play").click();
+  await page.waitForTimeout(3_500);
+  await expect(page.getByTestId("playback-bar")).toHaveAttribute(
+    "data-playing",
+    "true",
+  );
+  const looped = Math.round(await playbackMs(page));
+  expect(looped).toBeGreaterThanOrEqual(fromMs);
+  expect(looped).toBeLessThanOrEqual(laterMs);
+  await pause(page);
+});
+
+test("I and O set a range's ends at the playhead; Z zooms to it, Cmd C copies it and Escape lets it go", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "range-keys");
+  await pause(page);
+  await canvas.focus();
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowRight");
+  await expect.poll(() => playbackMs(page)).toBe(2_000);
+  await page.keyboard.press("i");
+  for (let i = 0; i < 15; i++) await page.keyboard.press("ArrowRight");
+  await expect.poll(() => playbackMs(page)).toBe(3_500);
+  await page.keyboard.press("o");
+
+  await expect
+    .poll(() => rangeShown(canvas))
+    .toEqual({ fromMs: 2_000, toMs: 3_500 });
+  await expect
+    .poll(() => rangeWords(page))
+    .toEqual({ from: "2.000", to: "3.500", length: "1.500" });
+
+  await page.keyboard.press("z");
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeCloseTo(1_650, 3);
+  expect((await shown(canvas)).fromMs).toBeCloseTo(1_925, 3);
+  await page.screenshot({ path: "test-results/timeline-range-zoomed.png" });
+
+  // From the bar too, with the timeline put away: it opens on the range.
+  await page.keyboard.press("0");
+  await page.keyboard.press(`${MOD}+j`);
+  await expect(page.getByTestId("timeline")).toHaveCount(0);
+  await page.getByTestId("playback-range-menu").click();
+  await page.screenshot({ path: "test-results/timeline-range-menu.png" });
+  await page.getByTestId("playback-range-zoom").click();
+  await expect(canvas).toBeVisible();
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeCloseTo(1_650, 3);
+  await canvas.focus();
+
+  await page.evaluate(() => {
+    const copied: string[] = [];
+    Object.defineProperty(window, "copied", { value: copied });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => copied.push(text) },
+    });
+  });
+  await page.keyboard.press(`${MOD}+c`);
+  const copied = await page.evaluate(
+    () => (window as unknown as { copied: string[] }).copied,
+  );
+  expect(copied).toHaveLength(1);
+  const [start, end] = copied[0].split(" ");
+  expect(start).toMatch(/^\d+\.\d{9}$/);
+  const ns = (seconds: string) => BigInt(seconds.replace(".", ""));
+  expect(ns(end) - ns(start)).toBe(1_500_000_000n);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("playback-range")).toHaveCount(0);
+  await expect.poll(() => rangeShown(canvas)).toBeNull();
+});

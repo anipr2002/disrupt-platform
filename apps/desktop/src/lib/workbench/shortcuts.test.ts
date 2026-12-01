@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { sceneKey } from "@/lib/scene/tools";
 import { clickKey } from "@/panels/3d/click";
 import { isScriptSaveKey } from "@/panels/user-scripts/scripts";
-import { isTimelineKey, zoomKey } from "../timeline/keys";
+import {
+  isTimelineKey,
+  rangeEndKey,
+  rangeKey,
+  zoomKey,
+} from "../timeline/keys";
 import { isPaletteKey } from "./command-palette";
 import { isSaveKey } from "./config";
 import { isStopKey } from "./machine";
@@ -139,6 +144,23 @@ describe("shortcutGroups", () => {
     ).toBe("publish");
     expect(clickKey(pressOf(["Escape"]))).toBe("escape");
     expect(keysFor(true, "Stop measuring or publishing")).toEqual(["Esc"]);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the keys a range is set and used with (Mac: %s)", (mac) => {
+    const [from, to] = keysFor(mac, "Start or end a range at the playhead");
+    expect(rangeEndKey(pressOf([from]))).toBe("from");
+    expect(rangeEndKey(pressOf([to]))).toBe("to");
+    expect(
+      rangeKey(pressOf(keysFor(mac, "Zoom the tracks to the range")), mac),
+    ).toBe("zoom");
+    expect(
+      rangeKey(pressOf(keysFor(mac, "Copy the range's start and end")), mac),
+    ).toBe("copy");
+    expect(rangeKey(pressOf(["Escape"]), mac)).toBe("clear");
+    expect(keysFor(mac, "Let the range go")).toEqual(["Esc"]);
   });
 
   it("should list the keys the tracks zoom with", () => {

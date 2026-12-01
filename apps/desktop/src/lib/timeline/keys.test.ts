@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { KeyPress } from "../workbench/signal-list-toggle";
-import { isTimelineKey, zoomKey } from "./keys";
+import { isTimelineKey, rangeEndKey, rangeKey, zoomKey } from "./keys";
 
 const press = (change: Partial<KeyPress>): KeyPress => ({
   key: "j",
@@ -36,5 +36,33 @@ describe("zoomKey", () => {
   it("should leave those keys with Command, Control or Option to others", () => {
     expect(zoomKey(press({ key: "=", metaKey: true }))).toBeNull();
     expect(zoomKey(press({ key: "0", ctrlKey: true }))).toBeNull();
+  });
+});
+
+describe("rangeEndKey", () => {
+  it("should set a range's start with I and its end with O", () => {
+    expect(rangeEndKey(press({ key: "i" }))).toBe("from");
+    expect(rangeEndKey(press({ key: "o" }))).toBe("to");
+  });
+
+  it("should leave I and O with another key held, and other keys, to others", () => {
+    expect(rangeEndKey(press({ key: "i", metaKey: true }))).toBeNull();
+    expect(rangeEndKey(press({ key: "O", shiftKey: true }))).toBeNull();
+    expect(rangeEndKey(press({ key: "p" }))).toBeNull();
+  });
+});
+
+describe("rangeKey", () => {
+  it("should zoom on Z, copy on Command-C and let go on Escape", () => {
+    expect(rangeKey(press({ key: "z" }), true)).toBe("zoom");
+    expect(rangeKey(press({ key: "c", metaKey: true }), true)).toBe("copy");
+    expect(rangeKey(press({ key: "c", ctrlKey: true }), false)).toBe("copy");
+    expect(rangeKey(press({ key: "Escape" }), true)).toBe("clear");
+  });
+
+  it("should leave C alone, and Command-C off a Mac, to others", () => {
+    expect(rangeKey(press({ key: "c" }), true)).toBeNull();
+    expect(rangeKey(press({ key: "c", ctrlKey: true }), true)).toBeNull();
+    expect(rangeKey(press({ key: "z", shiftKey: true }), true)).toBeNull();
   });
 });

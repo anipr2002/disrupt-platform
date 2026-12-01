@@ -78,6 +78,10 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
         { keys: ["=", "-"], does: "Zoom the tracks in or out" },
         { keys: ["0"], does: "Show the whole time on the tracks" },
         { keys: [cmd, "Scroll"], does: "Zoom the tracks around the pointer" },
+        { keys: ["I", "O"], does: "Start or end a range at the playhead" },
+        { keys: ["Z"], does: "Zoom the tracks to the range" },
+        { keys: [cmd, "C"], does: "Copy the range's start and end" },
+        { keys: ["Esc"], does: "Let the range go" },
       ],
     },
     {

@@ -2454,6 +2454,8 @@ export class DataLink {
     seekNs?: bigint;
     speed?: number;
     looping?: boolean;
+    /** Holds playback to a stretch; null lets it go. */
+    rangeNs?: readonly [bigint, bigint] | null;
   }): Promise<{ playback: Playback; epoch: number }> {
     const reply = (await this.request(this.bridgeReplies, {
       type: "playback",
@@ -2463,6 +2465,14 @@ export class DataLink {
         : { seek_ns: change.seekNs.toString() }),
       ...(change.speed === undefined ? {} : { speed: change.speed }),
       ...(change.looping === undefined ? {} : { looping: change.looping }),
+      ...(change.rangeNs === undefined
+        ? {}
+        : {
+            range_ns:
+              change.rangeNs === null
+                ? null
+                : [change.rangeNs[0].toString(), change.rangeNs[1].toString()],
+          }),
     })) as unknown as WirePlaybackReply;
     return { playback: readPlayback(reply.playback), epoch: reply.epoch };
   }

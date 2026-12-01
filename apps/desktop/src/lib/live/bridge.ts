@@ -41,6 +41,8 @@ export interface Playback {
   playing: boolean;
   speed: number;
   looping: boolean;
+  /** The stretch playback is held to: playing plays it, and stops or loops at its end. */
+  rangeNs: readonly [bigint, bigint] | null;
 }
 
 export interface BridgeStatus {
@@ -158,6 +160,8 @@ export interface WirePlayback {
   playing: boolean;
   speed: number;
   looping: boolean;
+  /** Absent from an engine older than ranges. */
+  range_ns?: [string, string] | null;
 }
 
 export interface WireStatus {
@@ -271,6 +275,9 @@ export function readPlayback(wire: WirePlayback): Playback {
     playing: wire.playing,
     speed: wire.speed,
     looping: wire.looping,
+    rangeNs: wire.range_ns
+      ? [BigInt(wire.range_ns[0]), BigInt(wire.range_ns[1])]
+      : null,
   };
 }
 

@@ -106,12 +106,12 @@
 //! | `{"type":"camera_lens","id":74,"camera":"cam1"}` | text: `{"type":"camera_lens","id":74,"intrinsics","distortion","distortion_model"}`, what the camera says of its lens |
 //! | `{"type":"source_open","id":94,"kind":"foxglove","url":"ws://localhost:8765"}` | text: a `source` reply, at once, with the connection still being made. `kind` is `foxglove` or `rosbridge` with `url` (`ws://` and port 8765 or 9090 added when left out), or `files` with `"paths":["/data/run.mcap","https://…/run.bag"]`, answered once their indexes are read. Any other source is let go of first; see "The source" below |
 //! | `{"type":"source_close","id":95}` | text: a `source` reply, `idle` |
-//! | `{"type":"source","id":96}` | text: `{"type":"source","id":96,"kind","state","name","url","paths","problem","server":{"name","protocol","ros_distro","ros","capabilities"},"since_ns":"…","topics":n,"problems":n,"epoch":n,"playback":{"start_ns","end_ns","at_ns","playing","speed","looping"},"attempts":n,"retry_ns":"…"}`; `playback` only for files; `attempts` (failed since opened or lost) and `retry_ns` (when the next attempt starts, null while one is made) for a live source not connected |
+//! | `{"type":"source","id":96}` | text: `{"type":"source","id":96,"kind","state","name","url","paths","problem","server":{"name","protocol","ros_distro","ros","capabilities"},"since_ns":"…","topics":n,"problems":n,"epoch":n,"playback":{"start_ns","end_ns","at_ns","playing","speed","looping","range_ns"},"attempts":n,"retry_ns":"…"}`; `playback` only for files; `attempts` (failed since opened or lost) and `retry_ns` (when the next attempt starts, null while one is made) for a live source not connected |
 //! | `{"type":"source_topics","id":97}` | text: `{"type":"source_topics","id":97,"topics":[{"topic","schema","encoding","schema_encoding","problem","subscribed","rate_hz","messages"}]}`, by name |
 //! | `{"type":"source_problems","id":98}` | text: `{"type":"source_problems","id":98,"problems":[{"level","kind","topic","message","count","from_ns","until_ns","action","checked_ns"}]}` |
 //! | `{"type":"source_want","id":99,"panel":"plot-1","topics":["/odom"]}` | text: `{"type":"source_wanted","id":99}`: the topics that panel needs now, replacing what it said before; none forgets the panel |
 //! | `{"type":"source_ask","id":100,"panel":"raw-1","processor":"raw_messages","body":{"topic":"/scan"}}` | text: `{"type":"source_answer","id":100,"epoch":n,"body":{…}}`, the processor's answer, or binary, laid out as `source.rs` says, for bulk data. Each processor documents its own `body` (`disrupt_live::processor`) |
-//! | `{"type":"playback","id":101,"playing":true,"seek_ns":"…","speed":2,"looping":false}` | text: `{"type":"playback","id":101,"playback":{…},"epoch":n}`; every field optional; files only |
+//! | `{"type":"playback","id":101,"playing":true,"seek_ns":"…","speed":2,"looping":false,"range_ns":["…","…"]}` | text: `{"type":"playback","id":101,"playback":{…},"epoch":n}`; every field optional; `range_ns` holds playback to a stretch, `null` lets it go; files only |
 //! | `{"type":"source_publish","id":102,"topic":"/cmd_vel","schema":"geometry_msgs/msg/Twist","message":{"linear":{"x":0.5}}}` | text: `{"type":"source_published","id":102,"topic","schema","encoding"}` once sent; advertised first if it is not yet. `schema` is optional for a topic offered or advertised already |
 //! | `{"type":"source_advertise","id":103,"topic":"/cmd_vel","schema":"geometry_msgs/msg/Twist"}` | text: a `source_published` reply |
 //! | `{"type":"source_unadvertise","id":104,"topic":"/cmd_vel"}` | text: `{"type":"source_unadvertised","id":104}` |
@@ -449,7 +449,9 @@
 //! UTF-16 units as JavaScript counts).
 //!
 //! **Playback**, for files: `playing`, a `seek_ns` kept within the recording, a `speed`
-//! from 0.01 to 5, and `looping`. A seek starts the processors over and gives each
+//! from 0.01 to 5, `looping`, and a `range_ns` that holds playback to a stretch: playing
+//! from outside it starts at its start, and at its end playback pauses, or loops to its
+//! start. A seek starts the processors over and gives each
 //! wanted topic's latest message at or before the new time. `at_ns` is where the clock
 //! was when asked; a renderer runs its own clock from it at `speed` while `playing`.
 //!
