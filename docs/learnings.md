@@ -5170,3 +5170,21 @@ hours took two cores.
   recordings come from a server over a real network, either the server keeps all message
   indexes as one object beside each recording, or `crates/files` reads small ranges
   exactly (the platform's slice 2).
+
+## 2026-12-01: ranges, events and comparing recordings
+
+- MCAP has no event record, so events are read from metadata records carrying `start_ns`
+  or `start_time`, with `end_ns`/`end_time`, `duration_ns`/`duration`, or nothing for a
+  moment: a convention of ours. Events made in the app are kept beside the recording,
+  keyed by a hash of what the file holds, so moving or renaming it keeps them.
+- serde reads `null` as an absent `Option` field, so "let the range go" (`range_ns: null`)
+  was ignored until the request kept null and absent apart.
+- A compared recording's topics are named behind `//B` (`/imu` → `//B/imu`), which no ROS
+  name can contain; placing it happens in `crates/files`, so every processor works
+  unchanged. Two 1.3 M-message recordings compared drew their first counts in about
+  210 ms (one: about 150 ms), with zoom frame gaps of 17/18/21 ms (median/p95/worst).
+- The UI's `topicOfPath` cannot read Foxglove's quoted topics (`"a.b".x`); worth fixing.
+- Plot's legend values were emptied whenever a path's status changed and not asked for
+  again until the view moved; they are now asked for whenever the legend is redrawn.
+- Under heavy load Playwright's arrow-key stepping lost presses; specs step one press at
+  a time and wait for each to land.
