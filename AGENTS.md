@@ -133,6 +133,7 @@ cannot run containers.
 | Scene benchmark: frame time, pick time and time to the first frame of the Scene with 125 frames, a moving arm, three cameras' clouds and drawings (production build, own engine on 4799 taking draw calls on 13034, viam-server on 18114; settings in `apps/desktop/playwright.scene-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:scene` |
 | Dashboard benchmark: frame time of a dashboard with a Scene, four plots, two cameras and a control panel live, and while a divider and a panel are dragged, and time to switch dashboards (production build, own engine on 4806, viam-server on 18128; settings in `apps/desktop/playwright.dashboard-bench.config.ts`) | `pnpm --filter @disrupt/desktop bench:dashboard` |
 | Playback stress: six Scene pages playing a past moment under six busy cores, to show Playwright losing a page that takes WebSocket messages back to back (own engine on 4812, dev server on 3241, viam-server on 18141) | `scripts/agents/slot.sh e2e -- pnpm --filter @disrupt/desktop stress:playback` |
+| Topic rates benchmark: frames reaching an H.264 Image panel, decoder errors and the bridge's bytes over 30 connects to the video bridge with the topic list open (engine on 4847, UI on 3277; `BENCH_RATES_BUSY=N` keeps N cores busy, `BENCH_RATES_LIST=closed` hides the list) | `pnpm --filter @disrupt/desktop bench:rates` |
 | Production-mode desktop build | `pnpm --filter @disrupt/desktop exec tauri build --debug --no-bundle` |
 | Pictures for the user documentation, into `apps/desktop/test-results/docs-shots/` (own engine and ports; see `docs/user-docs.md`) | `pnpm --filter @disrupt/desktop docs:shots` |
 | The design mock-ups' specs alone, with only the dev server (15 s instead of the full suite's thirty-five servers) | `pnpm --filter @disrupt/desktop test:design` |
@@ -273,8 +274,10 @@ The references and house style:
   `src/components/ui/styles.ts`. Use them instead of restyling each control.
 - Before UI work, load the `make-interfaces-feel-better` and `emil-design-eng` skills
   and review against them.
-- Icons come only from the Neaticons Essential set, bulk style, in
-  `src/components/icons/bulk.generated.ts`. Open `/design/icons` to see them all. A
+- Icons come only from the Neaticons Essential set, bulk style, one module per icon in
+  `src/components/icons/bulk/<name>`, imported icon by icon (Turbopack keeps a whole
+  module, and a barrel of re-exports, in one chunk every page loads);
+  `src/components/icons/bulk.generated.ts` only lists them for `/design/icons`. Open `/design/icons` to see them all. A
   test fails if another icon library is installed or imported. How to update the set,
   and its licence, are in `apps/desktop/src/icons/README.md`.
 - UI libraries, each chosen for being small and fast: Base UI for popovers and other

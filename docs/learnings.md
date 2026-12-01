@@ -5144,7 +5144,18 @@ hours took two cores.
   Overview dashboard now waits up to 15 s for frames instead of 3 s.
 - Subscribing to every topic of a bridge (the topic list does it for rates) starved video
   on the same bridge: the publisher sent 30 fps, the panel got about 20, and the decoder
-  failed mid-GOP in 4 of 98 connects. Not fixed: rates for light topics only, or no
-  subscribe-everything, is a design choice still to make.
+  failed mid-GOP in 4 of 98 connects. The topic list now takes rates of light topics only
+  (pictures, video, clouds, grids, meshes and audio show theirs only while a panel takes
+  them, "—" until then): the video bridge sent 0.3 MB/s instead of 16–17 MB/s for the same
+  panel. Under load what reaches the panel follows what the starved publisher sends; the
+  decoder failures did not recur in 150 connects.
 - Build mode's keys typed together lost the second while the engine was slow to read the
   configuration; keys now wait for build mode to come on.
+
+## 2026-12-01: icons and Turbopack's chunks
+
+- Turbopack kept the one `bulk.generated.ts` module whole in a chunk every page loads, so
+  the main screen shipped every icon used anywhere (55, over `check:bundle`'s 40); a barrel
+  of re-exports was kept whole too. One module per icon, imported icon by icon, gave the
+  main screen the 28 it shows (scripts 1,265.7 → 1,243.8 KB). The limit was crossed on
+  2026-11-30 by Home's three ways in and the Add panel menu's icons.
