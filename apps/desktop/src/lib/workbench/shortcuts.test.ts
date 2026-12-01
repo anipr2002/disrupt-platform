@@ -120,7 +120,10 @@ describe("shortcutGroups", () => {
   it("should list the key the User Scripts panel saves a script with", () => {
     for (const mac of [true, false]) {
       expect(
-        isScriptSaveKey(pressOf(keysFor(mac, "Save the script and run it")), mac),
+        isScriptSaveKey(
+          pressOf(keysFor(mac, "Save the script and run it")),
+          mac,
+        ),
       ).toBe(true);
     }
   });

@@ -652,8 +652,12 @@ mod tests {
             panic!("types are JSON");
         };
 
-        let field = json!([{"name": "data", "type": "float64", "isArray": false, "isComplex": false}]);
-        assert_eq!(types["datatypes"]["std_msgs/msg/Float64"]["definitions"], field);
+        let field =
+            json!([{"name": "data", "type": "float64", "isArray": false, "isComplex": false}]);
+        assert_eq!(
+            types["datatypes"]["std_msgs/msg/Float64"]["definitions"],
+            field
+        );
         assert_eq!(types["datatypes"]["std_msgs/Float64"]["definitions"], field);
     }
 

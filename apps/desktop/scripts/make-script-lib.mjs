@@ -24,7 +24,12 @@ function resolved(name, seen) {
 
 /** `text` printed again without comments. */
 function stripped(text) {
-  const file = ts.createSourceFile("lib.d.ts", text, ts.ScriptTarget.ES2022, false);
+  const file = ts.createSourceFile(
+    "lib.d.ts",
+    text,
+    ts.ScriptTarget.ES2022,
+    false,
+  );
   return ts.createPrinter({ removeComments: true }).printFile(file);
 }
 
@@ -32,7 +37,10 @@ export function makeLib() {
   return stripped(resolved("es2022", new Set()));
 }
 
-const out = new URL("../src/lib/user-scripts/lib.generated.ts", import.meta.url);
+const out = new URL(
+  "../src/lib/user-scripts/lib.generated.ts",
+  import.meta.url,
+);
 const made = `// Made by scripts/make-script-lib.mjs from TypeScript ${ts.version}; do not edit.\nexport const LIB_DTS = ${JSON.stringify(makeLib())};\n`;
 if (process.argv[2] === "--check") {
   process.exit(readFileSync(out, "utf8") === made ? 0 : 1);

@@ -434,9 +434,9 @@ describe("loadDashboard", () => {
     expect(read?.userNodes).toEqual({
       s1: { name: "Doubled", sourceCode: "x", extra: 1 },
     });
-    expect(loadDashboard({ id: "d2", name: "B", layout: null })).not.toHaveProperty(
-      "userNodes",
-    );
+    expect(
+      loadDashboard({ id: "d2", name: "B", layout: null }),
+    ).not.toHaveProperty("userNodes");
   });
 
   it("should read back what it wrote", () => {
