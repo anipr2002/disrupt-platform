@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { MachineResource, SignalInfo } from "@/lib/datalink/client";
-import { offeredDashboard, offeredPanels } from "./default";
+import {
+  FRAMES_WAIT_MS,
+  OFFER_WAIT_MS,
+  offeredDashboard,
+  offeredPanels,
+  offerNow,
+} from "./default";
 import { panelsOf } from "./layout";
 
 const component = (kind: string, name: string): MachineResource => ({
@@ -158,5 +164,45 @@ describe("offeredDashboard", () => {
 
     expect(panelsOf(dashboard.layout)).toEqual([]);
     expect(dashboard.layout).toBeNull();
+  });
+});
+
+describe("offerNow", () => {
+  const known = { signals: true, frames: true, connected: true, waitedMs: 0 };
+
+  it("should offer at once when signals and frames are known", () => {
+    expect(offerNow(known)).toBe(true);
+  });
+
+  it("should wait for a connected machine's frames past the short wait", () => {
+    expect(
+      offerNow({ ...known, frames: false, waitedMs: OFFER_WAIT_MS + 1 }),
+    ).toBe(false);
+  });
+
+  it("should give up on a connected machine's frames after the long wait", () => {
+    expect(
+      offerNow({ ...known, frames: false, waitedMs: FRAMES_WAIT_MS }),
+    ).toBe(true);
+  });
+
+  it("should offer after the short wait when signals never come", () => {
+    expect(
+      offerNow({ ...known, signals: false, waitedMs: OFFER_WAIT_MS }),
+    ).toBe(true);
+    expect(
+      offerNow({ ...known, signals: false, waitedMs: OFFER_WAIT_MS - 1 }),
+    ).toBe(false);
+  });
+
+  it("should not wait for frames of a machine that is not connected", () => {
+    expect(
+      offerNow({
+        signals: false,
+        frames: false,
+        connected: false,
+        waitedMs: OFFER_WAIT_MS,
+      }),
+    ).toBe(true);
   });
 });

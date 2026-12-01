@@ -10,7 +10,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { offeredDashboard } from "@/lib/dashboard/default";
+import {
+  FRAMES_WAIT_MS,
+  OFFER_WAIT_MS,
+  offeredDashboard,
+  offerNow,
+} from "@/lib/dashboard/default";
 import {
   addPanel,
   changePanel,
@@ -60,8 +65,6 @@ const ScenePanel = dynamic(
 
 /** How often the engine is asked whether a dashboard changed, as an agent may change one. */
 const ASK_EVERY_MS = 1000;
-/** How long to wait for a machine's signals before offering it a dashboard anyway. */
-const OFFER_WAIT_MS = 3000;
 /** Most signals the strip of time asks about to learn how far back the engine holds. */
 const STRIP_SIGNALS = 64;
 
@@ -170,22 +173,32 @@ export function DashboardsPage({
   );
 
   // A machine with no dashboard is offered one made from what it has, once that is
-  // known, or after a little while without knowing.
-  const [waited, setWaited] = useState(false);
+  // known, or after a while without knowing (`offerNow`).
+  const [waitedMs, setWaitedMs] = useState(0);
   useEffect(() => {
-    const timer = setTimeout(() => setWaited(true), OFFER_WAIT_MS);
-    return () => clearTimeout(timer);
+    const opened = performance.now();
+    const timers = [OFFER_WAIT_MS, FRAMES_WAIT_MS].map((ms) =>
+      setTimeout(() => setWaitedMs(performance.now() - opened), ms),
+    );
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+    };
   }, []);
   const offering = useRef(false);
   const framesRead = (status?.frames ?? null) !== null;
+  const connected = status?.state === "connected";
   useEffect(() => {
     if (!state.ready || state.dashboards.length > 0) {
       offering.current = false;
       return;
     }
-    // What it has is known once its signals have come in and its frames been read.
-    const known = signals.length > 0 && (playback || framesRead);
-    if (offering.current || (!known && !waited)) return;
+    const now = offerNow({
+      signals: signals.length > 0,
+      frames: playback || framesRead,
+      connected: connected && !playback,
+      waitedMs,
+    });
+    if (offering.current || !now) return;
     offering.current = true;
     void store.create(
       offeredDashboard(`d-${randomId().slice(0, 12)}`, {
@@ -198,11 +211,12 @@ export function DashboardsPage({
     state.ready,
     state.dashboards.length,
     signals,
-    waited,
+    waitedMs,
     framed,
     resources,
     playback,
     framesRead,
+    connected,
     store,
   ]);
 

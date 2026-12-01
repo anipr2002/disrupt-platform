@@ -16,6 +16,39 @@ export const OFFERED_NAME = "Overview";
 /** What moves, most worth a control first: an arm, then a base, then the rest. */
 const MOVERS_FIRST = ["arm", "base", "gantry", "motor", "servo", "gripper"];
 
+/** How long a machine is given to say what it has before it is offered a dashboard anyway. */
+export const OFFER_WAIT_MS = 3000;
+
+/**
+ * How long a connected machine is given to have its frames read: without them its
+ * Scene would be left out of the dashboard offered, which is kept. Reading them can take
+ * several seconds on a busy computer.
+ */
+export const FRAMES_WAIT_MS = 15_000;
+
+/** What is known of a machine on the Dashboards page, to offer it a dashboard. */
+export interface OfferWait {
+  /** Its signals have come in. */
+  signals: boolean;
+  /** Its frames have been read, or it is a recording, which has its own. */
+  frames: boolean;
+  /** It is connected, so its frames will be read. */
+  connected: boolean;
+  /** Milliseconds since the page opened. */
+  waitedMs: number;
+}
+
+/**
+ * Whether to offer the dashboard now: once what the machine has is known; else after
+ * `OFFER_WAIT_MS`, unless a connected machine's frames are still to be read, which are
+ * waited for up to `FRAMES_WAIT_MS`.
+ */
+export function offerNow(wait: OfferWait): boolean {
+  if (wait.signals && wait.frames) return true;
+  if (wait.connected && !wait.frames) return wait.waitedMs >= FRAMES_WAIT_MS;
+  return wait.waitedMs >= OFFER_WAIT_MS;
+}
+
 export interface MachineHas {
   resources: readonly MachineResource[];
   signals: readonly SignalInfo[];
