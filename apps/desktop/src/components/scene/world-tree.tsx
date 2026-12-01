@@ -9,11 +9,9 @@ import {
   type TreeNode,
   treeKey,
 } from "@/lib/scene/world-tree";
-import {
-  EyeDisableIcon,
-  EyeIcon,
-  TriangleArrowRight2Icon,
-} from "../icons/bulk.generated";
+import { EyeIcon } from "../icons/bulk/eye";
+import { EyeDisableIcon } from "../icons/bulk/eye-disable";
+import { TriangleArrowRight2Icon } from "../icons/bulk/triangle-arrow-right-2";
 import { FOCUS } from "../ui/styles";
 
 const ROW_HEIGHT = 28;

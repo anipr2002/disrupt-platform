@@ -23,14 +23,17 @@
 //! | 16 | the rest | the processor's bytes, laid out as it and its panel agree |
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use disrupt_live::launch::LaunchStatus;
 use disrupt_live::processor::Answer;
 use disrupt_live::{
-    Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction, Protocol, Sources, Status,
-    Stopped, TopicInfo, Viewer,
+    Compare, Event, EventFrom, Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction,
+    Protocol, RecordingEvents, ScriptMessage, ScriptOutput, Sources, Status, Stopped, TopicInfo,
+    Viewer,
 };
+use disrupt_recorder::Recordings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -40,7 +43,7 @@ use crate::protocol::Reply;
 pub(crate) const ANSWER_MAGIC: u32 = u32::from_le_bytes(*b"DPA1");
 
 /// Every request of this module, by `type`.
-const TYPES: [&str; 20] = [
+const TYPES: [&str; 25] = [
     "source_open",
     "source_close",
     "source",
@@ -61,6 +64,11 @@ const TYPES: [&str; 20] = [
     "source_launch",
     "source_launch_start",
     "source_launch_stop",
+    "source_scripts",
+    "source_script_messages",
+    "source_events",
+    "source_event_save",
+    "source_event_delete",
 ];
 
 /// A parameter, as it travels.
@@ -82,6 +90,9 @@ pub(crate) enum Request {
         url: Option<String>,
         #[serde(default)]
         paths: Vec<String>,
+        /// Recordings to compare with `paths`, each in a slot of its own.
+        #[serde(default)]
+        compare: Vec<WireCompare>,
     },
     SourceClose {
         id: u32,
@@ -119,6 +130,10 @@ pub(crate) enum Request {
         speed: Option<f64>,
         #[serde(default)]
         looping: Option<bool>,
+        /// The stretch playback is held to, as two decimal strings; `null` lets it go,
+        /// and leaving it out keeps it.
+        #[serde(default, deserialize_with = "present")]
+        range_ns: Option<Value>,
     },
     SourceAdvertise {
         id: u32,
@@ -170,6 +185,52 @@ pub(crate) enum Request {
     SourceLaunchStop {
         id: u32,
     },
+    SourceScripts {
+        id: u32,
+        #[serde(default)]
+        outputs: Vec<ScriptOutput>,
+    },
+    SourceScriptMessages {
+        id: u32,
+        epoch: u64,
+        #[serde(default)]
+        messages: Vec<WireScriptMessage>,
+    },
+    SourceEvents {
+        id: u32,
+    },
+    SourceEventSave {
+        id: u32,
+        /// The event made here to change; left out, a new one is made.
+        #[serde(default)]
+        event: Option<String>,
+        start_ns: String,
+        end_ns: String,
+        #[serde(default)]
+        metadata: BTreeMap<String, String>,
+    },
+    SourceEventDelete {
+        id: u32,
+        event: String,
+    },
+}
+
+/// A recording to compare, as it travels: its files, and how far it is slid from
+/// starting with the first, in nanoseconds as a decimal string, which may be negative.
+#[derive(Debug, Deserialize)]
+pub(crate) struct WireCompare {
+    paths: Vec<String>,
+    #[serde(default)]
+    offset_ns: Option<String>,
+}
+
+/// What a user script returned, as it travels: the log time as a decimal string, since
+/// JavaScript's numbers cannot hold every nanosecond.
+#[derive(Debug, Deserialize)]
+pub(crate) struct WireScriptMessage {
+    topic: String,
+    log_time_ns: String,
+    message: Value,
 }
 
 /// The request in `text`, if it is one of this module's: `None` for any other.
@@ -211,6 +272,29 @@ pub(crate) fn encode_answer(id: u32, epoch: u64, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A field that was written, even as `null`, which serde would otherwise take for one
+/// left out.
+fn present<'de, D: serde::Deserializer<'de>>(fields: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(fields).map(Some)
+}
+
+/// A playback range as it travels: `null` for none, or its two ends as decimal strings.
+fn range_of(value: &Value) -> Result<Option<(u64, u64)>, &'static str> {
+    const WRONG: &str = "range_ns must be null or two whole numbers in strings";
+    if value.is_null() {
+        return Ok(None);
+    }
+    let ends: Vec<u64> = value
+        .as_array()
+        .filter(|ends| ends.len() == 2)
+        .ok_or(WRONG)?
+        .iter()
+        .map(|end| end.as_str().and_then(|text| text.parse().ok()))
+        .collect::<Option<_>>()
+        .ok_or(WRONG)?;
+    Ok(Some((ends[0], ends[1])))
+}
+
 fn playback_json(playback: &Playback) -> Value {
     json!({
         "start_ns": playback.start_ns.to_string(),
@@ -219,6 +303,9 @@ fn playback_json(playback: &Playback) -> Value {
         "playing": playback.playing,
         "speed": playback.speed,
         "looping": playback.looping,
+        "range_ns": playback
+            .range_ns
+            .map(|(from, to)| [from.to_string(), to.to_string()]),
     })
 }
 
@@ -270,6 +357,15 @@ fn status_reply(id: u32, status: &Status) -> Reply {
         "problems": status.problems,
         "epoch": status.epoch,
         "playback": status.playback.as_ref().map(playback_json),
+        "compared": status.compared.iter().map(|c| json!({
+            "slot": c.slot,
+            "prefix": c.prefix,
+            "paths": c.paths,
+            "offset_ns": c.offset_ns.to_string(),
+            "shift_ns": c.shift_ns.to_string(),
+            "start_ns": c.start_ns.to_string(),
+            "end_ns": c.end_ns.to_string(),
+        })).collect::<Vec<_>>(),
         "attempts": status.attempts,
         "retry_ns": status.retry_ns.map(|ns| ns.to_string()),
     }))
@@ -365,6 +461,7 @@ fn parameters_reply(id: u32, parameters: &[Parameter]) -> Reply {
 pub(crate) fn answer(
     sources: Arc<Sources>,
     viewer: Arc<Viewer>,
+    recordings: Arc<Recordings>,
     request: Request,
 ) -> impl Future<Output = Reply> + Send + 'static {
     let taken = match request {
@@ -377,19 +474,35 @@ pub(crate) fn answer(
     async move {
         match taken {
             Ok(reply) => reply,
-            Err(request) => answer_later(sources, viewer, request).await,
+            Err(request) => answer_later(sources, viewer, recordings, request).await,
         }
     }
 }
 
-async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Request) -> Reply {
+async fn answer_later(
+    sources: Arc<Sources>,
+    viewer: Arc<Viewer>,
+    recordings: Arc<Recordings>,
+    request: Request,
+) -> Reply {
     match request {
         Request::SourceOpen {
             id,
             kind,
             url,
             paths,
+            compare,
         } => {
+            let mut others = Vec::with_capacity(compare.len());
+            for other in compare {
+                let Ok(offset_ns) = other.offset_ns.as_deref().unwrap_or("0").parse::<i64>() else {
+                    return error(Some(id), "offset_ns must be a whole number in a string");
+                };
+                others.push(Compare {
+                    paths: other.paths,
+                    offset_ns,
+                });
+            }
             let opened = match Kind::from_name(&kind) {
                 Some(Kind::Foxglove) => {
                     sources.connect(Protocol::Foxglove, url.as_deref().unwrap_or(""))
@@ -397,7 +510,7 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
                 Some(Kind::Rosbridge) => {
                     sources.connect(Protocol::Rosbridge, url.as_deref().unwrap_or(""))
                 }
-                Some(Kind::Files) => sources.open_files(paths).await,
+                Some(Kind::Files) => sources.compare_files(paths, others).await,
                 None => {
                     return error(
                         Some(id),
@@ -443,16 +556,22 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
             seek_ns,
             speed,
             looping,
+            range_ns,
         } => {
             let seek_ns = match seek_ns.as_deref().map(str::parse::<u64>).transpose() {
                 Ok(seek) => seek,
                 Err(_) => return error(Some(id), "seek_ns must be a whole number in a string"),
+            };
+            let range_ns = match range_ns.as_ref().map(range_of).transpose() {
+                Ok(range) => range,
+                Err(why) => return error(Some(id), why),
             };
             match sources.playback(PlaybackChange {
                 playing,
                 seek_ns,
                 speed,
                 looping,
+                range_ns,
             }) {
                 Ok(playback) => text(&json!({
                     "type": "playback",
@@ -556,12 +675,188 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
             }
         }
         Request::SourceLaunchStop { id } => launch_reply(id, &sources.launcher().stop()),
+        Request::SourceScripts { id, outputs } => {
+            let taken: Vec<Option<String>> = viewer
+                .set_scripts(&outputs)
+                .into_iter()
+                .map(Result::err)
+                .collect();
+            text(&json!({"type": "source_scripts", "id": id, "taken": taken}))
+        }
+        Request::SourceScriptMessages {
+            id,
+            epoch,
+            messages,
+        } => {
+            let mut read = Vec::with_capacity(messages.len());
+            for message in messages {
+                let Ok(log_time) = message.log_time_ns.parse::<u64>() else {
+                    return error(Some(id), "log_time_ns must be a whole number in a string");
+                };
+                read.push(ScriptMessage {
+                    topic: message.topic,
+                    log_time,
+                    message: message.message,
+                });
+            }
+            // Handing on is quick but takes locks the processors share, so it is done
+            // off the async threads.
+            let viewer = Arc::clone(&viewer);
+            let handed =
+                tokio::task::spawn_blocking(move || viewer.script_messages(epoch, read)).await;
+            match handed {
+                Ok(handed) => text(&json!({
+                    "type": "source_script_messages",
+                    "id": id,
+                    "handed": handed,
+                })),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        // Events read files and write one, so off the async threads.
+        Request::SourceEvents { id } => {
+            let listed = tokio::task::spawn_blocking(move || {
+                let mut found = sources.events()?;
+                found.events.extend(episodes_of(&recordings, &found));
+                found.events.sort_by_key(|e| (e.start_ns, e.end_ns));
+                Ok::<_, disrupt_live::LiveError>(found)
+            })
+            .await;
+            match listed {
+                Ok(Ok(found)) => text(&json!({
+                    "type": "source_events",
+                    "id": id,
+                    "kept": found.kept,
+                    "events": found.events.iter().map(event_json).collect::<Vec<_>>(),
+                })),
+                Ok(Err(e)) => error(Some(id), e.to_string()),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourceEventSave {
+            id,
+            event,
+            start_ns,
+            end_ns,
+            metadata,
+        } => {
+            let (Ok(start), Ok(end)) = (start_ns.parse::<u64>(), end_ns.parse::<u64>()) else {
+                return error(
+                    Some(id),
+                    "start_ns and end_ns must be whole numbers in strings",
+                );
+            };
+            let saved = tokio::task::spawn_blocking(move || {
+                sources.save_event(event.as_deref(), start, end, metadata)
+            })
+            .await;
+            match saved {
+                Ok(Ok(event)) => text(&json!({
+                    "type": "source_event",
+                    "id": id,
+                    "event": event_json(&event),
+                })),
+                Ok(Err(e)) => error(Some(id), e.to_string()),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourceEventDelete { id, event } => {
+            let deleted = tokio::task::spawn_blocking(move || sources.delete_event(&event)).await;
+            match deleted {
+                Ok(Ok(())) => text(&json!({"type": "source_event_deleted", "id": id})),
+                Ok(Err(e)) => error(Some(id), e.to_string()),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
     }
+}
+
+/// The episodes marked on the machines the app's own recordings among those open were
+/// of, with any part in their time, as events: named, with their note and who marked
+/// them as properties.
+fn episodes_of(recordings: &Recordings, found: &RecordingEvents) -> Vec<Event> {
+    let start = i64::try_from(found.start_ns).unwrap_or(i64::MAX);
+    let end = i64::try_from(found.end_ns).unwrap_or(i64::MAX);
+    found
+        .machines
+        .iter()
+        .flat_map(|machine| recordings.episodes(machine, start, end))
+        .map(|episode| {
+            let mut metadata = BTreeMap::from([
+                ("name".to_owned(), episode.name),
+                ("by".to_owned(), episode.by),
+                ("machine".to_owned(), episode.machine),
+            ]);
+            if !episode.note.is_empty() {
+                metadata.insert("note".to_owned(), episode.note);
+            }
+            Event {
+                id: format!("episode:{}", episode.id),
+                start_ns: u64::try_from(episode.t0_ns).unwrap_or(0),
+                end_ns: u64::try_from(episode.t1_ns).unwrap_or(0),
+                metadata,
+                from: EventFrom::Episode,
+                slot: None,
+            }
+        })
+        .collect()
+}
+
+/// An event as it travels: times as decimal strings, since a JavaScript number cannot
+/// hold every nanosecond.
+fn event_json(event: &Event) -> Value {
+    json!({
+        "id": event.id,
+        "start_ns": event.start_ns.to_string(),
+        "end_ns": event.end_ns.to_string(),
+        "metadata": event.metadata,
+        "from": event.from.name(),
+        "slot": event.slot,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_playback_range_should_be_kept_let_go_or_refused_as_written() {
+        let parsed = |text: &str| match parse(text) {
+            Some(Ok(Request::Playback { range_ns, .. })) => range_ns,
+            other => panic!("{other:?}"),
+        };
+
+        assert_eq!(parsed(r#"{"type":"playback","id":1}"#), None);
+        let null = parsed(r#"{"type":"playback","id":1,"range_ns":null}"#);
+        assert_eq!(null.as_ref().map(range_of), Some(Ok(None)));
+        let both = parsed(r#"{"type":"playback","id":1,"range_ns":["5","9"]}"#);
+        assert_eq!(both.as_ref().map(range_of), Some(Ok(Some((5, 9)))));
+        let wrong = parsed(r#"{"type":"playback","id":1,"range_ns":[5,9]}"#);
+        assert!(wrong.as_ref().map(range_of).is_some_and(|r| r.is_err()));
+    }
+
+    #[test]
+    fn playback_should_travel_with_its_range_in_strings() {
+        let playback = Playback {
+            start_ns: 1,
+            end_ns: 10,
+            at_ns: 2,
+            playing: false,
+            speed: 1.0,
+            looping: true,
+            range_ns: Some((3, 1_763_400_000_000_000_001)),
+        };
+
+        assert_eq!(
+            playback_json(&playback)["range_ns"],
+            json!(["3", "1763400000000000001"])
+        );
+        let none = Playback {
+            range_ns: None,
+            ..playback
+        };
+        assert_eq!(playback_json(&none)["range_ns"], Value::Null);
+    }
 
     #[test]
     fn parse_should_leave_other_requests_alone() {
@@ -632,6 +927,70 @@ mod tests {
         assert_eq!(reply["problems"][1]["action"], "check_bridge");
         assert_eq!(reply["problems"][1]["checked_ns"], Value::Null);
         assert_eq!(reply["problems"][2]["action"], Value::Null);
+    }
+
+    #[test]
+    fn parse_should_take_a_scripts_outputs_and_what_it_returned() {
+        let outputs = parse(
+            r#"{"type":"source_scripts","id":5,"outputs":[{"topic":"/d","schema_name":"d","schema":"{}"}]}"#,
+        );
+        let returned = parse(
+            r#"{"type":"source_script_messages","id":6,"epoch":2,"messages":[{"topic":"/d","log_time_ns":"1764000000000000001","message":{"data":2}}]}"#,
+        );
+
+        assert!(matches!(
+            outputs,
+            Some(Ok(Request::SourceScripts { id: 5, ref outputs }))
+                if outputs[0].topic == "/d" && outputs[0].schema.as_deref() == Some("{}")
+        ));
+        assert!(matches!(
+            returned,
+            Some(Ok(Request::SourceScriptMessages { id: 6, epoch: 2, ref messages }))
+                if messages[0].log_time_ns == "1764000000000000001"
+        ));
+    }
+
+    #[tokio::test]
+    async fn script_output_should_be_taken_and_its_messages_handed_on() {
+        let sources =
+            Arc::new(Sources::new(Arc::new(disrupt_engine::Engine::new(10))).expect("starts"));
+        let viewer = Arc::new(sources.viewer());
+        viewer.want("plot", vec!["/d".into()]);
+        let ask = |request: &str| {
+            let Some(Ok(request)) = parse(request) else {
+                panic!("parses");
+            };
+            answer(
+                Arc::clone(&sources),
+                Arc::clone(&viewer),
+                Arc::new(Recordings::off()),
+                request,
+            )
+        };
+
+        let Reply::Text(taken) = ask(
+            r#"{"type":"source_scripts","id":1,"outputs":[{"topic":"/d","schema_name":"d"},{"topic":"/d","schema_name":"d"}]}"#,
+        )
+        .await
+        else {
+            panic!("text");
+        };
+        let Reply::Text(handed) = ask(&format!(
+            r#"{{"type":"source_script_messages","id":2,"epoch":{},"messages":[{{"topic":"/d","log_time_ns":"5","message":{{"data":2}}}}]}}"#,
+            sources.status().epoch
+        ))
+        .await
+        else {
+            panic!("text");
+        };
+
+        let taken: Value = serde_json::from_str(&taken).expect("JSON");
+        let handed: Value = serde_json::from_str(&handed).expect("JSON");
+        assert_eq!(
+            taken["taken"],
+            json!([null, "Output \"/d\" must be unique"])
+        );
+        assert_eq!(handed["handed"], 1);
     }
 
     #[test]

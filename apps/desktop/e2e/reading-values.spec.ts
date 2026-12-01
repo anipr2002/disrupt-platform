@@ -352,22 +352,30 @@ test.describe("readings in the legend", () => {
         .getByRole("option", { name: "synthetic/12", exact: true })
         .click();
       const plot = plots(page).first();
-      const second = plot.getByTestId("plot-signal").nth(1);
-      const third = plot.getByTestId("plot-signal").nth(2);
       const sweep = async () => {
         const seen: string[] = [];
         for (let step = 0; step <= 40; step++) {
           await pointAt(page, plot, step / 40);
           // Wait for this column's reading before measuring.
           await page.waitForTimeout(40);
-          const [a, b, width] = await Promise.all([
-            second.boundingBox(),
-            third.boundingBox(),
-            readout(plot, "synthetic/0").evaluate(
-              (node) => node.getBoundingClientRect().width,
-            ),
-          ]);
-          seen.push(`${a?.x}|${a?.y}|${b?.x}|${b?.y}|${width}`);
+          // Read in one round trip: the page takes in the live plot's frames, which
+          // WebKit copies to Playwright, so each round trip waits behind them, and
+          // three a step outlasted the test under the full suite's load.
+          seen.push(
+            await plot.evaluate((node) => {
+              const chips = node.querySelectorAll(
+                '[data-testid="plot-signal"]',
+              );
+              const at = (chip: Element | undefined) => {
+                const box = chip?.getBoundingClientRect();
+                return `${box?.x}|${box?.y}`;
+              };
+              const reading = node.querySelector(
+                '[data-testid="plot-readout"][data-signal="synthetic/0"]',
+              );
+              return `${at(chips[1])}|${at(chips[2])}|${reading?.getBoundingClientRect().width}`;
+            }),
+          );
         }
         return new Set(seen);
       };

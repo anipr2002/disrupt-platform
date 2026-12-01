@@ -8,7 +8,7 @@ import { defineConfig, devices } from "@playwright/test";
  * in the ROS containers of `scripts/ros/` (shared, started by `docker compose -f
  * scripts/ros/compose.yaml up -d --wait`, never by these tests). Only what they need
  * starts: a headless engine of their own (`?port=4810&token=live`) that keeps dashboards
- * in a folder made fresh for each run, and a dev server on a port of its own, where the
+ * and the events made for recordings in folders made fresh for each run, and a dev server on a port of its own, where the
  * full suite starts thirty-five servers. Run with
  * `pnpm --filter @disrupt/desktop test:live`, under `scripts/agents/slot.sh e2e`.
  *
@@ -20,6 +20,9 @@ process.env.DISRUPT_LIVE_ENGINE_PORT ??= "4810";
 
 process.env.DISRUPT_E2E_LIVE_DASHBOARDS ??= mkdtempSync(
   path.join(tmpdir(), "disrupt-e2e-live-dashboards-"),
+);
+process.env.DISRUPT_E2E_LIVE_EVENTS ??= mkdtempSync(
+  path.join(tmpdir(), "disrupt-e2e-live-events-"),
 );
 
 export default defineConfig({
@@ -54,6 +57,7 @@ export default defineConfig({
         DISRUPT_DOCKER: "",
         // The assistant asked about a slice of the timeline is a stand-in for Claude Code.
         DISRUPT_CLAUDE: "e2e/fixtures/fake-claude.sh",
+        DISRUPT_EVENTS: process.env.DISRUPT_E2E_LIVE_EVENTS,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

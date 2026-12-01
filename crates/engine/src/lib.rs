@@ -595,6 +595,19 @@ impl Engine {
         Ok(())
     }
 
+    /// Forgets every sample signal `id` stores, keeping the signal, its capacity and its
+    /// count of samples appended, so it can be given samples from any time again: a
+    /// signal fed only as a recording plays, played again from earlier.
+    pub fn clear(&self, id: SignalId) -> Result<(), EngineError> {
+        let series = self.series.read().unwrap_or_else(PoisonError::into_inner);
+        let entry = series
+            .get(id.0 as usize)
+            .ok_or(EngineError::UnknownSignal(id))?;
+        let mut ring = lock(&entry.ring);
+        *ring = ring.cleared();
+        Ok(())
+    }
+
     /// Up to `limit` stored samples of signal `id` taken from `t0_ns` to `t1_ns`, both
     /// included, the oldest first, exactly as appended.
     pub fn samples_between(
@@ -867,6 +880,33 @@ mod tests {
 
         let all = engine.samples_after(id, 0, 100).expect("known signal");
         assert_eq!(all.samples.len(), 6);
+    }
+
+    #[test]
+    fn clear_should_forget_the_samples_and_take_earlier_ones_after() {
+        let (engine, id) = engine_with(&[(10, 1.0), (20, 2.0)]);
+
+        engine.clear(id).expect("known signal");
+
+        assert_eq!(engine.latest_of(id), None);
+        engine
+            .append(id, &[5], &[3.0])
+            .expect("earlier than before, after clearing");
+        assert_eq!(engine.latest_of(id), Some(5));
+    }
+
+    #[test]
+    fn clear_should_keep_numbering_on_so_a_reader_is_not_given_old_samples_again() {
+        let (engine, id) = engine_with(&[(10, 1.0), (20, 2.0)]);
+        let first = engine.samples_after(id, 0, 100).expect("known signal");
+        engine.clear(id).expect("known signal");
+        engine.append(id, &[5], &[3.0]).expect("in order");
+
+        let second = engine
+            .samples_after(id, first.next, 100)
+            .expect("known signal");
+
+        assert_eq!(times(&second), vec![5]);
     }
 
     #[test]

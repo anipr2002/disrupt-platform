@@ -24,7 +24,7 @@ import {
 } from "@/lib/workbench/layout";
 import { rgb, SERIES_COLORS } from "@/lib/workbench/palette";
 import { formatValue } from "@/lib/workbench/ticks";
-import { PlusIcon } from "../icons/bulk.generated";
+import { PlusIcon } from "../icons/bulk/plus";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { FOCUS, HAIRLINE, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 import { AgentPanel } from "./agent-panel";

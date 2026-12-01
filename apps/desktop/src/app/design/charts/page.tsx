@@ -1,12 +1,10 @@
 import { clsx } from "clsx";
 import type { ReactNode } from "react";
-import {
-  AiSquareSparkleIcon,
-  AlertTriangleIcon,
-  ArrowDown2Icon,
-  GearSettingIcon,
-  XIcon,
-} from "@/components/icons/bulk.generated";
+import { AiSquareSparkleIcon } from "@/components/icons/bulk/ai-square-sparkle";
+import { AlertTriangleIcon } from "@/components/icons/bulk/alert-triangle";
+import { ArrowDown2Icon } from "@/components/icons/bulk/arrow-down-2";
+import { GearSettingIcon } from "@/components/icons/bulk/gear-setting";
+import { XIcon } from "@/components/icons/bulk/x";
 import { HAIRLINE, PILL_BUTTON } from "@/components/ui/styles";
 import { type FrameNode, flameLayout } from "@/lib/charts/flame";
 import { SERIES_COLORS } from "@/lib/workbench/palette";

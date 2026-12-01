@@ -1,0 +1,4 @@
+// Made from src/icons/bulk by bulk.test.ts. Do not edit: see src/icons/README.md.
+import { createIcon } from "../icon";
+
+export const VideoCameraIcon = /*#__PURE__*/ createIcon("video-camera", [{"kind":"path","d":"M5.5 2.75C3.15279 2.75 1.25 4.65279 1.25 7V17C1.25 19.3472 3.15279 21.25 5.5 21.25H13C15.3472 21.25 17.25 19.3472 17.25 17V7C17.25 4.65279 15.3472 2.75 13 2.75H5.5Z","opacity":0.4,"evenOdd":true},{"kind":"path","d":"M12.25 7C12.25 6.58579 12.5858 6.25 13 6.25H13.01C13.4242 6.25 13.76 6.58579 13.76 7C13.76 7.41421 13.4242 7.75 13.01 7.75H13C12.5858 7.75 12.25 7.41421 12.25 7Z","opacity":1,"evenOdd":true},{"kind":"path","d":"M17.25 15.4297V8.56983L19.6495 7.13012C21.0141 6.31138 22.7501 7.29431 22.7501 8.88566V15.1139C22.7501 16.7053 21.0141 17.6882 19.6495 16.8695L20.0354 16.2264L19.6495 16.8695L17.25 15.4297Z","opacity":1,"evenOdd":true}]);

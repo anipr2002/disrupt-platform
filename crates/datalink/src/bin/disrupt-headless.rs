@@ -23,6 +23,7 @@
 //! | `DISRUPT_MACHINES` | none | the folder to keep the machines made from the home screen in (see `disrupt_machine::MadeMachines`); left unset, none can be made |
 //! | `DISRUPT_AGENT_HOLD` | none | the file to keep the hold on agents' moves in, which the operator's Stop begins, so it outlasts the engine (see `disrupt_agent::Desk::keeping_hold`); left unset, a hold lasts while the engine runs |
 //! | `DISRUPT_DASHBOARDS` | none | the folder to keep each machine's dashboards in (see `disrupt_dashboards`); left unset, none are kept |
+//! | `DISRUPT_EVENTS` | none | the folder to keep the events made for recordings in, one file per recording (see `disrupt_live::events`); left unset, none can be made |
 //! | `DISRUPT_BRIDGE_CHECKS` | none | the folder to remember in what each ROS 2 foxglove_bridge said about how many messages it keeps (see `disrupt_live::checks`), so each is asked once; left unset, a bridge is asked once while this engine runs |
 //! | `DISRUPT_ROS` | `/opt/ros` | the folders a ROS bridge started here looks for ROS installs in, separated as `PATH` is (see `disrupt_live::launch`) |
 //! | `DISRUPT_DOCKER` | found | Docker's client, for a bridge started here when no ROS has it; empty for none |
@@ -218,8 +219,12 @@ async fn engine() -> Result<()> {
         Some(folder) => disrupt_live::BridgeChecks::at(Path::new(&folder)),
         None => disrupt_live::BridgeChecks::off(),
     });
+    let events = Arc::new(match std::env::var_os("DISRUPT_EVENTS") {
+        Some(folder) => disrupt_datalink::EventBook::at(Path::new(&folder)),
+        None => disrupt_datalink::EventBook::off(),
+    });
     tokio::select! {
-        served = disrupt_datalink::serve_remembering(link, listener, token.into(), checks) => served?,
+        served = disrupt_datalink::serve_keeping(link, listener, token.into(), checks, events) => served?,
         () = ended() => tracing::info!("asked to stop"),
     }
     tokio::task::spawn_blocking(move || recordings.finish())

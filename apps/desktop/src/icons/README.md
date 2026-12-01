@@ -4,16 +4,24 @@ The app uses one icon set: the **bulk** style of Neaticons' free Essential set, 
 icons drawn on a 24-pixel grid in two tones. Do not add icons from anywhere else.
 
 `bulk/` holds the icons exactly as Figma exported them. The app does not load these
-files. `src/components/icons/bulk.generated.ts` is made from them, with the colour
-replaced by the text colour around each icon so it follows the UI's greys and states.
+files. `src/components/icons/bulk/` is made from them, one module per icon, with the
+colour replaced by the text colour around each icon so it follows the UI's greys and
+states; `src/components/icons/bulk.generated.ts` names them all, for `/design/icons`.
 
 ## Using one
 
+Import each icon from its own module:
+
 ```tsx
-import { MagnifierIcon } from "@/components/icons/bulk.generated";
+import { MagnifierIcon } from "@/components/icons/bulk/magnifier";
 
 <MagnifierIcon className="size-4 text-zinc-400" />
 ```
+
+Never from `bulk.generated.ts`, which a test refuses outside `/design/icons`: the
+bundler keeps that module, with every icon any page uses, in the one script every page
+loads, so the main screen shipped 55 icons where it shows 28.
+`pnpm --filter @disrupt/desktop check:bundle` checks what the main screen ships.
 
 Every icon is named after its file in PascalCase with `Icon` on the end. Open
 `/design/icons` in the running app to see them all with their names.
@@ -26,7 +34,7 @@ Every icon is named after its file in PascalCase with `Icon` on the end. Open
    images endpoint of Figma's REST API with `format=svg&svg_include_id=false` does it.
 2. Replace the files in `bulk/`.
 3. Run `UPDATE_ICONS=1 pnpm --filter @disrupt/desktop test` to rewrite the generated
-   file, then `pnpm test` to check it.
+   files, then `pnpm test` to check them.
 
 The converter refuses anything it does not understand, such as a second colour or a
 gradient, so an export that changed shape fails loudly instead of drawing wrongly.

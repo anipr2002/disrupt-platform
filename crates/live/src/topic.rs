@@ -28,6 +28,9 @@ pub struct Topic {
     pub schema_encoding: String,
     /// How its messages are read, or why they cannot be.
     pub decoder: Result<Decoder, String>,
+    /// Whether a user script in the page writes it, rather than the source
+    /// ([`crate::scripts`]): a recording does not hold it, so it is read as played.
+    pub scripted: bool,
 }
 
 /// A schema as a source describes it: its name, how it is written, and its bytes.
@@ -69,6 +72,24 @@ impl Topic {
             encoding: encoding.to_string(),
             schema_encoding,
             decoder,
+            scripted: false,
+        }
+    }
+
+    /// The output topic of a user script: JSON messages of the type `schema_name`,
+    /// described by the JSON Schema `schema` (`{}` when the script's type says nothing).
+    pub fn scripted(name: &str, schema_name: &str, schema: &str) -> Self {
+        Self {
+            scripted: true,
+            ..Self::new(
+                name,
+                "json",
+                Some(SchemaRef {
+                    name: schema_name,
+                    encoding: "jsonschema",
+                    data: schema.as_bytes(),
+                }),
+            )
         }
     }
 
@@ -80,6 +101,7 @@ impl Topic {
             encoding: String::new(),
             schema_encoding: String::new(),
             decoder: Err(reason.into()),
+            scripted: false,
         }
     }
 
@@ -132,6 +154,26 @@ mod tests {
             bare.decoder.err().as_deref(),
             Some("the source gave no schema for it")
         );
+    }
+
+    #[test]
+    fn scripted_topic_should_read_json_by_its_schema_and_say_it_is_scripted() {
+        let topic = Topic::scripted(
+            "/doubled",
+            "doubled",
+            r#"{"type":"object","properties":{"data":{"type":"number"}}}"#,
+        );
+
+        assert!(topic.scripted && topic.readable());
+        assert_eq!(
+            (topic.encoding.as_str(), topic.schema_encoding.as_str()),
+            ("json", "jsonschema")
+        );
+        let read = topic
+            .decoder
+            .as_ref()
+            .map(|d| d.decode(br#"{"data":4}"#).map(|v| v.to_json()));
+        assert_eq!(read, Ok(Ok(serde_json::json!({"data": 4}))));
     }
 
     #[test]

@@ -8,10 +8,8 @@
 
 import { clsx } from "clsx";
 import type { ReactNode } from "react";
-import {
-  ArrowDown2Icon,
-  MagnifierIcon,
-} from "@/components/icons/bulk.generated";
+import { ArrowDown2Icon } from "@/components/icons/bulk/arrow-down-2";
+import { MagnifierIcon } from "@/components/icons/bulk/magnifier";
 import { HAIRLINE, PILL_BUTTON } from "@/components/ui/styles";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 

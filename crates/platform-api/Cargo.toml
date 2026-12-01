@@ -1,0 +1,18 @@
+[package]
+name = "disrupt-platform-api"
+description = "The data platform's API as the server and the app both speak it: its resources under Foxglove's names, and a blocking client."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The app reaches a server from the engine's own threads, which block, with the client
+# `disrupt-files` already reads recordings over HTTP with; its rustls and ring are in the
+# workspace's lockfile. Plain HTTP only until sign-in exists, so TLS is not yet used.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[lints]
+workspace = true

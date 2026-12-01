@@ -225,6 +225,7 @@ pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projectio
         },
         _ => serde_json::Map::new(),
     };
+    let user_nodes = user_nodes(layout);
     let dashboard = disrupt_dashboards::check(Dashboard {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -232,6 +233,7 @@ pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projectio
             .as_ref()
             .map(|made| node_of(made, &panels, &builder.pages)),
         global_variables,
+        user_nodes,
     })?;
     // A Tab panel is shown as what its tabs came to hold.
     let mut shown = builder.shown;
@@ -256,6 +258,27 @@ pub(crate) fn project(layout: &Layout, id: &str, name: &str) -> Result<Projectio
         groups: builder.groups,
         pages: builder.pages,
     })
+}
+
+/// The layout's user scripts (`userNodes`) that can run: each with a name and its code,
+/// with whatever else Foxglove wrote beside them. The rest stay in the layout's text and
+/// are said to be unshown.
+fn user_nodes(layout: &Layout) -> serde_json::Map<String, serde_json::Value> {
+    let Some(Value::Object(scripts)) = layout.json().get("userNodes") else {
+        return serde_json::Map::new();
+    };
+    let runs = |script: &Value| {
+        let Value::Object(script) = script else {
+            return false;
+        };
+        matches!(script.get("name"), Some(Value::String(_)))
+            && matches!(script.get("sourceCode"), Some(Value::String(_)))
+    };
+    scripts
+        .iter()
+        .filter(|(id, script)| !id.is_empty() && runs(script))
+        .map(|(id, script)| (id.to_owned(), crate::convert::to_serde(script)))
+        .collect()
 }
 
 fn node_of(made: &Made, panels: &HashMap<&str, &Panel>, pages: &HashMap<String, Pages>) -> Node {
@@ -705,10 +728,12 @@ impl<'a> Builder<'a> {
     fn whole_layout(&mut self) {
         let layout = self.layout;
         let root = layout.json();
-        // Variables open with the dashboard (`globalVariables`), so are shown.
+        // Variables (`globalVariables`) and user scripts (`userNodes`) open with the
+        // dashboard, so are shown; a script missing its name or its code is not.
         let scripts: Vec<String> = layout
             .user_scripts()
             .into_iter()
+            .filter(|s| s.name.is_none() || s.source_code.is_none())
             .map(|s| s.name.filter(|n| !n.is_empty()).unwrap_or(s.id).to_owned())
             .collect();
         if !scripts.is_empty() {
@@ -1246,7 +1271,7 @@ mod tests {
     fn open_should_say_what_the_layout_holds_beside_its_panels() {
         let opened = opened(
             r#"{"configById": {}, "globalVariables": {"steer": "n"}, "userNodes": {"u1":
-            {"name": "", "sourceCode": "x"}}, "playbackConfig": {"speed": 5, "messageOrder":
+            {"name": "", "sourceCode": "x"}, "u2": {"name": "Filter"}}, "playbackConfig": {"speed": 5, "messageOrder":
             "receiveTime"}, "linkedGlobalVariables": [], "version": 1}"#,
         );
 
@@ -1254,7 +1279,7 @@ mod tests {
             opened.unshown,
             vec![
                 Unshown::UserScripts {
-                    names: vec!["u1".to_owned()]
+                    names: vec!["Filter".to_owned()]
                 },
                 Unshown::Playback {
                     settings: vec!["speed 5".to_owned()]
@@ -1326,6 +1351,49 @@ mod tests {
             serde_json::Value::Object(opened.dashboard.global_variables),
             serde_json::json!({"steer": "n", "speed": 0.5, "goal": {"x": [1, 2]}, "armed": false})
         );
+    }
+
+    #[test]
+    fn open_should_give_the_dashboard_the_layouts_user_scripts_that_can_run() {
+        let opened = opened(
+            r#"{"configById": {}, "userNodes": {"b": {"name": "Doubled", "sourceCode":
+            "export const inputs = [];"}, "a": {"name": "Echo", "sourceCode": ""},
+            "c": {"name": "No code"}, "d": 5}}"#,
+        );
+
+        assert_eq!(
+            serde_json::Value::Object(opened.dashboard.user_nodes),
+            serde_json::json!({
+                "b": {"name": "Doubled", "sourceCode": "export const inputs = [];"},
+                "a": {"name": "Echo", "sourceCode": ""},
+            })
+        );
+    }
+
+    #[test]
+    fn open_should_run_every_script_of_the_real_layouts_that_have_them() {
+        for (file, count) in [
+            ("aos-camera-feeds.json", 4),
+            ("aos-sent-too-fast-analysis.json", 1),
+            ("openmowernext-default.json", 1),
+        ] {
+            let text = std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("fixtures")
+                    .join(file),
+            )
+            .expect("fixture");
+            let opened = opened(&text);
+
+            assert_eq!(opened.dashboard.user_nodes.len(), count, "{file}");
+            assert!(
+                !opened
+                    .unshown
+                    .iter()
+                    .any(|u| matches!(u, Unshown::UserScripts { .. })),
+                "{file}"
+            );
+        }
     }
 
     #[test]

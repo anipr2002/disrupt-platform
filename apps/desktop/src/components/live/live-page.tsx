@@ -4,24 +4,35 @@ import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeStatus, SourceKind } from "@/lib/live/bridge";
+import { comparedKey } from "@/lib/live/compare";
 import { connectionOf } from "@/lib/live/connection";
 import { canAct, stopSource } from "@/lib/live/panel-act";
 import { SourceSession } from "@/lib/live/panel-data";
 import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import type { Plotted } from "@/lib/timeline/envelope";
-import { isTimelineKey } from "@/lib/timeline/keys";
+import {
+  eventColors,
+  inOrder,
+  rangeOfEvent,
+  stretchForNew,
+  type TimelineEvent,
+} from "@/lib/timeline/events";
+import { isEventKey, isTimelineKey } from "@/lib/timeline/keys";
+import type { RangeNs } from "@/lib/timeline/range";
 import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
 import {
   SourceDashboard,
   type SourceDashboardHandle,
 } from "../dashboard/source-dashboard";
-import { AlertTriangleIcon, SquareListIcon } from "../icons/bulk.generated";
+import { AlertTriangleIcon } from "../icons/bulk/alert-triangle";
+import { SquareListIcon } from "../icons/bulk/square-list";
 import { type Shown, TimelinePanel } from "../timeline/timeline-panel";
 import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
+import { ComparePopover } from "./compare-popover";
 import { LostBand, Unreached } from "./connection-state";
 import { PlaybackBar } from "./playback-bar";
 import { PROBLEMS_ID, ProblemsPanel } from "./problems-panel";
@@ -189,6 +200,171 @@ export function LivePage({
     },
     [link, session, onPlayback, onError],
   );
+
+  // ── The range: chosen on the timeline or with I and O, drawn by both ────────────
+  const rangeRef = useRef<RangeNs | null>(null);
+  const [hasRange, setHasRange] = useState(false);
+  const zoomToRangeRef = useRef(false);
+  const putRange = useCallback(
+    (next: RangeNs | null, settled: boolean) => {
+      rangeRef.current = next;
+      setHasRange(next !== null);
+      if (!settled) return;
+      // Playback is held to it, in the engine, so it plays and loops just that.
+      link
+        .playback({ rangeNs: next ? [next.fromNs, next.toNs] : null })
+        .then(({ playback, epoch }) => {
+          session.notePlayback(playback);
+          session.noteEpoch(epoch);
+          onPlayback();
+        })
+        .catch((error: unknown) =>
+          onError(error instanceof Error ? error.message : String(error)),
+        );
+    },
+    [link, session, onPlayback, onError],
+  );
+  // Each source starts with the range its engine holds: none when just opened, the
+  // one chosen before when the page was loaded again.
+  const rangeOf = useRef<string | null>(null);
+  const engineRange = status.playback?.rangeNs;
+  useEffect(() => {
+    if (engineRange === undefined || rangeOf.current === key) return;
+    rangeOf.current = key;
+    rangeRef.current = engineRange
+      ? { fromNs: engineRange[0], toNs: engineRange[1] }
+      : null;
+    setHasRange(engineRange !== null);
+  }, [key, engineRange]);
+
+  // ── Comparing: another recording opened beside this one, in slot B ─────────────
+  const comparedSig = comparedKey(status.compared ?? []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when what is compared changed
+  const compared = useMemo(() => status.compared ?? [], [comparedSig]);
+  /** Changes whenever the recordings are opened again: compared, slid or let go. */
+  const openedAs = `${key}\n${comparedSig}`;
+  const [interleaved, setInterleaved] = useState(true);
+  /**
+   * Opens the recording again with `others` compared, back where the playhead was and
+   * with the range it had, as Foxglove keeps its place while a comparison changes.
+   */
+  const reopen = useCallback(
+    async (others: { paths: string[]; offsetNs: bigint }[]) => {
+      const at = session.playbackNow()?.atNs;
+      const range = rangeRef.current;
+      await link.sourceOpen("files", { paths: status.paths, compare: others });
+      const { playback, epoch } = await link.playback({
+        ...(at === undefined ? {} : { seekNs: at }),
+        rangeNs: range ? [range.fromNs, range.toNs] : null,
+      });
+      session.notePlayback(playback);
+      session.noteEpoch(epoch);
+      onPlayback();
+    },
+    [link, session, status.paths, onPlayback],
+  );
+  const slide = useCallback(
+    (offsetNs: bigint) => {
+      const other = compared[0];
+      if (!other) return;
+      reopen([{ paths: other.paths, offsetNs }]).catch((error: unknown) =>
+        onError(error instanceof Error ? error.message : String(error)),
+      );
+    },
+    [compared, reopen, onError],
+  );
+
+  // ── Events: the recording's, shown on the timeline and the bar ─────────────────
+  const [events, setEvents] = useState<readonly TimelineEvent[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const fail = useCallback(
+    (error: unknown) =>
+      onError(error instanceof Error ? error.message : String(error)),
+    [onError],
+  );
+  const recording = status.kind === "files" && status.state === "connected";
+  useEffect(() => {
+    void openedAs;
+    setEvents([]);
+    setEditing(null);
+    if (!recording) return;
+    let current = true;
+    link
+      .sourceEvents()
+      .then((found) => {
+        if (current) setEvents(found.events);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [link, openedAs, recording]);
+  /** Marks an event over the range, or at the playhead, and opens its card. */
+  const markEvent = useCallback(() => {
+    const at = session.playbackNow()?.atNs;
+    if (at === undefined) return;
+    const { startNs, endNs } = stretchForNew(rangeRef.current, at);
+    link
+      .saveEvent({ startNs, endNs, metadata: {} })
+      .then((made) => {
+        setEvents((was) => inOrder([...was, made]));
+        setEditing(made.id);
+        keepTimeline((was) => ({ ...was, open: true }));
+      })
+      .catch(fail);
+  }, [link, session, fail, keepTimeline]);
+  const markEventRef = useRef(markEvent);
+  markEventRef.current = markEvent;
+  useEffect(() => {
+    if (!recording) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isEventKey(event, mac)) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable]")) return;
+      event.preventDefault();
+      markEventRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mac, recording]);
+  /** Jumps to an event: the playhead to its start and the range to its stretch. */
+  const selectEvent = useCallback(
+    (event: TimelineEvent) => {
+      putRange(rangeOfEvent(event), true);
+      seek(event.startNs);
+      setEditing(event.id);
+    },
+    [putRange, seek],
+  );
+  const saveEvent = useCallback(
+    (id: string, metadata: Record<string, string>) => {
+      const event = events.find((e) => e.id === id);
+      if (!event) return;
+      link
+        .saveEvent({
+          id,
+          startNs: event.startNs,
+          endNs: event.endNs,
+          metadata,
+        })
+        .then((saved) =>
+          setEvents((was) => was.map((e) => (e.id === id ? saved : e))),
+        )
+        .catch(fail);
+    },
+    [link, events, fail],
+  );
+  const deleteEvent = useCallback(
+    (id: string) => {
+      setEditing(null);
+      link
+        .deleteEvent(id)
+        .then(() => setEvents((was) => was.filter((e) => e.id !== id)))
+        .catch(fail);
+    },
+    [link, fail],
+  );
+  const eventColor = useMemo(() => eventColors(events), [events]);
 
   const dashboard = useRef<SourceDashboardHandle>(null);
   const [controls, setControls] = useState<HTMLElement | null>(null);
@@ -361,6 +537,28 @@ export function LivePage({
           {/* The search pill, put here by the workbench, so this page has one bar. */}
           <div ref={paletteSlot} className="flex items-center empty:hidden" />
           {stoppable && <SourceStop link={link} mac={mac} />}
+          {files && live && (
+            <ComparePopover
+              paths={status.paths}
+              compared={compared}
+              events={events}
+              interleaved={interleaved}
+              onCompare={(others) =>
+                reopen([{ paths: others, offsetNs: 0n }]).then(() =>
+                  keepTimeline((was) => ({ ...was, open: true })),
+                )
+              }
+              onSlide={slide}
+              onInterleaved={setInterleaved}
+              onStop={() => {
+                reopen([]).catch((error: unknown) =>
+                  onError(
+                    error instanceof Error ? error.message : String(error),
+                  ),
+                );
+              }}
+            />
+          )}
           {!unreached && (
             <button
               tabIndex={0}
@@ -482,6 +680,7 @@ export function LivePage({
               viewRef={viewRef}
               pointerRef={pointerRef}
               strip={!files}
+              compared={compared}
             />
             {timeline.open && (
               <TimelinePanel
@@ -514,6 +713,20 @@ export function LivePage({
                     ? `${title}, a recording`
                     : `${title}, a live ROS source`
                 }
+                mac={mac}
+                rangeRef={files ? rangeRef : undefined}
+                onRange={files ? putRange : undefined}
+                zoomToRangeRef={zoomToRangeRef}
+                events={files ? events : undefined}
+                compared={compared}
+                openedAs={openedAs}
+                interleaved={interleaved}
+                onSlide={slide}
+                editing={editing}
+                onSelectEvent={selectEvent}
+                onCloseEvent={() => setEditing(null)}
+                onSaveEvent={saveEvent}
+                onDeleteEvent={deleteEvent}
               />
             )}
             {files && status.playback && (
@@ -526,6 +739,17 @@ export function LivePage({
                 pointerRef={pointerRef}
                 onChanged={onPlayback}
                 onError={onError}
+                mac={mac}
+                rangeRef={rangeRef}
+                hasRange={hasRange}
+                onRange={putRange}
+                onZoomToRange={() => {
+                  zoomToRangeRef.current = true;
+                  keepTimeline((was) => ({ ...was, open: true }));
+                }}
+                events={events}
+                eventColor={eventColor}
+                onMarkEvent={markEvent}
               />
             )}
           </div>

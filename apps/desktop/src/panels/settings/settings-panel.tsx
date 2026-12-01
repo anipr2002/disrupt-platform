@@ -2,7 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
-import { XIcon } from "@/components/icons/bulk.generated";
+import { XIcon } from "@/components/icons/bulk/x";
 import { FOCUS, ICON_BUTTON, PRESS } from "@/components/ui/styles";
 import type { DataLink } from "@/lib/datalink/client";
 import type { Topic } from "../context";

@@ -31,6 +31,7 @@ import {
   readLaunch,
   type WireLaunch,
 } from "../live/launch";
+import { type PlatformListing, readListing } from "../live/platform";
 import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
 import type { MoveLimit } from "../scene/move-limit";
@@ -50,6 +51,11 @@ import {
   recordedPlanFromWire,
   type WireRecordedPlan,
 } from "../scene/recorded-plans";
+import {
+  readEvent,
+  type TimelineEvent,
+  type WireEvent,
+} from "../timeline/events";
 import { decodeAnswer, isAnswer } from "./answer";
 import {
   type Board,
@@ -1281,6 +1287,8 @@ type TextReply =
       next: number;
     }
   | { type: "on_screen"; id: number }
+  | { type: "platform_recordings"; id: number }
+  | { type: "platform_link"; id: number; link: string }
   | { type: "error"; id: number | null; message: string; confirm?: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
@@ -1384,6 +1392,12 @@ export class DataLink {
   >();
   /** Every reply about the ROS bridge; each request knows which it gets. */
   private readonly bridgeReplies = new Map<number, Pending<BridgeReply>>();
+  /** Data platform servers' recordings, and where one is read from. */
+  private readonly platformListings = new Map<
+    number,
+    Pending<PlatformListing>
+  >();
+  private readonly platformLinks = new Map<number, Pending<string>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -1510,6 +1524,8 @@ export class DataLink {
       this.assistantDones.size +
       this.assistantReads.size +
       this.assistantModelLists.size +
+      this.platformListings.size +
+      this.platformLinks.size +
       this.catalogs.length
     );
   }
@@ -2539,14 +2555,56 @@ export class DataLink {
    */
   async sourceOpen(
     kind: SourceKind,
-    target: { url: string } | { paths: string[] },
+    target:
+      | { url: string }
+      | {
+          paths: string[];
+          /** Recordings to compare with them, each slid by an offset from starting with them. */
+          compare?: { paths: string[]; offsetNs: bigint }[];
+        },
   ): Promise<BridgeStatus> {
+    const { compare, ...rest } = target as {
+      compare?: { paths: string[]; offsetNs: bigint }[];
+    };
     const reply = await this.request(this.bridgeReplies, {
       type: "source_open",
       kind,
-      ...target,
+      ...rest,
+      ...(compare === undefined
+        ? {}
+        : {
+            compare: compare.map((other) => ({
+              paths: other.paths,
+              offset_ns: other.offsetNs.toString(),
+            })),
+          }),
     });
     return readStatus(reply as unknown as WireStatus);
+  }
+
+  /**
+   * The recordings a data platform server at `server` keeps, newest first, and its
+   * devices; only `deviceId`'s when given. The engine asks the server, not this window.
+   * Refused, saying why, when nothing answers there.
+   */
+  platformRecordings(
+    server: string,
+    deviceId: string | null = null,
+  ): Promise<PlatformListing> {
+    return this.request(this.platformListings, {
+      type: "platform_recordings",
+      server,
+      ...(deviceId === null ? {} : { device_id: deviceId }),
+    });
+  }
+
+  /** Where the recording `recording` of the server at `server` is read from, by range. */
+  platformLink(server: string, recording: string): Promise<string> {
+    return this.request(this.platformLinks, {
+      type: "platform_link",
+      server,
+      recording,
+    });
   }
 
   /** Lets go of the source. */
@@ -2653,12 +2711,53 @@ export class DataLink {
     return { epoch: reply.epoch, body: reply.body };
   }
 
+  /**
+   * The output topics this window's user scripts write from now on, replacing what it
+   * said before, each with its type's name and JSON Schema. Gives, for each in turn,
+   * null when taken or why it was refused.
+   */
+  async sourceScripts(
+    outputs: readonly { topic: string; schemaName: string; schema: string }[],
+  ): Promise<(string | null)[]> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_scripts",
+      outputs: outputs.map((o) => ({
+        topic: o.topic,
+        schema_name: o.schemaName,
+        schema: o.schema,
+      })),
+    })) as unknown as { taken: (string | null)[] };
+    return reply.taken;
+  }
+
+  /**
+   * Hands what this window's user scripts returned to every panel's processor, unless
+   * the processors started over since `epoch`. Gives how many were handed on.
+   */
+  async sourceScriptMessages(
+    epoch: number,
+    messages: readonly { topic: string; logTimeNs: bigint; message: unknown }[],
+  ): Promise<number> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_script_messages",
+      epoch,
+      messages: messages.map((m) => ({
+        topic: m.topic,
+        log_time_ns: m.logTimeNs.toString(),
+        message: m.message,
+      })),
+    })) as unknown as { handed: number };
+    return reply.handed;
+  }
+
   /** Changes playback of the files open; what is left out stays as it is. */
   async playback(change: {
     playing?: boolean;
     seekNs?: bigint;
     speed?: number;
     looping?: boolean;
+    /** Holds playback to a stretch; null lets it go. */
+    rangeNs?: readonly [bigint, bigint] | null;
   }): Promise<{ playback: Playback; epoch: number }> {
     const reply = (await this.request(this.bridgeReplies, {
       type: "playback",
@@ -2668,8 +2767,52 @@ export class DataLink {
         : { seek_ns: change.seekNs.toString() }),
       ...(change.speed === undefined ? {} : { speed: change.speed }),
       ...(change.looping === undefined ? {} : { looping: change.looping }),
+      ...(change.rangeNs === undefined
+        ? {}
+        : {
+            range_ns:
+              change.rangeNs === null
+                ? null
+                : [change.rangeNs[0].toString(), change.rangeNs[1].toString()],
+          }),
     })) as unknown as WirePlaybackReply;
     return { playback: readPlayback(reply.playback), epoch: reply.epoch };
+  }
+
+  /**
+   * The events of the recordings open, by when they start, and whether this app keeps
+   * the ones made here.
+   */
+  async sourceEvents(): Promise<{ kept: boolean; events: TimelineEvent[] }> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_events",
+    })) as unknown as { kept: boolean; events: WireEvent[] };
+    return { kept: reply.kept, events: reply.events.map(readEvent) };
+  }
+
+  /** Makes an event of the recordings open, or changes the one made here with `id`. */
+  async saveEvent(change: {
+    id?: string;
+    startNs: bigint;
+    endNs: bigint;
+    metadata: Record<string, string>;
+  }): Promise<TimelineEvent> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_event_save",
+      ...(change.id === undefined ? {} : { event: change.id }),
+      start_ns: change.startNs.toString(),
+      end_ns: change.endNs.toString(),
+      metadata: change.metadata,
+    })) as unknown as { event: WireEvent };
+    return readEvent(reply.event);
+  }
+
+  /** Deletes the event made here with `id`. */
+  async deleteEvent(id: string): Promise<void> {
+    await this.request(this.bridgeReplies, {
+      type: "source_event_delete",
+      event: id,
+    });
   }
 
   /** Publishes one message, written as JSON with its type's field names. */
@@ -2866,6 +3009,14 @@ export class DataLink {
     if (isBridgeReply(reply.type)) {
       const about = reply as unknown as BridgeReply;
       settle(this.bridgeReplies, about.id, about);
+      return;
+    }
+    if (reply.type === "platform_recordings") {
+      settle(this.platformListings, reply.id, readListing(reply));
+      return;
+    }
+    if (reply.type === "platform_link") {
+      settle(this.platformLinks, reply.id, reply.link);
       return;
     }
     if (reply.type === "catalog") {
@@ -3284,6 +3435,8 @@ export class DataLink {
       this.assistantReads,
       this.assistantModelLists,
       this.bridgeReplies,
+      this.platformListings,
+      this.platformLinks,
     ] as Map<number, Pending<never>>[];
   }
 

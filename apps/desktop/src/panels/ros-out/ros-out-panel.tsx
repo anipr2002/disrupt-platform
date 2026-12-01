@@ -3,7 +3,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown2Icon } from "@/components/icons/bulk.generated";
+import { ArrowDown2Icon } from "@/components/icons/bulk/arrow-down-2";
 import { clockTime } from "@/components/trace-panel/axis";
 import { LEVEL_LOOK } from "@/components/trace-panel/log-look";
 import {

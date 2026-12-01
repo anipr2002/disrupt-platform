@@ -306,8 +306,8 @@ these are the pair's ceiling, not ours alone. Nothing was measured against Foxgl
 | Image, video | Every raw encoding and JPEG, PNG, WebP through `crates/images`; H.264, H.265 and VP9 decoded by WebCodecs; AV1 not on Macs before M3 | Panels |
 | Log, Raw Messages, Table, Gauge, Indicator, Diagnostics, Map, Teleop, Publish, Service Call, Parameters, Topic Graph, Audio, Markdown | All but Audio | Panels |
 | Layouts, tabs, splits | Dashboards: splits, tab stacks, Tab panels, drag and drop; Foxglove layouts opened and saved back through the data link, with no buttons yet | Layouts |
-| FoxQL, variables, user scripts, extensions, data loaders | Message paths (`crates/paths`) in every panel, with `$variables`; the Variables editor and Variable Slider; no user scripts, extensions or data loaders | Layouts and extensions |
-| Events, comparison, video export | Episodes marked over a recording | Timeline |
+| FoxQL, variables, user scripts, extensions, data loaders | Message paths (`crates/paths`) in every panel, with `$variables`; the Variables editor and Variable Slider; user scripts (`userNodes`, the `NodePlayground` panel) compiled by TypeScript and run in workers, their outputs topics of the source; no extensions or data loaders | Layouts and extensions |
+| Events, comparison, video export | Ranges on the timeline (played, looped, zoomed, copied); events from MCAP metadata records, the app's episodes and ⌘E, kept beside the recording; two recordings compared under one playhead, slid or lined up by an event, Plot drawing from both. No video export yet | Timeline |
 | Agent sidebar, MCP server | The local MCP tool server and agent desk | Done for Viam; extend to topics |
 | Data platform, Foxlet, edge sites, API, webhooks, SSO, audit logs | None | The self-hosted platform |
 | Remote access | None | Remote access |

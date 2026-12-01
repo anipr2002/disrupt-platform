@@ -112,14 +112,14 @@
 //! | `{"type":"calibrate","id":72,"board":{…},"width_px":640,"height_px":480,"pictures":[[[u,v]…]…]}` | text: `{"type":"calibration","id":72,"intrinsics","distortion","spread","error_px","pictures","solve_ms"}`, the camera's lens from those corners; see `calibration.rs` |
 //! | `{"type":"place_camera","id":73,"board":{…},"intrinsics":{…},"distortion":{…},"sightings":[…]}` | text: `{"type":"camera_placed","id":73,"camera_in_parent","error_px","pictures","solve_ms"}`, where the camera is from pictures of the board at a known place; see `calibration.rs` |
 //! | `{"type":"camera_lens","id":74,"camera":"cam1"}` | text: `{"type":"camera_lens","id":74,"intrinsics","distortion","distortion_model"}`, what the camera says of its lens |
-//! | `{"type":"source_open","id":94,"kind":"foxglove","url":"ws://localhost:8765"}` | text: a `source` reply, at once, with the connection still being made. `kind` is `foxglove` or `rosbridge` with `url` (`ws://` and port 8765 or 9090 added when left out), or `files` with `"paths":["/data/run.mcap","https://…/run.bag"]`, answered once their indexes are read. Any other source is let go of first; see "The source" below |
+//! | `{"type":"source_open","id":94,"kind":"foxglove","url":"ws://localhost:8765"}` | text: a `source` reply, at once, with the connection still being made. `kind` is `foxglove` or `rosbridge` with `url` (`ws://` and port 8765 or 9090 added when left out), or `files` with `"paths":["/data/run.mcap","https://…/run.bag"]`, answered once their indexes are read; with `"compare":[{"paths":["/data/run2.mcap"],"offset_ns":"1500000000"}]` each recording given is compared with them as Foxglove's comparison mode does, in a slot of its own, placed to start with the first and slid by `offset_ns` (opened again with another offset to slide it). Any other source is let go of first; see "The source" below |
 //! | `{"type":"source_close","id":95}` | text: a `source` reply, `idle` |
-//! | `{"type":"source","id":96}` | text: `{"type":"source","id":96,"kind","state","name","url","paths","problem","server":{"name","protocol","ros_distro","ros","capabilities"},"since_ns":"…","topics":n,"problems":n,"epoch":n,"playback":{"start_ns","end_ns","at_ns","playing","speed","looping"},"attempts":n,"retry_ns":"…"}`; `playback` only for files; `attempts` (failed since opened or lost) and `retry_ns` (when the next attempt starts, null while one is made) for a live source not connected |
+//! | `{"type":"source","id":96}` | text: `{"type":"source","id":96,"kind","state","name","url","paths","problem","server":{"name","protocol","ros_distro","ros","capabilities"},"since_ns":"…","topics":n,"problems":n,"epoch":n,"playback":{"start_ns","end_ns","at_ns","playing","speed","looping","range_ns"},"compared":[{"slot","prefix","paths","offset_ns","shift_ns","start_ns","end_ns"}],"attempts":n,"retry_ns":"…"}`; `playback` only for files; `compared` the recordings compared with them, each in its slot (`B`, …), its topics behind `prefix` (`//B`), its own times moved by `shift_ns`, slid `offset_ns` from starting with the first; `attempts` (failed since opened or lost) and `retry_ns` (when the next attempt starts, null while one is made) for a live source not connected |
 //! | `{"type":"source_topics","id":97}` | text: `{"type":"source_topics","id":97,"topics":[{"topic","schema","encoding","schema_encoding","problem","subscribed","rate_hz","messages"}]}`, by name |
 //! | `{"type":"source_problems","id":98}` | text: `{"type":"source_problems","id":98,"problems":[{"level","kind","topic","message","count","from_ns","until_ns","action","checked_ns"}]}` |
 //! | `{"type":"source_want","id":99,"panel":"plot-1","topics":["/odom"]}` | text: `{"type":"source_wanted","id":99}`: the topics that panel needs now, replacing what it said before; none forgets the panel |
 //! | `{"type":"source_ask","id":100,"panel":"raw-1","processor":"raw_messages","body":{"topic":"/scan"}}` | text: `{"type":"source_answer","id":100,"epoch":n,"body":{…}}`, the processor's answer, or binary, laid out as `source.rs` says, for bulk data. Each processor documents its own `body` (`disrupt_live::processor`) |
-//! | `{"type":"playback","id":101,"playing":true,"seek_ns":"…","speed":2,"looping":false}` | text: `{"type":"playback","id":101,"playback":{…},"epoch":n}`; every field optional; files only |
+//! | `{"type":"playback","id":101,"playing":true,"seek_ns":"…","speed":2,"looping":false,"range_ns":["…","…"]}` | text: `{"type":"playback","id":101,"playback":{…},"epoch":n}`; every field optional; `range_ns` holds playback to a stretch, `null` lets it go; files only |
 //! | `{"type":"source_publish","id":102,"topic":"/cmd_vel","schema":"geometry_msgs/msg/Twist","message":{"linear":{"x":0.5}}}` | text: `{"type":"source_published","id":102,"topic","schema","encoding"}` once sent; advertised first if it is not yet. `schema` is optional for a topic offered or advertised already |
 //! | `{"type":"source_advertise","id":103,"topic":"/cmd_vel","schema":"geometry_msgs/msg/Twist"}` | text: a `source_published` reply |
 //! | `{"type":"source_unadvertise","id":104,"topic":"/cmd_vel"}` | text: `{"type":"source_unadvertised","id":104}` |
@@ -128,10 +128,17 @@
 //! | `{"type":"source_parameters","id":107,"names":["/node.speed"]}` | text: `{"type":"source_parameters","id":107,"parameters":[{"name","value"}]}`; no names for every parameter |
 //! | `{"type":"source_set_parameters","id":108,"parameters":[{"name":"/node.speed","value":2.5}]}` | text: a `source_parameters` reply with them as the source then has them |
 //! | `{"type":"source_check_bridge","id":110}` | text: a `source_problems` reply once the ROS 2 foxglove_bridge connected to has said again how many messages it keeps per topic, which is remembered in place of what it said before; an `error` saying why when it cannot be asked. While it answers, the bridge sends nothing to anyone for about a second |
-//! | `{"type":"source_launch","id":111}` | text: `{"type":"source_launch","id":111,"state","kind","way","url","problem","log":["…"],"offers":[{"kind","way","cannot","caveat"}]}`: the ROS bridge started on this computer (`state` is `idle`, `building`, `starting`, `running` or `failed`), and for `foxglove` and `rosbridge` how starting one here would run (`way`, such as `ROS 2 Jazzy` or `Docker, ROS 2 Jazzy`) or why it cannot (`cannot`); see `disrupt_live::launch` |
-//! | `{"type":"source_launch_start","id":112,"kind":"foxglove"}` | text: a `source_launch` reply at once, `starting` or `building`; any bridge started here before is stopped first. Once it says it listens, the source is connected to it as `source_open` would. An `error` says why it cannot be started at all |
-//! | `{"type":"source_launch_stop","id":113}` | text: a `source_launch` reply, `idle`, once the bridge started here is told to stop |
+//! | `{"type":"source_scripts","id":111,"outputs":[{"topic":"/studio_script/doubled","schema_name":"doubled","schema":"{…}"}]}` | text: `{"type":"source_scripts","id":111,"taken":[null]}`: the output topics this renderer's user scripts write from now on, replacing what it said before, each with the name and JSON Schema its TypeScript gives; `taken` says, for each in turn, null or why it was refused (a topic the source offers itself, or another renderer's script writes). See `disrupt_live::scripts` |
+//! | `{"type":"source_script_messages","id":112,"epoch":3,"messages":[{"topic":"/studio_script/doubled","log_time_ns":"…","message":{…}}]}` | text: `{"type":"source_script_messages","id":112,"handed":1}`: what this renderer's scripts returned, each with the log time of the message it answered, handed to every processor as messages of the output topic, unless the processors started over since `epoch` (the epoch of the `user_scripts` take that brought the inputs) |
+//! | `{"type":"source_events","id":113}` | text: `{"type":"source_events","id":113,"kept":true,"events":[{"id","start_ns","end_ns","metadata":{…},"from"}]}`, the events of the recordings open, by when they start: those they carry in MCAP metadata records (`from` `"recording"`, see `disrupt_live::events`), those made here (`"kept"`), and the episodes marked on the machine an app's own recording was of (`"episode"`). `kept` is false when this app keeps none. Files only |
+//! | `{"type":"source_event_save","id":114,"event":"kept:2","start_ns":"…","end_ns":"…","metadata":{"name":"slip"}}` | text: `{"type":"source_event","id":114,"event":{…}}`, once it is written beside the recording: a new event when `event` is left out, otherwise that one changed. Only events made here can be changed |
+//! | `{"type":"source_event_delete","id":115,"event":"kept:2"}` | text: `{"type":"source_event_deleted","id":115}` |
+//! | `{"type":"source_launch","id":116}` | text: `{"type":"source_launch","id":116,"state","kind","way","url","problem","log":["…"],"offers":[{"kind","way","cannot","caveat"}]}`: the ROS bridge started on this computer (`state` is `idle`, `building`, `starting`, `running` or `failed`), and for `foxglove` and `rosbridge` how starting one here would run (`way`, such as `ROS 2 Jazzy` or `Docker, ROS 2 Jazzy`) or why it cannot (`cannot`); see `disrupt_live::launch` |
+//! | `{"type":"source_launch_start","id":117,"kind":"foxglove"}` | text: a `source_launch` reply at once, `starting` or `building`; any bridge started here before is stopped first. Once it says it listens, the source is connected to it as `source_open` would. An `error` says why it cannot be started at all |
+//! | `{"type":"source_launch_stop","id":118}` | text: a `source_launch` reply, `idle`, once the bridge started here is told to stop |
 //! | `{"type":"source_stop","id":109}` | text: `{"type":"source_stopped","id":109,"zeroed":["/cmd_vel"],"unadvertised":["/cmd_vel"],"failed":[{"topic","why"}],"cannot":"…"}`, at once |
+//! | `{"type":"platform_recordings","id":113,"server":"http://127.0.0.1:4890","device_id":"dev_…","start":"…","end":"…"}` | text: `{"type":"platform_recordings","id":113,"server","recordings":[…],"devices":[…],"most":2000}`: a data platform server's recordings, newest first, at most `most`, and its devices, as its API gives them (`disrupt_platform_api`); `device_id`, `start` and `end` (RFC 3339) are optional. The engine reaches the server, not the window |
+//! | `{"type":"platform_link","id":114,"server":"…","recording":"rec_…"}` | text: `{"type":"platform_link","id":114,"link":"http://…"}`, where the recording is read from by range, to open as `files` |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
@@ -481,7 +488,9 @@
 //! UTF-16 units as JavaScript counts).
 //!
 //! **Playback**, for files: `playing`, a `seek_ns` kept within the recording, a `speed`
-//! from 0.01 to 5, and `looping`. A seek starts the processors over and gives each
+//! from 0.01 to 5, `looping`, and a `range_ns` that holds playback to a stretch: playing
+//! from outside it starts at its start, and at its end playback pauses, or loops to its
+//! start. A seek starts the processors over and gives each
 //! wanted topic's latest message at or before the new time. `at_ns` is where the clock
 //! was when asked; a renderer runs its own clock from it at `speed` while `playing`.
 //!
@@ -533,6 +542,7 @@ mod drawn;
 mod layouts;
 mod motion;
 mod picture;
+mod platform;
 mod protocol;
 mod scene;
 mod segments;
@@ -551,7 +561,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
-pub use disrupt_live::BridgeChecks;
+pub use disrupt_live::{BridgeChecks, EventBook};
 pub use protocol::{Agents, Link};
 use protocol::{Reply, View};
 
@@ -573,10 +583,22 @@ pub async fn serve_remembering(
     token: Arc<str>,
     checks: Arc<BridgeChecks>,
 ) -> std::io::Result<()> {
+    serve_keeping(link, listener, token, checks, Arc::new(EventBook::off())).await
+}
+
+/// As [`serve_remembering`], keeping the events made for recordings in `events`.
+pub async fn serve_keeping(
+    link: Arc<Link>,
+    listener: TcpListener,
+    token: Arc<str>,
+    checks: Arc<BridgeChecks>,
+    events: Arc<EventBook>,
+) -> std::io::Result<()> {
     // The source, shared by every renderer and kept while serving.
-    let sources = Arc::new(disrupt_live::Sources::remembering(
+    let sources = Arc::new(disrupt_live::Sources::keeping(
         Arc::clone(&link.engine),
         checks,
+        events,
     )?);
     // Ends when serving does.
     let recording = tokio::spawn(video::record_pictures(
@@ -729,13 +751,25 @@ async fn handle_connection(
                     // protocol.
                     continue;
                 };
-                if let Some(asked) = source::parse(text.as_str()) {
+                if let Some(asked) = platform::parse(text.as_str()) {
+                    match asked {
+                        Err(reply) => reply,
+                        Ok(request) => {
+                            let finished = finished.clone();
+                            tokio::spawn(async move {
+                                let _ = finished.send(platform::answer(request).await);
+                            });
+                            continue;
+                        }
+                    }
+                } else if let Some(asked) = source::parse(text.as_str()) {
                     match asked {
                         Err(reply) => reply,
                         Ok(request) => {
                             let answering = source::answer(
                                 Arc::clone(&sources),
                                 Arc::clone(&viewer),
+                                Arc::clone(&link.recordings),
                                 request,
                             );
                             let finished = finished.clone();

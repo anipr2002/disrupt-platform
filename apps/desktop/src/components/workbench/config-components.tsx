@@ -13,7 +13,8 @@ import {
 } from "@/lib/workbench/config-parts";
 import { healthOf, partStateWords } from "@/lib/workbench/health";
 import { kindOf } from "@/lib/workbench/machine";
-import { PlusIcon, XIcon } from "../icons/bulk.generated";
+import { PlusIcon } from "../icons/bulk/plus";
+import { XIcon } from "../icons/bulk/x";
 import {
   Autocomplete,
   AutocompleteItem,

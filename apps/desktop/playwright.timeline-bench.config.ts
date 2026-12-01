@@ -13,9 +13,15 @@ import { defineConfig, devices } from "@playwright/test";
  * <folder>`, and give the folder as `BENCH_TIMELINE_FOLDER` (default
  * `target/timeline-bench` at the repository's root).
  *
- * Ports of its own: the engine on 4845, the dev server on 3275.
+ * With `BENCH_TIMELINE_COMPARE=1`, the recording is compared with a second (a copy of
+ * itself unless `BENCH_TIMELINE_COMPARE_FILE` names another) before the timeline is
+ * summoned, so the same is measured of two recordings compared.
+ *
+ * Ports of its own: the engine on 4845 (`BENCH_TIMELINE_ENGINE_PORT` moves it), the dev
+ * server on 3275.
  */
-const ENGINE_PORT = 4845;
+const ENGINE_PORT = Number(process.env.BENCH_TIMELINE_ENGINE_PORT ?? 4845);
+process.env.BENCH_TIMELINE_ENGINE_PORT = String(ENGINE_PORT);
 const PAGE_PORT = Number(process.env.BENCH_TIMELINE_PAGE_PORT ?? 3275);
 
 process.env.BENCH_TIMELINE_FOLDER ??= path.resolve(

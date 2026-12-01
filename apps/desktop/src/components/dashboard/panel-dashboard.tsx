@@ -39,14 +39,21 @@ import { followTopicDrags } from "@/lib/dashboard/topic-drag";
 import { VariableStore, type Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import { actFor } from "@/lib/live/panel-act";
-import type { PanelData, PanelMoment, Source, Topic } from "@/panels/context";
+import type {
+  PanelData,
+  PanelMoment,
+  PanelScripts,
+  Source,
+  Topic,
+} from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
 import { type PanelEnvironment, RegistryPanel } from "@/panels/host";
 import { PANELS } from "@/panels/list";
 import { foxgloveName } from "@/panels/names";
 import { dropOnto, findDefinition, titleOf } from "@/panels/registry";
 import { SettingsPanel } from "@/panels/settings/settings-panel";
-import { PlusIcon, XIcon } from "../icons/bulk.generated";
+import { PlusIcon } from "../icons/bulk/plus";
+import { XIcon } from "../icons/bulk/x";
 import { SidePanel } from "../ui/side-panel";
 import { FOCUS, HAIRLINE, PILL_BUTTON } from "../ui/styles";
 import { DashboardGrid, type GridHandle, ROOM } from "./grid";
@@ -118,6 +125,8 @@ interface Props
   variables?: Variables;
   /** Keeps variables a panel or a person changed with the dashboard. */
   onVariables?: (next: Variables) => void;
+  /** The dashboard's user scripts, for the User Scripts panel; absent for a machine. */
+  scripts?: PanelScripts;
 }
 
 /**
@@ -151,6 +160,7 @@ export function PanelDashboard({
   handle,
   variables = NONE,
   onVariables,
+  scripts,
   ...grid
 }: Props) {
   // ── Changes, undone and done again ──────────────────────────────────────────────
@@ -312,8 +322,9 @@ export function PanelDashboard({
       data,
       act,
       variables: variableStore,
+      scripts,
     }),
-    [source, topics, moment, data, act, variableStore],
+    [source, topics, moment, data, act, variableStore, scripts],
   );
 
   // ── Adding panels ───────────────────────────────────────────────────────────────

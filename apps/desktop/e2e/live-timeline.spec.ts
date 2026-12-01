@@ -93,6 +93,23 @@ async function playbackMs(page: Page): Promise<number> {
   return Number(await page.getByTestId("playback-time").textContent()) * 1000;
 }
 
+/**
+ * Steps the playhead to `ms` with the arrow keys, `step` ms a press (Alt for 500),
+ * waiting for each step to land: a press made while the last seek is still out steps from
+ * where the bar last heard it was, so pressing faster than the engine answers, as on a
+ * busy computer, would lose steps.
+ */
+async function stepTo(page: Page, ms: number, step: 100 | 500 = 100) {
+  for (;;) {
+    const at = Math.round(await playbackMs(page));
+    if (at >= ms) return;
+    await page.keyboard.press(step === 500 ? "Alt+ArrowRight" : "ArrowRight");
+    await expect
+      .poll(async () => Math.round(await playbackMs(page)))
+      .toBe(Math.min(ms, at + step));
+  }
+}
+
 async function pause(page: Page) {
   const play = page.getByTestId("play");
   if ((await play.getAttribute("aria-label")) === "Pause") await play.click();
@@ -176,7 +193,7 @@ test("zooming keeps the playhead where it is, and the playback bar shows the str
   await pause(page);
   await canvas.focus();
   await page.keyboard.press("Home");
-  for (let i = 0; i < 80; i++) await page.keyboard.press("ArrowRight");
+  await stepTo(page, 8_000, 500);
   await expect.poll(() => playbackMs(page)).toBe(8_000);
   const whole = await shown(canvas);
   const box = await canvas.boundingBox();
@@ -191,8 +208,9 @@ test("zooming keeps the playhead where it is, and the playback bar shows the str
   expect(Math.abs((await xOf(canvas, 8_000)) - before)).toBeLessThan(1);
   await expect(page.getByTestId("playback-shown")).toBeVisible();
 
-  // Zoomed with Cmd and the wheel, around the pointer.
-  const pointer = box.x + box.width * 0.25;
+  // Zoomed with Cmd and the wheel, around the pointer. On a whole pixel, since WebKit
+  // hands the page whole pixels and a fraction of one is milliseconds once zoomed.
+  const pointer = Math.round(box.x + box.width * 0.25);
   const under = await msAt(canvas, pointer);
   await page.mouse.move(pointer, box.y + 80);
   await page.keyboard.down(MOD);
@@ -255,7 +273,11 @@ test("a track is selected by its name and the arrows, and its menu pins, hides a
 
   // Hidden, it leaves the list, and the header offers it back.
   await row(page, "/lane/0").click({ button: "right" });
-  await page.getByTestId("timeline-row-hide").click();
+  // The menu of the track pinned may still be leaving the page.
+  await page
+    .getByRole("menu", { name: "What to do with /lane/0" })
+    .getByTestId("timeline-row-hide")
+    .click();
   await expect(row(page, "/lane/0")).toHaveCount(0);
   const hidden = page.getByTestId("timeline-show-hidden");
   await expect(hidden).toHaveText("1 hidden");
@@ -654,4 +676,427 @@ test("a slice Shift-dragged on the tracks is asked about, with what each topic d
   await canvas.focus();
   await page.keyboard.press("Escape");
   await expect(bar).toHaveCount(0);
+});
+
+/** The range the tracks draw, in ms from the start, or null for none. */
+async function rangeShown(canvas: Locator) {
+  const text = await canvas.getAttribute("data-range");
+  if (!text) return null;
+  const [from, to] = text.split("-").map(Number);
+  return { fromMs: from, toMs: to };
+}
+
+/** The range the playback bar writes: its start, end and length. */
+async function rangeWords(page: Page) {
+  const [from, to, length] = await Promise.all(
+    ["from", "to", "length"].map((part) =>
+      page.getByTestId(`playback-range-${part}`).textContent(),
+    ),
+  );
+  return { from, to, length };
+}
+
+test("dragging along the ruler chooses a range, drawn on the tracks and the bar with its exact ends, and Play plays just that", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "range");
+  await pause(page);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const ruler = box.y + 12;
+
+  // Dragged from about 4 s to about 6 s: each end lands on a whole millisecond.
+  const at = Math.round(await xOf(canvas, 4_000));
+  const to = Math.round(await xOf(canvas, 6_000));
+  const fromMs = Math.round(await msAt(canvas, at));
+  const toMs = Math.round(await msAt(canvas, to));
+  await page.mouse.move(at, ruler);
+  await page.mouse.down();
+  for (let x = at; x <= to; x += 30) await page.mouse.move(x, ruler);
+  await page.mouse.move(to, ruler);
+  await page.mouse.up();
+
+  await expect.poll(() => rangeShown(canvas)).toEqual({ fromMs, toMs });
+  await expect(page.getByTestId("playback-range")).toBeVisible();
+  await expect
+    .poll(() => rangeWords(page))
+    .toEqual({
+      from: (fromMs / 1000).toFixed(3),
+      to: (toMs / 1000).toFixed(3),
+      length: ((toMs - fromMs) / 1000).toFixed(3),
+    });
+  await expect(page.getByTestId("playback-range-band")).toBeVisible();
+  // A drag on the ruler chooses; it does not seek.
+  expect(Math.round(await playbackMs(page))).toBe(0);
+  await page.screenshot({ path: "test-results/timeline-range.png" });
+
+  // Play starts at its start and stops at its end, exactly.
+  await page.getByTestId("play").click();
+  await expect
+    .poll(async () => Math.round(await playbackMs(page)), { timeout: 5_000 })
+    .toBeGreaterThanOrEqual(fromMs);
+  await expect(page.getByTestId("playback-bar")).toHaveAttribute(
+    "data-playing",
+    "false",
+    { timeout: 10_000 },
+  );
+  expect(Math.round(await playbackMs(page))).toBe(toMs);
+
+  // Its end is taken and moved on its own.
+  const end = Math.round(await xOf(canvas, toMs));
+  const later = Math.round(await xOf(canvas, 7_000));
+  const laterMs = Math.round(await msAt(canvas, later));
+  await page.mouse.move(end, ruler);
+  await page.mouse.down();
+  for (let x = end; x <= later; x += 30) await page.mouse.move(x, ruler);
+  await page.mouse.move(later, ruler);
+  await page.mouse.up();
+  await expect
+    .poll(() => rangeShown(canvas))
+    .toEqual({ fromMs, toMs: laterMs });
+
+  // Looping, it plays its stretch over and over.
+  await page.getByTestId("playback-loop").click();
+  await expect(page.getByTestId("playback-loop")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByTestId("play").click();
+  await page.waitForTimeout(3_500);
+  await expect(page.getByTestId("playback-bar")).toHaveAttribute(
+    "data-playing",
+    "true",
+  );
+  const looped = Math.round(await playbackMs(page));
+  expect(looped).toBeGreaterThanOrEqual(fromMs);
+  expect(looped).toBeLessThanOrEqual(laterMs);
+  await pause(page);
+});
+
+test("I and O set a range's ends at the playhead; Z zooms to it, Cmd C copies it and Escape lets it go", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "range-keys");
+  await pause(page);
+  await canvas.focus();
+  await page.keyboard.press("Home");
+  await stepTo(page, 2_000);
+  await expect.poll(() => playbackMs(page)).toBe(2_000);
+  await page.keyboard.press("i");
+  await stepTo(page, 3_500);
+  await expect.poll(() => playbackMs(page)).toBe(3_500);
+  await page.keyboard.press("o");
+
+  await expect
+    .poll(() => rangeShown(canvas))
+    .toEqual({ fromMs: 2_000, toMs: 3_500 });
+  await expect
+    .poll(() => rangeWords(page))
+    .toEqual({ from: "2.000", to: "3.500", length: "1.500" });
+
+  await page.keyboard.press("z");
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeCloseTo(1_650, 3);
+  expect((await shown(canvas)).fromMs).toBeCloseTo(1_925, 3);
+  await page.screenshot({ path: "test-results/timeline-range-zoomed.png" });
+
+  // From the bar too, with the timeline put away: it opens on the range.
+  await page.keyboard.press("0");
+  await page.keyboard.press(`${MOD}+j`);
+  await expect(page.getByTestId("timeline")).toHaveCount(0);
+  await page.getByTestId("playback-range-menu").click();
+  await page.screenshot({ path: "test-results/timeline-range-menu.png" });
+  await page.getByTestId("playback-range-zoom").click();
+  await expect(canvas).toBeVisible();
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeCloseTo(1_650, 3);
+  await canvas.focus();
+
+  await page.evaluate(() => {
+    const copied: string[] = [];
+    Object.defineProperty(window, "copied", { value: copied });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => copied.push(text) },
+    });
+  });
+  await page.keyboard.press(`${MOD}+c`);
+  const copied = await page.evaluate(
+    () => (window as unknown as { copied: string[] }).copied,
+  );
+  expect(copied).toHaveLength(1);
+  const [start, end] = copied[0].split(" ");
+  expect(start).toMatch(/^\d+\.\d{9}$/);
+  const ns = (seconds: string) => BigInt(seconds.replace(".", ""));
+  expect(ns(end) - ns(start)).toBe(1_500_000_000n);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("playback-range")).toHaveCount(0);
+  await expect.poll(() => rangeShown(canvas)).toBeNull();
+});
+
+/** The events the tracks draw, as `id:start-end` in ms from the start. */
+async function eventsShown(canvas: Locator): Promise<string[]> {
+  const text = await canvas.getAttribute("data-events");
+  return text ? text.split(" ") : [];
+}
+
+test("a recording's events show on their row and the bar, and jump to where they are", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "events");
+  await pause(page);
+
+  // The two the recording carries in metadata records; the third says no time.
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toEqual([
+      "recording:0:3000.000-4500.000",
+      "recording:1:7250.000-9750.000",
+    ]);
+  await expect(page.getByTestId("playback-event")).toHaveCount(2);
+  await expect(page.getByTestId("timeline-events")).toHaveAttribute(
+    "data-count",
+    "2",
+  );
+
+  // Listed, and chosen from the list: the playhead to its start, the range its stretch.
+  await page.getByTestId("timeline-events").click();
+  const items = page.getByTestId("timeline-event");
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText("lift");
+  await expect(items.nth(0)).toContainText("3.000 s");
+  await expect(items.nth(0)).toContainText("1.500 s");
+  await page.screenshot({ path: "test-results/timeline-events-list.png" });
+  await items.nth(1).click();
+  await expect.poll(() => playbackMs(page)).toBe(7_250);
+  await expect
+    .poll(() => rangeWords(page))
+    .toEqual({ from: "7.250", to: "9.750", length: "2.500" });
+  const card = page.getByTestId("timeline-event-card");
+  await expect(card).toHaveAttribute("data-event", "recording:1");
+  await expect(page.getByTestId("timeline-event-times")).toHaveText(
+    "7.250–9.750 · 2.500 s",
+  );
+  await expect(card).toContainText("fault");
+  await expect(card).toContainText("not written to");
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+
+  // Pressed on its row.
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  await page.mouse.click(await xOf(canvas, 3_750), box.y + 28 + 13);
+  await expect(card).toHaveAttribute("data-event", "recording:0");
+  await expect(card).toContainText("left");
+  await page.screenshot({ path: "test-results/timeline-event-card.png" });
+  await page.keyboard.press("Escape");
+});
+
+test("Cmd E marks an event at the playhead or over the range, kept beside the recording, and its card changes and deletes it", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "events-made");
+  await pause(page);
+  await canvas.focus();
+  await page.keyboard.press("Home");
+  await stepTo(page, 12_000, 500);
+  await expect.poll(() => playbackMs(page)).toBe(12_000);
+
+  // A moment at the playhead, its card open to type its name.
+  await page.keyboard.press(`${MOD}+e`);
+  const card = page.getByTestId("timeline-event-card");
+  await expect(card).toHaveAttribute("data-event", "kept:1");
+  await expect(page.getByTestId("timeline-event-value").first()).toBeFocused();
+  await page.keyboard.type("bump");
+  await page.keyboard.press("Enter");
+  await expect(card).toHaveCount(0);
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain("kept:1:12000.000-12000.000");
+
+  // Over the range, from the range's menu, with a property added.
+  await canvas.focus();
+  await stepTo(page, 14_000, 500);
+  await page.keyboard.press("i");
+  await stepTo(page, 15_000, 500);
+  await page.keyboard.press("o");
+  await expect
+    .poll(() => rangeWords(page))
+    .toEqual({ from: "14.000", to: "15.000", length: "1.000" });
+  await page.getByTestId("playback-range-menu").click();
+  await page.getByTestId("playback-range-event").click();
+  await expect(card).toHaveAttribute("data-event", "kept:2");
+  await page.getByTestId("timeline-event-add").click();
+  await page.getByTestId("timeline-event-key").last().fill("type");
+  await page.getByTestId("timeline-event-value").last().fill("contact");
+  await page.screenshot({ path: "test-results/timeline-event-made.png" });
+  await page.getByTestId("timeline-event-done").click();
+  await expect(card).toHaveCount(0);
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain("kept:2:14000.000-15000.000");
+
+  // Kept beside the recording: there after the page is loaded again.
+  await page.reload();
+  await openTimeline(page, "events-made");
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toEqual([
+      "recording:0:3000.000-4500.000",
+      "recording:1:7250.000-9750.000",
+      "kept:1:12000.000-12000.000",
+      "kept:2:14000.000-15000.000",
+    ]);
+  await page.getByTestId("timeline-events").click();
+  await expect(page.getByTestId("timeline-event")).toHaveCount(4);
+  await expect(page.getByTestId("timeline-event").nth(2)).toContainText("bump");
+  await expect(page.getByTestId("timeline-event").nth(3)).toContainText(
+    "type: contact",
+  );
+
+  // Deleted from its card.
+  await page.getByTestId("timeline-event").nth(3).click();
+  await expect(card).toHaveAttribute("data-event", "kept:2");
+  await page.getByTestId("timeline-event-delete").click();
+  await expect
+    .poll(() => eventsShown(canvas))
+    .not.toContain("kept:2:14000.000-15000.000");
+  await page.getByTestId("timeline-events").click();
+  await page.getByTestId("timeline-event").nth(2).click();
+  await expect(card).toHaveAttribute("data-event", "kept:1");
+  await page.getByTestId("timeline-event-delete").click();
+  await expect.poll(async () => (await eventsShown(canvas)).length).toBe(2);
+});
+
+/** The offset the Compare pill says, in ms. */
+async function offsetMs(page: Page): Promise<number> {
+  const text = (await page.getByTestId("compare-offset").textContent()) ?? "";
+  const ms = Number(text.replace("−", "-").replace(" s", "")) * 1000;
+  return Math.round(ms);
+}
+
+test("a second recording opened to compare shows its tracks beside the first's, slides, lines up by an event, and Plot draws a path from both", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "compare-a");
+  await pause(page);
+  const second = recording("compare-b");
+
+  // Opened from the page's bar, in slot B, starting where the first starts.
+  await page.getByTestId("compare").click();
+  await page.getByTestId("compare-paths").fill(second);
+  await page.screenshot({ path: "test-results/timeline-compare-open.png" });
+  await page.getByTestId("compare-open").click();
+  await expect(page.getByTestId("compare")).toHaveAttribute(
+    "data-compared",
+    "B",
+  );
+  await expect(page.getByTestId("compare-offset")).toHaveText("+0.000 s");
+  await expect(page.getByTestId("timeline")).toContainText("70 topics", {
+    timeout: 10_000,
+  });
+
+  // Interleaved: each of B's tracks under the first's of the same name.
+  await page
+    .getByTestId("timeline-names")
+    .evaluate((names) => names.scrollTo(0, names.scrollHeight));
+  await expect(row(page, "//B/steady")).toBeVisible();
+  const order = async () => {
+    const topics = await page.getByTestId("timeline-row").evaluateAll((all) =>
+      all
+        .map((r) => ({
+          topic: r.getAttribute("data-topic"),
+          top: Number.parseFloat((r as HTMLElement).style.top),
+        }))
+        .sort((a, b) => a.top - b.top)
+        .map((r) => r.topic),
+    );
+    return topics[topics.indexOf("/steady") + 1];
+  };
+  await expect.poll(order).toBe("//B/steady");
+  await expect(row(page, "//B/steady")).toContainText("B");
+  await expect(row(page, "//B/steady")).toHaveAttribute(
+    "data-gaps",
+    "7250.000-9750.000",
+    { timeout: 10_000 },
+  );
+  // Its events come too, in slot B.
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain("B/recording:0:3000.000-4500.000");
+
+  // Slid by dragging its tracks: its dropout moves with it.
+  const box = await row(page, "//B/steady").boundingBox();
+  if (!box) throw new Error("B's row is not on screen");
+  const y = box.y + box.height / 2;
+  const from = Math.round(await xOf(canvas, 5_000));
+  const to = Math.round(await xOf(canvas, 6_500));
+  await page.mouse.move(from, y);
+  await page.mouse.down();
+  for (let x = from; x <= to; x += 25) await page.mouse.move(x, y);
+  await page.mouse.move(to, y);
+  await page.screenshot({ path: "test-results/timeline-compare-sliding.png" });
+  await page.mouse.up();
+  await expect.poll(() => offsetMs(page), { timeout: 10_000 }).not.toBe(0);
+  const slid = await offsetMs(page);
+  expect(Math.abs(slid - 1_500)).toBeLessThan(40);
+  await expect(row(page, "//B/steady")).toHaveAttribute(
+    "data-gaps",
+    `${(7_250 + slid).toFixed(3)}-${(9_750 + slid).toFixed(3)}`,
+    { timeout: 10_000 },
+  );
+  // The first's did not move.
+  await expect(row(page, "/steady")).toHaveAttribute(
+    "data-gaps",
+    "7250.000-9750.000",
+  );
+  await page.screenshot({ path: "test-results/timeline-compare.png" });
+
+  // Lined up by an event chosen in each: its lift on the first's.
+  await page.getByTestId("compare").click();
+  await expect(page.getByTestId("compare-event-a")).toContainText("lift");
+  await expect(page.getByTestId("compare-event-b")).toContainText("lift");
+  await page.getByTestId("compare-align-events").click();
+  await expect(page.getByTestId("compare-offset")).toHaveText("+0.000 s", {
+    timeout: 10_000,
+  });
+  await page.keyboard.press("Escape");
+
+  // A Plot draws its path from both, each labelled with its slot.
+  await addPanel(page, "Plot");
+  const start = page.getByTestId("path-start").getByTestId("path-field");
+  await start.fill("/slow.at_ms");
+  await start.press("Enter");
+  await expect(page.getByTestId("plot-slot")).toHaveText(["A", "B"]);
+  // Read under the pointer: lined up, the same run reads the same from both.
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("End");
+  const body = page.getByTestId("plot-body");
+  const plotBox = await body.boundingBox();
+  if (!plotBox) throw new Error("the plot is not on screen");
+  await page.mouse.move(
+    plotBox.x + plotBox.width * 0.6,
+    plotBox.y + plotBox.height / 2,
+  );
+  const readout = (path: string) =>
+    page.locator(`[data-testid="plot-readout"][data-path="${path}"]`);
+  await expect(readout("//B/slow.at_ms")).toHaveText(/\d/, {
+    timeout: 15_000,
+  });
+  await expect(readout("/slow.at_ms")).toHaveText(/\d/);
+  expect(await readout("//B/slow.at_ms").textContent()).toBe(
+    await readout("/slow.at_ms").textContent(),
+  );
+  await page.screenshot({ path: "test-results/timeline-compare-plot.png" });
+
+  // Let go, the first is alone again.
+  await page.getByTestId("compare").click();
+  await page.getByTestId("compare-stop").click();
+  await expect(page.getByTestId("timeline")).toContainText("35 topics", {
+    timeout: 10_000,
+  });
+  await expect(page.getByTestId("plot-slot")).toHaveCount(0);
 });

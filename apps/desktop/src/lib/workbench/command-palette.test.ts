@@ -848,6 +848,7 @@ describe("runCommand", () => {
     [{ kind: "toggle-sidebar" }, "toggleSidebar", []],
     [{ kind: "stop" }, "stop", []],
     [{ kind: "open-source", what: "recording" }, "openSource", ["recording"]],
+    [{ kind: "open-source", what: "server" }, "openSource", ["server"]],
     [
       { kind: "source", source: "rosbridge", url: "ws://r:9090" },
       "source",
@@ -1017,6 +1018,10 @@ describe("the palette's sources", () => {
     expect(find(items, "Open recording").command).toEqual({
       kind: "open-source",
       what: "recording",
+    });
+    expect(find(items, "Open a recording from a server").command).toEqual({
+      kind: "open-source",
+      what: "server",
     });
   });
 

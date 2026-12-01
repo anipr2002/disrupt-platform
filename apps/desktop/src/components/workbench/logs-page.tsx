@@ -14,7 +14,7 @@ import {
   searchCountWords,
   WHOLE_LOG,
 } from "@/lib/workbench/log-search";
-import { MagnifierIcon } from "../icons/bulk.generated";
+import { MagnifierIcon } from "../icons/bulk/magnifier";
 import { LogEntryRow } from "../trace-panel/log-entry";
 import { LEVEL_LOOK } from "../trace-panel/log-look";
 import { PILL_BUTTON } from "../ui/styles";

@@ -4,7 +4,8 @@ import { clsx } from "clsx";
 import type { Readout } from "@/lib/scene/inspect";
 import type { SceneTool } from "@/lib/scene/tools";
 import { BUILD_KEY, MOVE_KEY, TOOL_KEYS } from "@/lib/scene/tools";
-import { CodeScanerIcon, SquareListIcon } from "../icons/bulk.generated";
+import { CodeScanerIcon } from "../icons/bulk/code-scaner";
+import { SquareListIcon } from "../icons/bulk/square-list";
 import { FLOATING, FOCUS, PRESS } from "../ui/styles";
 import { WORLD_TREE_ID } from "./world-tree";
 

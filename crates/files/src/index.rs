@@ -79,6 +79,18 @@ pub(crate) struct Index {
     /// formats that keep one beside the block (an MCAP chunk's message indexes): `len`
     /// bytes at `offset`. A block not here has its times read from its messages.
     pub(crate) times: BTreeMap<u64, (u64, u64)>,
+    /// The file's metadata records (MCAP's), in the order it holds them.
+    pub(crate) metadata: Vec<Meta>,
+}
+
+/// A metadata record: where it is in the file, or the record itself when the file was
+/// read through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Meta {
+    /// The whole record, `len` bytes at `offset`, its opcode and length included.
+    At { offset: u64, len: u64 },
+    /// Read already.
+    Held(crate::Metadata),
 }
 
 impl Index {

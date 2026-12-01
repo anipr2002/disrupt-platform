@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
-import { TriangleArrowRight2Icon } from "@/components/icons/bulk.generated";
+import { TriangleArrowRight2Icon } from "@/components/icons/bulk/triangle-arrow-right-2";
 import {
   askThroughPanel,
   PathField,

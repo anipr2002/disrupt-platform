@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { frameCount } from "./helpers";
+import { CONNECTING, frameCount } from "./helpers";
 
 /**
  * What viam-server's own vision services find, drawn over the camera's picture, on a
@@ -64,7 +64,11 @@ async function connect(page: Page) {
   await machineButton(page).click();
   await page.getByLabel("Machine address").fill(MACHINE);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 }
 
 /** Connects and opens the controls for `camera`, from the machine's popover. */

@@ -148,20 +148,24 @@ export function SidePanel({
         data-floating
         className="relative z-40 w-0 shrink-0"
       >
-        <div
-          inert={!open}
-          className={clsx(
-            "absolute inset-y-0 h-full bg-white transition-[translate,opacity,visibility]",
-            column ? contentTiming : timing,
-            width,
-            FLOATING,
-            "right-0",
-            open
-              ? "visible translate-x-0 opacity-100"
-              : "invisible translate-x-4 opacity-0",
-          )}
-        >
-          {children}
+        {/* Shut, the panel sits a little past the window's edge to slide in from it;
+          clipped there, so the page never grows wider than the window. The room on the
+          left is for its shadow, and takes no presses. */}
+        <div className="pointer-events-none absolute inset-y-0 right-0 overflow-x-clip pl-12">
+          <div
+            inert={!open}
+            className={clsx(
+              "pointer-events-auto h-full bg-white transition-[translate,opacity,visibility]",
+              column ? contentTiming : timing,
+              width,
+              FLOATING,
+              open
+                ? "visible translate-x-0 opacity-100"
+                : "invisible translate-x-4 opacity-0",
+            )}
+          >
+            {children}
+          </div>
         </div>
       </div>
     );

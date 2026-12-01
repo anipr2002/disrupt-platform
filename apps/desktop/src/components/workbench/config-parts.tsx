@@ -12,7 +12,8 @@ import {
   remoteStates,
   removeRemotePart,
 } from "@/lib/workbench/machine-parts";
-import { PlusIcon, XIcon } from "../icons/bulk.generated";
+import { PlusIcon } from "../icons/bulk/plus";
+import { XIcon } from "../icons/bulk/x";
 import { FOCUS, PILL_BUTTON } from "../ui/styles";
 import { FIELD, PRIMARY, SECONDARY } from "./connect-form";
 

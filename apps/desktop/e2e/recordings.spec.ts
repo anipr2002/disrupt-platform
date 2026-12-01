@@ -1,6 +1,13 @@
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { chooseIn, frameCount, pickIn, plots, signalOption } from "./helpers";
+import {
+  CONNECTING,
+  chooseIn,
+  frameCount,
+  pickIn,
+  plots,
+  signalOption,
+} from "./helpers";
 
 /**
  * Recording a real viam-server with fake components (`e2e/fixtures/`) and playing it
@@ -50,7 +57,11 @@ async function connect(page: Page) {
   await machineButton(page).click();
   await page.getByLabel("Machine address").fill(MACHINE);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await page.keyboard.press("Escape");
   // Recording starts on the engine's next tick after it connects.
   await expect(recordingsButton(page)).toHaveAttribute(
@@ -198,7 +209,11 @@ test("plays a recording back in place of the live view, and goes back", async ({
   await page.getByRole("button", { name: "Back to live" }).click();
 
   await expect(bar).toHaveCount(0);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 });
 
 test("keeps the recording being made, and carries on recording", async ({
@@ -255,7 +270,11 @@ test("goes back to live from the command palette", async ({ page }) => {
   await runFromPalette(page, "back to live", "Back to live");
 
   await expect(page.getByTestId("playback")).toHaveCount(0);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 });
 
 /** The episodes over the stretch of time on screen, along the top of the time axis. */

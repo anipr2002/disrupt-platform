@@ -5,63 +5,27 @@
 <h1 align="center">Disrupt</h1>
 
 <p align="center">
-  <b>Every robot on the factory floor, live, on your own computer.</b><br>
+  <b>Every robot's data, live, on your own computer.</b><br>
   An open-source desktop app for robot data: what Foxglove does, faster, with no account and no cloud.<br>
   Tauri 2 · Rust core · Next.js UI · viam-server and ROS
 </p>
 
-![The factory floor: seven robots, the one that is down first with its warning](assets/readme/factory-floor.png)
-
 ## The problem
 
-A factory floor has many robots, from different vendors, on different stacks. When one
-misbehaves, the engineer standing next to it has a terminal, an editor and probably a
-coding agent open. They need an answer in seconds. What they get is a browser
-dashboard that is slow on high-rate data, hides the raw numbers, needs an account, and
-sends the robot's data to someone else's cloud.
+Robots come from different vendors, on different stacks. When one misbehaves, the
+engineer standing next to it has a terminal, an editor and probably a coding agent open.
+They need an answer in seconds. What they get is a browser dashboard that is slow on
+high-rate data, hides the raw numbers, needs an account, and sends the robot's data to
+someone else's cloud.
 
 Disrupt is the tool for that person:
 
-1. **See the whole floor at once.** One panel per robot. The robot in trouble comes first, with what is wrong.
-2. **Open the one in trouble.** Its signals live at full rate, its 3D scene, its cameras, its log.
-3. **Stop it in one key.** `⌘.` stops whatever is moving, from any page.
-4. **Let an agent help, safely.** Claude Code or Codex can read the robot and propose moves. Nothing moves until the operator allows it.
+1. **Open the robot in trouble.** Its signals live at full rate, its 3D scene, its cameras, its log.
+2. **Stop it in one key.** `⌘.` stops whatever is moving, from any page.
+3. **Let an agent help, safely.** Claude Code or Codex can read the robot and propose moves. Nothing moves until the operator allows it.
 
 Everything runs on the engineer's own machine and talks to stock robot software. We
 never fork viam-server, foxglove_bridge or ROS.
-
-## New at the hackathon: the factory floor
-
-The **Factory floor** page (sidebar, or `⌘K` then "floor") shows every robot the app
-knows as one panel, sorted so trouble is seen first:
-
-| State | Meaning | Dot |
-|---|---|---|
-| Down | Known to be down. A warning says why | amber |
-| Connecting… | The app is reaching for it, or for it again after losing it | grey |
-| Connected | The robot the app is connected to | indigo |
-| Up | Something answers at its address | green |
-| Not answering | Nothing answers at its address | grey |
-| Not running | A machine this app runs from a config file, not running now | light grey |
-
-A panel carries an amber warning when a robot is lost and being reached for again, or
-when viam-server reports parts failing on the connected one ("assembly-cell-1 has 2
-failing"). Every address is asked again every 5 s while the page is open. Clicking a
-panel opens that robot: the connected one opens on its dashboards, any other is
-reached for from the home screen.
-
-How it is built: `floor.ts` turns the home screen's rows into panels with no React in
-it, so the rules are plain functions; `factory-floor-page.tsx` draws the grid and runs
-the probe loop.
-
-- [apps/desktop/src/lib/workbench/floor.ts](apps/desktop/src/lib/workbench/floor.ts): states, ordering, warnings
-- [apps/desktop/src/components/workbench/factory-floor-page.tsx](apps/desktop/src/components/workbench/factory-floor-page.tsx): the page and the 5 s probe
-
-**What is not real yet.** The engine holds one machine connection at a time, so only
-one panel is ever "Connected" and only that one can report failing parts. `welder-2`
-is a sample panel, marked "Sample", that shows what a robot that is down looks like
-until the app holds several connections at once. Machines reached by address are named
-by their address.
 
 ## A walk through it
 
@@ -121,7 +85,7 @@ the app.
 
 ```mermaid
 flowchart LR
-  subgraph floor["On the floor"]
+  subgraph robots["On the robot"]
     viam["viam-server<br/>(stock)"]
     bridge["foxglove_bridge<br/>ROS 1 / ROS 2"]
     files["MCAP, bag, .db3, ULog<br/>(reader built, not yet in app)"]
@@ -221,12 +185,6 @@ also install `viam-server` (macOS: `brew tap viamrobotics/brews && brew trust vi
 pnpm install
 pnpm dev          # opens the desktop app on a simulated robot's signals
 ```
-
-To try the factory floor:
-
-1. On **Machines**, choose **New machine**, name it, pick **Simulated parts** and **Create and open**. Make two or three.
-2. Paste the address of any other viam-server on your network into the address box and connect, so the app remembers it.
-3. Open **Factory floor** from the sidebar.
 
 To see a ROS robot, start foxglove_bridge on ROS 2 Jazzy and ROS 1 Noetic in containers
 (Docker only; see [scripts/ros/](scripts/ros/README.md)), then **Connect to a ROS

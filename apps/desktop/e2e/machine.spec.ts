@@ -5,7 +5,13 @@ import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { chooseIn, frameCount, plotSignals, signalOption } from "./helpers";
+import {
+  CONNECTING,
+  chooseIn,
+  frameCount,
+  plotSignals,
+  signalOption,
+} from "./helpers";
 import { gofmtProblems, runGo, runPython } from "./sdk";
 
 /**
@@ -84,13 +90,21 @@ async function switchTo(page: Page, address: string) {
 test("connects to the machine at the address typed", async ({ page }) => {
   await connect(page, MACHINE);
 
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await expect(machineButton(page)).toHaveText(MACHINE);
 });
 
 test("lists what is on the machine, cameras included", async ({ page }) => {
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 
   const components = page.getByRole("list", {
     name: "Components",
@@ -156,7 +170,11 @@ test("connects from the machines, and opens the machine once connected", async (
 
   await page.getByRole("button", { name: "Connect", exact: true }).click();
 
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await expect(page).toHaveURL(/#\/timeline$/);
   await expect(page.getByTestId("sidebar-machine")).toHaveText(MACHINE);
 });
@@ -165,7 +183,11 @@ test("lists the connected machine first, with where it stands", async ({
   page,
 }) => {
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await page.keyboard.press("Escape");
 
   await place(page, "Machines").click();
@@ -176,7 +198,11 @@ test("lists the connected machine first, with where it stands", async ({
   await page.screenshot({ path: "test-results/home-connected.png" });
   // Pressing it goes back to its pages, still connected.
   await first.getByRole("button", { name: new RegExp(`^${MACHINE}`) }).click();
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 });
 
 test("keeps Stop in the same corner on every page", async ({ page }) => {
@@ -200,7 +226,11 @@ test("keeps Stop in the same corner on every page", async ({ page }) => {
 
 test("says how to reach the machine, on Connect", async ({ page }) => {
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await page.keyboard.press("Escape");
 
   await place(page, "Connect").click();
@@ -312,7 +342,11 @@ test("goes back to the machines on disconnecting, and the demo is as it was", as
 }) => {
   const demoPlots = await plotSignals(page);
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 
   await openMenu(page);
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
@@ -327,7 +361,11 @@ test("goes back to the machines on disconnecting, and the demo is as it was", as
 
 test("keeps showing the machine after the page reloads", async ({ page }) => {
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 
   await page.reload();
 
@@ -415,7 +453,11 @@ test("connects to a machine with its API key", async ({ page }) => {
 
   await giveKey(page, "e2e-secret");
 
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await expect(machineButton(page)).toHaveText(LOCKED);
   await expect(signalOption(page, "sensor1/a")).toBeVisible();
 });
@@ -425,7 +467,11 @@ test("names the key's ID on Connect, never the key", async ({ page }) => {
     link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
   );
   await page.reload();
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 
   await place(page, "Connect").click();
 
@@ -440,7 +486,11 @@ test("offers the key id used last time when the machine asks again", async ({
     link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
   );
   await page.reload();
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   // As after the app restarts: the engine has forgotten the key, the list has not.
   await engine((link) =>
     link.connectMachine(LOCKED, { id: "e2e-key-id", key: "forgotten" }),
@@ -499,7 +549,11 @@ return await RobotClient.at_address('${LOCKED}', opts)`,
   await expect(page.getByText("With API key e2e-key-id")).toBeVisible();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
 
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await expect(machineButton(page)).toHaveText(LOCKED);
 });
 
@@ -527,7 +581,11 @@ test("reconnects to a recent machine with one click, key and all", async ({
     link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
   );
   await page.reload();
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await switchTo(page, MACHINE);
   await expect(machineButton(page)).toHaveText(MACHINE);
 
@@ -538,14 +596,22 @@ test("reconnects to a recent machine with one click, key and all", async ({
   await recent.getByRole("button", { name: new RegExp(`^${LOCKED}`) }).click();
 
   await expect(machineButton(page)).toHaveText(LOCKED);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 });
 
 test("shows what was on a recent machine and when it was used", async ({
   page,
 }) => {
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
 
   const row = machineList(page)
@@ -562,7 +628,11 @@ test("narrows the recent machines to what is typed", async ({ page }) => {
     link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
   );
   await page.reload();
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await switchTo(page, MACHINE);
   await expect(machineButton(page)).toHaveText(MACHINE);
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
@@ -590,7 +660,11 @@ test("moves from the address field into the recent machines with the arrow keys"
   page,
 }) => {
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
   await atHome(page);
   await expect(page.getByLabel("Machine address")).toBeFocused();
@@ -600,7 +674,11 @@ test("moves from the address field into the recent machines with the arrow keys"
 
   // Its pages open once it is connected.
   await expect(machineButton(page)).toHaveText(MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 });
 
 test("never keeps an API key in the page's storage", async ({ page }) => {
@@ -608,7 +686,11 @@ test("never keeps an API key in the page's storage", async ({ page }) => {
     link.connectMachine(LOCKED, { id: "e2e-key-id", key: "e2e-secret" }),
   );
   await page.reload();
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
 
   const stored = await page.evaluate(() => JSON.stringify(localStorage));
 
@@ -618,7 +700,11 @@ test("never keeps an API key in the page's storage", async ({ page }) => {
 
 test("forgets a recent machine when asked", async ({ page }) => {
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
   const row = machineList(page)
     .getByRole("listitem")
@@ -707,7 +793,11 @@ const field = (page: Page, name: string) =>
 /** Connects to the fake machine and opens the controls for `component`. */
 async function control(page: Page, component: string) {
   await connect(page, MACHINE);
-  await expect(machineButton(page)).toHaveAttribute("data-state", "connected");
+  await expect(machineButton(page)).toHaveAttribute(
+    "data-state",
+    "connected",
+    CONNECTING,
+  );
   await page.getByRole("button", { name: `Control ${component}` }).click();
   await expect(controls(page)).toHaveAttribute("data-component", component);
 }
@@ -1758,7 +1848,11 @@ test.describe("machines Disrupt makes", () => {
     await page.screenshot({ path: "test-results/new-machine-control.png" });
     // The machine open now cannot be deleted from under itself.
     await place(page, "Machines").click();
-    await expect(row(page, name)).toHaveAttribute("data-state", "connected");
+    await expect(row(page, name)).toHaveAttribute(
+      "data-state",
+      "connected",
+      CONNECTING,
+    );
     await expect(
       page.getByRole("button", { name: `Delete ${name}` }),
     ).toHaveCount(0);

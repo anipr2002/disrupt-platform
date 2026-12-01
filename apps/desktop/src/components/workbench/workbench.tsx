@@ -15,6 +15,7 @@ import type {
   SignalInfo,
 } from "@/lib/datalink/client";
 import { useDroppedFiles } from "@/lib/live/open-files";
+import { keepRecordingFrom } from "@/lib/live/platform";
 import { keepHomeWay, sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { useBridge } from "@/lib/live/use-bridge";
 import type { PlotCursor } from "@/lib/scene/moment";
@@ -104,7 +105,7 @@ import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
 import { AskSparkleIcon } from "../icons/ask-sparkle";
-import { SquareListIcon } from "../icons/bulk.generated";
+import { SquareListIcon } from "../icons/bulk/square-list";
 import { FileDrop } from "../live/file-drop";
 import { ScenePage } from "../scene/scene-page";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
@@ -633,7 +634,7 @@ export function Workbench() {
   const home = useRef<{
     focusAddress: () => void;
     /** Shows the form to connect to a bridge or open a recording. */
-    openSource: (what: "bridge" | "recording") => void;
+    openSource: (what: "bridge" | "recording" | "server") => void;
   }>(null);
   // Making a machine, asked for from the palette, shows its form on the home screen.
   const [newAsked, setNewAsked] = useState(false);
@@ -770,6 +771,8 @@ export function Workbench() {
       dashboard: (does) => dashboardCommands.current?.(does),
       openSource: (what) => {
         keepHomeWay(what === "bridge" ? "bridge" : "files");
+        if (what !== "bridge")
+          keepRecordingFrom(what === "server" ? "server" : "files");
         go("machines");
         home.current?.openSource(what);
       },

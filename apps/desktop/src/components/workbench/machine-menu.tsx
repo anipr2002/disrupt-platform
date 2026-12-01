@@ -24,7 +24,8 @@ import {
   seenWhen,
 } from "@/lib/workbench/recent-machines";
 import { droppedWords, samplingWords } from "@/lib/workbench/sampling";
-import { KeyIcon, XIcon } from "../icons/bulk.generated";
+import { KeyIcon } from "../icons/bulk/key";
+import { XIcon } from "../icons/bulk/x";
 import { FLOATING, FOCUS, PRESS } from "../ui/styles";
 import {
   AddressForm,

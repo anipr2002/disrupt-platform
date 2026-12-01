@@ -32,3 +32,52 @@ export function zoomKey(press: KeyPress): "in" | "out" | "all" | null {
       return null;
   }
 }
+
+/**
+ * Which end of a range a key sets at the playhead, as an editor's I and O set its in and
+ * out points; neither means anything in Foxglove. Only with no other key held.
+ */
+export function rangeEndKey(press: KeyPress): "from" | "to" | null {
+  if (press.metaKey || press.ctrlKey || press.altKey || press.shiftKey)
+    return null;
+  switch (press.key) {
+    case "i":
+    case "I":
+      return "from";
+    case "o":
+    case "O":
+      return "to";
+    default:
+      return null;
+  }
+}
+
+/**
+ * What a key pressed on the tracks does with the range: Z zooms to it, Command-C (Control
+ * elsewhere) copies its times, Escape lets it go.
+ */
+export function rangeKey(
+  press: KeyPress,
+  mac: boolean,
+): "zoom" | "copy" | "clear" | null {
+  const command = mac ? press.metaKey : press.ctrlKey;
+  const other = mac ? press.ctrlKey : press.metaKey;
+  if (press.altKey || press.shiftKey || other) return null;
+  const key = press.key.toLowerCase();
+  if (command) return key === "c" ? "copy" : null;
+  if (key === "z") return "zoom";
+  if (press.key === "Escape") return "clear";
+  return null;
+}
+
+/**
+ * Whether a key press marks an event, as Foxglove's Command-E does: over the range when
+ * there is one, at the playhead when not. Control-E off a Mac.
+ */
+export function isEventKey(press: KeyPress, mac: boolean): boolean {
+  if (press.key.toLowerCase() !== "e") return false;
+  if (press.altKey || press.shiftKey) return false;
+  return mac
+    ? press.metaKey && !press.ctrlKey
+    : press.ctrlKey && !press.metaKey;
+}

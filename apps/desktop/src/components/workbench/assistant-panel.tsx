@@ -40,15 +40,13 @@ import {
 } from "@/lib/workbench/assistant-slice";
 import { parseMarkdown } from "@/lib/workbench/markdown";
 import { AGENT_NAMES } from "@/lib/workbench/usage-limits";
-import {
-  ArrowRight2Icon,
-  ArrowUp1Icon,
-  CheckIcon,
-  CopyIcon,
-  PlusIcon,
-  StopIcon,
-  XIcon,
-} from "../icons/bulk.generated";
+import { ArrowRight2Icon } from "../icons/bulk/arrow-right-2";
+import { ArrowUp1Icon } from "../icons/bulk/arrow-up-1";
+import { CheckIcon } from "../icons/bulk/check";
+import { CopyIcon } from "../icons/bulk/copy";
+import { PlusIcon } from "../icons/bulk/plus";
+import { StopIcon } from "../icons/bulk/stop";
+import { XIcon } from "../icons/bulk/x";
 import { InlineCode } from "../ui/inline-code";
 import { FOCUS, ICON_BUTTON, NUMBER, PRESS } from "../ui/styles";
 import { MarkdownView } from "./assistant/markdown-view";

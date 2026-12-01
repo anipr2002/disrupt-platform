@@ -18,7 +18,7 @@ import {
   toolWords,
 } from "@/lib/workbench/assistant-tools";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
-import { ArrowRight2Icon } from "../../icons/bulk.generated";
+import { ArrowRight2Icon } from "../../icons/bulk/arrow-right-2";
 import { LEVEL_LOOK } from "../../trace-panel/log-look";
 import { InlineCode } from "../../ui/inline-code";
 import { FOCUS, NUMBER, PILL_BUTTON } from "../../ui/styles";

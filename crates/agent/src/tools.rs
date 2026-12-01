@@ -712,18 +712,20 @@ fn write_dashboard(
     };
     let made = asked.id.is_none();
     let id = asked.id.unwrap_or_else(|| format!("agent-{now_ns}"));
-    // A dashboard rewritten keeps its variables, which an agent does not write.
-    let global_variables = kept
+    // A dashboard rewritten keeps its variables and user scripts, which an agent does
+    // not write.
+    let (global_variables, user_nodes) = kept
         .of(machine)
         .ok()
         .and_then(|now| now.dashboards.into_iter().find(|d| d.id == id))
-        .map(|d| d.global_variables)
+        .map(|d| (d.global_variables, d.user_nodes))
         .unwrap_or_default();
     let dashboard = Dashboard {
         id,
         name: asked.name,
         layout,
         global_variables,
+        user_nodes,
     };
     let id = dashboard.id.clone();
     let show = asked.show.unwrap_or(true);
@@ -2257,7 +2259,7 @@ mod tests {
     }
 
     #[test]
-    fn write_dashboard_should_keep_the_variables_of_the_dashboard_it_rewrites() {
+    fn write_dashboard_should_keep_the_variables_and_scripts_of_the_dashboard_it_rewrites() {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let kept = Dashboards::at(folder.path());
         let mut first = Dashboard {
@@ -2265,10 +2267,15 @@ mod tests {
             name: "Bench".to_owned(),
             layout: None,
             global_variables: serde_json::Map::new(),
+            user_nodes: serde_json::Map::new(),
         };
         first
             .global_variables
             .insert("speed".to_owned(), json!(0.5));
+        first.user_nodes.insert(
+            "s1".to_owned(),
+            json!({"name": "Echo", "sourceCode": "export const inputs = [];"}),
+        );
         kept.save("m", first, true).expect("saved");
 
         write_dashboard(
@@ -2286,6 +2293,10 @@ mod tests {
         assert_eq!(
             now.dashboards[0].global_variables.get("speed"),
             Some(&json!(0.5))
+        );
+        assert_eq!(
+            now.dashboards[0].user_nodes.get("s1").map(|s| &s["name"]),
+            Some(&json!("Echo"))
         );
     }
 

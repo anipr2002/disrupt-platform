@@ -11,7 +11,7 @@ import {
   type Variables,
   valueOfText,
 } from "@/lib/dashboard/variables";
-import { XIcon } from "../icons/bulk.generated";
+import { XIcon } from "../icons/bulk/x";
 import {
   FLOATING,
   FOCUS,

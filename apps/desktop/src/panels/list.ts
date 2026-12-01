@@ -26,6 +26,7 @@ import table from "./table";
 import teleop from "./teleop";
 import topicGraph from "./topic-graph";
 import transformTree from "./transform-tree";
+import userScripts from "./user-scripts";
 
 export const PANELS: readonly AnyPanel[] = [
   plot,
@@ -49,5 +50,6 @@ export const PANELS: readonly AnyPanel[] = [
   parameters,
   markdown,
   variableSlider,
+  userScripts,
   sourceInfo,
 ];

@@ -9,7 +9,7 @@ import {
   type ModelList,
 } from "@/lib/workbench/assistant";
 import { AGENT_NAMES } from "@/lib/workbench/usage-limits";
-import { ArrowDown2Icon } from "../../icons/bulk.generated";
+import { ArrowDown2Icon } from "../../icons/bulk/arrow-down-2";
 import {
   DropdownMenu,
   DropdownMenuContent,

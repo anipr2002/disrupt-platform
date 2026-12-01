@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { sceneKey } from "@/lib/scene/tools";
 import { clickKey } from "@/panels/3d/click";
-import { isTimelineKey, zoomKey } from "../timeline/keys";
+import { isScriptSaveKey } from "@/panels/user-scripts/scripts";
+import {
+  isEventKey,
+  isTimelineKey,
+  rangeEndKey,
+  rangeKey,
+  zoomKey,
+} from "../timeline/keys";
 import { isAssistantKey } from "./assistant";
 import { isPaletteKey } from "./command-palette";
 import { isSaveKey } from "./config";
@@ -47,6 +54,7 @@ describe("shortcutGroups", () => {
       "Recordings",
       "Timeline",
       "3D panel",
+      "User Scripts panel",
     ]);
   });
 
@@ -135,6 +143,17 @@ describe("shortcutGroups", () => {
     ).toBe(true);
   });
 
+  it("should list the key the User Scripts panel saves a script with", () => {
+    for (const mac of [true, false]) {
+      expect(
+        isScriptSaveKey(
+          pressOf(keysFor(mac, "Save the script and run it")),
+          mac,
+        ),
+      ).toBe(true);
+    }
+  });
+
   it("should list the keys the 3D panel's click tools take", () => {
     expect(
       clickKey(
@@ -146,6 +165,31 @@ describe("shortcutGroups", () => {
     ).toBe("publish");
     expect(clickKey(pressOf(["Escape"]))).toBe("escape");
     expect(keysFor(true, "Stop measuring or publishing")).toEqual(["Esc"]);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the keys a range is set and used with (Mac: %s)", (mac) => {
+    const [from, to] = keysFor(mac, "Start or end a range at the playhead");
+    expect(rangeEndKey(pressOf([from]))).toBe("from");
+    expect(rangeEndKey(pressOf([to]))).toBe("to");
+    expect(
+      rangeKey(pressOf(keysFor(mac, "Zoom the tracks to the range")), mac),
+    ).toBe("zoom");
+    expect(
+      rangeKey(pressOf(keysFor(mac, "Copy the range's start and end")), mac),
+    ).toBe("copy");
+    expect(rangeKey(pressOf(["Escape"]), mac)).toBe("clear");
+    expect(keysFor(mac, "Let the range go")).toEqual(["Esc"]);
+    expect(
+      isEventKey(
+        pressOf(
+          keysFor(mac, "Mark an event over the range, or at the playhead"),
+        ),
+        mac,
+      ),
+    ).toBe(true);
   });
 
   it("should list the keys the tracks zoom with", () => {

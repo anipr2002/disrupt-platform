@@ -9,6 +9,7 @@ import {
   type LaunchStatus,
   launching,
 } from "./launch";
+import type { PlatformListing } from "./platform";
 import {
   forgetBridge,
   parseRecentBridges,
@@ -31,6 +32,16 @@ export interface BridgeControls {
   connect: (url: string, kind?: Exclude<SourceKind, "files">) => Promise<void>;
   /** Opens files on the engine's computer, or recordings at `http(s)://` URLs. */
   openFiles: (paths: string[]) => Promise<void>;
+  /**
+   * The recordings a data platform server keeps, newest first, with its devices; only
+   * `deviceId`'s when given.
+   */
+  serverRecordings: (
+    server: string,
+    deviceId: string | null,
+  ) => Promise<PlatformListing>;
+  /** Opens a recording a data platform server keeps, read from it by range. */
+  openFromServer: (server: string, recording: string) => Promise<void>;
   /** Asks again at once, as after a playback change. */
   refresh: () => void;
   disconnect: () => Promise<void>;
@@ -124,6 +135,23 @@ export function useBridge(
     [link],
   );
 
+  const serverRecordings = useCallback(
+    async (server: string, deviceId: string | null) => {
+      if (!link) throw new Error("the data link is not open");
+      return link.platformRecordings(server, deviceId);
+    },
+    [link],
+  );
+
+  const openFromServer = useCallback(
+    async (server: string, recording: string) => {
+      if (!link) return;
+      const at = await link.platformLink(server, recording);
+      setStatus(await link.sourceOpen("files", { paths: [at] }));
+    },
+    [link],
+  );
+
   const disconnect = useCallback(async () => {
     if (!link) return;
     try {
@@ -185,6 +213,8 @@ export function useBridge(
     recent,
     connect,
     openFiles,
+    serverRecordings,
+    openFromServer,
     refresh,
     disconnect,
     forget,

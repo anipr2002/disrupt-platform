@@ -26,6 +26,12 @@ export interface Source {
   kind: SourceKind;
   /** As the person knows it, such as `127.0.0.1:18765`. */
   name: string;
+  /**
+   * The recordings compared with the files open, each in its slot, its topics behind its
+   * prefix (`//B/imu`); none otherwise. A panel that compares, as Plot does, draws a
+   * path from each.
+   */
+  compared?: readonly ComparedRecording[];
 }
 
 /** One topic of the source, as Foxglove's panels are told of it. */
@@ -65,6 +71,7 @@ export interface PanelMoment {
  */
 export type { PanelData } from "@/lib/live/panel-data";
 
+import type { ComparedRecording } from "@/lib/live/compare";
 import type { PanelData } from "@/lib/live/panel-data";
 
 /** A panel's data where there is none to be had: it wants nothing and is told so. */
@@ -156,6 +163,16 @@ export const NO_VARIABLES: PanelVariables = {
   subscribe: () => () => {},
 };
 
+/**
+ * The dashboard's user scripts (`src/lib/user-scripts/`): TypeScript kept with the
+ * dashboard under Foxglove's `userNodes`, each turning input topics into an output
+ * topic every panel can show. Only the User Scripts panel changes them. Given where the
+ * source has topics.
+ */
+export type { ScriptsStore as PanelScripts } from "@/lib/user-scripts/scripts-store";
+
+import type { ScriptsStore as PanelScripts } from "@/lib/user-scripts/scripts-store";
+
 /** Everything a panel is given. */
 export interface PanelContext<Config extends object = Record<string, unknown>> {
   /** The panel's id in the dashboard. */
@@ -179,6 +196,8 @@ export interface PanelContext<Config extends object = Record<string, unknown>> {
   act?: PanelAct;
   /** The dashboard's variables, which its message paths read as `$name`. */
   variables: PanelVariables;
+  /** The dashboard's user scripts; absent where the source has no topics. */
+  scripts?: PanelScripts;
 }
 
 /** What a panel's component is given. */

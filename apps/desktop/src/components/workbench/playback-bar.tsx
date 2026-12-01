@@ -2,7 +2,7 @@
 
 import type { RecordingFile } from "@/lib/datalink/client";
 import { recordingDetail, recordingTitle } from "@/lib/workbench/recordings";
-import { PlayIcon } from "../icons/bulk.generated";
+import { PlayIcon } from "../icons/bulk/play";
 import { FOCUS, PRESS } from "../ui/styles";
 
 /**

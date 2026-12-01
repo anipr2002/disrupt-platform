@@ -3,7 +3,7 @@
 import { clsx } from "clsx";
 import { useRef, useState } from "react";
 import { type Dashboard, LONGEST_NAME } from "@/lib/dashboard/layout";
-import { ArrowDown2Icon } from "../icons/bulk.generated";
+import { ArrowDown2Icon } from "../icons/bulk/arrow-down-2";
 import {
   DropdownMenu,
   DropdownMenuContent,

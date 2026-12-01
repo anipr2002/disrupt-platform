@@ -12,15 +12,31 @@ import {
   elapsedText,
   isClockTime,
 } from "@/lib/live/playback-time";
+import type { TimelineEvent } from "@/lib/timeline/events";
+import { rangeEndKey } from "@/lib/timeline/keys";
 import {
-  ArrowLeft2Icon,
-  ArrowRight2Icon,
-  PauseIcon,
-  PlayIcon,
-  RectangleRepeatIcon,
-} from "../icons/bulk.generated";
+  endingAt,
+  type RangeNs,
+  rangeCopy,
+  rangeWords,
+  startingAt,
+} from "@/lib/timeline/range";
+import { ArrowLeft2Icon } from "../icons/bulk/arrow-left-2";
+import { ArrowRight2Icon } from "../icons/bulk/arrow-right-2";
+import { MoreIcon } from "../icons/bulk/more";
+import { PauseIcon } from "../icons/bulk/pause";
+import { PlayIcon } from "../icons/bulk/play";
+import { RectangleRepeatIcon } from "../icons/bulk/rectangle-repeat";
+import { XIcon } from "../icons/bulk/x";
 import type { Shown } from "../timeline/timeline-panel";
 import type { View } from "../trace-panel/view";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -69,7 +85,11 @@ function typing(target: EventTarget | null): boolean {
  * Playback of files, as Foxglove's bar: play and pause, where the clock is to the
  * millisecond, a track to seek along, the speed and looping. Foxglove's keys: Space
  * plays and pauses, ← and → seek 100 ms (10 ms with Shift, 500 ms with Alt), Shift+↑
- * and Shift+↓ change the speed, Home and End jump to the start and the end.
+ * and Shift+↓ change the speed, Home and End jump to the start and the end. I and O
+ * start and end a range at the playhead, as an editor's in and out points.
+ *
+ * A range is drawn on the track, with its exact start, end and length beside it, and
+ * playback is held to it: Play plays it, and Loop loops it.
  *
  * The clock is run here between the engine's answers and drawn outside React, every
  * frame; only a change made by a person reaches React.
@@ -82,6 +102,14 @@ export function PlaybackBar({
   onChanged,
   onError,
   shownRef,
+  rangeRef,
+  hasRange = false,
+  onRange,
+  onZoomToRange,
+  mac = true,
+  events = [],
+  eventColor,
+  onMarkEvent,
 }: {
   link: DataLink;
   session: SourceSession;
@@ -94,6 +122,21 @@ export function PlaybackBar({
   pointerRef: React.RefObject<bigint | null>;
   /** The stretch the timeline shows, drawn on the track, when the timeline is open. */
   shownRef?: React.RefObject<Shown | null>;
+  /** The range chosen, read every frame. */
+  rangeRef?: React.RefObject<RangeNs | null>;
+  /** Whether there is one, so its words and buttons show. */
+  hasRange?: boolean;
+  /** A range set with I or O, or let go. */
+  onRange?: (range: RangeNs | null, settled: boolean) => void;
+  /** Shows the range on the timeline's tracks, opening it if need be. */
+  onZoomToRange?: () => void;
+  /** Whether Command (else Control) is the key held with others. */
+  mac?: boolean;
+  /** The recording's events, marked above the track as Foxglove marks them. */
+  events?: readonly TimelineEvent[];
+  eventColor?: (event: TimelineEvent) => string;
+  /** Marks an event over the range. */
+  onMarkEvent?: () => void;
 }) {
   const { startNs, endNs } = playback;
   const length = endNs - startNs;
@@ -106,6 +149,10 @@ export function PlaybackBar({
   const hoverRef = useRef<HTMLDivElement>(null);
   const hoverTextRef = useRef<HTMLSpanElement>(null);
   const windowRef = useRef<HTMLDivElement>(null);
+  const rangeBandRef = useRef<HTMLDivElement>(null);
+  const rangeFromRef = useRef<HTMLSpanElement>(null);
+  const rangeToRef = useRef<HTMLSpanElement>(null);
+  const rangeLengthRef = useRef<HTMLSpanElement>(null);
   // Elapsed time keeps the shape and width of the length, so nothing beside it moves.
   const shape = elapsedShape(length);
   const lengthText = elapsedText(length, shape);
@@ -170,6 +217,24 @@ export function PlaybackBar({
       const put = (element: HTMLElement | null, text: string) => {
         if (element && element.textContent !== text) element.textContent = text;
       };
+      // The range, as a band on the track and in words, as it is dragged.
+      const range = rangeRef?.current ?? null;
+      const rangeBand = rangeBandRef.current;
+      if (rangeBand) {
+        if (range && length > 0n) {
+          const from = Number(range.fromNs - startNs) / Number(length);
+          const to = Number(range.toNs - startNs) / Number(length);
+          rangeBand.hidden = false;
+          rangeBand.style.left = `${from * 100}%`;
+          rangeBand.style.width = `${Math.max(0.25, (to - from) * 100)}%`;
+        } else rangeBand.hidden = true;
+      }
+      if (range) {
+        const words = rangeWords(range, startNs, shape);
+        put(rangeFromRef.current, words.from);
+        put(rangeToRef.current, words.to);
+        put(rangeLengthRef.current, words.length);
+      }
       put(timeRef.current, elapsedText(at - startNs, shape));
       if (clocked) {
         put(clockRef.current, clockText(at));
@@ -179,7 +244,7 @@ export function PlaybackBar({
     };
     draw();
     return () => cancelAnimationFrame(frame);
-  }, [now, length, startNs, shape, clocked, shownRef]);
+  }, [now, length, startNs, shape, clocked, shownRef, rangeRef]);
 
   // Play at the end starts again from the start, as every player does.
   const toggle = useCallback(() => {
@@ -199,8 +264,22 @@ export function PlaybackBar({
   );
 
   // Foxglove's keys.
-  const latest = useRef({ playback, change, toggle, seekBy });
-  latest.current = { playback, change, toggle, seekBy };
+  const setRangeEnd = useCallback(
+    (end: "from" | "to") => {
+      if (!onRange) return;
+      const at = now();
+      const range = rangeRef?.current ?? null;
+      onRange(
+        end === "from"
+          ? startingAt(range, at, startNs, endNs)
+          : endingAt(range, at, startNs, endNs),
+        true,
+      );
+    },
+    [onRange, now, rangeRef, startNs, endNs],
+  );
+  const latest = useRef({ playback, change, toggle, seekBy, setRangeEnd });
+  latest.current = { playback, change, toggle, seekBy, setRangeEnd };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (typing(event.target) || event.metaKey || event.ctrlKey) return;
@@ -209,7 +288,14 @@ export function PlaybackBar({
         change: ask,
         toggle: play,
         seekBy,
+        setRangeEnd,
       } = latest.current;
+      const end = rangeEndKey(event);
+      if (end) {
+        setRangeEnd(end);
+        event.preventDefault();
+        return;
+      }
       const step = event.altKey ? 500n : event.shiftKey ? 10n : 100n;
       switch (event.key) {
         case " ":
@@ -379,15 +465,40 @@ export function PlaybackBar({
         }}
         onPointerLeave={hideHover}
         aria-valuetext={elapsedText(playback.atNs - startNs, shape)}
-        className={`group relative h-6 min-w-0 flex-1 cursor-pointer touch-none rounded-full ${FOCUS}`}
+        className={`group relative h-6 min-w-24 flex-1 cursor-pointer touch-none rounded-full ${FOCUS}`}
       >
         <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-zinc-100" />
+        {length > 0n &&
+          events.map((event) => {
+            const from = Number(event.startNs - startNs) / Number(length);
+            const to = Number(event.endNs - startNs) / Number(length);
+            return (
+              <div
+                key={event.id}
+                aria-hidden
+                data-testid="playback-event"
+                className="pointer-events-none absolute top-0 h-1 min-w-0.5 rounded-full"
+                style={{
+                  left: `${Math.min(100, Math.max(0, from * 100))}%`,
+                  width: `${Math.max(0, (Math.min(1, to) - Math.max(0, from)) * 100)}%`,
+                  background: eventColor?.(event) ?? "#a1a1aa",
+                }}
+              />
+            );
+          })}
         <div
           ref={windowRef}
           hidden
           aria-hidden
           data-testid="playback-shown"
           className="absolute top-1/2 h-3 -translate-y-1/2 rounded-full bg-zinc-200/70"
+        />
+        <div
+          ref={rangeBandRef}
+          hidden
+          aria-hidden
+          data-testid="playback-range-band"
+          className="absolute top-1/2 h-2 -translate-y-1/2 rounded-full bg-indigo-500/25"
         />
         <div
           ref={fillRef}
@@ -410,6 +521,94 @@ export function PlaybackBar({
           />
         </div>
       </div>
+      {hasRange && (
+        <div
+          data-testid="playback-range"
+          className="flex shrink-0 items-center gap-0.5 text-[13px] text-zinc-500"
+        >
+          <span className="mr-1.5 hidden @5xl:inline">Range</span>
+          <span className={`whitespace-nowrap text-zinc-900 ${NUMBER}`}>
+            {/* Each as wide as the longest it can be, so dragging moves nothing beside it. */}
+            <span
+              ref={rangeFromRef}
+              data-testid="playback-range-from"
+              style={{ minWidth: `${lengthText.length}ch` }}
+              className="inline-block text-right"
+            />
+            {"–"}
+            <span
+              ref={rangeToRef}
+              data-testid="playback-range-to"
+              style={{ minWidth: `${lengthText.length}ch` }}
+              className="inline-block"
+            />
+          </span>
+          <span
+            className={`ml-1.5 mr-1 hidden whitespace-nowrap @3xl:inline ${NUMBER}`}
+          >
+            <span
+              ref={rangeLengthRef}
+              data-testid="playback-range-length"
+              style={{ minWidth: `${lengthText.length}ch` }}
+              className="inline-block text-right"
+            />
+            {shape === "s" && " s"}
+          </span>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              data-testid="playback-range-menu"
+              aria-label="What to do with the range"
+              className={ICON_BUTTON}
+            >
+              <MoreIcon className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" side="top">
+              <DropdownMenuItem
+                data-testid="playback-range-zoom"
+                onClick={onZoomToRange}
+              >
+                Zoom the tracks to it
+                <DropdownMenuShortcut>Z</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="playback-range-copy"
+                onClick={() => {
+                  const range = rangeRef?.current;
+                  if (range)
+                    void navigator.clipboard
+                      ?.writeText(rangeCopy(range))
+                      .catch(() => {});
+                }}
+              >
+                Copy its start and end
+                <DropdownMenuShortcut>
+                  {mac ? "⌘C" : "Ctrl+C"}
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="playback-range-event"
+                onClick={onMarkEvent}
+              >
+                Mark it as an event
+                <DropdownMenuShortcut>
+                  {mac ? "⌘E" : "Ctrl+E"}
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <button
+            type="button"
+            data-testid="playback-range-clear"
+            aria-label="Let the range go"
+            aria-keyshortcuts="Escape"
+            title="Let the range go (Esc on the tracks)"
+            onClick={() => onRange?.(null, true)}
+            className={ICON_BUTTON}
+          >
+            <XIcon className="size-3.5" />
+          </button>
+        </div>
+      )}
       <Select
         value={playback.speed}
         onValueChange={(speed) => {
@@ -438,7 +637,13 @@ export function PlaybackBar({
         aria-label="Loop"
         aria-pressed={playback.looping}
         data-testid="playback-loop"
-        title={playback.looping ? "Looping: press to stop" : "Loop"}
+        title={
+          playback.looping
+            ? `Looping${hasRange ? " the range" : ""}: press to stop`
+            : hasRange
+              ? "Loop the range"
+              : "Loop"
+        }
         onClick={() => change({ looping: !playback.looping })}
         className={clsx(
           PILL_BUTTON,

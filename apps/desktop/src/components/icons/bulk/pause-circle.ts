@@ -1,0 +1,4 @@
+// Made from src/icons/bulk by bulk.test.ts. Do not edit: see src/icons/README.md.
+import { createIcon } from "../icon";
+
+export const PauseCircleIcon = /*#__PURE__*/ createIcon("pause-circle", [{"kind":"path","d":"M12 1.25C6.06294 1.25 1.25 6.06294 1.25 12C1.25 17.9371 6.06294 22.75 12 22.75C17.9371 22.75 22.75 17.9371 22.75 12C22.75 6.06294 17.9371 1.25 12 1.25Z","opacity":0.4,"evenOdd":true},{"kind":"path","d":"M9.5 7.75C9.91421 7.75 10.25 8.08579 10.25 8.5V15.5C10.25 15.9142 9.91421 16.25 9.5 16.25C9.08579 16.25 8.75 15.9142 8.75 15.5V8.5C8.75 8.08579 9.08579 7.75 9.5 7.75Z","opacity":1,"evenOdd":true},{"kind":"path","d":"M14.5 7.75C14.9142 7.75 15.25 8.08579 15.25 8.5V15.5C15.25 15.9142 14.9142 16.25 14.5 16.25C14.0858 16.25 13.75 15.9142 13.75 15.5V8.5C13.75 8.08579 14.0858 7.75 14.5 7.75Z","opacity":1,"evenOdd":true}]);

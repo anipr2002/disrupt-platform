@@ -25,7 +25,8 @@ import {
   useContext,
   useRef,
 } from "react";
-import { ArrowDown2Icon, CheckIcon } from "../icons/bulk.generated";
+import { ArrowDown2Icon } from "../icons/bulk/arrow-down-2";
+import { CheckIcon } from "../icons/bulk/check";
 import {
   DROPDOWN_ITEM,
   DROPDOWN_LABEL,

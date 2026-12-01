@@ -8,30 +8,28 @@ import type { Panel } from "@/lib/dashboard/layout";
 import type { SourceKind } from "@/panels/context";
 import { FOXGLOVE_NAMES } from "@/panels/names";
 import { type AnyPanel, panelsFor } from "@/panels/registry";
-import {
-  BarChartIcon,
-  BoxIcon,
-  BullMarketIcon,
-  CategoryIcon,
-  ChartActivityCircleNotificationIcon,
-  CircleClockIcon,
-  CodeScanerIcon,
-  Filter1Icon,
-  Filter2Icon,
-  GamingControllerIcon,
-  ImageIcon,
-  InfoCircleIcon,
-  LedgerBinderIcon,
-  LightbulbIcon,
-  MapMarkerLocationIcon,
-  PencilIcon,
-  SendIcon,
-  Share1Icon,
-  Share2Icon,
-  ShieldVerifyIcon,
-  SquareListIcon,
-  TransferHorizontalyIcon,
-} from "../icons/bulk.generated";
+import { BarChartIcon } from "../icons/bulk/bar-chart";
+import { BoxIcon } from "../icons/bulk/box";
+import { BullMarketIcon } from "../icons/bulk/bull-market";
+import { CategoryIcon } from "../icons/bulk/category";
+import { ChartActivityCircleNotificationIcon } from "../icons/bulk/chart-activity-circle-notification";
+import { CircleClockIcon } from "../icons/bulk/circle-clock";
+import { CodeScanerIcon } from "../icons/bulk/code-scaner";
+import { Filter1Icon } from "../icons/bulk/filter-1";
+import { Filter2Icon } from "../icons/bulk/filter-2";
+import { GamingControllerIcon } from "../icons/bulk/gaming-controller";
+import { ImageIcon } from "../icons/bulk/image";
+import { InfoCircleIcon } from "../icons/bulk/info-circle";
+import { LedgerBinderIcon } from "../icons/bulk/ledger-binder";
+import { LightbulbIcon } from "../icons/bulk/lightbulb";
+import { MapMarkerLocationIcon } from "../icons/bulk/map-marker-location";
+import { PencilIcon } from "../icons/bulk/pencil";
+import { SendIcon } from "../icons/bulk/send";
+import { Share1Icon } from "../icons/bulk/share-1";
+import { Share2Icon } from "../icons/bulk/share-2";
+import { ShieldVerifyIcon } from "../icons/bulk/shield-verify";
+import { SquareListIcon } from "../icons/bulk/square-list";
+import { TransferHorizontalyIcon } from "../icons/bulk/transfer-horizontaly";
 import { FLOATING, FOCUS } from "../ui/styles";
 
 /** A panel as the menu offers it, before it has an id. */

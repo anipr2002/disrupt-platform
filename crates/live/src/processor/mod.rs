@@ -88,6 +88,7 @@ mod log;
 mod map;
 mod plot;
 mod raw;
+mod scripts;
 mod signals;
 mod states;
 mod three_d;
@@ -107,6 +108,7 @@ use crate::source::SourceView;
 use crate::topic::Topic;
 
 pub use plot::LOAD_WHOLE_RANGE_MOST;
+pub use scripts::TAKE_MAGIC;
 
 /// Makes a processor, once, when the data link starts.
 pub type Make = fn(&Context) -> Arc<dyn Processor>;
@@ -145,6 +147,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("timeline", timeline::make),
     // Audio: raw audio's samples handed on to play, and its waveform per pixel.
     ("audio", audio::make),
+    // User scripts: their inputs handed to the page decoded, and the source's types.
+    ("user_scripts", scripts::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.

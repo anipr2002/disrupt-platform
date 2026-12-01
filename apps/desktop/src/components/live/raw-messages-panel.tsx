@@ -5,7 +5,7 @@ import { readLatest, type WireLatest } from "@/lib/live/bridge";
 import type { PanelData, PanelRestarts } from "@/lib/live/panel-data";
 import { clockText } from "@/lib/live/topics";
 import { openedFor } from "@/lib/live/tree";
-import { TriangleArrowRight2Icon } from "../icons/bulk.generated";
+import { TriangleArrowRight2Icon } from "../icons/bulk/triangle-arrow-right-2";
 import { NUMBER } from "../ui/styles";
 import { RawRenderer } from "./raw-renderer";
 

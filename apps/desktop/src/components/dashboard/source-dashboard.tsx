@@ -27,6 +27,7 @@ import { DashboardStore } from "@/lib/dashboard/store";
 import type { Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeTopic, PlotStatus, SourceKind } from "@/lib/live/bridge";
+import type { ComparedRecording } from "@/lib/live/compare";
 import {
   type SourcePanelData,
   type SourceSession,
@@ -41,11 +42,15 @@ import {
 } from "@/lib/live/panels";
 import { LAYOUT_FILE, saveText } from "@/lib/save-text";
 import type { PlotCursor } from "@/lib/scene/moment";
+import { browserIo } from "@/lib/user-scripts/browser-io";
+import { ScriptRuntime } from "@/lib/user-scripts/scripts-runtime";
+import { ScriptsStore, type UserNodes } from "@/lib/user-scripts/scripts-store";
 import type { SourceKind as PanelSourceKind } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
 import { PANELS } from "@/panels/list";
 import { findDefinition, titleOf } from "@/panels/registry";
-import { PlusIcon, XIcon } from "../icons/bulk.generated";
+import { PlusIcon } from "../icons/bulk/plus";
+import { XIcon } from "../icons/bulk/x";
 import { type LiveChosen, LivePicker } from "../live/live-picker";
 import { RawMessagesPanel } from "../live/raw-messages-panel";
 import { TimeStrip } from "../scene/time-strip";
@@ -58,6 +63,9 @@ import { DashboardSwitcher } from "./switcher";
 import { VariablesPopover } from "./variables-popover";
 
 const NO_VARIABLES: Variables = {};
+const NO_SCRIPTS: UserNodes = {};
+/** The panel the user scripts' runtime wants their inputs as. */
+const SCRIPTS_PANEL = "user-scripts";
 
 /** How often the engine is asked whether a dashboard changed. */
 const ASK_EVERY_MS = 1000;
@@ -113,9 +121,12 @@ export const SourceDashboard = forwardRef<
     pointerRef: React.RefObject<bigint | null>;
     /** The strip of time along the bottom, for a live source; files have a playback bar. */
     strip: boolean;
+    /** The recordings compared with the files open, for panels that draw from each. */
+    compared?: readonly ComparedRecording[];
   }
 >(function SourceDashboard(
   {
+    compared,
     link,
     session,
     kind,
@@ -283,6 +294,31 @@ export const SourceDashboard = forwardRef<
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
 
+  // ── User scripts: run while the dashboard shown has some ─────────────────────────
+  const scripts = useMemo(
+    () =>
+      new ScriptsStore(
+        () => new ScriptRuntime(browserIo(link, session.panel(SCRIPTS_PANEL))),
+      ),
+    [link, session],
+  );
+  useEffect(() => () => scripts.dispose(), [scripts]);
+  const userNodes = shown?.userNodes ?? NO_SCRIPTS;
+  useEffect(() => scripts.replace(userNodes), [scripts, userNodes]);
+  useEffect(
+    () => scripts.setGlobals(shown?.globalVariables ?? NO_VARIABLES),
+    [scripts, shown?.globalVariables],
+  );
+  scripts.onChange = (next) => {
+    if (!shownId) return;
+    store.change(shownId, (d) => {
+      const { userNodes: _, ...rest } = d;
+      return Object.keys(next).length > 0
+        ? { ...rest, userNodes: { ...next } }
+        : rest;
+    });
+  };
+
   const placedRef = useRef<Placed | null>(null);
   const cursorRef = useRef<PlotCursor | null>(null);
   const momentRef = useRef<HTMLSpanElement>(null);
@@ -406,8 +442,8 @@ export const SourceDashboard = forwardRef<
 
   const plottedIds = useMemo(() => [...idByName.values()], [idByName]);
   const source = useMemo(
-    () => ({ kind: PANEL_SOURCE[kind ?? "foxglove"], name }),
-    [kind, name],
+    () => ({ kind: PANEL_SOURCE[kind ?? "foxglove"], name, compared }),
+    [kind, name, compared],
   );
 
   const renderPanel = (panel: Panel) => {
@@ -543,6 +579,7 @@ export const SourceDashboard = forwardRef<
           onLayout={changeLayout}
           variables={shown?.globalVariables ?? NO_VARIABLES}
           onVariables={changeVariables}
+          scripts={scripts}
           focused={focused}
           onFocus={setFocused}
           maximised={maximised}

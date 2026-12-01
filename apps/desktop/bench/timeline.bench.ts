@@ -16,7 +16,10 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-const PAGE = "/?port=4845&token=timeline";
+const ENGINE_PORT = process.env.BENCH_TIMELINE_ENGINE_PORT ?? "4845";
+const PAGE = `/?port=${ENGINE_PORT}&token=timeline`;
+/** Whether the recording is compared with a second, as two runs are. */
+const COMPARE = process.env.BENCH_TIMELINE_COMPARE === "1";
 const FOLDER = process.env.BENCH_TIMELINE_FOLDER ?? "";
 
 function recording(): string {
@@ -32,7 +35,11 @@ function recording(): string {
 
 /** The engine's resident memory, in MB, by the process listening on its port. */
 function engineMb(): number {
-  const pid = execFileSync("lsof", ["-ti", "tcp:4845", "-sTCP:LISTEN"])
+  const pid = execFileSync("lsof", [
+    "-ti",
+    `tcp:${ENGINE_PORT}`,
+    "-sTCP:LISTEN",
+  ])
     .toString()
     .trim()
     .split("\n")[0];
@@ -68,16 +75,29 @@ test("the timeline on 1.3 million messages: first draw, frame gaps, memory", asy
   }
   const memoryBefore = engineMb();
 
-  // From the press to the first counts drawn, timed in the page.
+  // From the press to the first counts drawn, timed in the page: of the timeline
+  // summoned, or compared, of pressing Compare, which opens the second recording beside
+  // the first and the timeline with both.
+  if (COMPARE) {
+    await page.getByTestId("compare").click();
+    await page
+      .getByTestId("compare-paths")
+      .fill(process.env.BENCH_TIMELINE_COMPARE_FILE ?? file);
+  }
   const firstDrawMs = await page.evaluate(
-    () =>
+    (compare) =>
       new Promise<number>((resolve) => {
         const started = performance.now();
         const look = () => {
           const canvas = document.querySelector<HTMLCanvasElement>(
             '[data-testid="timeline-canvas"]',
           );
-          if (canvas && Number(canvas.dataset.answers ?? 0) > 0) {
+          const both =
+            !compare ||
+            document.querySelector(
+              '[data-testid="timeline-row"][data-topic^="//B/"]',
+            );
+          if (canvas && both && Number(canvas.dataset.answers ?? 0) > 0) {
             // The frame that draws them.
             requestAnimationFrame(() => resolve(performance.now() - started));
             return;
@@ -85,10 +105,15 @@ test("the timeline on 1.3 million messages: first draw, frame gaps, memory", asy
           requestAnimationFrame(look);
         };
         document
-          .querySelector<HTMLElement>('[data-testid="timeline-toggle"]')
+          .querySelector<HTMLElement>(
+            compare
+              ? '[data-testid="compare-open"]'
+              : '[data-testid="timeline-toggle"]',
+          )
           ?.click();
         requestAnimationFrame(look);
       }),
+    COMPARE,
   );
 
   // Every kind of track on, where the recording has it and the app draws it.
@@ -185,6 +210,7 @@ test("the timeline on 1.3 million messages: first draw, frame gaps, memory", asy
   const sorted = [...gaps].sort((a, b) => a - b);
   const result = {
     file: path.basename(file),
+    compared: COMPARE,
     on: extras,
     firstDrawMs: Number(firstDrawMs.toFixed(1)),
     frames: gaps.length,
@@ -198,7 +224,9 @@ test("the timeline on 1.3 million messages: first draw, frame gaps, memory", asy
   console.table(result);
   mkdirSync("bench-results", { recursive: true });
   writeFileSync(
-    "bench-results/timeline.json",
+    COMPARE
+      ? "bench-results/timeline-compare.json"
+      : "bench-results/timeline.json",
     `${JSON.stringify(result, null, 2)}\n`,
   );
   expect(gaps.length).toBeGreaterThan(30);

@@ -15,6 +15,7 @@ import {
   launchLine,
 } from "@/lib/live/launch";
 import { chooseRecordings, inDesktop } from "@/lib/live/open-files";
+import type { PlatformListing, RecordingFrom } from "@/lib/live/platform";
 import {
   BRIDGE_STATE_WORDS,
   type BridgeRow,
@@ -22,14 +23,13 @@ import {
   DEFAULT_ROSBRIDGE,
   type HomeWay,
 } from "@/lib/live/recent-bridges";
-import {
-  ChipsetCircuitIcon,
-  FolderIcon,
-  TransferHorizontalyIcon,
-  XIcon,
-} from "../icons/bulk.generated";
+import { ChipsetCircuitIcon } from "../icons/bulk/chipset-circuit";
+import { FolderIcon } from "../icons/bulk/folder";
+import { TransferHorizontalyIcon } from "../icons/bulk/transfer-horizontaly";
+import { XIcon } from "../icons/bulk/x";
 import { FOCUS, HAIRLINE, NUMBER, PRESS } from "../ui/styles";
 import { SECONDARY } from "../workbench/connect-form";
+import { ServerRecordings } from "./server-recordings";
 
 const FIELD = `h-8 min-w-0 flex-1 rounded-full bg-zinc-100 px-3.5 text-zinc-900 placeholder:text-zinc-400 ${FOCUS} data-quiet:focus-visible:ring-0`;
 const PRIMARY = `h-8 shrink-0 rounded-full bg-zinc-900 px-3.5 font-medium text-white hover:bg-zinc-700 disabled:opacity-60 ${PRESS} ${FOCUS}`;
@@ -182,15 +182,25 @@ function Problem({ text }: { text: string | null }) {
   );
 }
 
+/** Where a recording is opened from, as the choice above the field says it. */
+const RECORDING_FROM: { from: RecordingFrom; label: string }[] = [
+  { from: "files", label: "Files" },
+  { from: "server", label: "Server" },
+];
+
 /**
  * Recordings opened by path or URL, or, in the desktop app, chosen with the system's
- * dialog. Several open as one, merged by time. A browser hands over a dropped file's
- * name and never its place, so there the paths are typed.
+ * dialog, or picked from those a data platform server keeps. Several files open as one,
+ * merged by time. A browser hands over a dropped file's name and never its place, so
+ * there the paths are typed.
  */
 export function RecordingForm({
   onConnect,
   closes,
   autoFocus = true,
+  from = "files",
+  onFrom,
+  server,
 }: {
   /** Resolves once the engine is opening them; rejects saying why it cannot. */
   onConnect: (target: SourceTarget) => Promise<void>;
@@ -198,13 +208,22 @@ export function RecordingForm({
   closes: string | null;
   /** Whether the field takes the keyboard when shown. */
   autoFocus?: boolean;
+  /** Whether files or a server's recordings are offered. */
+  from?: RecordingFrom;
+  onFrom?: (from: RecordingFrom) => void;
+  /** Lists a server's recordings and opens one; without it, only files are offered. */
+  server?: {
+    list: (server: string, deviceId: string | null) => Promise<PlatformListing>;
+    open: (server: string, recording: string) => Promise<void>;
+  };
 }) {
   const [paths, setPaths] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const desktop = inDesktop();
-  useQuietFocus(field, null);
+  useQuietFocus(field, from);
+  const shown = server ? from : "files";
   const open = (chosen: string[]) => {
     setOpening(true);
     setProblem(null);
@@ -214,89 +233,133 @@ export function RecordingForm({
       )
       .finally(() => setOpening(false));
   };
+  const about =
+    shown === "server"
+      ? "Recordings a Disrupt platform server keeps, newest first. There is no sign-in yet, so a server answers only programs on its own computer."
+      : `MCAP, ROS 1 bags, ROS 2 .db3 and PX4 ULog, on this computer or at an http(s):// URL, one per line. Several open as one, merged by time.${
+          desktop
+            ? " Or drop them anywhere on the window."
+            : " Type the path: a browser cannot hand over where a dropped file is."
+        }`;
   return (
-    <form
-      className="mt-4"
-      aria-label="Open a recording"
-      onSubmit={(event) => {
-        event.preventDefault();
-        open(pathsOf(paths));
-      }}
-    >
-      <p className="mb-2 text-pretty text-zinc-500">
-        MCAP, ROS 1 bags, ROS 2 .db3 and PX4 ULog, on this computer or at an
-        http(s):// URL, one per line. Several open as one, merged by time.
-        {desktop
-          ? " Or drop them anywhere on the window."
-          : " Type the path: a browser cannot hand over where a dropped file is."}
-      </p>
-      <div className="flex items-start gap-2">
-        <textarea
-          ref={field}
-          data-testid="source-paths"
-          aria-label="Files or URLs"
-          value={paths}
-          // biome-ignore lint/a11y/noAutofocus: chosen to type a path
-          autoFocus={autoFocus}
-          rows={Math.min(4, Math.max(1, pathsOf(paths).length))}
-          placeholder="/data/run.mcap"
-          onChange={(event) => setPaths(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              event.currentTarget.form?.requestSubmit();
-            }
-          }}
-          onDrop={(event) => {
-            // Text dropped is kept; a dropped file is the window's to take.
-            const text = event.dataTransfer.getData("text/plain");
-            if (!text) return;
-            event.preventDefault();
-            setPaths((before) => [before, text].filter(Boolean).join("\n"));
-          }}
-          autoComplete="off"
-          spellCheck={false}
-          className={`${FIELD} min-h-8 resize-none rounded-2xl py-1.5 leading-5`}
-        />
-        {desktop && (
-          <button
-            type="button"
-            data-testid="choose-files"
-            disabled={opening}
-            onClick={() => {
-              chooseRecordings()
-                .then((chosen) => {
-                  if (chosen.length === 0) return;
-                  setPaths(chosen.join("\n"));
-                  open(chosen);
-                })
-                .catch((error: unknown) =>
-                  setProblem(
-                    error instanceof Error ? error.message : String(error),
-                  ),
-                );
-            }}
-            className={pathsOf(paths).length === 0 ? PRIMARY : SECONDARY}
+    <div className="mt-4">
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        {server && (
+          <div
+            role="radiogroup"
+            aria-label="Where the recording is"
+            className="flex gap-0.5"
           >
-            Choose files
-          </button>
+            {RECORDING_FROM.map((r) => (
+              // biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons, as elsewhere in the app
+              <button
+                key={r.from}
+                type="button"
+                role="radio"
+                aria-checked={shown === r.from}
+                data-testid={`recording-from-${r.from}`}
+                onClick={() => onFrom?.(r.from)}
+                className={clsx(
+                  "h-6 rounded-full px-2.5 text-[13px]",
+                  PRESS,
+                  FOCUS,
+                  shown === r.from
+                    ? "bg-zinc-100 font-medium text-zinc-900"
+                    : "text-zinc-500 hover:text-zinc-900",
+                )}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
         )}
-        <button
-          type="submit"
-          data-testid="bridge-connect"
-          disabled={opening || pathsOf(paths).length === 0}
-          className={
-            desktop && pathsOf(paths).length === 0
-              ? `${SECONDARY} disabled:opacity-60`
-              : PRIMARY
-          }
-        >
-          <MorphLabel>{opening ? "Opening" : "Open"}</MorphLabel>
-        </button>
+        <span className="text-pretty text-zinc-500">{about}</span>
       </div>
-      <Closes title={closes} />
-      <Problem text={problem} />
-    </form>
+      {shown === "server" && server ? (
+        <ServerRecordings
+          key="server"
+          list={server.list}
+          open={server.open}
+          closes={closes}
+          autoFocus={autoFocus}
+        />
+      ) : (
+        <form
+          aria-label="Open a recording"
+          onSubmit={(event) => {
+            event.preventDefault();
+            open(pathsOf(paths));
+          }}
+        >
+          <div className="flex items-start gap-2">
+            <textarea
+              ref={field}
+              data-testid="source-paths"
+              aria-label="Files or URLs"
+              value={paths}
+              // biome-ignore lint/a11y/noAutofocus: chosen to type a path
+              autoFocus={autoFocus}
+              rows={Math.min(4, Math.max(1, pathsOf(paths).length))}
+              placeholder="/data/run.mcap"
+              onChange={(event) => setPaths(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              onDrop={(event) => {
+                // Text dropped is kept; a dropped file is the window's to take.
+                const text = event.dataTransfer.getData("text/plain");
+                if (!text) return;
+                event.preventDefault();
+                setPaths((before) => [before, text].filter(Boolean).join("\n"));
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              className={`${FIELD} min-h-8 resize-none rounded-2xl py-1.5 leading-5`}
+            />
+            {desktop && (
+              <button
+                type="button"
+                data-testid="choose-files"
+                disabled={opening}
+                onClick={() => {
+                  chooseRecordings()
+                    .then((chosen) => {
+                      if (chosen.length === 0) return;
+                      setPaths(chosen.join("\n"));
+                      open(chosen);
+                    })
+                    .catch((error: unknown) =>
+                      setProblem(
+                        error instanceof Error ? error.message : String(error),
+                      ),
+                    );
+                }}
+                className={pathsOf(paths).length === 0 ? PRIMARY : SECONDARY}
+              >
+                Choose files
+              </button>
+            )}
+            <button
+              type="submit"
+              data-testid="bridge-connect"
+              disabled={opening || pathsOf(paths).length === 0}
+              className={
+                desktop && pathsOf(paths).length === 0
+                  ? `${SECONDARY} disabled:opacity-60`
+                  : PRIMARY
+              }
+            >
+              <MorphLabel>{opening ? "Opening" : "Open"}</MorphLabel>
+            </button>
+          </div>
+          <Closes title={closes} />
+          <Problem text={problem} />
+        </form>
+      )}
+    </div>
   );
 }
 

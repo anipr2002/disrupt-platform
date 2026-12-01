@@ -4,8 +4,8 @@
 //!
 //! Asked `{"paths":["/odom.pose.pose.position.x"]}`, it plots those paths for that panel
 //! from now on, in place of what the panel plotted before, and answers
-//! `{"plots":[{"path","signal","problem","loading"}]}`: the engine signal each path's
-//! numbers go to, named by the path with the source's name as its source, or null with
+//! `{"plots":[{"path","signal","problem","loading","played"}]}`: the engine signal each
+//! path's numbers go to, named by the path with the source's name as its source, or null with
 //! `problem` saying why it is not plotted. Asked `{"check":"/odom.pose.po"}`, it answers
 //! `{"problem":{"message","start","end"},"type_name","replace":[s,e],"suggestions":
 //! [{"text","detail"}]}`, as [`crate::path::check`] says, with offsets in UTF-16 units as
@@ -21,7 +21,9 @@
 //! From files, a path's whole range is read at once, as Foxglove's Plot does, on a
 //! thread of its own: the topic's blocks decompressed across cores by `disrupt_files`,
 //! the number read from each message by the compiled reader. `loading` is true until it
-//! is done. Messages played back are not read again.
+//! is done. Messages played back are not read again. A user script's output is not in
+//! the files, so it is read as it plays, and `played` says so: what the signal holds
+//! grows, and starts again from a seek.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +40,7 @@ use crate::problems::{Kind, Level, Problem};
 use crate::source::{Recorded, SourceView};
 use crate::topic::Topic;
 
-use super::{Answer, Asked, Context, Message, Panel, Processor, Restart};
+use super::{Answer, Asked, Context, Message, Panel, Processor, Restart, Why};
 
 /// Samples each path plotted from a live source keeps: ten minutes of a 1 kHz topic.
 pub const PLOT_CAPACITY: usize = 600_000;
@@ -370,6 +372,15 @@ impl Plot {
                 // read then: a `NaN` says so, as other sources mark a gap, so the plot
                 // leaves a gap there rather than drawing a line across it. Files are read
                 // whole, so they have no such stretch.
+                let whole = recording.is_some() && !topic.scripted;
+                // Read as a recording plays, it starts empty: what the signal held came
+                // from playing it before, and would make what plays now look late.
+                if recording.is_some() && !whole {
+                    if let Err(error) = self.engine.clear(signal) {
+                        tracing::warn!(path = %text, %error, "the engine refused to clear a plotted path");
+                    }
+                    since = None;
+                }
                 if recording.is_none()
                     && !unbroken
                     && let Some(last) = since
@@ -384,9 +395,9 @@ impl Plot {
                 }
                 let mut plotted =
                     Plotted::new(text.clone(), topic, signal, plan.read, plan.series, since);
-                plotted.whole = recording.is_some();
+                plotted.whole = whole;
                 let plotted = Arc::new(plotted);
-                if let Some(recording) = &recording {
+                if let Some(recording) = recording.as_ref().filter(|_| whole) {
                     load(
                         &plotted,
                         Arc::clone(recording),
@@ -434,6 +445,7 @@ impl Plot {
                         "signal": plotted.signal.0,
                         "problem": null,
                         "loading": plotted.loading(),
+                        "played": !plotted.whole && plotted.topic.scripted,
                     }),
                     Some(Err(why)) => json!({
                         "path": path,
@@ -575,8 +587,22 @@ impl Processor for Plot {
         }
     }
 
-    fn restart(&self, _: &Restart) {
+    fn restart(&self, restart: &Restart) {
         let mut state = lock(&self.state);
+        // A user script's output in a recording is read only as it plays, so a seek
+        // plays it again from the new time: what it held before is forgotten.
+        if restart.why == Why::Seek && self.source.recording().is_some() {
+            for entry in state.plots.values() {
+                if let Ok(plotted) = &entry.plotted
+                    && !plotted.whole
+                {
+                    if let Err(error) = self.engine.clear(plotted.signal) {
+                        tracing::warn!(path = %plotted.text, %error, "the engine refused to clear a plotted path");
+                    }
+                    lock(&plotted.running).last_t = None;
+                }
+            }
+        }
         self.replan(&mut state);
     }
 
@@ -637,7 +663,6 @@ mod tests {
 
     use super::*;
     use crate::path::plan;
-    use crate::processor::Why;
     use crate::processor::dispatch::Dispatch;
     use crate::source::{Board, Feed};
     use crate::topic::SchemaRef;
@@ -966,5 +991,64 @@ mod tests {
         assert_eq!(read.len(), 1000);
         assert_eq!((read[0].t_ns, read[0].value), (1_000, 0.0));
         assert_eq!((read[999].t_ns, read[999].value), (1_999, 999.0));
+    }
+
+    #[test]
+    fn scripted_topic_in_a_recording_should_be_read_as_played_and_again_after_a_seek() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("v.mcap");
+        crate::testing::write_mcap(&file, "/v", [(100, 1.0)]);
+        let engine = Arc::new(Engine::new(100));
+        let board = Arc::new(Board::default());
+        let feed = Feed {
+            board: Arc::clone(&board),
+            dispatch: Arc::new(Dispatch::start(Vec::new()).expect("starts")),
+        };
+        let recorded = crate::files::open_recorded(&[file.display().to_string()]).expect("opens");
+        let topics = crate::files::topics_of(&recorded);
+        feed.open(Some("v.mcap".into()), Some(Arc::new(recorded)), topics);
+        let output = crate::scripts::ScriptOutput {
+            topic: "/doubled".into(),
+            schema_name: "doubled".into(),
+            schema: Some(r#"{"type":"object","properties":{"data":{"type":"number"}}}"#.into()),
+        };
+        let scripted = crate::scripts::Scripted::new(1, &output);
+        let topic = Arc::clone(&scripted.topic);
+        feed.with_scripts(|scripts, _| scripts.insert(Arc::from("/doubled"), scripted));
+        let plot = make(&Context {
+            engine: Arc::clone(&engine),
+            source: SourceView::new(board),
+        });
+        let json = |t: u64, x: f64| Message {
+            topic: Arc::clone(&topic),
+            log_time: t,
+            received_ns: 0,
+            data: Bytes::from(format!(r#"{{"data":{x}}}"#)),
+        };
+
+        // Played before, when the same recording was open: what it left is forgotten.
+        let before = engine.signal("v.mcap", "/doubled.data", "", PLOT_CAPACITY);
+        engine.append(before, &[900], &[9.0]).expect("appends");
+
+        let answer = ask(&*plot, "a", json!({"paths": ["/doubled.data"]}));
+        let signal = SignalId(
+            u32::try_from(answer["plots"][0]["signal"].as_u64().expect("plotted")).expect("fits"),
+        );
+        plot.take(&[json(200, 2.0), json(300, 4.0)]);
+        let played = samples(&engine, signal);
+        plot.restart(&Restart {
+            why: Why::Seek,
+            at_ns: Some(100),
+            epoch: 2,
+        });
+        let cleared = samples(&engine, signal);
+        plot.take(&[json(150, 6.0)]);
+
+        assert_eq!(answer["plots"][0]["loading"], false, "{answer}");
+        assert_eq!(answer["plots"][0]["played"], true, "{answer}");
+        assert_eq!(signal, before);
+        assert_eq!(played, [2.0, 4.0]);
+        assert!(cleared.is_empty(), "{cleared:?}");
+        assert_eq!(samples(&engine, signal), [6.0]);
     }
 }

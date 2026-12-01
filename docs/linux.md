@@ -404,3 +404,10 @@ a virtual machine. On Linux, check:
   which the container does not yet copy from the app's environment). Check the host's
   topics appear, and that the container's distro (the host's ROS 2, else Jazzy) matters.
 - That a bridge started here stops when the app quits, including when it is killed.
+- A shut floating side panel is clipped with `overflow-x: clip` so pages do not scroll
+  sideways; check it in WebKitGTK.
+- User scripts' `blob:` workers, with `eval` and `importScripts` blocked inside them, were
+  checked in macOS WebKit only; check them on WebKitGTK and in a production build.
+- The platform's server stages uploads in its folder bucket and renames them through
+  `object_store`; check that on Linux, and the live spec's spawning of
+  `target/debug/disrupt-platform`.

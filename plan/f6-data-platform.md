@@ -10,6 +10,8 @@ What Foxglove's platform is made of, and what it sends to Foxglove even when a c
 hosts the data, is in `docs/foxglove.md`. This is the open equivalent, at the level of
 parts; it is designed in detail when F6 starts.
 
+**State (2026-12-01).** Started. Slice 1 is built: `disrupt-platform` (`crates/platform-server`, `platform-catalogue`, `platform-api`) with a SQLite catalogue and a folder as the bucket through `object_store`, plain MCAP uploads, recordings listed by device and time, byte ranges read in place by `crates/files`; the app points at a server, lists its recordings and opens one through the engine. Next slices, in order: (2) first tracks without reading the file (today the message indexes pull in 958 MB of a 1 GB recording through 1 MiB pages), MCAP metadata, non-MCAP conversion, coverage and filtered streams; (3) S3 and MinIO with presigned links, and Docker Compose; (4) sign-in through Better Auth, PostgreSQL and the audit log; (5) the uploader on robots; (6) Parquet columns and search; (7) teams, shared layouts, webhooks, SAML, Helm and the offline check.
+
 ## The parts
 
 | Part | What it does | Built on |

@@ -5111,6 +5111,83 @@ hours took two cores.
   likely have the same overflow (fix it in `side-panel.tsx`).
 - A JSON-encoded topic's schema needs `properties` for a message path into it to plot.
 
+## 2026-12-01: user scripts
+
+- The window's policy (`script-src 'self'`, `worker-src 'self' blob:`, no WebAssembly)
+  lets a worker made from a `blob:` URL run, while `eval`, `new Function` and
+  `importScripts` stay blocked inside it (checked in WebKit, not yet in a production
+  build). So scripts are compiled in the page by TypeScript's own compiler and each runs
+  in its own `blob:` worker, with `fetch`, `WebSocket` and the like removed.
+- TypeScript's compiler, not a stripper: only its type checker gives Foxglove's type
+  errors and the output's schema from the return type, which Plot needs to check paths
+  and the Image and 3D panels need to choose what to draw. The chunk is 3.6 MB (993 KB
+  gzipped), loaded only when a dashboard has a script; ES2022's declarations stripped of
+  comments are 132 KB. A compile takes 135 ms the first time and 5–51 ms after (Node); a
+  message costs about 0.2 µs in the script and 0.6 µs through the worker's runtime.
+- ROS 2 topics name types `std_msgs/msg/Float64` while the decoder names them
+  `std_msgs/Float64`: the types given to the compiler carry both names.
+- Opening the same recording again left a script's played samples in the engine
+  (`Engine::clear` now clears them on a seek); paused, the files player can stop one
+  message short of the moment it shows.
+
+## 2026-12-01: the reliability pass
+
+- A bridge sends each publisher's stored history as it finds that publisher, in clusters
+  up to about 680 ms after subscribing, past the rate's 300 ms settle window; a few
+  messages microseconds apart read as up to 1.27 million Hz. In a subscription's first
+  5 s, a short burst after 250 ms of silence is not counted (`crates/live/src/rate.rs`);
+  a real 1 kHz topic still reads 1 kHz.
+- A live plot page takes in about 2.3 MB/s of frames that WebKit copies to Playwright,
+  so a spec's round trips queue behind them: `reading-values.spec.ts`'s sweep went from
+  38 s to 15 s under load by reading once a step instead of three times.
+- Viam's frame system reads empty until a machine's parts are built: the offered
+  Overview dashboard now waits up to 15 s for frames instead of 3 s.
+- Subscribing to every topic of a bridge (the topic list does it for rates) starved video
+  on the same bridge: the publisher sent 30 fps, the panel got about 20, and the decoder
+  failed mid-GOP in 4 of 98 connects. The topic list now takes rates of light topics only
+  (pictures, video, clouds, grids, meshes and audio show theirs only while a panel takes
+  them, "—" until then): the video bridge sent 0.3 MB/s instead of 16–17 MB/s for the same
+  panel. Under load what reaches the panel follows what the starved publisher sends; the
+  decoder failures did not recur in 150 connects.
+- Build mode's keys typed together lost the second while the engine was slow to read the
+  configuration; keys now wait for build mode to come on.
+
+## 2026-12-01: icons and Turbopack's chunks
+
+- Turbopack kept the one `bulk.generated.ts` module whole in a chunk every page loads, so
+  the main screen shipped every icon used anywhere (55, over `check:bundle`'s 40); a barrel
+  of re-exports was kept whole too. One module per icon, imported icon by icon, gave the
+  main screen the 28 it shows (scripts 1,265.7 → 1,243.8 KB). The limit was crossed on
+  2026-11-30 by Home's three ways in and the Add panel menu's icons.
+
+## 2026-12-01: the platform's first slice
+
+- Uploading and indexing a 1.00 GB MCAP took 1.37 s (735 MB/s, debug build, loopback);
+  listing recordings 0.33 ms; opening one from the server 2.6 ms against 0.4 ms from disk.
+- First tracks from the server read 958 MB of the 1 GB file: `crates/files` fetches each
+  chunk's message index through 1 MiB pages, and chunks sit less than a page apart, so
+  nearly every page comes over. 381 ms on loopback, about 6 minutes at 20 Mbps. Before
+  recordings come from a server over a real network, either the server keeps all message
+  indexes as one object beside each recording, or `crates/files` reads small ranges
+  exactly (the platform's slice 2).
+
+## 2026-12-01: ranges, events and comparing recordings
+
+- MCAP has no event record, so events are read from metadata records carrying `start_ns`
+  or `start_time`, with `end_ns`/`end_time`, `duration_ns`/`duration`, or nothing for a
+  moment: a convention of ours. Events made in the app are kept beside the recording,
+  keyed by a hash of what the file holds, so moving or renaming it keeps them.
+- serde reads `null` as an absent `Option` field, so "let the range go" (`range_ns: null`)
+  was ignored until the request kept null and absent apart.
+- A compared recording's topics are named behind `//B` (`/imu` → `//B/imu`), which no ROS
+  name can contain; placing it happens in `crates/files`, so every processor works
+  unchanged. Two 1.3 M-message recordings compared drew their first counts in about
+  210 ms (one: about 150 ms), with zoom frame gaps of 17/18/21 ms (median/p95/worst).
+- The UI's `topicOfPath` cannot read Foxglove's quoted topics (`"a.b".x`); worth fixing.
+- Plot's legend values were emptied whenever a path's status changed and not asked for
+  again until the view moved; they are now asked for whenever the legend is redrawn.
+- Under heavy load Playwright's arrow-key stepping lost presses; specs step one press at
+  a time and wait for each to land.
 ## 2026-12-01: the coding agents' usage limits
 
 - Claude Code and Codex each report their plan's limits to a program that asks them,

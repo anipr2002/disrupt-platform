@@ -19,6 +19,10 @@ advance, all JSON:
 
 Each topic's schema says its one field, `at_ms`, so a path to it can be plotted.
 
+Three metadata records: two events (`lift`, a grasp from 3.000 s to 4.500 s, in
+nanoseconds; `dropout`, a fault from 7.250 s lasting 2.5 s, in seconds), and one that says
+no time and so is no event.
+
 Usage: uv run --with mcap==1.6.0 python -I make_timeline_recording.py out.mcap
 """
 
@@ -87,6 +91,11 @@ def access_units(stream):
         else:
             i += 1
     return [stream[a:b] for a, b in zip(starts, starts[1:] + [len(stream)])]
+
+
+def seconds(ns):
+    """`ns` as seconds in decimal, to the nanosecond."""
+    return f"{ns // 1_000_000_000}.{ns % 1_000_000_000:09d}"
 
 
 def main(path):
@@ -166,6 +175,24 @@ def main(path):
                 publish_time=t,
                 data=json.dumps(data).encode(),
             )
+        w.add_metadata(
+            "lift",
+            {
+                "start_ns": str(START_NS + 3_000 * MS),
+                "end_ns": str(START_NS + 4_500 * MS),
+                "type": "grasp",
+                "arm": "left",
+            },
+        )
+        w.add_metadata(
+            "dropout",
+            {
+                "start_time": seconds(START_NS + 7_250 * MS),
+                "duration": "2.5",
+                "type": "fault",
+            },
+        )
+        w.add_metadata("made by", {"script": "make_timeline_recording.py"})
         w.finish()
 
 

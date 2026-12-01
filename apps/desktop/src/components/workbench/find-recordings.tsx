@@ -24,7 +24,7 @@ import {
 } from "@/lib/workbench/find";
 import { canPlay, recordingTitle } from "@/lib/workbench/recordings";
 import { errorSentence } from "@/lib/workbench/sentence";
-import { TrashIcon } from "../icons/bulk.generated";
+import { TrashIcon } from "../icons/bulk/trash";
 import { formatNumber } from "../trace-panel/readout";
 import {
   Combobox,

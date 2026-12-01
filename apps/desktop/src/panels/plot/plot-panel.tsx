@@ -26,6 +26,7 @@ import {
 import { HAIRLINE, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import type { Reading } from "@/lib/datalink/client";
 import { decodeFrame, type Frame } from "@/lib/datalink/frame";
+import { inSlots } from "@/lib/live/compare";
 import { topicOfPath } from "@/lib/live/panel-data";
 import { clockText } from "@/lib/live/playback-time";
 import { rgb } from "@/lib/workbench/palette";
@@ -69,6 +70,11 @@ interface Status {
   signal: number | null;
   problem: string | null;
   loading: boolean;
+  /**
+   * Read as a recording plays rather than whole (a user script's output), so what it
+   * holds grows while the moment stands still.
+   */
+  played: boolean;
 }
 
 interface WireStatus {
@@ -76,6 +82,7 @@ interface WireStatus {
   signal: number | null;
   problem: string | null;
   loading: boolean;
+  played?: boolean;
 }
 
 interface WireSample {
@@ -122,9 +129,15 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     context.variables,
     typed.map((s) => s.path),
   );
+  // Recordings compared: each path drawn from each, as Foxglove's Plot does.
+  const compared = context.source.compared;
   const series = useMemo(
-    () => typed.map((s, i) => ({ ...s, path: resolved[i] ?? s.path })),
-    [typed, resolved],
+    () =>
+      inSlots(
+        typed.map((s, i) => ({ ...s, path: resolved[i] ?? s.path })),
+        compared ?? [],
+      ),
+    [typed, resolved, compared],
   );
   const seriesKey = JSON.stringify(series);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when they changed
@@ -157,6 +170,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
                     signal: p.signal,
                     problem: p.problem,
                     loading: p.loading,
+                    played: p.played === true,
                   },
                 ]),
               ),
@@ -184,6 +198,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     }[],
     paths: [] as (string | null)[],
     loading: false,
+    played: false,
     config,
   });
   drawRef.current = {
@@ -195,6 +210,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     }),
     paths: series.map((s) => s.path),
     loading: series.some((s) => statuses.get(s.path)?.loading === true),
+    played: series.some((s) => statuses.get(s.path)?.played === true),
     config,
   };
   const signalPath = useMemo(() => {
@@ -205,6 +221,13 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
   }, [statuses]);
   const signalPathRef = useRef(signalPath);
   signalPathRef.current = signalPath;
+  // A path's status changing renders its readout afresh, empty: its reading is asked
+  // again rather than taken as written.
+  const legendDrawn = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: counts each new set of statuses
+  const legendKey = useMemo(() => ++legendDrawn.current, [statuses]);
+  const legendKeyRef = useRef(legendKey);
+  legendKeyRef.current = legendKey;
 
   const ownView = useRef<View>({ spanNs: windowOf(config), endNs: null });
   const viewOf = () =>
@@ -319,8 +342,10 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         writeReadouts([]);
         return;
       }
-      const key = `${column.t0Ns}|${column.t1Ns}|${ids}`;
-      if (!run.readPacer.shouldRequest(key, false)) return;
+      const key = `${column.t0Ns}|${column.t1Ns}|${ids}|${legendKeyRef.current}`;
+      // A path read as a recording plays may gain its sample at the moment after it
+      // was asked, so it is asked again while it shows one.
+      if (!run.readPacer.shouldRequest(key, draw.played)) return;
       data
         .ask<{ readings: WireReading[] }>("signals", {
           read: {
@@ -361,7 +386,8 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
           const buckets = Math.max(1, Math.min(cols, MAX_BUCKETS));
           const key = `${spanNs}|${t1 ?? "live"}|${buckets}|${ids}`;
           // A recording's whole range is read in the background: asked again until done.
-          const following = (t1 === null && live) || draw.loading;
+          const following =
+            (t1 === null && live) || draw.loading || draw.played;
           if (run.pacer.shouldRequest(key, following)) {
             data
               .ask("signals", {
@@ -602,6 +628,14 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
               className="size-1.5 shrink-0 rounded-full"
               style={{ backgroundColor: s.color }}
             />
+            {s.slot && (
+              <span
+                data-testid="plot-slot"
+                className="shrink-0 rounded bg-zinc-100 px-1 text-[10px] font-medium text-zinc-600"
+              >
+                {s.slot}
+              </span>
+            )}
             <span className="truncate text-zinc-500">{s.label}</span>
             {why ? (
               <span

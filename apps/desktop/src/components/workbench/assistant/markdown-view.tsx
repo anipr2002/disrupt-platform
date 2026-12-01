@@ -3,7 +3,8 @@
 import { clsx } from "clsx";
 import { Fragment, type ReactNode, useState } from "react";
 import type { Align, Block, Inline } from "@/lib/workbench/markdown";
-import { CheckIcon, CopyIcon } from "../../icons/bulk.generated";
+import { CheckIcon } from "../../icons/bulk/check";
+import { CopyIcon } from "../../icons/bulk/copy";
 import { INLINE_CODE } from "../../ui/inline-code";
 import { ICON_BUTTON, NUMBER } from "../../ui/styles";
 

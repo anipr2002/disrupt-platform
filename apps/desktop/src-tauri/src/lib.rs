@@ -157,6 +157,11 @@ pub fn run() -> tauri::Result<()> {
                 Ok(data) => Dashboards::at(&data.join("dashboards")),
                 Err(_) => Dashboards::off(),
             });
+            // Without a data folder, no events can be made for recordings.
+            let events = Arc::new(match app.path().app_data_dir() {
+                Ok(data) => disrupt_datalink::EventBook::at(&data.join("events")),
+                Err(_) => disrupt_datalink::EventBook::off(),
+            });
             // Without a data folder, a bridge is asked once while the app runs.
             let checks = Arc::new(match app.path().app_data_dir() {
                 Ok(data) => disrupt_datalink::BridgeChecks::at(&data.join("bridge-checks")),
@@ -209,8 +214,14 @@ pub fn run() -> tauri::Result<()> {
                 });
                 let result = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => {
-                        disrupt_datalink::serve_remembering(link, listener, token.into(), checks)
-                            .await
+                        disrupt_datalink::serve_keeping(
+                            link,
+                            listener,
+                            token.into(),
+                            checks,
+                            events,
+                        )
+                        .await
                     }
                     Err(error) => Err(error),
                 };

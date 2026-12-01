@@ -11,14 +11,46 @@ use serde_json::Value as Json;
 
 use crate::act::{Called, Parameter, Published, Stopped};
 use crate::checks::BridgeChecks;
-use crate::files::{Files, Playback, PlaybackChange, PlayerStats};
+use crate::events::{self, Event, EventBook, EventError};
+use crate::files::{Compare, Files, Playback, PlaybackChange, PlayerStats};
 use crate::launch::Launcher;
 use crate::live::{Live, Protocol};
 use crate::path;
 use crate::problems::Problem;
 use crate::processor::dispatch::Dispatch;
-use crate::processor::{Answer, Asked, Context, Make, PROCESSORS, Panel, Processor};
-use crate::source::{Board, Feed, SourceView};
+use crate::processor::{Answer, Asked, Context, Make, Message, PROCESSORS, Panel, Processor};
+use crate::scripts::{self, ScriptMessage, ScriptOutput, Scripted};
+use crate::source::{Board, Compared, Feed, Recorded, SourceView};
+
+/// The name of the metadata record the app's own recordings say what they are of with
+/// (`disrupt_recorder`'s `ABOUT`), whose `machine` is the machine's address.
+const RECORDED_BY_THIS_APP: &str = "disrupt";
+
+/// The recordings of the slot whose topics are behind `prefix`: the first's for none.
+fn slot_of<'a>(recorded: &'a Recorded, prefix: &str) -> Vec<&'a disrupt_files::Recording> {
+    recorded
+        .files
+        .placings()
+        .filter(|(_, placing)| placing.prefix == prefix)
+        .map(|(recording, _)| recording)
+        .collect()
+}
+
+/// A recording's events, and what the data link needs to add the episodes of the
+/// machine it was made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingEvents {
+    /// Its events, by when they start.
+    pub events: Vec<Event>,
+    /// Whether events can be made here.
+    pub kept: bool,
+    /// The addresses of the machines the app's own recordings among the files were of.
+    pub machines: Vec<String>,
+    /// When the recordings start.
+    pub start_ns: u64,
+    /// When they end.
+    pub end_ns: u64,
+}
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -62,6 +94,9 @@ pub enum LiveError {
     /// Work meant for a thread of its own could not be given one.
     #[error("could not start work off the async threads: {0}")]
     Worker(String),
+    /// An event could not be read, made, changed or deleted.
+    #[error(transparent)]
+    Event(#[from] EventError),
 }
 
 /// Which kind of source it is.
@@ -166,6 +201,8 @@ pub struct Status {
     pub epoch: u64,
     /// For files, where playback is.
     pub playback: Option<Playback>,
+    /// The recordings compared with the files open, in their slots; none otherwise.
+    pub compared: Vec<Compared>,
     /// For a live source not connected: the attempts to reach it that failed since it
     /// was opened or lost, so a person can see it is still being tried.
     pub attempts: u32,
@@ -189,6 +226,7 @@ impl Status {
             problems: 0,
             epoch,
             playback: None,
+            compared: Vec::new(),
             attempts: 0,
             retry_ns: None,
         }
@@ -246,6 +284,7 @@ struct Hub {
     wants: Mutex<BTreeMap<Panel, BTreeSet<String>>>,
     next_viewer: AtomicU64,
     checks: Arc<BridgeChecks>,
+    events: Arc<EventBook>,
 }
 
 impl Hub {
@@ -287,7 +326,16 @@ impl Sources {
     /// As [`Sources::new`], remembering what each bridge says about itself in `checks`,
     /// so that a bridge is asked once.
     pub fn remembering(engine: Arc<Engine>, checks: Arc<BridgeChecks>) -> std::io::Result<Self> {
-        Self::build(engine, &[], checks)
+        Self::build(engine, &[], checks, Arc::new(EventBook::off()))
+    }
+
+    /// As [`Sources::remembering`], keeping the events made for recordings in `events`.
+    pub fn keeping(
+        engine: Arc<Engine>,
+        checks: Arc<BridgeChecks>,
+        events: Arc<EventBook>,
+    ) -> std::io::Result<Self> {
+        Self::build(engine, &[], checks, events)
     }
 
     /// As [`Sources::new`], with `extra` processors besides those in [`PROCESSORS`].
@@ -295,13 +343,19 @@ impl Sources {
         engine: Arc<Engine>,
         extra: &[(&'static str, Make)],
     ) -> std::io::Result<Self> {
-        Self::build(engine, extra, Arc::new(BridgeChecks::off()))
+        Self::build(
+            engine,
+            extra,
+            Arc::new(BridgeChecks::off()),
+            Arc::new(EventBook::off()),
+        )
     }
 
     fn build(
         engine: Arc<Engine>,
         extra: &[(&'static str, Make)],
         checks: Arc<BridgeChecks>,
+        events: Arc<EventBook>,
     ) -> std::io::Result<Self> {
         let board = Arc::new(Board::default());
         let context = Context {
@@ -322,6 +376,7 @@ impl Sources {
                 wants: Mutex::new(BTreeMap::new()),
                 next_viewer: AtomicU64::new(1),
                 checks,
+                events,
             }),
             launcher: Arc::new(Launcher::default()),
         })
@@ -374,14 +429,28 @@ impl Sources {
     /// first, and starts at their beginning, paused. Opening reads only each file's
     /// index where it has one, on a blocking thread.
     pub async fn open_files(&self, paths: Vec<String>) -> Result<Status, LiveError> {
+        self.compare_files(paths, Vec::new()).await
+    }
+
+    /// Opens recordings as [`Sources::open_files`] does, with each of `others` compared
+    /// with them, as Foxglove's comparison mode does: in a slot of its own (B, C, …), its
+    /// topics behind `//B`, placed to start with the first and slid by its offset
+    /// (`Status::compared` says where). Opening the same ones again with another offset
+    /// slides them.
+    pub async fn compare_files(
+        &self,
+        paths: Vec<String>,
+        others: Vec<Compare>,
+    ) -> Result<Status, LiveError> {
         if paths.is_empty() {
             return Err(LiveError::Files("Choose at least one file to open".into()));
         }
         let opening = paths.clone();
-        let recorded = tokio::task::spawn_blocking(move || crate::files::open_recorded(&opening))
-            .await
-            .map_err(|error| LiveError::Worker(error.to_string()))?
-            .map_err(LiveError::Files)?;
+        let recorded =
+            tokio::task::spawn_blocking(move || crate::files::open_compared(&opening, &others))
+                .await
+                .map_err(|error| LiveError::Worker(error.to_string()))?
+                .map_err(LiveError::Files)?;
         {
             let mut current = lock(&self.hub.current);
             if let Some(old) = current.take() {
@@ -414,13 +483,34 @@ impl Sources {
         status
     }
 
-    /// Every topic the source offers, by name.
+    /// Every topic the source offers, by name, and the topics user scripts write.
     pub fn topics(&self) -> Vec<TopicInfo> {
-        match lock(&self.hub.current).as_ref() {
+        let mut topics = match lock(&self.hub.current).as_ref() {
             Some(Current::Live(live)) => live.topics(),
             Some(Current::Files(files)) => files.topics(),
             None => Vec::new(),
-        }
+        };
+        let wanted = self.hub.feed.wanted();
+        let scripted: Vec<TopicInfo> = self.hub.feed.with_scripts(|scripts, offered| {
+            scripts
+                .iter()
+                .filter(|(name, _)| !offered.contains_key(*name))
+                .map(|(name, scripted)| TopicInfo {
+                    topic: name.to_string(),
+                    schema: scripted.topic.schema.clone(),
+                    encoding: scripted.topic.encoding.clone(),
+                    schema_encoding: scripted.topic.schema_encoding.clone(),
+                    problem: scripted.topic.decoder.as_ref().err().cloned(),
+                    subscribed: wanted.contains(&**name),
+                    rate_hz: None,
+                    messages: scripted.messages.load(Ordering::Relaxed),
+                })
+                .collect()
+        });
+        topics.retain(|topic| !scripted.iter().any(|s| s.topic == topic.topic));
+        topics.extend(scripted);
+        topics.sort_by(|a, b| a.topic.cmp(&b.topic));
+        topics
     }
 
     /// What the app knows is wrong: the source's own problems, then the panels'.
@@ -439,6 +529,105 @@ impl Sources {
         let topics = self.view().topics();
         let references: Vec<_> = topics.iter().map(|topic| topic.reference()).collect();
         path::check(text, &references)
+    }
+
+    /// The recordings open, their paths, and what the first's events are kept by.
+    fn recording(&self) -> Result<(Arc<Recorded>, Vec<String>, String), LiveError> {
+        match lock(&self.hub.current).as_ref() {
+            Some(Current::Files(files)) => {
+                let recorded = Arc::clone(files.recorded());
+                let paths = files.paths().to_vec();
+                let key = events::recording_key(&slot_of(&recorded, ""));
+                Ok((recorded, paths, key))
+            }
+            Some(Current::Live(_)) => Err(LiveError::NotOffered(
+                "A live source has no events: they are kept with a recording".into(),
+            )),
+            None => Err(LiveError::NotConnected),
+        }
+    }
+
+    /// The events of the recordings open: those they carry in their metadata records,
+    /// then those made here, each by when it starts; a recording compared's in its slot,
+    /// on the first's clock. And the machines the first's own recordings say they were
+    /// made of, with its time, for the episodes marked on them. Reads the files' metadata
+    /// records and the events files, so blocks.
+    pub fn events(&self) -> Result<RecordingEvents, LiveError> {
+        let (recorded, _paths, key) = self.recording()?;
+        let read = |group: &[&disrupt_files::Recording]| {
+            let mut records = Vec::new();
+            for recording in group {
+                records.extend(
+                    recording
+                        .metadata()
+                        .map_err(|error| LiveError::Files(error.to_string()))?,
+                );
+            }
+            Ok::<_, LiveError>(records)
+        };
+        let first = slot_of(&recorded, "");
+        let records = read(&first)?;
+        let mut all = events::in_metadata(&records);
+        all.extend(self.hub.events.kept(&key)?);
+        for compared in &recorded.compared {
+            let group = slot_of(&recorded, &compared.prefix);
+            let place = |event: Event| event.placed(&compared.slot, compared.shift_ns);
+            all.extend(events::in_metadata(&read(&group)?).into_iter().map(place));
+            let kept = self.hub.events.kept(&events::recording_key(&group))?;
+            all.extend(kept.into_iter().map(place));
+        }
+        all.sort_by_key(|event| (event.start_ns, event.end_ns));
+        let machines = records
+            .iter()
+            .filter(|record| record.name == RECORDED_BY_THIS_APP)
+            .filter_map(|record| record.metadata.get("machine").cloned())
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
+        let times = first.iter().filter_map(|r| r.summary().time.as_ref());
+        let start_ns = times.clone().map(|t| *t.start()).min().unwrap_or(0);
+        let end_ns = times.map(|t| *t.end()).max().unwrap_or(0);
+        Ok(RecordingEvents {
+            events: all,
+            kept: self.hub.events.keeps(),
+            machines,
+            start_ns,
+            end_ns,
+        })
+    }
+
+    /// Makes an event of the recordings open (`id` none), or changes the one made here
+    /// with `id`. Blocks.
+    pub fn save_event(
+        &self,
+        id: Option<&str>,
+        start_ns: u64,
+        end_ns: u64,
+        metadata: BTreeMap<String, String>,
+    ) -> Result<Event, LiveError> {
+        let (recorded, paths, key) = self.recording()?;
+        let (start, end) = recorded
+            .time
+            .as_ref()
+            .map_or((0, 0), |time| (*time.start(), *time.end()));
+        let about = events::About {
+            files: paths
+                .iter()
+                .map(|path| path.rsplit('/').next().unwrap_or(path).to_owned())
+                .collect(),
+            start_ns: start,
+            end_ns: end,
+        };
+        Ok(self
+            .hub
+            .events
+            .save(&key, &about, id, start_ns, end_ns, metadata)?)
+    }
+
+    /// Deletes the event made here with `id`. Blocks.
+    pub fn delete_event(&self, id: &str) -> Result<(), LiveError> {
+        let (_recorded, _paths, key) = self.recording()?;
+        Ok(self.hub.events.delete(&key, id)?)
     }
 
     /// Moves playback of the files open: plays, pauses, seeks, changes speed, loops.
@@ -588,6 +777,89 @@ impl Viewer {
         self.hub.wanted_changed();
     }
 
+    /// Replaces the output topics this renderer's user scripts write
+    /// ([`crate::scripts`]); none takes them all back. Answers each in turn: taken, or
+    /// why not (a topic the source offers itself, or another renderer's script writes).
+    /// An output said again as it was keeps its topic, so panels reading it carry on.
+    pub fn set_scripts(&self, outputs: &[ScriptOutput]) -> Vec<Result<(), String>> {
+        let viewer = self.id;
+        self.hub.feed.with_scripts(|scripts, offered| {
+            scripts.retain(|name, scripted| {
+                scripted.viewer != viewer || outputs.iter().any(|o| *o.topic == **name)
+            });
+            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            outputs
+                .iter()
+                .map(|output| {
+                    if let Some(why) = scripts::malformed(output) {
+                        return Err(why);
+                    }
+                    if !seen.insert(&output.topic) {
+                        return Err(format!("Output \"{}\" must be unique", output.topic));
+                    }
+                    if offered.contains_key(output.topic.as_str()) {
+                        return Err(format!(
+                            "Output topic \"{}\" is already present in the data source",
+                            output.topic
+                        ));
+                    }
+                    match scripts.get(output.topic.as_str()) {
+                        Some(scripted) if scripted.viewer != viewer => Err(format!(
+                            "Output \"{}\" is written by a script in another window",
+                            output.topic
+                        )),
+                        Some(scripted) if scripted.same(output) => Ok(()),
+                        _ => {
+                            scripts.insert(
+                                Arc::from(output.topic.as_str()),
+                                Scripted::new(viewer, output),
+                            );
+                            Ok(())
+                        }
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// Hands what this renderer's scripts returned to every processor, as messages of
+    /// their output topics, if the processors have not started over since `epoch` (the
+    /// epoch their inputs were sent in). Gives how many were handed on; a message for a
+    /// topic this renderer's scripts do not write, or that no panel wants, is not.
+    pub fn script_messages(&self, epoch: u64, messages: Vec<ScriptMessage>) -> usize {
+        if messages.is_empty() || epoch != self.hub.feed.epoch() {
+            return 0;
+        }
+        let viewer = self.id;
+        let wanted = self.hub.feed.wanted();
+        let received_ns = now_ns();
+        let batch: Vec<Message> = self.hub.feed.with_scripts(|scripts, offered| {
+            messages
+                .into_iter()
+                .filter_map(|message| {
+                    let scripted = scripts.get(message.topic.as_str())?;
+                    if scripted.viewer != viewer
+                        || offered.contains_key(message.topic.as_str())
+                        || !wanted.contains(&message.topic)
+                    {
+                        return None;
+                    }
+                    let data = serde_json::to_vec(&message.message).ok()?;
+                    scripted.messages.fetch_add(1, Ordering::Relaxed);
+                    Some(Message {
+                        topic: Arc::clone(&scripted.topic),
+                        log_time: message.log_time,
+                        received_ns,
+                        data: bytes::Bytes::from(data),
+                    })
+                })
+                .collect()
+        });
+        let handed = batch.len();
+        self.hub.feed.deliver(&batch);
+        handed
+    }
+
     /// Asks `processor` for panel `panel`, on a blocking thread. Gives the source's epoch
     /// as it was when asked, with the answer.
     pub async fn ask(
@@ -641,6 +913,235 @@ impl Drop for Viewer {
         for panel in &gone {
             self.hub.feed.dispatch.forget(panel);
         }
+        let viewer = self.id;
+        self.hub
+            .feed
+            .with_scripts(|scripts, _| scripts.retain(|_, scripted| scripted.viewer != viewer));
         self.hub.wanted_changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// A processor that keeps every message it is given, by topic and log time.
+    #[derive(Default)]
+    struct Spy(Mutex<Vec<(String, u64, Vec<u8>)>>);
+
+    static SEEN: std::sync::OnceLock<Arc<Spy>> = std::sync::OnceLock::new();
+
+    impl Processor for Spy {
+        fn take(&self, messages: &[Message]) {
+            lock(&self.0).extend(
+                messages
+                    .iter()
+                    .map(|m| (m.topic.name.to_string(), m.log_time, m.data.to_vec())),
+            );
+        }
+
+        fn ask(&self, _: &Asked<'_>) -> Result<Answer, String> {
+            Ok(Answer::Json(Json::Null))
+        }
+    }
+
+    fn spy(_: &Context) -> Arc<dyn Processor> {
+        Arc::clone(SEEN.get_or_init(Arc::default)) as Arc<dyn Processor>
+    }
+
+    fn sources() -> Sources {
+        Sources::with_processors(Arc::new(Engine::new(100)), &[("spy", spy)]).expect("starts")
+    }
+
+    fn output(topic: &str, schema_name: &str) -> ScriptOutput {
+        ScriptOutput {
+            topic: topic.to_owned(),
+            schema_name: schema_name.to_owned(),
+            schema: Some(r#"{"type":"object","properties":{"data":{"type":"number"}}}"#.into()),
+        }
+    }
+
+    fn returned(topic: &str, log_time: u64, data: f64) -> ScriptMessage {
+        ScriptMessage {
+            topic: topic.to_owned(),
+            log_time,
+            message: json!({ "data": data }),
+        }
+    }
+
+    /// Waits a while for the spy to have been given a message of `topic` at `log_time`.
+    fn seen(topic: &str, log_time: u64) -> Option<Vec<u8>> {
+        seen_within(topic, log_time, Duration::from_secs(2))
+    }
+
+    fn seen_within(topic: &str, log_time: u64, within: Duration) -> Option<Vec<u8>> {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            let found = SEEN.get().and_then(|spy| {
+                lock(&spy.0)
+                    .iter()
+                    .find(|(t, at, _)| t == topic && *at == log_time)
+                    .map(|(_, _, data)| data.clone())
+            });
+            if found.is_some() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn script_output_should_be_listed_as_a_topic_of_its_schema() {
+        let sources = sources();
+        let viewer = sources.viewer();
+
+        let taken = viewer.set_scripts(&[output("/listed", "doubled")]);
+
+        assert_eq!(taken, vec![Ok(())]);
+        let listed = sources.topics();
+        let topic = listed
+            .iter()
+            .find(|t| t.topic == "/listed")
+            .expect("listed");
+        assert_eq!(
+            (
+                topic.schema.as_str(),
+                topic.encoding.as_str(),
+                topic.problem.as_deref()
+            ),
+            ("doubled", "json", None)
+        );
+        assert!(sources.view().topic("/listed").is_some_and(|t| t.scripted));
+    }
+
+    #[test]
+    fn script_output_said_again_as_it_was_should_keep_its_topic() {
+        let sources = sources();
+        let viewer = sources.viewer();
+        viewer.set_scripts(&[output("/kept", "doubled")]);
+        let before = sources.view().topic("/kept").expect("there");
+
+        viewer.set_scripts(&[output("/kept", "doubled")]);
+        let same = sources.view().topic("/kept").expect("there");
+        viewer.set_scripts(&[output("/kept", "tripled")]);
+        let changed = sources.view().topic("/kept").expect("there");
+
+        assert!(Arc::ptr_eq(&before, &same));
+        assert!(!Arc::ptr_eq(&before, &changed));
+        assert_eq!(changed.schema, "tripled");
+    }
+
+    #[test]
+    fn script_output_should_be_refused_when_written_twice_or_by_another_window() {
+        let sources = sources();
+        let one = sources.viewer();
+        let other = sources.viewer();
+        one.set_scripts(&[output("/mine", "a")]);
+
+        let twice = one.set_scripts(&[output("/mine", "a"), output("/mine", "a")]);
+        let theirs = other.set_scripts(&[output("/mine", "a")]);
+
+        assert_eq!(
+            twice[1].as_ref().err().map(String::as_str),
+            Some("Output \"/mine\" must be unique")
+        );
+        assert!(
+            theirs[0]
+                .as_ref()
+                .is_err_and(|why| why.contains("another window"))
+        );
+    }
+
+    #[tokio::test]
+    async fn script_output_should_be_refused_when_the_source_offers_its_topic() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("v.mcap");
+        crate::testing::write_mcap(&file, "/v", [(1, 1.0)]);
+        let sources = sources();
+        sources
+            .open_files(vec![file.display().to_string()])
+            .await
+            .expect("opens");
+
+        let taken = sources.viewer().set_scripts(&[output("/v", "doubled")]);
+
+        assert_eq!(
+            taken,
+            vec![Err(
+                "Output topic \"/v\" is already present in the data source".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn scripts_should_go_with_their_window() {
+        let sources = sources();
+        let viewer = sources.viewer();
+        viewer.set_scripts(&[output("/gone", "a")]);
+
+        drop(viewer);
+
+        assert!(sources.view().topic("/gone").is_none());
+        assert!(!sources.topics().iter().any(|t| t.topic == "/gone"));
+    }
+
+    #[test]
+    fn script_messages_should_reach_every_processor_while_a_panel_wants_the_topic() {
+        let sources = sources();
+        let viewer = sources.viewer();
+        viewer.set_scripts(&[output("/delivered", "doubled")]);
+        viewer.want("plot", vec!["/delivered".into()]);
+        let epoch = sources.status().epoch;
+
+        let handed = viewer.script_messages(epoch, vec![returned("/delivered", 42, 8.0)]);
+
+        assert_eq!(handed, 1);
+        assert_eq!(
+            seen("/delivered", 42).as_deref(),
+            Some(&br#"{"data":8.0}"#[..])
+        );
+        let listed = sources.topics();
+        let topic = listed
+            .iter()
+            .find(|t| t.topic == "/delivered")
+            .expect("listed");
+        assert!(topic.subscribed);
+        assert_eq!(topic.messages, 1);
+    }
+
+    #[test]
+    fn script_messages_should_be_dropped_after_the_processors_started_over() {
+        let sources = sources();
+        let viewer = sources.viewer();
+        viewer.set_scripts(&[output("/stale", "doubled")]);
+        viewer.want("plot", vec!["/stale".into()]);
+        let epoch = sources.status().epoch;
+
+        let handed = viewer.script_messages(epoch + 1, vec![returned("/stale", 7, 1.0)]);
+
+        assert_eq!(handed, 0);
+        assert_eq!(seen_within("/stale", 7, Duration::from_millis(200)), None);
+    }
+
+    #[test]
+    fn script_messages_should_not_be_handed_on_unwanted_or_for_another_windows_topic() {
+        let sources = sources();
+        let one = sources.viewer();
+        let other = sources.viewer();
+        one.set_scripts(&[output("/unwanted", "a"), output("/theirs", "a")]);
+        other.want("plot", vec!["/theirs".into()]);
+        let epoch = sources.status().epoch;
+
+        let handed = other.script_messages(
+            epoch,
+            vec![returned("/unwanted", 1, 1.0), returned("/theirs", 2, 2.0)],
+        );
+
+        assert_eq!(handed, 0);
     }
 }
