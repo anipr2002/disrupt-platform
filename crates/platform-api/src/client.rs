@@ -165,7 +165,11 @@ impl Client {
         self.read(response)
     }
 
-    fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, ClientError> {
+    fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, ClientError> {
         let json = serde_json::to_string(body).map_err(|error| ClientError::Malformed {
             address: self.base.clone(),
             why: error.to_string(),

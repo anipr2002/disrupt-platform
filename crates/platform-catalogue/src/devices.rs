@@ -157,9 +157,9 @@ impl Catalogue {
 
     /// Every device, by name.
     pub fn devices(&self) -> Result<Vec<DeviceRow>, CatalogueError> {
-        let mut statement = self
-            .db
-            .prepare_cached(&format!("SELECT {DEVICE_COLUMNS} FROM devices ORDER BY name"))?;
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {DEVICE_COLUMNS} FROM devices ORDER BY name"
+        ))?;
         let rows = statement.query_map([], device_of)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -167,7 +167,7 @@ impl Catalogue {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::unwrap_used, reason = "tests")]
+    #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
 
@@ -242,7 +242,12 @@ mod tests {
             catalogue.add_device(&named(name)).unwrap();
         }
 
-        let names: Vec<String> = catalogue.devices().unwrap().into_iter().map(|d| d.name).collect();
+        let names: Vec<String> = catalogue
+            .devices()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
 
         assert_eq!(names, ["arm", "rover-1", "rover-2"]);
     }

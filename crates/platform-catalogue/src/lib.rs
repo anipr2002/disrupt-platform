@@ -33,8 +33,8 @@ use rusqlite::Connection;
 
 pub use devices::{DeviceFilter, DeviceRow, NewDevice, valid_device_name};
 pub use recordings::{
-    AttachmentEntry, ChannelEntry, ChunkEntry, Index, MetadataEntry, NewRecording,
-    RecordingFilter, RecordingRow, SchemaEntry, Sort, TopicFilter, TopicRow, UploadRow,
+    AttachmentEntry, ChannelEntry, ChunkEntry, Index, MetadataEntry, NewRecording, RecordingFilter,
+    RecordingRow, SchemaEntry, Sort, TopicFilter, TopicRow, UploadRow,
 };
 
 /// Why the catalogue refused or failed.
@@ -137,7 +137,7 @@ fn unstored(n: i64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::unwrap_used, reason = "tests")]
+    #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
 
@@ -158,7 +158,10 @@ mod tests {
     #[test]
     fn a_time_past_what_sqlite_holds_should_be_refused() {
         assert!(stored(u64::MAX).is_err());
-        assert_eq!(stored(1_700_000_000_000_000_000).unwrap(), 1_700_000_000_000_000_000);
+        assert_eq!(
+            stored(1_700_000_000_000_000_000).unwrap(),
+            1_700_000_000_000_000_000
+        );
     }
 
     #[test]
@@ -178,7 +181,12 @@ mod tests {
 
         let again = Catalogue::open(&path).unwrap();
 
-        let names: Vec<String> = again.devices().unwrap().into_iter().map(|d| d.name).collect();
+        let names: Vec<String> = again
+            .devices()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(names, ["rover-1"]);
     }

@@ -126,7 +126,11 @@ pub(crate) fn migrate(db: &Connection) -> Result<(), CatalogueError> {
     for (at, statements) in VERSIONS.iter().enumerate().skip(done) {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(statements)?;
-        tx.pragma_update(None, "user_version", i64::try_from(at + 1).unwrap_or(i64::MAX))?;
+        tx.pragma_update(
+            None,
+            "user_version",
+            i64::try_from(at + 1).unwrap_or(i64::MAX),
+        )?;
         tx.commit()?;
     }
     Ok(())
@@ -134,7 +138,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<(), CatalogueError> {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::unwrap_used, reason = "tests")]
+    #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
 

@@ -1,0 +1,195 @@
+//! The data platform's server, the open equivalent of Foxglove's data platform (its
+//! routes are listed in `src/routes.rs`): one program, with a catalogue (`disrupt-platform-catalogue`)
+//! and a bucket.
+//!
+//! - **Uploads.** `POST /v1/data/upload` hands out a link, as Foxglove's does, and the
+//!   file sent to it whole goes straight into the bucket as it arrives, then its MCAP
+//!   summary (topics, schemas, time range, chunk offsets) is read by two range reads and
+//!   kept in the catalogue. A file that is not an MCAP file with a summary is refused,
+//!   saying why, and nothing of it is kept.
+//! - **Recordings are read in place.** A recording is stored exactly as it was sent, and
+//!   served by range requests (`/v1/recordings/{id}/bytes/{name}`), so the app reads it
+//!   as it reads any MCAP file over HTTP (`disrupt-files`): its summary, then only the
+//!   chunks wanted. `POST /v1/data/stream` says where.
+//! - **The bucket** is a folder (`<data>/bucket`) through `object_store`, which also
+//!   speaks S3, GCS and Azure Blob, so a bucket elsewhere takes the same code.
+//! - **The catalogue** is SQLite, in `<data>/catalogue.sqlite3`.
+//!
+//! There is no sign-in yet, so the server listens only on a loopback address and answers
+//! only programs on its own computer ([`ServerError::NotLoopback`]). Nothing it does
+//! reaches beyond the folder it is given.
+
+pub mod cli;
+mod index;
+mod range;
+mod routes;
+mod time;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use disrupt_platform_catalogue::{Catalogue, CatalogueError};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use object_store::local::LocalFileSystem;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+use crate::routes::Shared;
+
+/// How long a client may take to send a request's headers.
+const HEADERS_WITHIN: Duration = Duration::from_secs(30);
+
+/// How the server is run.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Where it listens: a loopback address until sign-in exists. Port 0 takes any free
+    /// port; [`Running::address`] says which.
+    pub listen: SocketAddr,
+    /// The folder it keeps everything in: the catalogue and the bucket. Made if missing.
+    pub data: PathBuf,
+}
+
+/// Why the server could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum ServerError {
+    /// It was asked to listen beyond this computer.
+    #[error(
+        "{0} is not this computer's own address: until sign-in exists, the server listens only on 127.0.0.1 or [::1], so nothing on the network can reach recordings with no one signed in"
+    )]
+    NotLoopback(SocketAddr),
+    /// Its folder could not be made or used.
+    #[error("cannot keep data in {path}: {why}")]
+    Folder {
+        /// The folder.
+        path: PathBuf,
+        /// What went wrong.
+        why: String,
+    },
+    /// The catalogue could not be opened.
+    #[error(transparent)]
+    Catalogue(#[from] CatalogueError),
+    /// It could not listen.
+    #[error("cannot listen on {address}: {why}")]
+    Listen {
+        /// The address.
+        address: SocketAddr,
+        /// What went wrong.
+        why: String,
+    },
+}
+
+/// A server running on tokio, until [`Running::stop`].
+#[derive(Debug)]
+pub struct Running {
+    address: SocketAddr,
+    stop: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+}
+
+impl Running {
+    /// Where it listens.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Its base URL, such as `http://127.0.0.1:4890`.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// Stops taking connections; requests under way finish on their own tasks.
+    pub async fn stop(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        let _ = (&mut self.task).await;
+    }
+
+    /// Waits until it stops, which is never unless it fails.
+    pub async fn wait(self) {
+        let _ = self.task.await;
+    }
+}
+
+/// Opens the catalogue and the bucket in `config.data` and starts listening.
+pub async fn start(config: Config) -> Result<Running, ServerError> {
+    if !config.listen.ip().is_loopback() {
+        return Err(ServerError::NotLoopback(config.listen));
+    }
+    let folder = |why: std::io::Error| ServerError::Folder {
+        path: config.data.clone(),
+        why: why.to_string(),
+    };
+    let bucket_folder = config.data.join("bucket");
+    std::fs::create_dir_all(&bucket_folder).map_err(folder)?;
+    let catalogue_file = config.data.join("catalogue.sqlite3");
+    let catalogue = tokio::task::spawn_blocking(move || Catalogue::open(&catalogue_file))
+        .await
+        .map_err(|e| ServerError::Folder {
+            path: config.data.clone(),
+            why: e.to_string(),
+        })??;
+    let bucket =
+        LocalFileSystem::new_with_prefix(&bucket_folder).map_err(|e| ServerError::Folder {
+            path: bucket_folder.clone(),
+            why: e.to_string(),
+        })?;
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .map_err(|e| ServerError::Listen {
+            address: config.listen,
+            why: e.to_string(),
+        })?;
+    let address = listener.local_addr().map_err(|e| ServerError::Listen {
+        address: config.listen,
+        why: e.to_string(),
+    })?;
+    let shared = Arc::new(Shared {
+        catalogue: Mutex::new(catalogue),
+        bucket: Arc::new(bucket),
+        address: address.to_string(),
+    });
+    let (stop, stopped) = oneshot::channel();
+    let task = tokio::spawn(accept(listener, shared, stopped));
+    Ok(Running {
+        address,
+        stop: Some(stop),
+        task,
+    })
+}
+
+async fn accept(listener: TcpListener, shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
+    loop {
+        let (stream, peer) = tokio::select! {
+            _ = &mut stopped => return,
+            accepted = listener.accept() => match accepted {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    // Out of file handles, say: wait rather than spin, then carry on.
+                    tracing::debug!(%error, "accepting a connection failed");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+        };
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let served = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADERS_WITHIN)
+                .serve_connection(
+                    TokioIo::new(stream),
+                    service_fn(move |request| routes::respond(Arc::clone(&shared), request)),
+                )
+                .await;
+            if let Err(error) = served {
+                tracing::debug!(%peer, %error, "connection ended");
+            }
+        });
+    }
+}

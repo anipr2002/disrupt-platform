@@ -338,8 +338,9 @@ fn pack(indexes: &BTreeMap<u16, u64>) -> Vec<u8> {
 
 /// Packed message indexes, back as they were.
 fn unpack(bytes: &[u8]) -> BTreeMap<u16, u64> {
-    bytes
-        .chunks_exact(10)
+    let (pairs, _) = bytes.as_chunks::<10>();
+    pairs
+        .iter()
         .map(|pair| {
             let (channel, offset) = pair.split_at(2);
             (
@@ -372,11 +373,7 @@ fn recording_of(row: &Row<'_>) -> rusqlite::Result<RecordingRow> {
 }
 
 /// `WHERE` conditions for a device, appended with their values.
-fn device_condition(
-    device: &DeviceFilter,
-    conditions: &mut Vec<String>,
-    values: &mut Vec<Value>,
-) {
+fn device_condition(device: &DeviceFilter, conditions: &mut Vec<String>, values: &mut Vec<Value>) {
     match device {
         DeviceFilter::Any => {}
         DeviceFilter::Without => conditions.push("r.device_id IS NULL".into()),
@@ -609,7 +606,10 @@ impl Catalogue {
     }
 
     /// The recordings `filter` asks for, in its order; those that sort alike, by ID.
-    pub fn recordings(&self, filter: &RecordingFilter) -> Result<Vec<RecordingRow>, CatalogueError> {
+    pub fn recordings(
+        &self,
+        filter: &RecordingFilter,
+    ) -> Result<Vec<RecordingRow>, CatalogueError> {
         let mut conditions = Vec::new();
         let mut values = Vec::new();
         device_condition(&filter.device, &mut conditions, &mut values);
@@ -667,7 +667,10 @@ impl Catalogue {
     }
 
     /// The channels of the recording `id`, by their ID in the file, with their schemas.
-    pub fn channels(&self, id: &str) -> Result<Vec<(ChannelEntry, Option<SchemaEntry>)>, CatalogueError> {
+    pub fn channels(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(ChannelEntry, Option<SchemaEntry>)>, CatalogueError> {
         let mut statement = self.db.prepare_cached(
             "SELECT c.id, c.topic, c.message_encoding, c.metadata, c.message_count, \
              s.name, s.encoding, s.data FROM channels c LEFT JOIN schemas s ON s.id = c.schema_id \
@@ -710,8 +713,10 @@ impl Catalogue {
                 what: "recording",
                 name: key_or_id.to_owned(),
             })?;
-        self.db
-            .execute("DELETE FROM recordings WHERE id = ?1", params![recording.id])?;
+        self.db.execute(
+            "DELETE FROM recordings WHERE id = ?1",
+            params![recording.id],
+        )?;
         Ok(recording)
     }
 
@@ -725,10 +730,12 @@ impl Catalogue {
         let mut conditions = Vec::new();
         let mut values = Vec::new();
         if let Some(id) = &filter.recording_id {
-            let recording = self.recording(id)?.ok_or_else(|| CatalogueError::NotFound {
-                what: "recording",
-                name: id.clone(),
-            })?;
+            let recording = self
+                .recording(id)?
+                .ok_or_else(|| CatalogueError::NotFound {
+                    what: "recording",
+                    name: id.clone(),
+                })?;
             values.push(Value::Text(recording.id));
             conditions.push(format!("r.id = ?{}", values.len()));
         }
@@ -773,7 +780,7 @@ impl Catalogue {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::unwrap_used, reason = "tests")]
+    #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
     use crate::{NewDevice, fresh_id};
@@ -807,7 +814,10 @@ mod tests {
             start,
             end: start + seconds * S,
             message_count: 100 * topics.len() as u64,
-            schemas: vec![schema(1, "geometry_msgs/msg/Pose"), schema(2, "sensor_msgs/msg/Imu")],
+            schemas: vec![
+                schema(1, "geometry_msgs/msg/Pose"),
+                schema(2, "sensor_msgs/msg/Imu"),
+            ],
             channels: topics
                 .iter()
                 .enumerate()
@@ -877,9 +887,30 @@ mod tests {
     /// minutes long; the last one alone holds `/gps`.
     fn three() -> Catalogue {
         let mut catalogue = Catalogue::in_memory().unwrap();
-        add(&mut catalogue, "a.mcap", Some("rover-1"), T0, 600, &["/pose", "/imu"]);
-        add(&mut catalogue, "b.mcap", Some("rover-2"), T0 + 1800 * S, 600, &["/pose", "/imu"]);
-        add(&mut catalogue, "c.mcap", Some("rover-1"), T0 + 3600 * S, 600, &["/pose", "/gps"]);
+        add(
+            &mut catalogue,
+            "a.mcap",
+            Some("rover-1"),
+            T0,
+            600,
+            &["/pose", "/imu"],
+        );
+        add(
+            &mut catalogue,
+            "b.mcap",
+            Some("rover-2"),
+            T0 + 1800 * S,
+            600,
+            &["/pose", "/imu"],
+        );
+        add(
+            &mut catalogue,
+            "c.mcap",
+            Some("rover-1"),
+            T0 + 3600 * S,
+            600,
+            &["/pose", "/gps"],
+        );
         catalogue
     }
 
@@ -887,13 +918,23 @@ mod tests {
     fn a_recording_should_be_listed_with_its_device_and_time_range() {
         let mut catalogue = Catalogue::in_memory().unwrap();
 
-        let added = add(&mut catalogue, "a.mcap", Some("rover-1"), T0, 600, &["/pose"]);
+        let added = add(
+            &mut catalogue,
+            "a.mcap",
+            Some("rover-1"),
+            T0,
+            600,
+            &["/pose"],
+        );
 
         let device = catalogue.device("rover-1").unwrap().unwrap();
         assert_eq!(added.device, Some((device.id, "rover-1".to_owned())));
         assert_eq!((added.start, added.end), (T0, T0 + 600 * S));
         assert_eq!(added.message_count, 100);
-        assert_eq!(catalogue.recordings(&RecordingFilter::default()).unwrap(), [added]);
+        assert_eq!(
+            catalogue.recordings(&RecordingFilter::default()).unwrap(),
+            [added]
+        );
     }
 
     #[test]
@@ -950,8 +991,14 @@ mod tests {
             ..RecordingFilter::default()
         };
 
-        assert_eq!(paths(&catalogue.recordings(&first_only).unwrap()), ["a.mcap"]);
-        assert_eq!(paths(&catalogue.recordings(&edges).unwrap()), ["b.mcap", "c.mcap"]);
+        assert_eq!(
+            paths(&catalogue.recordings(&first_only).unwrap()),
+            ["a.mcap"]
+        );
+        assert_eq!(
+            paths(&catalogue.recordings(&edges).unwrap()),
+            ["b.mcap", "c.mcap"]
+        );
     }
 
     #[test]
@@ -1025,7 +1072,13 @@ mod tests {
 
         let shown: Vec<_> = channels
             .iter()
-            .map(|(c, s)| (c.topic.as_str(), c.message_count, s.as_ref().map(|s| s.name.as_str())))
+            .map(|(c, s)| {
+                (
+                    c.topic.as_str(),
+                    c.message_count,
+                    s.as_ref().map(|s| s.name.as_str()),
+                )
+            })
             .collect();
         assert_eq!(
             shown,
@@ -1034,7 +1087,10 @@ mod tests {
                 ("/imu", Some(100), Some("sensor_msgs/msg/Imu")),
             ]
         );
-        assert_eq!(channels[0].0.metadata["offered_qos_profiles"], "- depth: 10");
+        assert_eq!(
+            channels[0].0.metadata["offered_qos_profiles"],
+            "- depth: 10"
+        );
     }
 
     #[test]
@@ -1091,7 +1147,10 @@ mod tests {
 
         let topics = catalogue.topics(&TopicFilter::default(), false).unwrap();
 
-        let names: Vec<_> = topics.iter().map(|t| (t.topic.as_str(), t.schema_name.as_str())).collect();
+        let names: Vec<_> = topics
+            .iter()
+            .map(|t| (t.topic.as_str(), t.schema_name.as_str()))
+            .collect();
         assert_eq!(
             names,
             [
@@ -1153,7 +1212,10 @@ mod tests {
         let upload = catalogue
             .add_upload("drive.mcap", Some(&device.id), Some("drive-1"))
             .unwrap();
-        assert_eq!(catalogue.upload(&upload.token).unwrap().as_ref(), Some(&upload));
+        assert_eq!(
+            catalogue.upload(&upload.token).unwrap().as_ref(),
+            Some(&upload)
+        );
         let id = fresh_id("rec").unwrap();
 
         catalogue
@@ -1173,7 +1235,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(catalogue.upload(&upload.token).unwrap(), None);
-        assert_eq!(catalogue.recording("drive-1").unwrap().unwrap().path, "drive.mcap");
+        assert_eq!(
+            catalogue.recording("drive-1").unwrap().unwrap().path,
+            "drive.mcap"
+        );
     }
 
     #[test]
@@ -1209,7 +1274,12 @@ mod tests {
         let deleted = catalogue.delete_recording(&added.id).unwrap();
 
         assert_eq!(deleted.object, added.object);
-        assert!(catalogue.recordings(&RecordingFilter::default()).unwrap().is_empty());
+        assert!(
+            catalogue
+                .recordings(&RecordingFilter::default())
+                .unwrap()
+                .is_empty()
+        );
         assert!(catalogue.chunks(&added.id).unwrap().is_empty());
         assert!(catalogue.channels(&added.id).unwrap().is_empty());
         assert!(matches!(
