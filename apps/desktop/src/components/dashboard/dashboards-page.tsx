@@ -185,7 +185,6 @@ export function DashboardsPage({
     };
   }, []);
   const offering = useRef(false);
-  const framesRead = (status?.frames ?? null) !== null;
   const connected = status?.state === "connected";
   useEffect(() => {
     if (!state.ready || state.dashboards.length > 0) {
@@ -194,7 +193,8 @@ export function DashboardsPage({
     }
     const now = offerNow({
       signals: signals.length > 0,
-      frames: playback || framesRead,
+      // An empty frame system may be a machine whose parts are still being built.
+      frames: playback || framed,
       connected: connected && !playback,
       waitedMs,
     });
@@ -215,7 +215,6 @@ export function DashboardsPage({
     framed,
     resources,
     playback,
-    framesRead,
     connected,
     store,
   ]);

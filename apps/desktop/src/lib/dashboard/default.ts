@@ -20,9 +20,10 @@ const MOVERS_FIRST = ["arm", "base", "gantry", "motor", "servo", "gripper"];
 export const OFFER_WAIT_MS = 3000;
 
 /**
- * How long a connected machine is given to have its frames read: without them its
- * Scene would be left out of the dashboard offered, which is kept. Reading them can take
- * several seconds on a busy computer.
+ * How long a connected machine is given to show it has frames: without them its Scene
+ * would be left out of the dashboard offered, which is kept. Reading them can take
+ * several seconds on a busy computer, and a machine just started answers with none until
+ * its parts are built. A machine with none at all is offered its dashboard after this.
  */
 export const FRAMES_WAIT_MS = 15_000;
 
@@ -30,9 +31,9 @@ export const FRAMES_WAIT_MS = 15_000;
 export interface OfferWait {
   /** Its signals have come in. */
   signals: boolean;
-  /** Its frames have been read, or it is a recording, which has its own. */
+  /** It has frames (or something drawn) to show, or it is a recording, which has its own. */
   frames: boolean;
-  /** It is connected, so its frames will be read. */
+  /** It is connected, so its frames are being read. */
   connected: boolean;
   /** Milliseconds since the page opened. */
   waitedMs: number;
@@ -40,8 +41,8 @@ export interface OfferWait {
 
 /**
  * Whether to offer the dashboard now: once what the machine has is known; else after
- * `OFFER_WAIT_MS`, unless a connected machine's frames are still to be read, which are
- * waited for up to `FRAMES_WAIT_MS`.
+ * `OFFER_WAIT_MS`, unless a connected machine has shown no frames yet, which are waited
+ * for up to `FRAMES_WAIT_MS`.
  */
 export function offerNow(wait: OfferWait): boolean {
   if (wait.signals && wait.frames) return true;

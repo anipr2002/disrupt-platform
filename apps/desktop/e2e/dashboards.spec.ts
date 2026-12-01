@@ -198,6 +198,49 @@ test("offers a machine a dashboard made from what it has, and every panel shows 
   await page.screenshot({ path: "test-results/dashboards-offered.png" });
 });
 
+test("waits for a machine's frames before offering it a dashboard, so the Scene is in it", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await engine(async (link) => {
+    for (const dashboard of (await link.dashboards(MACHINE)).dashboards ?? []) {
+      const id = (dashboard as { id?: string }).id;
+      if (id) await link.deleteDashboard(MACHINE, id);
+    }
+  });
+  // For its first five seconds on this page, the machine has no frames, as one whose
+  // parts are still being built, or whose frames a busy computer has not read yet.
+  let until = Number.POSITIVE_INFINITY;
+  await page.routeWebSocket(/:4806/, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => server.send(message));
+    server.onMessage((message) => {
+      if (
+        typeof message === "string" &&
+        Date.now() < until &&
+        message.includes('"type":"machine"')
+      ) {
+        const reply = JSON.parse(message);
+        if (reply.type === "machine" && reply.frames) {
+          reply.frames = { ...reply.frames, frames: 0 };
+          socket.send(JSON.stringify(reply));
+          return;
+        }
+      }
+      socket.send(message);
+    });
+  });
+  until = Date.now() + 5_000;
+  await openDashboards(page);
+
+  await expect(page.getByTestId("dashboard-switcher")).toContainText(
+    "Overview",
+    { timeout: 30_000 },
+  );
+  await expect(panel(page, "scene")).toBeVisible();
+  await page.unrouteAll();
+});
+
 /** A dashboard the tests know: the Scene over a plot at the left, a camera over the arm's controls at the right. */
 const KNOWN = {
   id: "known",
