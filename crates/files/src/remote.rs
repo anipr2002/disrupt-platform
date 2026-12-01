@@ -450,11 +450,7 @@ impl Remote {
                 .map(|&(from, to)| self.request_many(&spans[from..to]))
                 .collect::<Result<_, _>>()?;
             for part in answers.into_iter().flatten() {
-                for (span, slot) in spans.iter().zip(&mut got) {
-                    if slot.is_none() && part.covers(*span) {
-                        *slot = Some(part.clone());
-                    }
-                }
+                place(&part, &spans, &mut got);
             }
         }
         // What did not come, one range a request.
@@ -479,9 +475,8 @@ impl Remote {
         wanted
             .iter()
             .map(|&(offset, len)| {
-                got.iter()
-                    .flatten()
-                    .find_map(|part| part.cut(offset, len))
+                span_of(&spans, offset)
+                    .and_then(|i| got.get(i)?.as_ref()?.cut(offset, len))
                     .ok_or_else(|| {
                         self.error("the server sent less of the file than it says it holds")
                     })
@@ -608,6 +603,28 @@ pub(crate) fn spans(wanted: &[(u64, u64)], gap: u64) -> Vec<(u64, u64)> {
         }
     }
     spans
+}
+
+/// Gives `part` to each of `spans` (in order, apart) it covers whose slot in `got` is
+/// still empty. Found by halving rather than by trying every span, since a recording read
+/// over HTTP may have tens of thousands of chunks, each with its own span.
+fn place(part: &Part, spans: &[(u64, u64)], got: &mut [Option<Part>]) {
+    let end = part.first.saturating_add(len_of(&part.bytes));
+    let from = spans.partition_point(|&(first, _)| first < part.first);
+    let tail = spans.iter().zip(got.iter_mut()).skip(from);
+    for (&span, slot) in tail.take_while(|(span, _)| span.0 < end) {
+        if slot.is_none() && part.covers(span) {
+            *slot = Some(part.clone());
+        }
+    }
+}
+
+/// The place in `spans` (in order, apart) of the one that would hold the byte at
+/// `offset`: the last that starts at or before it.
+fn span_of(spans: &[(u64, u64)], offset: u64) -> Option<usize> {
+    spans
+        .partition_point(|&(first, _)| first <= offset)
+        .checked_sub(1)
 }
 
 /// `spans` cut into runs of at most [`MOST_RANGES`] whose `Range` header stays under
@@ -768,6 +785,46 @@ mod tests {
             spans(&[(100, 10), (0, 10), (115, 5), (200, 1), (40, 0)], 5),
             [(0, 9), (100, 119), (200, 200)]
         );
+    }
+
+    #[test]
+    fn a_part_should_be_given_to_every_span_it_covers_and_no_other() {
+        let spans = [(0, 9), (100, 119), (200, 200), (300, 310)];
+        let mut got = vec![None; spans.len()];
+        let part = Part {
+            first: 100,
+            bytes: Arc::from(vec![0u8; 101]),
+        };
+
+        place(&part, &spans, &mut got);
+
+        let given: Vec<bool> = got.iter().map(Option::is_some).collect();
+        assert_eq!(given, [false, true, true, false]);
+    }
+
+    #[test]
+    fn a_part_that_ends_inside_a_span_should_not_be_given_it() {
+        let spans = [(100, 119)];
+        let mut got = vec![None];
+        let part = Part {
+            first: 100,
+            bytes: Arc::from(vec![0u8; 10]),
+        };
+
+        place(&part, &spans, &mut got);
+
+        assert!(got[0].is_none());
+    }
+
+    #[test]
+    fn a_byte_should_be_found_in_the_last_span_starting_at_or_before_it() {
+        let spans = [(0, 9), (100, 119), (200, 200)];
+
+        assert_eq!(span_of(&spans, 0), Some(0));
+        assert_eq!(span_of(&spans, 105), Some(1));
+        assert_eq!(span_of(&spans, 200), Some(2));
+        assert_eq!(span_of(&spans, 5000), Some(2));
+        assert_eq!(span_of(&[(10, 19)], 5), None);
     }
 
     #[test]
