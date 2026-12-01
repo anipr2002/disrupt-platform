@@ -122,6 +122,9 @@
 //! | `{"type":"source_check_bridge","id":110}` | text: a `source_problems` reply once the ROS 2 foxglove_bridge connected to has said again how many messages it keeps per topic, which is remembered in place of what it said before; an `error` saying why when it cannot be asked. While it answers, the bridge sends nothing to anyone for about a second |
 //! | `{"type":"source_scripts","id":111,"outputs":[{"topic":"/studio_script/doubled","schema_name":"doubled","schema":"{…}"}]}` | text: `{"type":"source_scripts","id":111,"taken":[null]}`: the output topics this renderer's user scripts write from now on, replacing what it said before, each with the name and JSON Schema its TypeScript gives; `taken` says, for each in turn, null or why it was refused (a topic the source offers itself, or another renderer's script writes). See `disrupt_live::scripts` |
 //! | `{"type":"source_script_messages","id":112,"epoch":3,"messages":[{"topic":"/studio_script/doubled","log_time_ns":"…","message":{…}}]}` | text: `{"type":"source_script_messages","id":112,"handed":1}`: what this renderer's scripts returned, each with the log time of the message it answered, handed to every processor as messages of the output topic, unless the processors started over since `epoch` (the epoch of the `user_scripts` take that brought the inputs) |
+//! | `{"type":"source_events","id":113}` | text: `{"type":"source_events","id":113,"kept":true,"events":[{"id","start_ns","end_ns","metadata":{…},"from"}]}`, the events of the recordings open, by when they start: those they carry in MCAP metadata records (`from` `"recording"`, see `disrupt_live::events`), those made here (`"kept"`), and the episodes marked on the machine an app's own recording was of (`"episode"`). `kept` is false when this app keeps none. Files only |
+//! | `{"type":"source_event_save","id":114,"event":"kept:2","start_ns":"…","end_ns":"…","metadata":{"name":"slip"}}` | text: `{"type":"source_event","id":114,"event":{…}}`, once it is written beside the recording: a new event when `event` is left out, otherwise that one changed. Only events made here can be changed |
+//! | `{"type":"source_event_delete","id":115,"event":"kept:2"}` | text: `{"type":"source_event_deleted","id":115}` |
 //! | `{"type":"source_stop","id":109}` | text: `{"type":"source_stopped","id":109,"zeroed":["/cmd_vel"],"unadvertised":["/cmd_vel"],"failed":[{"topic","why"}],"cannot":"…"}`, at once |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
@@ -520,7 +523,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
-pub use disrupt_live::BridgeChecks;
+pub use disrupt_live::{BridgeChecks, EventBook};
 pub use protocol::{Agents, Link};
 use protocol::{Reply, View};
 
@@ -542,10 +545,22 @@ pub async fn serve_remembering(
     token: Arc<str>,
     checks: Arc<BridgeChecks>,
 ) -> std::io::Result<()> {
+    serve_keeping(link, listener, token, checks, Arc::new(EventBook::off())).await
+}
+
+/// As [`serve_remembering`], keeping the events made for recordings in `events`.
+pub async fn serve_keeping(
+    link: Arc<Link>,
+    listener: TcpListener,
+    token: Arc<str>,
+    checks: Arc<BridgeChecks>,
+    events: Arc<EventBook>,
+) -> std::io::Result<()> {
     // The source, shared by every renderer and kept while serving.
-    let sources = Arc::new(disrupt_live::Sources::remembering(
+    let sources = Arc::new(disrupt_live::Sources::keeping(
         Arc::clone(&link.engine),
         checks,
+        events,
     )?);
     // Ends when serving does.
     let recording = tokio::spawn(video::record_pictures(
@@ -704,6 +719,7 @@ async fn handle_connection(
                             let answering = source::answer(
                                 Arc::clone(&sources),
                                 Arc::clone(&viewer),
+                                Arc::clone(&link.recordings),
                                 request,
                             );
                             let finished = finished.clone();

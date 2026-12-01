@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { KeyPress } from "../workbench/signal-list-toggle";
-import { isTimelineKey, rangeEndKey, rangeKey, zoomKey } from "./keys";
+import {
+  isEventKey,
+  isTimelineKey,
+  rangeEndKey,
+  rangeKey,
+  zoomKey,
+} from "./keys";
 
 const press = (change: Partial<KeyPress>): KeyPress => ({
   key: "j",
@@ -64,5 +70,20 @@ describe("rangeKey", () => {
     expect(rangeKey(press({ key: "c" }), true)).toBeNull();
     expect(rangeKey(press({ key: "c", ctrlKey: true }), true)).toBeNull();
     expect(rangeKey(press({ key: "z", shiftKey: true }), true)).toBeNull();
+  });
+});
+
+describe("isEventKey", () => {
+  it("should be Command-E on a Mac and Control-E elsewhere, as Foxglove's", () => {
+    expect(isEventKey(press({ key: "e", metaKey: true }), true)).toBe(true);
+    expect(isEventKey(press({ key: "e", ctrlKey: true }), false)).toBe(true);
+  });
+
+  it("should leave E alone, and E with other keys, to others", () => {
+    expect(isEventKey(press({ key: "e" }), true)).toBe(false);
+    expect(isEventKey(press({ key: "e", ctrlKey: true }), true)).toBe(false);
+    expect(
+      isEventKey(press({ key: "e", metaKey: true, shiftKey: true }), true),
+    ).toBe(false);
   });
 });

@@ -44,6 +44,11 @@ import {
   recordedPlanFromWire,
   type WireRecordedPlan,
 } from "../scene/recorded-plans";
+import {
+  readEvent,
+  type TimelineEvent,
+  type WireEvent,
+} from "../timeline/events";
 import { decodeAnswer, isAnswer } from "./answer";
 import {
   type Board,
@@ -2475,6 +2480,42 @@ export class DataLink {
           }),
     })) as unknown as WirePlaybackReply;
     return { playback: readPlayback(reply.playback), epoch: reply.epoch };
+  }
+
+  /**
+   * The events of the recordings open, by when they start, and whether this app keeps
+   * the ones made here.
+   */
+  async sourceEvents(): Promise<{ kept: boolean; events: TimelineEvent[] }> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_events",
+    })) as unknown as { kept: boolean; events: WireEvent[] };
+    return { kept: reply.kept, events: reply.events.map(readEvent) };
+  }
+
+  /** Makes an event of the recordings open, or changes the one made here with `id`. */
+  async saveEvent(change: {
+    id?: string;
+    startNs: bigint;
+    endNs: bigint;
+    metadata: Record<string, string>;
+  }): Promise<TimelineEvent> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_event_save",
+      ...(change.id === undefined ? {} : { event: change.id }),
+      start_ns: change.startNs.toString(),
+      end_ns: change.endNs.toString(),
+      metadata: change.metadata,
+    })) as unknown as { event: WireEvent };
+    return readEvent(reply.event);
+  }
+
+  /** Deletes the event made here with `id`. */
+  async deleteEvent(id: string): Promise<void> {
+    await this.request(this.bridgeReplies, {
+      type: "source_event_delete",
+      event: id,
+    });
   }
 
   /** Publishes one message, written as JSON with its type's field names. */

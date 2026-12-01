@@ -82,6 +82,10 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
         { keys: ["Z"], does: "Zoom the tracks to the range" },
         { keys: [cmd, "C"], does: "Copy the range's start and end" },
         { keys: ["Esc"], does: "Let the range go" },
+        {
+          keys: [cmd, "E"],
+          does: "Mark an event over the range, or at the playhead",
+        },
       ],
     },
     {

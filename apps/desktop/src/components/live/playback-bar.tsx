@@ -12,6 +12,7 @@ import {
   elapsedText,
   isClockTime,
 } from "@/lib/live/playback-time";
+import type { TimelineEvent } from "@/lib/timeline/events";
 import { rangeEndKey } from "@/lib/timeline/keys";
 import {
   endingAt,
@@ -106,6 +107,9 @@ export function PlaybackBar({
   onRange,
   onZoomToRange,
   mac = true,
+  events = [],
+  eventColor,
+  onMarkEvent,
 }: {
   link: DataLink;
   session: SourceSession;
@@ -128,6 +132,11 @@ export function PlaybackBar({
   onZoomToRange?: () => void;
   /** Whether Command (else Control) is the key held with others. */
   mac?: boolean;
+  /** The recording's events, marked above the track as Foxglove marks them. */
+  events?: readonly TimelineEvent[];
+  eventColor?: (event: TimelineEvent) => string;
+  /** Marks an event over the range. */
+  onMarkEvent?: () => void;
 }) {
   const { startNs, endNs } = playback;
   const length = endNs - startNs;
@@ -459,6 +468,24 @@ export function PlaybackBar({
         className={`group relative h-6 min-w-24 flex-1 cursor-pointer touch-none rounded-full ${FOCUS}`}
       >
         <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-zinc-100" />
+        {length > 0n &&
+          events.map((event) => {
+            const from = Number(event.startNs - startNs) / Number(length);
+            const to = Number(event.endNs - startNs) / Number(length);
+            return (
+              <div
+                key={event.id}
+                aria-hidden
+                data-testid="playback-event"
+                className="pointer-events-none absolute top-0 h-1 min-w-0.5 rounded-full"
+                style={{
+                  left: `${Math.min(100, Math.max(0, from * 100))}%`,
+                  width: `${Math.max(0, (Math.min(1, to) - Math.max(0, from)) * 100)}%`,
+                  background: eventColor?.(event) ?? "#a1a1aa",
+                }}
+              />
+            );
+          })}
         <div
           ref={windowRef}
           hidden
@@ -556,6 +583,15 @@ export function PlaybackBar({
                 Copy its start and end
                 <DropdownMenuShortcut>
                   {mac ? "⌘C" : "Ctrl+C"}
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="playback-range-event"
+                onClick={onMarkEvent}
+              >
+                Mark it as an event
+                <DropdownMenuShortcut>
+                  {mac ? "⌘E" : "Ctrl+E"}
                 </DropdownMenuShortcut>
               </DropdownMenuItem>
             </DropdownMenuContent>

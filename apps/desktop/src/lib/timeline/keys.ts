@@ -69,3 +69,15 @@ export function rangeKey(
   if (press.key === "Escape") return "clear";
   return null;
 }
+
+/**
+ * Whether a key press marks an event, as Foxglove's Command-E does: over the range when
+ * there is one, at the playhead when not. Control-E off a Mac.
+ */
+export function isEventKey(press: KeyPress, mac: boolean): boolean {
+  if (press.key.toLowerCase() !== "e") return false;
+  if (press.altKey || press.shiftKey) return false;
+  return mac
+    ? press.metaKey && !press.ctrlKey
+    : press.ctrlKey && !press.metaKey;
+}

@@ -16,10 +16,12 @@ use bytes::Bytes;
 
 use crate::compression::{Compression, decompress};
 use crate::disk::Disk;
-use crate::index::{Block, Index, Key, Stored, Tally};
+use crate::index::{Block, Index, Key, Meta, Stored, Tally};
 use crate::read::{Damage, Raw, undone};
 use crate::recording::Opened;
-use crate::{Channel, ChannelSummary, FileError, ReadThrough, Schema, Summary, Unindexed};
+use crate::{
+    Channel, ChannelSummary, FileError, Metadata, ReadThrough, Schema, Summary, Unindexed,
+};
 
 /// What every MCAP file starts and ends with.
 pub(crate) const MAGIC: &[u8] = b"\x89MCAP0\r\n";
@@ -206,6 +208,19 @@ fn indexed(disk: &Disk, summary: &::mcap::Summary) -> Result<Opened, Unindexed> 
         });
     }
 
+    let metadata = summary
+        .metadata_indexes
+        .iter()
+        .filter(|at| {
+            at.offset
+                .checked_add(at.length)
+                .is_some_and(|end| end <= disk.len())
+        })
+        .map(|at| Meta::At {
+            offset: at.offset,
+            len: at.length,
+        })
+        .collect();
     let stats = summary.stats.as_ref();
     let time = match stats {
         Some(stats) => {
@@ -241,6 +256,7 @@ fn indexed(disk: &Disk, summary: &::mcap::Summary) -> Result<Opened, Unindexed> 
             channels,
             blocks,
             times,
+            metadata,
         },
         summary,
     })
@@ -288,6 +304,12 @@ fn through(disk: &Disk, why: Unindexed, started: Instant) -> Result<Opened, File
             op::CHUNK => {
                 close(&mut run, &mut tally);
                 chunk(disk, &mut schemas, &mut tally, at, &body)?;
+            }
+            op::METADATA => {
+                close(&mut run, &mut tally);
+                tally.index.metadata.push(Meta::Held(
+                    metadata(&body).map_err(|what| disk.damaged(at, what))?,
+                ));
             }
             // What follows is the summary, which repeats what has been read.
             op::DATA_END | op::FOOTER => break 0,
@@ -416,6 +438,31 @@ fn chunk(
 
 /// Takes in a schema or channel record. A channel's schema must come before it, as MCAP
 /// requires. The first of records repeated with the same id is kept.
+/// A metadata record's body.
+fn metadata(body: &[u8]) -> Result<Metadata, String> {
+    match ::mcap::parse_record(op::METADATA, body).map_err(|e| e.to_string())? {
+        Record::Metadata(record) => Ok(Metadata {
+            name: record.name,
+            metadata: record.metadata,
+        }),
+        _ => Err("a metadata record that is not one".into()),
+    }
+}
+
+/// The metadata record of `len` bytes at `offset`, its opcode and length included. Blocks.
+pub(crate) fn metadata_at(disk: &Disk, offset: u64, len: u64) -> Result<Metadata, FileError> {
+    let bytes = disk.read(offset, len)?;
+    match bytes.split_first() {
+        Some((&op::METADATA, rest)) if rest.len() >= 8 => {
+            metadata(&rest[8..]).map_err(|what| disk.damaged(offset, what))
+        }
+        _ => Err(disk.damaged(
+            offset,
+            "the summary points at a metadata record that is not there",
+        )),
+    }
+}
+
 fn describe(
     schemas: &mut HashMap<u16, Arc<Schema>>,
     index: &mut Index,

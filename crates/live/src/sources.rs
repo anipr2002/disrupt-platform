@@ -11,6 +11,7 @@ use serde_json::Value as Json;
 
 use crate::act::{Called, Parameter, Published, Stopped};
 use crate::checks::BridgeChecks;
+use crate::events::{self, Event, EventBook, EventError};
 use crate::files::{Files, Playback, PlaybackChange, PlayerStats};
 use crate::live::{Live, Protocol};
 use crate::path;
@@ -18,7 +19,27 @@ use crate::problems::Problem;
 use crate::processor::dispatch::Dispatch;
 use crate::processor::{Answer, Asked, Context, Make, Message, PROCESSORS, Panel, Processor};
 use crate::scripts::{self, ScriptMessage, ScriptOutput, Scripted};
-use crate::source::{Board, Feed, SourceView};
+use crate::source::{Board, Feed, Recorded, SourceView};
+
+/// The name of the metadata record the app's own recordings say what they are of with
+/// (`disrupt_recorder`'s `ABOUT`), whose `machine` is the machine's address.
+const RECORDED_BY_THIS_APP: &str = "disrupt";
+
+/// A recording's events, and what the data link needs to add the episodes of the
+/// machine it was made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingEvents {
+    /// Its events, by when they start.
+    pub events: Vec<Event>,
+    /// Whether events can be made here.
+    pub kept: bool,
+    /// The addresses of the machines the app's own recordings among the files were of.
+    pub machines: Vec<String>,
+    /// When the recordings start.
+    pub start_ns: u64,
+    /// When they end.
+    pub end_ns: u64,
+}
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -62,6 +83,9 @@ pub enum LiveError {
     /// Work meant for a thread of its own could not be given one.
     #[error("could not start work off the async threads: {0}")]
     Worker(String),
+    /// An event could not be read, made, changed or deleted.
+    #[error(transparent)]
+    Event(#[from] EventError),
 }
 
 /// Which kind of source it is.
@@ -246,6 +270,7 @@ struct Hub {
     wants: Mutex<BTreeMap<Panel, BTreeSet<String>>>,
     next_viewer: AtomicU64,
     checks: Arc<BridgeChecks>,
+    events: Arc<EventBook>,
 }
 
 impl Hub {
@@ -285,7 +310,16 @@ impl Sources {
     /// As [`Sources::new`], remembering what each bridge says about itself in `checks`,
     /// so that a bridge is asked once.
     pub fn remembering(engine: Arc<Engine>, checks: Arc<BridgeChecks>) -> std::io::Result<Self> {
-        Self::build(engine, &[], checks)
+        Self::build(engine, &[], checks, Arc::new(EventBook::off()))
+    }
+
+    /// As [`Sources::remembering`], keeping the events made for recordings in `events`.
+    pub fn keeping(
+        engine: Arc<Engine>,
+        checks: Arc<BridgeChecks>,
+        events: Arc<EventBook>,
+    ) -> std::io::Result<Self> {
+        Self::build(engine, &[], checks, events)
     }
 
     /// As [`Sources::new`], with `extra` processors besides those in [`PROCESSORS`].
@@ -293,13 +327,19 @@ impl Sources {
         engine: Arc<Engine>,
         extra: &[(&'static str, Make)],
     ) -> std::io::Result<Self> {
-        Self::build(engine, extra, Arc::new(BridgeChecks::off()))
+        Self::build(
+            engine,
+            extra,
+            Arc::new(BridgeChecks::off()),
+            Arc::new(EventBook::off()),
+        )
     }
 
     fn build(
         engine: Arc<Engine>,
         extra: &[(&'static str, Make)],
         checks: Arc<BridgeChecks>,
+        events: Arc<EventBook>,
     ) -> std::io::Result<Self> {
         let board = Arc::new(Board::default());
         let context = Context {
@@ -320,6 +360,7 @@ impl Sources {
                 wants: Mutex::new(BTreeMap::new()),
                 next_viewer: AtomicU64::new(1),
                 checks,
+                events,
             }),
         })
     }
@@ -452,6 +493,89 @@ impl Sources {
         let topics = self.view().topics();
         let references: Vec<_> = topics.iter().map(|topic| topic.reference()).collect();
         path::check(text, &references)
+    }
+
+    /// The recordings open, their paths, and what their events are kept by.
+    fn recording(&self) -> Result<(Arc<Recorded>, Vec<String>, String), LiveError> {
+        match lock(&self.hub.current).as_ref() {
+            Some(Current::Files(files)) => {
+                let recorded = Arc::clone(files.recorded());
+                let paths = files.paths().to_vec();
+                let key = events::recording_key(&recorded);
+                Ok((recorded, paths, key))
+            }
+            Some(Current::Live(_)) => Err(LiveError::NotOffered(
+                "A live source has no events: they are kept with a recording".into(),
+            )),
+            None => Err(LiveError::NotConnected),
+        }
+    }
+
+    /// The events of the recordings open: those they carry in their metadata records,
+    /// then those made here, each by when it starts; and the machines the app's own
+    /// recordings say they were made of, for the episodes marked on them. Reads the
+    /// files' metadata records and the events file, so blocks.
+    pub fn events(&self) -> Result<RecordingEvents, LiveError> {
+        let (recorded, _paths, key) = self.recording()?;
+        let records = recorded
+            .files
+            .metadata()
+            .map_err(|error| LiveError::Files(error.to_string()))?;
+        let mut all = events::in_metadata(&records);
+        all.extend(self.hub.events.kept(&key)?);
+        all.sort_by_key(|event| (event.start_ns, event.end_ns));
+        let machines = records
+            .iter()
+            .filter(|record| record.name == RECORDED_BY_THIS_APP)
+            .filter_map(|record| record.metadata.get("machine").cloned())
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
+        let (start_ns, end_ns) = recorded
+            .time
+            .as_ref()
+            .map_or((0, 0), |time| (*time.start(), *time.end()));
+        Ok(RecordingEvents {
+            events: all,
+            kept: self.hub.events.keeps(),
+            machines,
+            start_ns,
+            end_ns,
+        })
+    }
+
+    /// Makes an event of the recordings open (`id` none), or changes the one made here
+    /// with `id`. Blocks.
+    pub fn save_event(
+        &self,
+        id: Option<&str>,
+        start_ns: u64,
+        end_ns: u64,
+        metadata: BTreeMap<String, String>,
+    ) -> Result<Event, LiveError> {
+        let (recorded, paths, key) = self.recording()?;
+        let (start, end) = recorded
+            .time
+            .as_ref()
+            .map_or((0, 0), |time| (*time.start(), *time.end()));
+        let about = events::About {
+            files: paths
+                .iter()
+                .map(|path| path.rsplit('/').next().unwrap_or(path).to_owned())
+                .collect(),
+            start_ns: start,
+            end_ns: end,
+        };
+        Ok(self
+            .hub
+            .events
+            .save(&key, &about, id, start_ns, end_ns, metadata)?)
+    }
+
+    /// Deletes the event made here with `id`. Blocks.
+    pub fn delete_event(&self, id: &str) -> Result<(), LiveError> {
+        let (_recorded, _paths, key) = self.recording()?;
+        Ok(self.hub.events.delete(&key, id)?)
     }
 
     /// Moves playback of the files open: plays, pauses, seeks, changes speed, loops.

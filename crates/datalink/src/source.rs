@@ -23,13 +23,15 @@
 //! | 16 | the rest | the processor's bytes, laid out as it and its panel agree |
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use disrupt_live::processor::Answer;
 use disrupt_live::{
-    Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction, Protocol, ScriptMessage,
-    ScriptOutput, Sources, Status, Stopped, TopicInfo, Viewer,
+    Event, EventFrom, Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction, Protocol,
+    RecordingEvents, ScriptMessage, ScriptOutput, Sources, Status, Stopped, TopicInfo, Viewer,
 };
+use disrupt_recorder::Recordings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -39,7 +41,7 @@ use crate::protocol::Reply;
 pub(crate) const ANSWER_MAGIC: u32 = u32::from_le_bytes(*b"DPA1");
 
 /// Every request of this module, by `type`.
-const TYPES: [&str; 19] = [
+const TYPES: [&str; 22] = [
     "source_open",
     "source_close",
     "source",
@@ -59,6 +61,9 @@ const TYPES: [&str; 19] = [
     "source_check_bridge",
     "source_scripts",
     "source_script_messages",
+    "source_events",
+    "source_event_save",
+    "source_event_delete",
 ];
 
 /// A parameter, as it travels.
@@ -172,6 +177,23 @@ pub(crate) enum Request {
         epoch: u64,
         #[serde(default)]
         messages: Vec<WireScriptMessage>,
+    },
+    SourceEvents {
+        id: u32,
+    },
+    SourceEventSave {
+        id: u32,
+        /// The event made here to change; left out, a new one is made.
+        #[serde(default)]
+        event: Option<String>,
+        start_ns: String,
+        end_ns: String,
+        #[serde(default)]
+        metadata: BTreeMap<String, String>,
+    },
+    SourceEventDelete {
+        id: u32,
+        event: String,
     },
 }
 
@@ -377,6 +399,7 @@ fn parameters_reply(id: u32, parameters: &[Parameter]) -> Reply {
 pub(crate) fn answer(
     sources: Arc<Sources>,
     viewer: Arc<Viewer>,
+    recordings: Arc<Recordings>,
     request: Request,
 ) -> impl Future<Output = Reply> + Send + 'static {
     let taken = match request {
@@ -389,12 +412,17 @@ pub(crate) fn answer(
     async move {
         match taken {
             Ok(reply) => reply,
-            Err(request) => answer_later(sources, viewer, request).await,
+            Err(request) => answer_later(sources, viewer, recordings, request).await,
         }
     }
 }
 
-async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Request) -> Reply {
+async fn answer_later(
+    sources: Arc<Sources>,
+    viewer: Arc<Viewer>,
+    recordings: Arc<Recordings>,
+    request: Request,
+) -> Reply {
     match request {
         Request::SourceOpen {
             id,
@@ -590,7 +618,104 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
                 Err(e) => error(Some(id), e.to_string()),
             }
         }
+        // Events read files and write one, so off the async threads.
+        Request::SourceEvents { id } => {
+            let listed = tokio::task::spawn_blocking(move || {
+                let mut found = sources.events()?;
+                found.events.extend(episodes_of(&recordings, &found));
+                found.events.sort_by_key(|e| (e.start_ns, e.end_ns));
+                Ok::<_, disrupt_live::LiveError>(found)
+            })
+            .await;
+            match listed {
+                Ok(Ok(found)) => text(&json!({
+                    "type": "source_events",
+                    "id": id,
+                    "kept": found.kept,
+                    "events": found.events.iter().map(event_json).collect::<Vec<_>>(),
+                })),
+                Ok(Err(e)) => error(Some(id), e.to_string()),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourceEventSave {
+            id,
+            event,
+            start_ns,
+            end_ns,
+            metadata,
+        } => {
+            let (Ok(start), Ok(end)) = (start_ns.parse::<u64>(), end_ns.parse::<u64>()) else {
+                return error(
+                    Some(id),
+                    "start_ns and end_ns must be whole numbers in strings",
+                );
+            };
+            let saved = tokio::task::spawn_blocking(move || {
+                sources.save_event(event.as_deref(), start, end, metadata)
+            })
+            .await;
+            match saved {
+                Ok(Ok(event)) => text(&json!({
+                    "type": "source_event",
+                    "id": id,
+                    "event": event_json(&event),
+                })),
+                Ok(Err(e)) => error(Some(id), e.to_string()),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourceEventDelete { id, event } => {
+            let deleted = tokio::task::spawn_blocking(move || sources.delete_event(&event)).await;
+            match deleted {
+                Ok(Ok(())) => text(&json!({"type": "source_event_deleted", "id": id})),
+                Ok(Err(e)) => error(Some(id), e.to_string()),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
     }
+}
+
+/// The episodes marked on the machines the app's own recordings among those open were
+/// of, with any part in their time, as events: named, with their note and who marked
+/// them as properties.
+fn episodes_of(recordings: &Recordings, found: &RecordingEvents) -> Vec<Event> {
+    let start = i64::try_from(found.start_ns).unwrap_or(i64::MAX);
+    let end = i64::try_from(found.end_ns).unwrap_or(i64::MAX);
+    found
+        .machines
+        .iter()
+        .flat_map(|machine| recordings.episodes(machine, start, end))
+        .map(|episode| {
+            let mut metadata = BTreeMap::from([
+                ("name".to_owned(), episode.name),
+                ("by".to_owned(), episode.by),
+                ("machine".to_owned(), episode.machine),
+            ]);
+            if !episode.note.is_empty() {
+                metadata.insert("note".to_owned(), episode.note);
+            }
+            Event {
+                id: format!("episode:{}", episode.id),
+                start_ns: u64::try_from(episode.t0_ns).unwrap_or(0),
+                end_ns: u64::try_from(episode.t1_ns).unwrap_or(0),
+                metadata,
+                from: EventFrom::Episode,
+            }
+        })
+        .collect()
+}
+
+/// An event as it travels: times as decimal strings, since a JavaScript number cannot
+/// hold every nanosecond.
+fn event_json(event: &Event) -> Value {
+    json!({
+        "id": event.id,
+        "start_ns": event.start_ns.to_string(),
+        "end_ns": event.end_ns.to_string(),
+        "metadata": event.metadata,
+        "from": event.from.name(),
+    })
 }
 
 #[cfg(test)]
@@ -738,7 +863,12 @@ mod tests {
             let Some(Ok(request)) = parse(request) else {
                 panic!("parses");
             };
-            answer(Arc::clone(&sources), Arc::clone(&viewer), request)
+            answer(
+                Arc::clone(&sources),
+                Arc::clone(&viewer),
+                Arc::new(Recordings::off()),
+                request,
+            )
         };
 
         let Reply::Text(taken) = ask(

@@ -640,11 +640,13 @@ test("dragging along the ruler chooses a range, drawn on the tracks and the bar 
 
   await expect.poll(() => rangeShown(canvas)).toEqual({ fromMs, toMs });
   await expect(page.getByTestId("playback-range")).toBeVisible();
-  await expect.poll(() => rangeWords(page)).toEqual({
-    from: (fromMs / 1000).toFixed(3),
-    to: (toMs / 1000).toFixed(3),
-    length: ((toMs - fromMs) / 1000).toFixed(3),
-  });
+  await expect
+    .poll(() => rangeWords(page))
+    .toEqual({
+      from: (fromMs / 1000).toFixed(3),
+      to: (toMs / 1000).toFixed(3),
+      length: ((toMs - fromMs) / 1000).toFixed(3),
+    });
   await expect(page.getByTestId("playback-range-band")).toBeVisible();
   // A drag on the ruler chooses; it does not seek.
   expect(Math.round(await playbackMs(page))).toBe(0);
@@ -755,4 +757,140 @@ test("I and O set a range's ends at the playhead; Z zooms to it, Cmd C copies it
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("playback-range")).toHaveCount(0);
   await expect.poll(() => rangeShown(canvas)).toBeNull();
+});
+
+/** The events the tracks draw, as `id:start-end` in ms from the start. */
+async function eventsShown(canvas: Locator): Promise<string[]> {
+  const text = await canvas.getAttribute("data-events");
+  return text ? text.split(" ") : [];
+}
+
+test("a recording's events show on their row and the bar, and jump to where they are", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "events");
+  await pause(page);
+
+  // The two the recording carries in metadata records; the third says no time.
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toEqual([
+      "recording:0:3000.000-4500.000",
+      "recording:1:7250.000-9750.000",
+    ]);
+  await expect(page.getByTestId("playback-event")).toHaveCount(2);
+  await expect(page.getByTestId("timeline-events")).toHaveAttribute(
+    "data-count",
+    "2",
+  );
+
+  // Listed, and chosen from the list: the playhead to its start, the range its stretch.
+  await page.getByTestId("timeline-events").click();
+  const items = page.getByTestId("timeline-event");
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText("lift");
+  await expect(items.nth(0)).toContainText("3.000 s");
+  await expect(items.nth(0)).toContainText("1.500 s");
+  await page.screenshot({ path: "test-results/timeline-events-list.png" });
+  await items.nth(1).click();
+  await expect.poll(() => playbackMs(page)).toBe(7_250);
+  await expect
+    .poll(() => rangeWords(page))
+    .toEqual({ from: "7.250", to: "9.750", length: "2.500" });
+  const card = page.getByTestId("timeline-event-card");
+  await expect(card).toHaveAttribute("data-event", "recording:1");
+  await expect(page.getByTestId("timeline-event-times")).toHaveText(
+    "7.250–9.750 · 2.500 s",
+  );
+  await expect(card).toContainText("fault");
+  await expect(card).toContainText("not written to");
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+
+  // Pressed on its row.
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  await page.mouse.click(await xOf(canvas, 3_750), box.y + 28 + 13);
+  await expect(card).toHaveAttribute("data-event", "recording:0");
+  await expect(card).toContainText("left");
+  await page.screenshot({ path: "test-results/timeline-event-card.png" });
+  await page.keyboard.press("Escape");
+});
+
+test("Cmd E marks an event at the playhead or over the range, kept beside the recording, and its card changes and deletes it", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "events-made");
+  await pause(page);
+  await canvas.focus();
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 24; i++) await page.keyboard.press("Alt+ArrowRight");
+  await expect.poll(() => playbackMs(page)).toBe(12_000);
+
+  // A moment at the playhead, its card open to type its name.
+  await page.keyboard.press(`${MOD}+e`);
+  const card = page.getByTestId("timeline-event-card");
+  await expect(card).toHaveAttribute("data-event", "kept:1");
+  await expect(page.getByTestId("timeline-event-value").first()).toBeFocused();
+  await page.keyboard.type("bump");
+  await page.keyboard.press("Enter");
+  await expect(card).toHaveCount(0);
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain("kept:1:12000.000-12000.000");
+
+  // Over the range, from the range's menu, with a property added.
+  await canvas.focus();
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Alt+ArrowRight");
+  await page.keyboard.press("i");
+  for (let i = 0; i < 2; i++) await page.keyboard.press("Alt+ArrowRight");
+  await page.keyboard.press("o");
+  await expect
+    .poll(() => rangeWords(page))
+    .toEqual({ from: "14.000", to: "15.000", length: "1.000" });
+  await page.getByTestId("playback-range-menu").click();
+  await page.getByTestId("playback-range-event").click();
+  await expect(card).toHaveAttribute("data-event", "kept:2");
+  await page.getByTestId("timeline-event-add").click();
+  await page.getByTestId("timeline-event-key").last().fill("type");
+  await page.getByTestId("timeline-event-value").last().fill("contact");
+  await page.screenshot({ path: "test-results/timeline-event-made.png" });
+  await page.getByTestId("timeline-event-done").click();
+  await expect(card).toHaveCount(0);
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain("kept:2:14000.000-15000.000");
+
+  // Kept beside the recording: there after the page is loaded again.
+  await page.reload();
+  await openTimeline(page, "events-made");
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toEqual([
+      "recording:0:3000.000-4500.000",
+      "recording:1:7250.000-9750.000",
+      "kept:1:12000.000-12000.000",
+      "kept:2:14000.000-15000.000",
+    ]);
+  await page.getByTestId("timeline-events").click();
+  await expect(page.getByTestId("timeline-event")).toHaveCount(4);
+  await expect(page.getByTestId("timeline-event").nth(2)).toContainText(
+    "bump",
+  );
+  await expect(page.getByTestId("timeline-event").nth(3)).toContainText(
+    "type: contact",
+  );
+
+  // Deleted from its card.
+  await page.getByTestId("timeline-event").nth(3).click();
+  await expect(card).toHaveAttribute("data-event", "kept:2");
+  await page.getByTestId("timeline-event-delete").click();
+  await expect
+    .poll(() => eventsShown(canvas))
+    .not.toContain("kept:2:14000.000-15000.000");
+  await page.getByTestId("timeline-events").click();
+  await page.getByTestId("timeline-event").nth(2).click();
+  await expect(card).toHaveAttribute("data-event", "kept:1");
+  await page.getByTestId("timeline-event-delete").click();
+  await expect.poll(async () => (await eventsShown(canvas)).length).toBe(2);
 });

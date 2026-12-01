@@ -1740,6 +1740,7 @@ dependencies = [
  "disrupt-recorder",
  "foxglove",
  "futures-util",
+ "mcap",
  "nalgebra 0.35.0",
  "serde",
  "serde_json",

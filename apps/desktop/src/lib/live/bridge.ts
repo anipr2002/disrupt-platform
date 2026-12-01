@@ -258,6 +258,9 @@ const BRIDGE_REPLIES = new Set([
   "source_stopped",
   "source_scripts",
   "source_script_messages",
+  "source_events",
+  "source_event",
+  "source_event_deleted",
 ]);
 
 /** Whether a reply's `type` is one about the source. */

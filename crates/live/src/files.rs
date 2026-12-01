@@ -598,6 +598,16 @@ impl Files {
         playback
     }
 
+    /// The recordings open.
+    pub(crate) fn recorded(&self) -> &Arc<Recorded> {
+        &self.recorded
+    }
+
+    /// The paths they were opened from.
+    pub(crate) fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
     /// How far the player has gone, for measuring.
     pub(crate) fn stats(&self) -> PlayerStats {
         *lock(&self.stats)

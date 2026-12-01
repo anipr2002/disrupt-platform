@@ -13,8 +13,8 @@ use bytes::Bytes;
 
 use crate::compression::{Undone, decompress};
 use crate::disk::Disk;
-use crate::index::{Block, Index, Key, Stored};
-use crate::{FileError, Format, Message, Topics, bag, db3, mcap, ulog};
+use crate::index::{Block, Index, Key, Meta, Stored};
+use crate::{FileError, Format, Message, Metadata, Topics, bag, db3, mcap, ulog};
 
 /// A message as a format finds it in a block, before its channel is looked up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +60,19 @@ impl Reader {
             Kind::Db3(_) => Format::Db3,
             Kind::Ulog(_) => Format::Ulog,
         }
+    }
+
+    /// The file's metadata records, in the order it holds them, each read where the
+    /// summary says it is unless reading the file through found it already. Blocks.
+    pub(crate) fn metadata(&self) -> Result<Vec<Metadata>, FileError> {
+        self.index
+            .metadata
+            .iter()
+            .map(|meta| match meta {
+                Meta::Held(record) => Ok(record.clone()),
+                &Meta::At { offset, len } => mcap::metadata_at(&self.disk, offset, len),
+            })
+            .collect()
     }
 }
 

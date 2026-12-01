@@ -3,6 +3,7 @@ import { sceneKey } from "@/lib/scene/tools";
 import { clickKey } from "@/panels/3d/click";
 import { isScriptSaveKey } from "@/panels/user-scripts/scripts";
 import {
+  isEventKey,
   isTimelineKey,
   rangeEndKey,
   rangeKey,
@@ -161,6 +162,14 @@ describe("shortcutGroups", () => {
     ).toBe("copy");
     expect(rangeKey(pressOf(["Escape"]), mac)).toBe("clear");
     expect(keysFor(mac, "Let the range go")).toEqual(["Esc"]);
+    expect(
+      isEventKey(
+        pressOf(
+          keysFor(mac, "Mark an event over the range, or at the playhead"),
+        ),
+        mac,
+      ),
+    ).toBe(true);
   });
 
   it("should list the keys the tracks zoom with", () => {

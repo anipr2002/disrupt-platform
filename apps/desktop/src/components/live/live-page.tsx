@@ -9,7 +9,14 @@ import { canAct, stopSource } from "@/lib/live/panel-act";
 import { SourceSession } from "@/lib/live/panel-data";
 import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import type { Plotted } from "@/lib/timeline/envelope";
-import { isTimelineKey } from "@/lib/timeline/keys";
+import {
+  eventColors,
+  inOrder,
+  rangeOfEvent,
+  stretchForNew,
+  type TimelineEvent,
+} from "@/lib/timeline/events";
+import { isEventKey, isTimelineKey } from "@/lib/timeline/keys";
 import type { RangeNs } from "@/lib/timeline/range";
 import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
@@ -227,6 +234,98 @@ export function LivePage({
       : null;
     setHasRange(engineRange !== null);
   }, [key, engineRange]);
+
+  // ── Events: the recording's, shown on the timeline and the bar ─────────────────
+  const [events, setEvents] = useState<readonly TimelineEvent[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const fail = useCallback(
+    (error: unknown) =>
+      onError(error instanceof Error ? error.message : String(error)),
+    [onError],
+  );
+  const recording = status.kind === "files" && status.state === "connected";
+  useEffect(() => {
+    void key;
+    setEvents([]);
+    setEditing(null);
+    if (!recording) return;
+    let current = true;
+    link
+      .sourceEvents()
+      .then((found) => {
+        if (current) setEvents(found.events);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [link, key, recording]);
+  /** Marks an event over the range, or at the playhead, and opens its card. */
+  const markEvent = useCallback(() => {
+    const at = session.playbackNow()?.atNs;
+    if (at === undefined) return;
+    const { startNs, endNs } = stretchForNew(rangeRef.current, at);
+    link
+      .saveEvent({ startNs, endNs, metadata: {} })
+      .then((made) => {
+        setEvents((was) => inOrder([...was, made]));
+        setEditing(made.id);
+        keepTimeline((was) => ({ ...was, open: true }));
+      })
+      .catch(fail);
+  }, [link, session, fail, keepTimeline]);
+  const markEventRef = useRef(markEvent);
+  markEventRef.current = markEvent;
+  useEffect(() => {
+    if (!recording) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isEventKey(event, mac)) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable]")) return;
+      event.preventDefault();
+      markEventRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mac, recording]);
+  /** Jumps to an event: the playhead to its start and the range to its stretch. */
+  const selectEvent = useCallback(
+    (event: TimelineEvent) => {
+      putRange(rangeOfEvent(event), true);
+      seek(event.startNs);
+      setEditing(event.id);
+    },
+    [putRange, seek],
+  );
+  const saveEvent = useCallback(
+    (id: string, metadata: Record<string, string>) => {
+      const event = events.find((e) => e.id === id);
+      if (!event) return;
+      link
+        .saveEvent({
+          id,
+          startNs: event.startNs,
+          endNs: event.endNs,
+          metadata,
+        })
+        .then((saved) =>
+          setEvents((was) => was.map((e) => (e.id === id ? saved : e))),
+        )
+        .catch(fail);
+    },
+    [link, events, fail],
+  );
+  const deleteEvent = useCallback(
+    (id: string) => {
+      setEditing(null);
+      link
+        .deleteEvent(id)
+        .then(() => setEvents((was) => was.filter((e) => e.id !== id)))
+        .catch(fail);
+    },
+    [link, fail],
+  );
+  const eventColor = useMemo(() => eventColors(events), [events]);
 
   const dashboard = useRef<SourceDashboardHandle>(null);
   const [controls, setControls] = useState<HTMLElement | null>(null);
@@ -551,6 +650,12 @@ export function LivePage({
                 rangeRef={files ? rangeRef : undefined}
                 onRange={files ? putRange : undefined}
                 zoomToRangeRef={zoomToRangeRef}
+                events={files ? events : undefined}
+                editing={editing}
+                onSelectEvent={selectEvent}
+                onCloseEvent={() => setEditing(null)}
+                onSaveEvent={saveEvent}
+                onDeleteEvent={deleteEvent}
               />
             )}
             {files && status.playback && (
@@ -571,6 +676,9 @@ export function LivePage({
                   zoomToRangeRef.current = true;
                   keepTimeline((was) => ({ ...was, open: true }));
                 }}
+                events={events}
+                eventColor={eventColor}
+                onMarkEvent={markEvent}
               />
             )}
           </div>
