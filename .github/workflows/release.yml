@@ -115,6 +115,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
+          # The app's package has no `tauri` script, and the action would run npm.
+          tauriScript: pnpm exec tauri
           args: --target ${{ matrix.target }}
           tagName: ${{ github.ref_name }}
           releaseName: Disrupt ${{ github.ref_name }}

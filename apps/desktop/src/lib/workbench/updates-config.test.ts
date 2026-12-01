@@ -65,6 +65,10 @@ describe("the release workflow", () => {
     ]).toEqual([true, true]);
   });
 
+  it("should build with the Tauri CLI the app installs, through pnpm", () => {
+    expect(workflow).toContain("tauriScript: pnpm exec tauri");
+  });
+
   it("should never mark a release a pre-release, which releases/latest skips", () => {
     expect(workflow).toContain("prerelease: false");
   });
