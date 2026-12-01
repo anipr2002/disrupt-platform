@@ -5110,3 +5110,109 @@ hours took two cores.
   scroll sideways; the live page clips it, but other pages with a right floating panel
   likely have the same overflow (fix it in `side-panel.tsx`).
 - A JSON-encoded topic's schema needs `properties` for a message path into it to plot.
+
+## 2026-12-01: the coding agents' usage limits
+
+- Claude Code and Codex each report their plan's limits to a program that asks them,
+  without any login of ours and without spending usage. `claude -p --input-format
+  stream-json` waits for a prompt; asked `initialize` and then `get_usage` (with
+  `skip_behaviors`) over its control protocol, it answered with the session, weekly and
+  per-model windows in 0.64 s (Claude Code 2.1.333, a Team plan). `codex app-server`
+  answers `account/rateLimits/read` only for a ChatGPT sign-in; with an API key it
+  refuses with "chatgpt authentication required to read rate limits". This is what T3
+  Code does; reading the tokens and calling the providers' endpoints ourselves was ruled
+  out to keep within their terms.
+- Without `--setting-sources ""`, `--settings '{"disableAllHooks":true}'` and an empty
+  strict MCP configuration, each read ran the person's five SessionStart hooks and took
+  7 s. With them, 0.6 s.
+- `claude` needs more than the `PATH` to find its sign-in: with an empty environment
+  (`env -i`) it reported no limits. An app opened from the Finder has the rest of the
+  environment and only a short `PATH`, which `crates/usage-limits` makes up for.
+
+
+## 2026-12-01: the assistant built into the app
+
+- Both agents take a host's tools over the pipe the conversation already uses, so the
+  assistant needs no MCP server, socket or bridge program. Claude Code (2.1.333): an
+  MCP server declared in `--mcp-config` with `"type":"sdk"` and named in
+  `initialize`'s `sdkMcpServers` is reached by `mcp_message` control requests to the
+  host, as the Agent SDK's own servers are; the handshake (`initialize`,
+  `notifications/initialized`, `tools/list`) happens at start, before any prompt, so it
+  can be checked without spending anything. A notification still wants a control
+  response. Codex (0.172.0): `thread/start` takes `dynamicTools` once `initialize` has
+  asked for `experimentalApi`, and calls them back with `item/tool/call`, answered with
+  `contentItems` (`inputText`, or `inputImage` with a data URL).
+- Neither is given its own tools: Claude Code is started with `--tools ""` and
+  `--allowedTools mcp__disrupt`, Codex's thread with `"environments": []`,
+  `approvalPolicy: "never"` and a read-only sandbox, and any approval it asks for is
+  declined. So the assistant cannot run programs or change files on this computer; it
+  works only through Disrupt's tools, under the operator's rules.
+- Asked "What motors are on the machine?" with one stand-in tool, the real Claude Code
+  called it in process and answered in 8 s; Codex, signed in with an API key, in 11 s.
+  Codex streams its answer a word at a time; Claude Code a few words at a time.
+
+## 2026-12-01: why a prompt took an hour, and what changed
+
+- Timed from the agents' own session records: an agent's prompt took about an hour, and
+  building and testing were about three quarters of it (one run: 52 minutes, 40 in tools,
+  12 thinking). The `heavy`/`e2e` lock was waited on in 20 sessions, up to 26 times in
+  one, and three agents were in line for it at once. Sessions stopped on the plan's rate
+  limit 29 to 67 times each. The disk had 2.2 GB free, with 3 of 4 GB of swap in use.
+  So the owner chose at most two building agents at once and checks narrowed to what a
+  change touches, with the full suites at merge (`AGENTS.md`, `plan/parallel-work.md`).
+- Deleting `target/debug/incremental` in three checkouts and two finished checkouts'
+  `target/` took the disk from 2.2 GB free to 18.6 GB; one checkout's incremental cache
+  alone gave back 14.4 GB. Cloned build folders (`cp -c -R`) make `du` overstate what
+  deleting frees, so measure with `df`.
+- sccache 0.20.1 as `rustc-wrapper`: `cargo test -p disrupt-live --no-run` in a fresh
+  build folder took 401 s and then, in a second fresh one, 168 s, with 94 % of
+  compilations (Rust, C and assembler) served from the cache. The workspace's own crates
+  are not cached while incremental compilation is on; for a small crate
+  (`disrupt-paths`) the gain was only 38 s to 31 s. Adding or removing the wrapper
+  recompiled nothing in an existing build folder. Set for this Mac in
+  `~/.cargo/config.toml`, not the repository.
+- Tried and not adopted: building the fifteen `opt-level = 3` crates at `opt-level = 1`
+  for `cargo test` only. Rebuilding `disrupt-live`'s tests after an edit to it or to
+  `disrupt-decode` took 2 to 5 s against 3 to 8 s at level 3, which is noise; its unit
+  tests ran in 5.2 s against 3.2 s; and a second copy of every such crate would be kept
+  for the end-to-end tests' level-3 builds. Only a cold build of those crates was faster
+  (78 s against 134 s), and that is rare. Measured on one crate's tests on the M1 Pro,
+  with two other agents building at the time, so the seconds are rough.
+
+## 2026-12-01: which models the assistant can run on, from the programs themselves
+
+- Claude Code's answer to the stream-json control protocol's `initialize` lists its
+  models (`models`: `value`, `resolvedModel`, `displayName`, `description`), with a
+  `default` entry naming what the default resolves to. It lists each current model by
+  alias (`opus`, `fable`, `sonnet`, `haiku`) and older ones by full id, so the assistant
+  offers only the aliases, which follow each new model. Asking costs nothing: no model is
+  called. `--model <alias>` starts on one; the `set_model` control request changes it
+  between answers and keeps the conversation.
+- Codex's app server answers `model/list` with its models (`model`, `displayName`,
+  `description`, `hidden`, `isDefault`); with this sign-in, 12 not hidden, most of them
+  described as previous generation or legacy. `thread/start` and `turn/start` take a
+  `model`, so a change applies from the next turn.
+- Starting either program just to ask takes a second or two, so the engine keeps each
+  list ten minutes. Checked by hand with `cargo run -p disrupt-assistant --example ask --
+  claude models` (Claude Code 2.x) and `… codex models` on the owner's Mac; the shapes
+  are not documented by either maker and may change.
+- Claude Code streams thinking as `thinking_delta`s beside its text; Codex streams a
+  summary of its reasoning as `item/reasoning/summaryTextDelta`. Both are shown, folded,
+  above the answer.
+
+## 2026-12-01: starting a ROS bridge on this computer
+
+- A bridge started here is ready when it prints that it listens (foxglove_bridge's
+  "Server listening on port", the Foxglove SDK's "Started server on", rosbridge's
+  "WebSocket server started"), not when its port takes a connection: Docker's port
+  forwarding accepts a connection before anything listens behind it and then drops it.
+- On the owner's Mac (OrbStack, no ROS installed), the first start built
+  `disrupt-bridge:jazzy` from the local `ros:jazzy-ros-base` and apt, and the app was
+  looking at the bridge's topics 54 s after the press; later starts skip the build.
+  Docker on a Mac runs containers in a virtual machine, so a bridge there sees only
+  topics published inside its container (3 of its own), and the button says so.
+- `ros2 launch` and `roslaunch` stop their nodes on SIGTERM, and Docker's client passes
+  SIGTERM to the container, so the bridge runs under the same `sh` supervisor as
+  viam-server (stopped when the app's end of its standard input closes). `docker rm -f`
+  by the container's name (`disrupt-bridge-<port>`) is also run on stop, and before a
+  start, in case an app that died left one holding the port.

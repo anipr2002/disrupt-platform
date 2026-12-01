@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Episode } from "@/lib/datalink/client";
 import { LONGEST_NOTE, markedByWords } from "@/lib/workbench/episodes";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
+import { AskSparkleIcon } from "../icons/ask-sparkle";
 import {
   ArrowDown1Icon,
   ArrowUp1Icon,
@@ -46,6 +47,8 @@ interface Props {
   episode?: EpisodeControls;
   /** Ends the measurement; the panel slides away unless it was the keyboard. */
   onClose: (motion: PanelMotion) => void;
+  /** Hands the stretch, with what each signal did, to the assistant to ask about. */
+  onAsk?: () => void;
 }
 
 /** An arrow between two numbers. The mono face has none, so it is set in the text face. */
@@ -209,6 +212,7 @@ export function MeasurePanel({
   signals,
   episode,
   onClose,
+  onAsk,
 }: Props) {
   const shared = sharedCount(signals.map((signal) => signal.row));
   // The unit is a word, not a digit, so it is set smaller in the text face.
@@ -257,9 +261,25 @@ export function MeasurePanel({
             {shared} samples
           </p>
         )}
-        {episode && (
-          <div className="mt-4 flex items-center gap-1.5">
-            {episode.marked ? (
+        {(episode || onAsk) && (
+          <div className="mt-4 flex flex-wrap items-center gap-1.5">
+            {onAsk && (
+              <button
+                type="button"
+                data-testid="measure-ask"
+                title="Ask the assistant about this stretch, with what each signal did over it"
+                onClick={onAsk}
+                className={clsx(
+                  PILL_BUTTON,
+                  HAIRLINE,
+                  "gap-1.5 pr-3 pl-2.5 text-zinc-700 hover:bg-zinc-50",
+                )}
+              >
+                <AskSparkleIcon className="size-3.5 text-zinc-400" />
+                Ask the assistant
+              </button>
+            )}
+            {!episode ? null : episode.marked ? (
               <>
                 <EpisodeName
                   key={episode.marked.episode}

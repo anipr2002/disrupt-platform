@@ -187,3 +187,14 @@ export function nextMachineName(taken: readonly string[]): string {
   while (names.has(`machine-${n}`)) n += 1;
   return `machine-${n}`;
 }
+
+/**
+ * A configuration file's path in two parts, its folder and its name, so a row can
+ * shorten the folder and keep the name whole: a long folder cut from the end would
+ * hide the one part that tells two files apart.
+ */
+export function pathParts(path: string): { folder: string; name: string } {
+  const at = path.lastIndexOf("/");
+  if (at < 0) return { folder: "", name: path };
+  return { folder: path.slice(0, at + 1), name: path.slice(at + 1) };
+}

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PathStart } from "@/components/live/path-field";
 import { InlineCode } from "@/components/ui/inline-code";
+import { MorphLabel } from "@/components/ui/morph-label";
 import { NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import type { PanelProps } from "../context";
@@ -223,7 +224,7 @@ export default function AudioPanel({ context }: PanelProps<AudioConfig>) {
                 : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
             }`}
           >
-            {muted ? "Unmute" : "Mute"}
+            <MorphLabel>{muted ? "Unmute" : "Mute"}</MorphLabel>
           </button>
         ) : (
           <button

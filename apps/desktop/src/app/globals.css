@@ -10,6 +10,41 @@
    * gently, so a control feels like it answered the moment it was touched.
    */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  /*
+   * The sidebar's curve, from the owner's saas-starter: snaps, then settles over the
+   * last part, so a rail that narrows reads as one movement.
+   */
+  --ease-out-strong: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/*
+ * The sidebar with only its icons: collapsed by the person (`data-sidebar="icons"`),
+ * or, while they have not chosen (`auto`), in a window narrower than 1280 px. Read
+ * from the stylesheet so the first paint is right before any script runs; the rules
+ * are in `src/lib/workbench/sidebar-size.ts`.
+ */
+@custom-variant collapsed {
+  &:where([data-sidebar="icons"], [data-sidebar="icons"] *) {
+    @slot;
+  }
+  @media (width < 80rem) {
+    &:where([data-sidebar="auto"], [data-sidebar="auto"] *) {
+      @slot;
+    }
+  }
+}
+
+/*
+ * The sidebar while it morphs: only after it was collapsed or expanded with the
+ * pointer (`data-sidebar-motion="slide"`). From the keyboard, on the first paint, or
+ * for someone who asks for less motion, it changes at once.
+ */
+@custom-variant morphing {
+  @media (prefers-reduced-motion: no-preference) {
+    &:where([data-sidebar-motion="slide"], [data-sidebar-motion="slide"] *) {
+      @slot;
+    }
+  }
 }
 
 :root {
@@ -42,4 +77,102 @@ h4 {
 p {
   /* No single word stranded on a paragraph's last line. Only the style, as above. */
   text-wrap-style: pretty;
+}
+
+/*
+ * The assistant at work, from the owner's replyten (Serena): a highlight swept through
+ * the label while an answer is coming, three dots before its first word, and a caret
+ * at the end of words still being written. Loops that report something still going;
+ * for someone who asks for less motion they stand still and say the same.
+ */
+.thinking-shimmer {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    #8a8a8a 0%,
+    #8a8a8a 32%,
+    #141414 46%,
+    #141414 54%,
+    #8a8a8a 68%,
+    #8a8a8a 100%
+  );
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: label-shine 2s cubic-bezier(0.25, 0.1, 0.25, 1) infinite;
+}
+
+/* The highlight crosses, rests, then crosses again, so it never reads as a spinner. */
+@keyframes label-shine {
+  0%,
+  18% {
+    background-position: 100% 0;
+  }
+  82%,
+  100% {
+    background-position: 0% 0;
+  }
+}
+
+@keyframes ask-caret-blink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  50%,
+  95% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.ask-caret {
+  animation: ask-caret-blink 1.05s steps(1, end) infinite;
+}
+
+@keyframes ask-dot-pulse {
+  0%,
+  70%,
+  100% {
+    opacity: 0.32;
+    transform: translateY(0);
+  }
+  35% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.ask-dot {
+  animation: ask-dot-pulse 1.1s var(--ease-out-strong) infinite;
+}
+
+/* A tool call under way: its dot breathes until the tool answers. */
+@keyframes ask-live-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.ask-live {
+  animation: ask-live-breathe 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-shimmer {
+    animation: none;
+    background-position: 50% 0;
+  }
+  .ask-caret,
+  .ask-dot,
+  .ask-live {
+    animation: none;
+  }
 }

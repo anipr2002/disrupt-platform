@@ -4,9 +4,32 @@ How several agents build this at once on the owner's MacBook without running it 
 memory or disk, and without breaking each other's tests. The owner asked for as much
 parallel work as possible (2026-11-29). Agents spend most of their time reading, thinking
 and writing, which costs the machine little; what costs it is building and testing. So
-the plan runs many agents and lets them take turns at the heavy work.
+the plan let many agents take turns at the heavy work.
+
+That proved slow (measured 2026-12-01 from the sessions' own records). An agent's prompt
+took about an hour, of which building and testing were about three quarters: one run of
+52 minutes spent 40 in tools and 12 thinking. The `heavy`/`e2e` lock was waited on in 20
+sessions, up to 26 times in one, with three agents in line for it at once. Sessions
+stopped on the plan's rate limit 29 to 67 times each. The disk had filled to 2.2 GB free,
+with 3 of 4 GB of swap in use. So the owner chose (2026-12-01):
+
+- **At most two agents build or test at once.** A third only waits for the lock and
+  spends the rate limit.
+- **Each change runs only the checks that cover it** (`AGENTS.md`, "Before you call
+  something done"). The workspace-wide checks and the whole end-to-end suite run at merge.
+- **Compiled dependencies are shared between checkouts through sccache** (Homebrew,
+  `rustc-wrapper` in `~/.cargo/config.toml`, an 8 GiB cache in
+  `~/Library/Caches/Mozilla.sccache`; its size is set in
+  `~/Library/Application Support/Mozilla.sccache/config`). This Mac only, not the
+  repository: contributors need not install it. `sccache --show-stats` shows its hits.
+- **A checkout's `target/` is deleted once its branch is merged and its agent is done**,
+  and `target/debug/incremental` (19 GB in one checkout) when disk runs low and nothing in
+  that checkout is compiling.
 
 ## The machine, measured on 2026-11-29
+
+Disk fell from 38 GB free to 2.2 GB by 2026-12-01; deleting finished build folders
+brought it back to 18.6 GB.
 
 | | |
 |---|---|

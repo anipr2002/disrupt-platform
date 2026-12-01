@@ -594,7 +594,7 @@ export function ComponentControls({
           onClick={() => setDoShown((all) => ({ ...all, [name]: true }))}
           className={QUIET}
         >
-          DoCommand…
+          DoCommand
         </button>
       )}
 

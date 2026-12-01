@@ -48,6 +48,12 @@ export default defineConfig({
         DISRUPT_SIGNALS: "1",
         DISRUPT_HISTORY_S: "10",
         DISRUPT_DASHBOARDS: process.env.DISRUPT_E2E_LIVE_DASHBOARDS,
+        // A bridge started from the home screen runs under a ROS that forwards to the
+        // containers' foxglove_bridge, and never in Docker.
+        DISRUPT_ROS: path.join(__dirname, "e2e/fixtures/fake-ros"),
+        DISRUPT_DOCKER: "",
+        // The assistant asked about a slice of the timeline is a stand-in for Claude Code.
+        DISRUPT_CLAUDE: "e2e/fixtures/fake-claude.sh",
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

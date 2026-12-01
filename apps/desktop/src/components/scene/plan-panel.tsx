@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { type FormEvent, useState, useSyncExternalStore } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type { DataLink } from "@/lib/datalink/client";
 import type { FrameSystem, PlacedScene } from "@/lib/scene/frame-system";
 import { moveLimits, speedText } from "@/lib/scene/move-limit";
@@ -261,7 +262,7 @@ function GoalForm({
           disabled={asking}
           className={`bg-zinc-900 px-3.5 font-medium text-white hover:bg-zinc-700 disabled:opacity-40 ${PILL_BUTTON}`}
         >
-          {asking ? "Planning…" : "Plan"}
+          <MorphLabel>{asking ? "Planning" : "Plan"}</MorphLabel>
         </button>
       </div>
     </form>
@@ -388,11 +389,13 @@ function PlanCard({
                 FOCUS,
               )}
             >
-              {running
-                ? "Running…"
-                : asking && speed
-                  ? `Run at ${speed} °/s`
-                  : `Run plan ${plan.plan}`}
+              <MorphLabel>
+                {running
+                  ? "Running"
+                  : asking && speed
+                    ? `Run at ${speed} °/s`
+                    : `Run plan ${plan.plan}`}
+              </MorphLabel>
             </button>
           </>
         )}

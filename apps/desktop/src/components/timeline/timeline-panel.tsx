@@ -40,6 +40,7 @@ import {
   writeArrangement,
 } from "@/lib/timeline/rows";
 import { elapsedLabel, rulerTicks, tickLabel } from "@/lib/timeline/ruler";
+import { sliceBetween, sliceTracks } from "@/lib/timeline/slice";
 import { askFor, msOf, nsOf, stillGood } from "@/lib/timeline/tracks";
 import {
   clampView,
@@ -47,16 +48,19 @@ import {
   fitAll,
   type Limits,
   panBy,
+  type Range,
   reveal,
   timeAt,
   type View,
   wheelGesture,
   zoomAround,
 } from "@/lib/timeline/view";
+import { askAbout } from "@/lib/workbench/assistant-slice";
 import type { SourceKind } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
 import { levelLook, levelWords } from "@/panels/ros-out/rows";
-import { MoreIcon } from "../icons/bulk.generated";
+import { AskSparkleIcon } from "../icons/ask-sparkle";
+import { MoreIcon, XIcon } from "../icons/bulk.generated";
 import { askThroughPanel, PathField } from "../live/path-field";
 import { LEVEL_LOOK } from "../trace-panel/log-look";
 import type { View as PlotView } from "../trace-panel/view";
@@ -168,6 +172,7 @@ export function TimelinePanel({
   onOpen,
   link,
   plotted,
+  sourceName,
 }: {
   session: SourceSession;
   /** Changes when another source is opened, so its tracks are asked for afresh. */
@@ -190,6 +195,8 @@ export function TimelinePanel({
   link: DataLink;
   /** Every path a Plot on the dashboard draws, in its colour. */
   plotted: readonly Plotted[];
+  /** What the source is called, as the assistant is told about a slice of it. */
+  sourceName?: string;
 }) {
   const data = useMemo<SourcePanelData>(
     () => session.panel("timeline"),
@@ -697,6 +704,7 @@ export function TimelinePanel({
         origin,
         playheadMs: head,
         film: filmRef.current,
+        slice: markingRef.current ?? sliceRef.current,
         hover:
           hover === null
             ? null
@@ -835,6 +843,56 @@ export function TimelinePanel({
 
   // ── Pointer: seek, scrub, zoom, pan ───────────────────────────────────────────
   const pressRef = useRef<{ x: number; moved: boolean } | null>(null);
+  /** Where a Shift-drag began, and the slice it marks so far, drawn each frame. */
+  const markAnchor = useRef<number | null>(null);
+  const markingRef = useRef<Range | null>(null);
+  const [slice, setSlice] = useState<Range | null>(null);
+  const sliceRef = useRef<Range | null>(null);
+  sliceRef.current = slice;
+  const [sliceProblem, setSliceProblem] = useState<string | null>(null);
+  // Another source's slice is not this one's.
+  useEffect(() => {
+    void sourceKey;
+    setSlice(null);
+  }, [sourceKey]);
+  /**
+   * Hands the slice to the assistant with what each topic did over it, counted by the
+   * timeline processor as one column of exactly that stretch.
+   */
+  const askAboutSlice = () => {
+    const marked = sliceRef.current;
+    const origin = originRef.current;
+    const list = listingRef.current;
+    if (!marked || origin === null || !list || sourceName === undefined) return;
+    const fromNs = nsOf(marked.startMs, origin);
+    const toNs = nsOf(marked.endMs, origin);
+    const counted = list.tracks.slice(0, MOST_SLICE_TRACKS);
+    setSliceProblem(null);
+    data
+      .ask("timeline", {
+        what: "density",
+        from_ns: fromNs.toString(),
+        to_ns: toNs.toString(),
+        columns: 1,
+        topics: counted.map((t) => t.topic),
+      })
+      .then((body) => {
+        if (!(body instanceof ArrayBuffer)) return;
+        askAbout({
+          source: sourceName,
+          t0Ns: fromNs,
+          t1Ns: toNs,
+          from: timeText(marked.startMs, origin, live, shape, clocked),
+          to: timeText(marked.endMs, origin, live, shape, clocked),
+          duration: sliceLength(marked),
+          readings: [],
+          tracks: sliceTracks(counted, readDensity(body), fromNs, toNs),
+        });
+      })
+      .catch((error: unknown) =>
+        setSliceProblem(error instanceof Error ? error.message : String(error)),
+      );
+  };
   const timeAtX = (clientX: number): number | null => {
     const canvas = canvasRef.current;
     const view = viewMs.current;
@@ -889,6 +947,12 @@ export function TimelinePanel({
   }, [limits, setView]);
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape" && sliceRef.current) {
+      setSlice(null);
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const view = viewMs.current;
     const bounds = limits();
     if (!view || !bounds) return;
@@ -986,10 +1050,22 @@ export function TimelinePanel({
             className="flex shrink-0 items-center gap-2 px-4 text-xs text-zinc-500"
             style={{ height: RULER_HEIGHT }}
           >
-            <span>
-              <span className={`text-zinc-900 ${NUMBER}`}>{shownCount}</span>{" "}
-              {shownCount === 1 ? "topic" : "topics"}
-            </span>
+            {slice && originRef.current !== null ? (
+              <SliceBar
+                slice={slice}
+                text={(ms) =>
+                  timeText(ms, originRef.current ?? 0n, live, shape, clocked)
+                }
+                problem={sliceProblem}
+                onAsk={sourceName === undefined ? undefined : askAboutSlice}
+                onClear={() => setSlice(null)}
+              />
+            ) : (
+              <span>
+                <span className={`text-zinc-900 ${NUMBER}`}>{shownCount}</span>{" "}
+                {shownCount === 1 ? "topic" : "topics"}
+              </span>
+            )}
             {live && behind && (
               <button
                 type="button"
@@ -1144,13 +1220,33 @@ export function TimelinePanel({
           onKeyDown={onKeyDown}
           onPointerDown={(event) => {
             event.currentTarget.setPointerCapture(event.pointerId);
-            pressRef.current = { x: event.clientX, moved: false };
             const ms = timeAtX(event.clientX);
+            // Shift-dragging marks a slice to ask about, and leaves the playhead be.
+            if (event.shiftKey && ms !== null) {
+              event.preventDefault();
+              markAnchor.current = ms;
+              markingRef.current = null;
+              return;
+            }
+            pressRef.current = { x: event.clientX, moved: false };
             if (ms !== null) seekTo(ms);
           }}
           onPointerMove={(event) => {
             hoverRef.current = timeAtX(event.clientX);
             if (event.buttons === 0) askSaid(event.clientX, event.clientY);
+            const anchor = markAnchor.current;
+            if (anchor !== null && event.buttons === 1) {
+              const ms = timeAtX(event.clientX);
+              const view = viewMs.current;
+              const box = event.currentTarget.getBoundingClientRect();
+              if (ms !== null && view)
+                markingRef.current = sliceBetween(
+                  anchor,
+                  ms,
+                  (view.spanMs / box.width) * DRAG_THRESHOLD_PX,
+                );
+              return;
+            }
             const press = pressRef.current;
             if (!press || event.buttons !== 1) return;
             if (Math.abs(event.clientX - press.x) >= DRAG_THRESHOLD_PX)
@@ -1161,6 +1257,20 @@ export function TimelinePanel({
           }}
           onPointerUp={() => {
             pressRef.current = null;
+            if (markAnchor.current === null) return;
+            markAnchor.current = null;
+            const marked = markingRef.current;
+            markingRef.current = null;
+            // A Shift-press with no drag lets go of the slice.
+            setSlice(marked);
+            setSliceProblem(null);
+            const canvas = canvasRef.current;
+            if (canvas) {
+              canvas.dataset.sliceFromMs = marked
+                ? marked.startMs.toFixed(3)
+                : "";
+              canvas.dataset.sliceToMs = marked ? marked.endMs.toFixed(3) : "";
+            }
           }}
           onPointerLeave={() => {
             hoverRef.current = null;
@@ -1383,7 +1493,7 @@ function RowMenu({
           Open in {panel.title}
         </DropdownMenuItem>
         <DropdownMenuItem data-testid="timeline-row-value" onClick={onValue}>
-          {chosenValue ? "Show another value…" : "Show a value…"}
+          {chosenValue ? "Show another value" : "Show a value"}
         </DropdownMenuItem>
         {chosenValue && (
           <DropdownMenuItem
@@ -1490,4 +1600,73 @@ function markGaps(
           ? "reading-logs"
           : "messages";
   });
+}
+
+/** The most topics a slice handed to the assistant says what they did. */
+const MOST_SLICE_TRACKS = 200;
+
+/** A slice's length, in seconds to the millisecond. */
+function sliceLength(slice: Range): string {
+  return `${((slice.endMs - slice.startMs) / 1000).toFixed(3)} s`;
+}
+
+/**
+ * The slice Shift-dragged on the tracks, where the count of topics was: its length and
+ * ends, asking the assistant about it, and letting it go (also Escape).
+ */
+function SliceBar({
+  slice,
+  text,
+  problem,
+  onAsk,
+  onClear,
+}: {
+  slice: Range;
+  /** Writes a time as the ruler's pointer does. */
+  text: (ms: number) => string;
+  problem: string | null;
+  /** Absent where the source cannot be named to the assistant. */
+  onAsk?: () => void;
+  onClear: () => void;
+}) {
+  const length = sliceLength(slice);
+  return (
+    <div
+      data-testid="timeline-slice"
+      title={`${text(slice.startMs)} to ${text(slice.endMs)}${problem ? `. ${problem}` : ""}`}
+      className="-ml-1 flex min-w-0 flex-1 items-center gap-1.5"
+    >
+      <span className="shrink-0 text-zinc-500">
+        <span
+          data-testid="timeline-slice-length"
+          className={`text-zinc-900 ${NUMBER}`}
+        >
+          {length.slice(0, -2)}
+        </span>{" "}
+        s
+      </span>
+      {onAsk && (
+        <button
+          type="button"
+          data-testid="timeline-ask"
+          title="Ask the assistant about this slice, with what each topic did over it"
+          onClick={onAsk}
+          className={`${PILL_BUTTON} h-6 gap-1 px-2 text-xs text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900`}
+        >
+          <AskSparkleIcon className="size-3.5 text-zinc-400" />
+          Ask the assistant
+        </button>
+      )}
+      {problem && <span className="truncate text-red-600">{problem}</span>}
+      <button
+        type="button"
+        aria-label="Let go of the slice"
+        title="Let go of the slice (Esc)"
+        onClick={onClear}
+        className={`relative ml-auto grid size-6 shrink-0 place-items-center rounded-full text-zinc-400 after:absolute after:-inset-1 hover:bg-zinc-100 hover:text-zinc-700 ${FOCUS}`}
+      >
+        <XIcon className="size-3" />
+      </button>
+    </div>
+  );
 }

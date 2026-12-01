@@ -44,7 +44,7 @@ const EPISODES_SECONDS: f64 = 86_400.0;
 pub const MAX_EPISODE_SECONDS: f64 = 30.0 * 86_400.0;
 
 /// What an agent is told about this server when it connects.
-const INSTRUCTIONS: &str = "Disrupt is a workbench beside a real robot running viam-server. \
+pub const INSTRUCTIONS: &str = "Disrupt is a workbench beside a real robot running viam-server. \
 These tools look at the machine Disrupt is connected to and tell its components what to do. \
 Call `machine` first to see what is on it and what is failing, and `signals` to see what Disrupt records from it. \
 `read` gives the recent values of signals, already reduced; it never returns every sample. \
@@ -92,8 +92,14 @@ struct SignalsArguments {
 struct ReadArguments {
     /// Signal names, as `signals` lists them, such as `motor1/position`. At most 16.
     signals: Vec<String>,
-    /// How far back to look, in seconds, ending now. 10 if left out; at most 3600.
+    /// How far back to look, in seconds, ending now (or at `end`). 10 if left out; at
+    /// most 3600.
     seconds: Option<f64>,
+    /// The start of an exact stretch to read instead, in Unix seconds as `read` gives
+    /// times, such as a slice the person handed you. With `end`, or up to now.
+    start: Option<f64>,
+    /// The end of the stretch, in Unix seconds. Now if left out.
+    end: Option<f64>,
     /// How many points to reduce each signal to over that stretch, each the lowest and
     /// highest value in its slice of time. 0 or left out gives only the summary and the
     /// latest value; at most 200.
@@ -323,8 +329,9 @@ pub fn list() -> Vec<Tool> {
             "Read signals",
             "Recent values of signals: each one's latest value and how old it is, and the \
              count, lowest, highest and mean of its samples over the last few seconds, at \
-             full precision. Ask for points to see its shape over time, reduced to that many \
-             slices. Times are Unix seconds on this computer's clock, the clock the log uses.",
+             full precision, or over an exact stretch from `start` to `end`. Ask for points \
+             to see its shape over time, reduced to that many slices. Times are Unix seconds \
+             on this computer's clock, the clock the log uses.",
         )
         .annotate(reading.clone()),
         tool::<LogArguments>(
@@ -497,6 +504,39 @@ fn seconds(t_ns: i64) -> f64 {
 }
 
 /// `seconds` from an agent, kept to what makes sense, as nanoseconds.
+/// The stretch `read` reads, in nanoseconds since 1970: from `start` to `end` when
+/// given, else the last `seconds` up to `end` or now. At most [`MAX_SECONDS`] long.
+fn read_window(
+    seconds: Option<f64>,
+    start: Option<f64>,
+    end: Option<f64>,
+    now: i64,
+) -> Result<(i64, i64), Failure> {
+    let t1 = match end {
+        Some(end) => unix_ns("end", end)?,
+        None => now,
+    };
+    let t0 = match (start, seconds) {
+        (Some(_), Some(_)) => return Err("give `start` or `seconds`, not both".to_owned()),
+        (Some(start), None) => unix_ns("start", start)?,
+        (None, seconds) => t1 - span_ns(seconds, 10.0)?,
+    };
+    if t0 >= t1 {
+        return Err("`start` must be before `end`".to_owned());
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "an hour of nanoseconds fits easily"
+    )]
+    let longest = (MAX_SECONDS * 1e9) as i64;
+    if t1 - t0 > longest {
+        return Err(format!(
+            "a stretch of at most {MAX_SECONDS} s can be read at a time"
+        ));
+    }
+    Ok((t0, t1))
+}
+
 fn span_ns(seconds: Option<f64>, default: f64) -> Result<i64, Failure> {
     let seconds = seconds.unwrap_or(default);
     if !(seconds > 0.0 && seconds.is_finite()) {
@@ -1314,7 +1354,9 @@ impl Tools {
             return Err(format!("at most {MAX_SIGNALS_PER_READ} signals at a time"));
         }
         let points = arguments.points.unwrap_or(0).min(MAX_POINTS);
-        let span = span_ns(arguments.seconds, 10.0)?;
+        let now = now_ns();
+        let (t0, t1) = read_window(arguments.seconds, arguments.start, arguments.end, now)?;
+        let span = t1 - t0;
         let catalog = self.engine.catalog();
         let mut metas = Vec::new();
         let mut unknown = Vec::new();
@@ -1330,8 +1372,6 @@ impl Tools {
                 unknown.join(", ")
             ));
         }
-        let t1 = now_ns();
-        let t0 = t1 - span;
         let ids: Vec<_> = metas.iter().map(|m| m.id).collect();
 
         // Reading scans every sample in the stretch: off the async threads.
@@ -1368,7 +1408,7 @@ impl Tools {
                     "latest": reading.at_end.filter(|s| !s.value.is_nan()).map(|s| json!({
                         "value": s.value,
                         "at": seconds(s.t_ns),
-                        "seconds_ago": seconds(t1 - s.t_ns),
+                        "seconds_ago": seconds(now - s.t_ns),
                     })),
                     "summary": reading.summary.map(|s| json!({
                         "count": s.count, "min": s.min, "max": s.max, "mean": s.mean,
@@ -1814,6 +1854,61 @@ impl ServerHandler for Tools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NOW: i64 = 1_795_000_000_000_000_000;
+
+    #[test]
+    fn read_window_should_end_now_and_go_back_ten_seconds_unless_told() {
+        assert_eq!(
+            read_window(None, None, None, NOW),
+            Ok((NOW - 10_000_000_000, NOW))
+        );
+    }
+
+    #[test]
+    fn read_window_should_read_exactly_from_start_to_end_to_the_microsecond() {
+        assert_eq!(
+            read_window(
+                None,
+                Some(1_795_000_000.25),
+                Some(1_795_000_012.840_001),
+                NOW
+            ),
+            Ok((1_795_000_000_250_000_000, 1_795_000_012_840_001_000))
+        );
+    }
+
+    #[test]
+    fn read_window_should_go_back_seconds_from_an_end_given() {
+        assert_eq!(
+            read_window(Some(2.0), None, Some(1_795_000_010.0), NOW),
+            Ok((1_795_000_008_000_000_000, 1_795_000_010_000_000_000))
+        );
+    }
+
+    #[test]
+    fn read_window_should_refuse_a_start_and_seconds_together() {
+        assert_eq!(
+            read_window(Some(5.0), Some(1_795_000_000.0), None, NOW),
+            Err("give `start` or `seconds`, not both".to_owned())
+        );
+    }
+
+    #[test]
+    fn read_window_should_refuse_a_start_after_its_end() {
+        assert_eq!(
+            read_window(None, Some(1_795_000_010.0), Some(1_795_000_000.0), NOW),
+            Err("`start` must be before `end`".to_owned())
+        );
+    }
+
+    #[test]
+    fn read_window_should_refuse_a_stretch_longer_than_an_hour() {
+        assert_eq!(
+            read_window(None, Some(1_795_000_000.0), Some(1_795_003_600.5), NOW),
+            Err("a stretch of at most 3600 s can be read at a time".to_owned())
+        );
+    }
 
     #[test]
     fn every_tool_should_have_an_object_schema() {

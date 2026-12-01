@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeProblem } from "@/lib/live/bridge";
 import {
@@ -227,7 +228,7 @@ function Fix({ label, text }: { label: string; text: string }) {
           }}
           className={`${PILL_BUTTON} h-6 min-w-14 justify-center bg-white px-2 text-[12px] text-zinc-700 hover:text-zinc-900`}
         >
-          {copied ? "Copied" : "Copy"}
+          <MorphLabel>{copied ? "Copied" : "Copy"}</MorphLabel>
         </button>
       </div>
     </div>
@@ -278,7 +279,9 @@ function CheckBridge({
           title="Asks the bridge how many messages it keeps per topic. While it answers, it sends nothing to anyone for about a second."
           className={`${PILL_BUTTON} ml-auto h-6 px-2 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:text-zinc-400`}
         >
-          {checking ? "Checking…" : checkLabel(checkedNs)}
+          <MorphLabel>
+            {checking ? "Checking" : checkLabel(checkedNs)}
+          </MorphLabel>
         </button>
       </div>
       {failed && (

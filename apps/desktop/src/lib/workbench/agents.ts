@@ -1,5 +1,5 @@
 /**
- * Rules for showing agents to the operator: how to connect one, what each call says,
+ * Rules for showing agents to the operator: how many are working, what each call says,
  * how long a question has left, and where calls fall on the timeline. Kept free of
  * React so they can be tested.
  */
@@ -15,16 +15,6 @@ import type {
 /** How long a question waits for the operator. Matches `disrupt_agent::ASK_PATIENCE`. */
 export const ASK_PATIENCE_S = 120;
 
-/** The agent programs people use, with the line that adds this app to each. */
-export function connectLines(
-  command: string,
-): { agent: string; line: string }[] {
-  return [
-    { agent: "Claude Code", line: `claude mcp add disrupt -- ${command}` },
-    { agent: "Codex", line: `codex mcp add disrupt -- ${command}` },
-  ];
-}
-
 /** How many agents are connected, in words. */
 export function connectedWords(count: number): string {
   if (count === 0) return "No agent connected";
@@ -36,18 +26,6 @@ export const GROUPS: { group: AgentGroup; label: string }[] = [
   { group: "read", label: "Look at the viam-server machine and mark episodes" },
   { group: "move", label: "Move its components" },
 ];
-
-/**
- * Why agents cannot reach this app, in words for the person at the bench rather than
- * the engine's: an engine started without a socket for agents is said plainly.
- */
-export function agentsProblemWords(problem: string | null): string {
-  if (problem === null)
-    return "Agents cannot reach this app yet: it is still starting.";
-  if (problem.includes("DISRUPT_AGENT_SOCKET"))
-    return "Agents are off: this engine was started without a socket for them (`DISRUPT_AGENT_SOCKET`). The desktop app starts one; run it to connect an agent.";
-  return `Agents cannot reach this app: ${problem}.`;
-}
 
 export const RULES: { rule: AgentRule; label: string }[] = [
   { rule: "allow", label: "Allow" },

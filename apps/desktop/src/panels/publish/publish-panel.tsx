@@ -10,6 +10,7 @@ import {
   ComboboxEmpty,
   ComboboxInput,
 } from "@/components/ui/combobox";
+import { MorphLabel } from "@/components/ui/morph-label";
 import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import type { PanelData, PanelProps, Topic } from "../context";
 import type { PathValue } from "../gauge/values";
@@ -214,7 +215,9 @@ export default function PublishPanel({ context }: PanelProps<PublishConfig>) {
             title={`The latest message on ${topic}`}
             className={`${PILL_BUTTON} px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50`}
           >
-            {filling ? "Waiting for a message" : "Copy the latest"}
+            <MorphLabel>
+              {filling ? "Waiting for a message" : "Copy the latest"}
+            </MorphLabel>
           </button>
         </div>
       )}

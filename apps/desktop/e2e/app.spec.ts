@@ -94,6 +94,147 @@ test("leaves nothing open on going home with no machine connected", async ({
   await expect(page.getByTestId("sidebar-machine")).toHaveCount(0);
 });
 
+/** The sidebar's width in pixels: 213 with names, 68 with only icons. */
+const sidebarWidth = async (page: Page) =>
+  (await sidebar(page).boundingBox())?.width ?? 0;
+
+test("collapses the sidebar to its icons and keeps it so after a reload", async ({
+  page,
+}) => {
+  await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(150);
+  await page.screenshot({ path: "test-results/sidebar-expanded.png" });
+
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+
+  await expect.poll(() => sidebarWidth(page)).toBeLessThan(80);
+  // Each place is still there, named for the keyboard and in a tooltip beside it.
+  await place(page, "Machines").hover();
+  await expect(page.getByTestId("tooltip")).toHaveText("Machines");
+  await page.screenshot({ path: "test-results/sidebar-collapsed.png" });
+  await place(page, "Agents").hover();
+  await expect(page.getByTestId("tooltip")).toHaveText(
+    "Agents · No agent connected",
+  );
+
+  await page.reload();
+
+  await expect(title(page, "Machines")).toBeVisible();
+  await expect.poll(() => sidebarWidth(page)).toBeLessThan(80);
+  await expect(
+    page.getByRole("button", { name: "Expand sidebar" }),
+  ).toBeVisible();
+});
+
+/** The sidebar's width on every frame for `ms`, from before what `act` does. */
+async function widthsWhile(page: Page, act: () => Promise<void>, ms = 600) {
+  await page.evaluate((ms) => {
+    const nav = document.querySelector('nav[aria-label="Places"]');
+    const widths: number[] = [];
+    const w = window as unknown as { widths: Promise<number[]> };
+    w.widths = new Promise((resolve) => {
+      const start = performance.now();
+      const tick = () => {
+        widths.push(nav?.getBoundingClientRect().width ?? 0);
+        if (performance.now() - start < ms) requestAnimationFrame(tick);
+        else resolve(widths);
+      };
+      tick();
+    });
+  }, ms);
+  await act();
+  return page.evaluate(
+    () => (window as unknown as { widths: Promise<number[]> }).widths,
+  );
+}
+
+const between = (widths: number[]) => widths.filter((w) => w > 72 && w < 209);
+
+/** How a label's opacity is timed now: `delay/duration`. */
+const fadeTiming = (page: Page, name: string) =>
+  place(page, name)
+    .getByText(name, { exact: true })
+    .evaluate((label) => {
+      const style = getComputedStyle(label);
+      return `${style.transitionDelay}/${style.transitionDuration}`;
+    });
+
+test("morphs the sidebar when clicked, and changes it at once from the keyboard", async ({
+  page,
+}) => {
+  // The suite asks for less motion; this test is about the motion itself.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const toggle = page.getByTestId("sidebar-toggle");
+  const icon = page.getByTestId("sidebar-toggle-icon");
+  await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(209);
+  await expect(icon).toHaveCSS("rotate", "none");
+
+  // Clicked, the rail narrows over several frames, and the words go first and fast.
+  const collapsing = await widthsWhile(page, () => toggle.click());
+  expect(between(collapsing).length).toBeGreaterThan(2);
+  expect(collapsing.at(-1)).toBe(68);
+  expect(await fadeTiming(page, "Machines")).toBe("0s/0.1s");
+  await expect(icon).toHaveCSS("rotate", "180deg");
+
+  // Widening, the words wait for the width to arrive.
+  const expanding = await widthsWhile(page, () => toggle.click());
+  expect(between(expanding).length).toBeGreaterThan(2);
+  expect(expanding.at(-1)).toBe(213);
+  expect(await fadeTiming(page, "Machines")).toBe("0.15s/0.15s");
+
+  // From the keyboard, nothing moves: one frame and it is there.
+  const keyed = await widthsWhile(page, () => page.keyboard.press("["));
+  expect(between(keyed)).toEqual([]);
+  expect(keyed.at(-1)).toBe(68);
+
+  // Nor does the saved choice on the first paint.
+  await page.reload();
+  await expect(title(page, "Machines")).toBeVisible();
+  await expect(sidebar(page)).toHaveCSS("transition-duration", "0s");
+  expect(await sidebarWidth(page)).toBe(68);
+});
+
+test("changes the sidebar at once for someone who asks for less motion", async ({
+  page,
+}) => {
+  const widths = await widthsWhile(page, () =>
+    page.getByTestId("sidebar-toggle").click(),
+  );
+
+  expect(between(widths)).toEqual([]);
+  expect(widths.at(-1)).toBe(68);
+});
+
+test("collapses and expands the sidebar with [, but not while typing", async ({
+  page,
+}) => {
+  await place(page, "Agents").click();
+  await expect(title(page, "Agents")).toBeVisible();
+
+  await page.keyboard.press("[");
+  await expect.poll(() => sidebarWidth(page)).toBeLessThan(80);
+
+  await page.keyboard.press("[");
+  await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(150);
+
+  await place(page, "Machines").click();
+  await expect(page.getByTestId("bridge-address")).toBeFocused();
+  await page.keyboard.press("[");
+  await expect(page.getByTestId("bridge-address")).toHaveValue(/\[$/);
+  await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(150);
+});
+
+test("shows only icons in a narrow window until the sidebar is expanded", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await expect.poll(() => sidebarWidth(page)).toBeLessThan(80);
+
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+
+  await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(150);
+  await expect(place(page, "Agents")).toHaveText("Agents");
+});
+
 test("goes to an area from the sidebar", async ({ page }) => {
   await place(page, "Agents").click();
 

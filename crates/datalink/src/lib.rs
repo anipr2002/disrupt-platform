@@ -94,12 +94,20 @@
 //! | `{"type":"rule","id":14,"group":"move","rule":"allow"}` | text: an `agents` reply. Groups `read`, `move`; rules `allow`, `ask`, `refuse` |
 //! | `{"type":"decide","id":15,"call":3,"allow":true}` | text: `{"type":"decided","id":15,"found":true}`; `found` is false when nothing was waiting |
 //! | `{"type":"allow_agents","id":70}` | text: an `agents` reply, once agents may move again within the rules |
+//! | `{"type":"usage_limits","id":71}` | text: `{"type":"usage_limits","id":71,"agents":[{"agent","plan","windows":[{"label","used_percent","resets_ms","length_ms"}…],"problem","checked_ms"}…]}`: how much of their plans Claude Code and Codex have left, asked of each one's own program with its own sign-in (`disrupt_usage_limits`) and kept for 30 s. `problem` says why an agent has no windows |
 //! | `{"type":"calls","id":16,"t0_ns":"…","t1_ns":"…","limit":500}` | text: `{"type":"calls","id":16,"calls":[call…],"total":n}` |
 //! | `{"type":"shell_open","id":35,"service":"shell","cols":80,"rows":24}` | text: `{"type":"shell_opened","id":35,"shell":1}`, once viam-server has started it |
 //! | `{"type":"shell_write","id":36,"shell":1,"data":"ls\r"}` | text: `{"type":"shell_written","id":36}` |
 //! | `{"type":"shell_resize","id":37,"shell":1,"cols":120,"rows":40}` | text: `{"type":"shell_resized","id":37}` |
 //! | `{"type":"shell_read","id":38,"shell":1}` | text: `{"type":"shell_output","id":38,"data":"…","ended":null}`, once the shell has written something |
 //! | `{"type":"shell_close","id":39,"shell":1}` | text: `{"type":"shell_closed","id":39}` |
+//! | `{"type":"assistant_models","id":39,"agent":"claude"}` | text: `{"type":"assistant_models","id":39,"agent":"claude","models":[{"id":"sonnet","name":"Sonnet 5.5","description":"…","default":false}…]}`, as the agent's own program lists them |
+//! | `{"type":"assistant_start","id":40,"agent":"claude","model":"sonnet"}` | text: `{"type":"assistant_started","id":40,"conversation":1}` once the person's own `claude` or `codex` has been started, on `model` or its own default when left out; see "The assistant" below |
+//! | `{"type":"assistant_model","id":45,"conversation":1,"model":"haiku"}` | text: `{"type":"assistant_model_set","id":45}`; answers from then on use `model` |
+//! | `{"type":"assistant_say","id":41,"conversation":1,"text":"What is moving?"}` | text: `{"type":"assistant_said","id":41}`; an `error` while it is still answering |
+//! | `{"type":"assistant_read","id":42,"conversation":1,"after":0}` | text: `{"type":"assistant_events","id":42,"events":[{"kind",…}…],"next":n}`, once there is an event after `after` |
+//! | `{"type":"assistant_stop","id":43,"conversation":1}` | text: `{"type":"assistant_stopped","id":43}`; the answer under way ends with a `done` event, `stopped` |
+//! | `{"type":"assistant_close","id":44,"conversation":1}` | text: `{"type":"assistant_closed","id":44}` |
 //! | `{"type":"board","id":71,"camera":"cam1","board":{"columns":9,"rows":6,"square_mm":25}}` | text: `{"type":"board","id":71,"t_ns":"…","width_px","height_px","corners":[[u,v]…],"found_ms"}`, a checkerboard's corners in the camera's newest picture, or null; see `calibration.rs` |
 //! | `{"type":"calibrate","id":72,"board":{…},"width_px":640,"height_px":480,"pictures":[[[u,v]…]…]}` | text: `{"type":"calibration","id":72,"intrinsics","distortion","spread","error_px","pictures","solve_ms"}`, the camera's lens from those corners; see `calibration.rs` |
 //! | `{"type":"place_camera","id":73,"board":{…},"intrinsics":{…},"distortion":{…},"sightings":[…]}` | text: `{"type":"camera_placed","id":73,"camera_in_parent","error_px","pictures","solve_ms"}`, where the camera is from pictures of the board at a known place; see `calibration.rs` |
@@ -120,6 +128,9 @@
 //! | `{"type":"source_parameters","id":107,"names":["/node.speed"]}` | text: `{"type":"source_parameters","id":107,"parameters":[{"name","value"}]}`; no names for every parameter |
 //! | `{"type":"source_set_parameters","id":108,"parameters":[{"name":"/node.speed","value":2.5}]}` | text: a `source_parameters` reply with them as the source then has them |
 //! | `{"type":"source_check_bridge","id":110}` | text: a `source_problems` reply once the ROS 2 foxglove_bridge connected to has said again how many messages it keeps per topic, which is remembered in place of what it said before; an `error` saying why when it cannot be asked. While it answers, the bridge sends nothing to anyone for about a second |
+//! | `{"type":"source_launch","id":111}` | text: `{"type":"source_launch","id":111,"state","kind","way","url","problem","log":["…"],"offers":[{"kind","way","cannot","caveat"}]}`: the ROS bridge started on this computer (`state` is `idle`, `building`, `starting`, `running` or `failed`), and for `foxglove` and `rosbridge` how starting one here would run (`way`, such as `ROS 2 Jazzy` or `Docker, ROS 2 Jazzy`) or why it cannot (`cannot`); see `disrupt_live::launch` |
+//! | `{"type":"source_launch_start","id":112,"kind":"foxglove"}` | text: a `source_launch` reply at once, `starting` or `building`; any bridge started here before is stopped first. Once it says it listens, the source is connected to it as `source_open` would. An `error` says why it cannot be started at all |
+//! | `{"type":"source_launch_stop","id":113}` | text: a `source_launch` reply, `idle`, once the bridge started here is told to stop |
 //! | `{"type":"source_stop","id":109}` | text: `{"type":"source_stopped","id":109,"zeroed":["/cmd_vel"],"unadvertised":["/cmd_vel"],"failed":[{"topic","why"}],"cannot":"…"}`, at once |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
@@ -403,6 +414,29 @@
 //! one says it ended, `closed`. Typing into it is refused from the moment it is closed. Nothing typed is recorded or logged: it may hold a
 //! password. A recording's connection has no shells.
 //!
+//! # The assistant
+//!
+//! The assistant built into the app is the person's own Claude Code or Codex, started
+//! by the engine with the sign-in it already has and given this app's agent tools over
+//! the same pipe (see `disrupt_assistant`), so its calls go through agent access like
+//! any other agent's, under the operator's rules and on the record, and it counts as an
+//! agent connected while it runs. `assistant_start` refuses with the places looked when
+//! the program is not installed. `assistant_models` starts the program to ask which
+//! models it offers (Claude Code's aliases, Codex's models it does not hide) and keeps
+//! the answer ten minutes; nothing is asked of a model.
+//!
+//! A conversation is a list of events, read from any point with `assistant_read`, which
+//! is answered once there is something after `after` and gives `next` to read from: `said`
+//! (`text`, the person), `text` (`text`, the next piece of the answer), `thinking`
+//! (`text`, the next piece of what it thought, as far as its program shows), `tool`
+//! (`call`, `name`, `arguments`) and `tool_done` (`call`, `ok`, `text`, the start of what
+//! the tool said; `data`, its structured answer when under 128 KB; `pictures`, each
+//! `mime` and base64 `data`), `done` (`stopped`, `error`) when an answer ends, and `ended` (`reason`) when the
+//! program has gone, after which reads answer at once with nothing more.
+//!
+//! Conversations belong to the connection that started them, at most four going at once,
+//! and end when it does. A recording's connection has no assistant.
+//!
 //! # Dashboards
 //!
 //! A dashboard is a page of panels tiled side by side, which a person arranges for a
@@ -492,6 +526,7 @@
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
+mod assistants;
 mod calibration;
 mod cloud;
 mod drawn;
@@ -651,6 +686,7 @@ async fn handle_connection(
     // the cameras it has on screen are forgotten.
     let live = protocol::Live::new(&link.connector);
     let _closing = shells::CloseOnDrop(live.shells.clone());
+    let _ending = assistants::CloseOnDrop(live.assistants.clone());
     // What this renderer's panels want of the source, taken back when it goes.
     let viewer = Arc::new(sources.viewer());
     let view = match recording {

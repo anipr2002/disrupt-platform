@@ -46,9 +46,11 @@ export function rowFigure(
   return topic.messages === 0 ? "none yet" : "< 0.2 Hz";
 }
 
-/** Why a rate is not shown, for its tooltip. */
-export function rateTitle(topic: BridgeTopic): string {
+/** Why a rate is not shown, for its tooltip; a recording's count, what it counts. */
+export function rateTitle(topic: BridgeTopic, files = false): string {
   if (topic.problem) return `Cannot be read: ${topic.problem}`;
+  if (files)
+    return `${topic.messages.toLocaleString("en-US")} messages in the recording`;
   if (!topic.subscribed)
     return "Not subscribed: taken while a panel shows it or this list is open";
   return `${topic.messages} messages received`;

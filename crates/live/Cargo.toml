@@ -27,7 +27,8 @@ serde.workspace = true
 # for it), so an answer's bytes are the same whether this crate is built alone or not.
 serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
-tokio = { workspace = true }
+# Starting a ROS bridge on this computer (`launch`).
+tokio = { workspace = true, features = ["io-util", "process"] }
 tracing.workspace = true
 # Files a URDF names over HTTP, which the window's security policy keeps from the UI.
 ureq = { version = "3", default-features = false, features = ["rustls"] }

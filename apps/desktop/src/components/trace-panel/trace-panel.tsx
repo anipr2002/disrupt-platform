@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type {
   DataLink,
   Episode,
@@ -10,6 +11,7 @@ import type {
 } from "@/lib/datalink/client";
 import type { Frame } from "@/lib/datalink/frame";
 import type { PlotCursor } from "@/lib/scene/moment";
+import { askAbout, sliceReading } from "@/lib/workbench/assistant-slice";
 import type { PlayFrom } from "@/lib/workbench/find";
 import {
   addPlot,
@@ -227,6 +229,12 @@ interface Props {
    * it. Without one the plots keep their own.
    */
   viewRef?: React.RefObject<View>;
+  /**
+   * What the plots are of, as the assistant is told when a measurement is handed to
+   * it: the machine's address or the recording's name. Without one, a measurement
+   * cannot be asked about.
+   */
+  sourceName?: string;
 }
 
 /**
@@ -253,6 +261,7 @@ export function TracePanel({
   cameras = [],
   cursorRef,
   viewRef: sharedView,
+  sourceName,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
@@ -307,6 +316,10 @@ export function TracePanel({
   /** Counts the changes made to episodes here, so the marks are asked for again. */
   const [episodeChanges, setEpisodeChanges] = useState(0);
 
+  const unitByName = useMemo(
+    () => new Map(signals.map((signal) => [signal.name, signal.unit])),
+    [signals],
+  );
   const idByName = useMemo(
     () => new Map(signals.map((signal) => [signal.name, signal.id])),
     [signals],
@@ -892,7 +905,7 @@ export function TracePanel({
                 following ? "bg-indigo-500" : "bg-zinc-300",
               )}
             />
-            {playback ? "End" : "Live"}
+            <MorphLabel>{playback ? "End" : "Live"}</MorphLabel>
           </button>
 
           <fieldset className="flex h-7 shrink-0 items-center rounded-full bg-zinc-100 p-0.5">
@@ -1231,6 +1244,41 @@ export function TracePanel({
                 : undefined
             }
             onClose={endMeasurement}
+            onAsk={
+              sourceName === undefined
+                ? undefined
+                : () =>
+                    askAbout({
+                      source: sourceName,
+                      t0Ns: lastMeasurement.t0Ns,
+                      t1Ns: lastMeasurement.t1Ns,
+                      from: clockTime(
+                        lastMeasurement.t0Ns,
+                        lastMeasurement.resolutionNs,
+                        utcOffsetNs(),
+                      ),
+                      to: clockTime(
+                        lastMeasurement.t1Ns,
+                        lastMeasurement.resolutionNs,
+                        utcOffsetNs(),
+                      ),
+                      duration: formatDuration(
+                        lastMeasurement.t1Ns - lastMeasurement.t0Ns,
+                      ),
+                      readings: plotted.map((signal) =>
+                        sliceReading(
+                          signal.name,
+                          unitByName.get(signal.name) ?? null,
+                          (() => {
+                            const id = idByName.get(signal.name);
+                            const reading =
+                              id === undefined ? undefined : measured?.get(id);
+                            return reading ? measure(reading) : null;
+                          })(),
+                        ),
+                      ),
+                    })
+            }
           />
         )}
       </SidePanel>

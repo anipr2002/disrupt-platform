@@ -1,9 +1,10 @@
 //! Request parsing and reply building, kept free of sockets so it can be tested directly.
 
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use disrupt_agent::{Call, Desk, Group, Rule};
+use disrupt_assistant::Agent;
 use disrupt_dashboards::{Dashboard, DashboardError, Dashboards, Kept};
 use disrupt_engine::{CallNode, Engine, Query, Reading, Sample, SignalId, Window, wire};
 use disrupt_machine::{
@@ -16,8 +17,10 @@ use disrupt_recorder::{
     Active, Episode, Found, Listing, OpenEpisode, RecordedSignal, Recordings, Replay, Search, Side,
     Stretch, Wanted, Watching,
 };
+use disrupt_usage_limits::{Limits, Usage};
 use serde::{Deserialize, Serialize};
 
+use crate::assistants::Assistants;
 use crate::cloud;
 use crate::picture::encode_seen_picture;
 use crate::shells::{MOST_SHELLS, Shells};
@@ -78,6 +81,7 @@ pub(crate) enum Reply {
 #[derive(Clone)]
 pub(crate) struct Live {
     pub(crate) shells: Shells,
+    pub(crate) assistants: Assistants,
     pub(crate) viewer: Arc<Viewer>,
 }
 
@@ -86,6 +90,7 @@ impl Live {
     pub(crate) fn new(connector: &Connector) -> Self {
         Self {
             shells: Shells::default(),
+            assistants: Assistants::default(),
             viewer: Arc::new(connector.viewer()),
         }
     }
@@ -210,6 +215,10 @@ pub(crate) enum Request {
     Probe {
         id: u32,
         addresses: Vec<String>,
+    },
+    /// How much of their plans the coding agents on this computer have left.
+    UsageLimits {
+        id: u32,
     },
     Config {
         id: u32,
@@ -662,6 +671,41 @@ pub(crate) enum Request {
         id: u32,
         shell: u32,
     },
+    AssistantStart {
+        id: u32,
+        agent: Agent,
+        /// A model the agent's program offers; its own default when left out.
+        #[serde(default)]
+        model: Option<String>,
+    },
+    AssistantModels {
+        id: u32,
+        agent: Agent,
+    },
+    AssistantModel {
+        id: u32,
+        conversation: u32,
+        model: String,
+    },
+    AssistantSay {
+        id: u32,
+        conversation: u32,
+        text: String,
+    },
+    AssistantRead {
+        id: u32,
+        conversation: u32,
+        #[serde(default)]
+        after: usize,
+    },
+    AssistantStop {
+        id: u32,
+        conversation: u32,
+    },
+    AssistantClose {
+        id: u32,
+        conversation: u32,
+    },
 }
 
 /// The most of what a shell wrote sent back in one reply, about.
@@ -735,6 +779,8 @@ impl Request {
                 | Self::AutoTune { .. }
                 // Waits for each address to answer or give up.
                 | Self::Probe { .. }
+                // Starts each coding agent's program and waits for it to answer.
+                | Self::UsageLimits { .. }
                 // Waits for the motion service to plan, and for the arm to move.
                 | Self::Plan { .. }
                 | Self::RunPlan { .. }
@@ -756,6 +802,10 @@ impl Request {
                 // Waits for viam-server to start the shell, and for the shell to write.
                 | Self::ShellOpen { .. }
                 | Self::ShellRead { .. }
+                // Waits for the assistant to say or do something.
+                | Self::AssistantRead { .. }
+                // Starts the agent's program to ask it which models it offers.
+                | Self::AssistantModels { .. }
         )
     }
 
@@ -800,6 +850,10 @@ impl Request {
             | Self::ShellWrite { id, .. }
             | Self::ShellResize { id, .. }
             | Self::ShellClose { id, .. }
+            // The assistant's tools reach the live machine.
+            | Self::AssistantStart { id, .. }
+            | Self::AssistantSay { id, .. }
+            | Self::AssistantModel { id, .. }
             | Self::ClearDrawings { id } => Some(*id),
             _ => None,
         }
@@ -1740,6 +1794,11 @@ enum TextReply {
         /// Whether each address asked about answered, in the order asked.
         up: Vec<bool>,
     },
+    UsageLimits {
+        id: u32,
+        /// Each coding agent's limits, Claude Code's then Codex's.
+        agents: Vec<Usage>,
+    },
     Config {
         id: u32,
         path: String,
@@ -1951,6 +2010,34 @@ enum TextReply {
     ShellClosed {
         id: u32,
     },
+    AssistantStarted {
+        id: u32,
+        /// The number every other request about it names it by.
+        conversation: u32,
+    },
+    AssistantModels {
+        id: u32,
+        agent: Agent,
+        models: Vec<disrupt_assistant::Model>,
+    },
+    AssistantModelSet {
+        id: u32,
+    },
+    AssistantSaid {
+        id: u32,
+    },
+    AssistantEvents {
+        id: u32,
+        events: Vec<disrupt_assistant::Event>,
+        /// Where to read from next.
+        next: usize,
+    },
+    AssistantStopped {
+        id: u32,
+    },
+    AssistantClosed {
+        id: u32,
+    },
     Error {
         /// The request id, when the request got far enough to have one.
         id: Option<u32>,
@@ -2133,6 +2220,27 @@ pub(crate) fn start(
                 }
             })
         }
+        (
+            View::Live(Live { assistants, .. }),
+            Request::AssistantRead {
+                id,
+                conversation,
+                after,
+            },
+        ) => {
+            let found = assistants.get(conversation);
+            Box::pin(async move {
+                let Some(found) = found else {
+                    return no_conversation(id, conversation);
+                };
+                let read = found.read(after).await;
+                text(&TextReply::AssistantEvents {
+                    id,
+                    events: read.events,
+                    next: read.next,
+                })
+            })
+        }
         (View::Live(Live { shells, .. }), Request::ShellRead { id, shell }) => {
             let shells = shells.clone();
             Box::pin(async move {
@@ -2155,6 +2263,18 @@ pub(crate) fn start(
             let view = view.clone();
             Box::pin(async move { answer(&link, &view, request).await })
         }
+    }
+}
+
+fn no_conversation(id: u32, conversation: u32) -> Reply {
+    error(Some(id), format!("no conversation {conversation} is going"))
+}
+
+/// The conversations this connection has going, which a recording's has none of.
+fn assistants(view: &View) -> Option<&Assistants> {
+    match view {
+        View::Live(Live { assistants, .. }) => Some(assistants),
+        View::Recording(_) => None,
     }
 }
 
@@ -2377,6 +2497,14 @@ fn machines_reply(id: u32, made: &MadeMachines, listed: Vec<MadeMachine>) -> Rep
         folder: made.folder().map(|folder| folder.display().to_string()),
         machines: listed.into_iter().map(WireMadeMachine::from).collect(),
     })
+}
+
+/// The coding agents' usage limits, read for every connection of this app at once:
+/// they are the computer's sign-ins, not a machine's.
+static USAGE_LIMITS: LazyLock<Limits> = LazyLock::new(Limits::on_this_computer);
+
+fn usage_limits_reply(id: u32, agents: Vec<Usage>) -> Reply {
+    text(&TextReply::UsageLimits { id, agents })
 }
 
 fn agents_reply(id: u32, agents: &Agents) -> Reply {
@@ -3303,6 +3431,8 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
 
         Request::Agents { id } => agents_reply(id, agents),
 
+        Request::UsageLimits { id } => usage_limits_reply(id, USAGE_LIMITS.read().await),
+
         Request::Calls {
             id,
             t0_ns,
@@ -3366,6 +3496,59 @@ pub(crate) async fn answer(link: &Link, view: &View, request: Request) -> Reply 
             }
             text(&TextReply::ShellClosed { id })
         }
+
+        Request::AssistantStart { id, agent, model } => match assistants(view) {
+            Some(assistants) => match assistants.start(link, agent, model.as_deref()) {
+                Ok(conversation) => text(&TextReply::AssistantStarted { id, conversation }),
+                Err(message) => error(Some(id), message),
+            },
+            None => error(Some(id), "a recording has no assistant"),
+        },
+        Request::AssistantSay {
+            id,
+            conversation,
+            text: said,
+        } => match assistants(view).and_then(|a| a.get(conversation)) {
+            Some(found) => match found.say(&said) {
+                Ok(()) => text(&TextReply::AssistantSaid { id }),
+                Err(e) => error(Some(id), e.to_string()),
+            },
+            None => no_conversation(id, conversation),
+        },
+        Request::AssistantModels { id, agent } => match disrupt_assistant::models(agent).await {
+            Ok(models) => text(&TextReply::AssistantModels { id, agent, models }),
+            Err(e) => error(Some(id), e.to_string()),
+        },
+        Request::AssistantModel {
+            id,
+            conversation,
+            model,
+        } => match assistants(view).and_then(|a| a.get(conversation)) {
+            Some(found) => match found.set_model(&model) {
+                Ok(()) => text(&TextReply::AssistantModelSet { id }),
+                Err(e) => error(Some(id), e.to_string()),
+            },
+            None => no_conversation(id, conversation),
+        },
+        Request::AssistantStop { id, conversation } => {
+            match assistants(view).and_then(|a| a.get(conversation)) {
+                Some(found) => {
+                    found.stop();
+                    text(&TextReply::AssistantStopped { id })
+                }
+                None => no_conversation(id, conversation),
+            }
+        }
+        Request::AssistantClose { id, conversation } => {
+            if let Some(assistants) = assistants(view) {
+                assistants.close(conversation);
+            }
+            text(&TextReply::AssistantClosed { id })
+        }
+        // Answered by `start` on a live connection; a recording's has no conversations.
+        Request::AssistantRead {
+            id, conversation, ..
+        } => no_conversation(id, conversation),
 
         // Answered by `start` on a live connection; a recording's has no shells.
         Request::ShellOpen { id, .. } | Request::ShellRead { id, .. } => {
@@ -4567,6 +4750,125 @@ mod tests {
     }
 
     #[test]
+    fn usage_limits_should_run_long_and_be_asked_of_a_recording_too() {
+        let request = parse(r#"{"type":"usage_limits","id":1}"#);
+
+        assert!(request.as_ref().is_ok_and(Request::runs_long));
+        assert!(request.is_ok_and(|r| r.changes_something().is_none()));
+    }
+
+    #[test]
+    fn assistant_read_should_run_long() {
+        let request = parse(r#"{"type":"assistant_read","id":1,"conversation":2,"after":3}"#);
+
+        assert!(request.is_ok_and(|r| r.runs_long()));
+    }
+
+    #[test]
+    fn assistant_start_and_say_should_be_refused_on_a_recording() {
+        for request in [
+            r#"{"type":"assistant_start","id":1,"agent":"claude"}"#,
+            r#"{"type":"assistant_say","id":1,"conversation":1,"text":"hi"}"#,
+        ] {
+            assert_eq!(
+                parse(request).ok().and_then(|r| r.changes_something()),
+                Some(1),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn assistant_start_should_read_either_agent() {
+        assert!(parse(r#"{"type":"assistant_start","id":1,"agent":"codex"}"#).is_ok());
+        assert!(parse(r#"{"type":"assistant_start","id":1,"agent":"gemini"}"#).is_err());
+    }
+
+    #[test]
+    fn assistant_events_should_travel_with_each_events_kind() {
+        let reply = json(text(&TextReply::AssistantEvents {
+            id: 4,
+            events: vec![
+                disrupt_assistant::Event::Text {
+                    text: "Two motors.".into(),
+                },
+                disrupt_assistant::Event::Done {
+                    stopped: false,
+                    error: None,
+                },
+            ],
+            next: 6,
+        }));
+
+        assert_eq!(
+            reply,
+            serde_json::json!({
+                "type": "assistant_events",
+                "id": 4,
+                "events": [
+                    {"kind": "text", "text": "Two motors."},
+                    {"kind": "done", "stopped": false, "error": null},
+                ],
+                "next": 6,
+            })
+        );
+    }
+
+    #[test]
+    fn usage_limits_reply_should_give_each_agents_windows_and_problem() {
+        let claude = Usage {
+            agent: disrupt_usage_limits::Agent::Claude,
+            plan: Some("team".into()),
+            windows: vec![disrupt_usage_limits::Window {
+                label: "Session".into(),
+                used_percent: 42.0,
+                resets_ms: Some(1_796_090_399_826),
+                length_ms: Some(18_000_000),
+            }],
+            problem: None,
+            checked_ms: 1_796_083_330_034,
+        };
+        let codex = Usage {
+            agent: disrupt_usage_limits::Agent::Codex,
+            plan: None,
+            windows: Vec::new(),
+            problem: Some("Codex is not signed in with ChatGPT, so it has no usage limits".into()),
+            checked_ms: 1_796_083_330_034,
+        };
+
+        let reply = json(usage_limits_reply(7, vec![claude, codex]));
+
+        assert_eq!(
+            reply,
+            serde_json::json!({
+                "type": "usage_limits",
+                "id": 7,
+                "agents": [
+                    {
+                        "agent": "claude",
+                        "plan": "team",
+                        "windows": [{
+                            "label": "Session",
+                            "used_percent": 42.0,
+                            "resets_ms": 1_796_090_399_826_i64,
+                            "length_ms": 18_000_000,
+                        }],
+                        "problem": null,
+                        "checked_ms": 1_796_083_330_034_i64,
+                    },
+                    {
+                        "agent": "codex",
+                        "plan": null,
+                        "windows": [],
+                        "problem": "Codex is not signed in with ChatGPT, so it has no usage limits",
+                        "checked_ms": 1_796_083_330_034_i64,
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
     fn probe_should_run_long_so_a_stop_is_not_held_up() {
         let probe = parse(r#"{"type":"probe","id":1,"addresses":[]}"#);
 
@@ -5729,6 +6031,53 @@ mod tests {
                 "{request}"
             );
         }
+    }
+
+    #[test]
+    fn assistant_start_should_take_a_model_or_leave_it_to_the_program() {
+        let chosen = r#"{"type":"assistant_start","id":1,"agent":"claude","model":"haiku"}"#;
+        let plain = r#"{"type":"assistant_start","id":2,"agent":"codex"}"#;
+
+        let chosen = serde_json::from_str::<Request>(chosen).expect("parses");
+        let plain = serde_json::from_str::<Request>(plain).expect("parses");
+
+        assert!(
+            matches!(&chosen, Request::AssistantStart { model: Some(m), .. } if m == "haiku"),
+            "{chosen:?}"
+        );
+        assert!(
+            matches!(plain, Request::AssistantStart { model: None, .. }),
+            "{plain:?}"
+        );
+    }
+
+    #[test]
+    fn asking_for_models_should_run_long_and_change_nothing_and_a_model_should_count() {
+        let models = r#"{"type":"assistant_models","id":3,"agent":"codex"}"#;
+        let model = r#"{"type":"assistant_model","id":4,"conversation":1,"model":"gpt-a"}"#;
+
+        let models = serde_json::from_str::<Request>(models).expect("parses");
+        let model = serde_json::from_str::<Request>(model).expect("parses");
+
+        assert_eq!(
+            (models.runs_long(), models.changes_something()),
+            (true, None)
+        );
+        assert_eq!(model.changes_something(), Some(4));
+    }
+
+    #[tokio::test]
+    async fn assistant_model_should_say_no_conversation_is_going() {
+        let reply = json(
+            ask(
+                &engine(),
+                r#"{"type":"assistant_model","id":5,"conversation":9,"model":"haiku"}"#,
+            )
+            .await,
+        );
+
+        assert_eq!(reply["type"], "error");
+        assert_eq!(reply["message"], "no conversation 9 is going");
     }
 
     #[test]

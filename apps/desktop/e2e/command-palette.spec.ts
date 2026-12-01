@@ -204,7 +204,7 @@ test("gives the keyboard back to its button when opened from it", async ({
 });
 
 test("goes to the machines, ready to type an address", async ({ page }) => {
-  await runFromPalette(page, "connect viam", "Connect to a viam-server…");
+  await runFromPalette(page, "connect viam", "Connect to a viam-server");
 
   await expect(
     page.getByRole("heading", { name: "Machines", level: 1 }),
@@ -218,18 +218,18 @@ test("goes to the machines on the way asked for: a bridge, a recording, a viam-s
   const way = (testId: string) => page.getByTestId(testId);
 
   // From another page, before the machines are shown.
-  await runFromPalette(page, "open recording", "Open recording…");
+  await runFromPalette(page, "open recording", "Open recording");
   await expect(way("source-kind-files")).toHaveAttribute(
     "aria-checked",
     "true",
   );
 
   // And on the machines, already shown.
-  await runFromPalette(page, "connect bridge", "Connect to a bridge…");
+  await runFromPalette(page, "connect bridge", "Connect to a bridge");
   await expect(way("connect-bridge")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("bridge-address")).toBeFocused();
 
-  await runFromPalette(page, "connect viam", "Connect to a viam-server…");
+  await runFromPalette(page, "connect viam", "Connect to a viam-server");
   await expect(way("connect-viam")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByLabel("Machine address")).toBeFocused();
 });

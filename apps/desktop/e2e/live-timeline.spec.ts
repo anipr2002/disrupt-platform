@@ -595,3 +595,63 @@ test.describe("on a live source", () => {
     }
   });
 });
+
+test("a slice Shift-dragged on the tracks is asked about, with what each topic did over it", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "slice");
+  await page
+    .getByTestId("playback-bar")
+    .waitFor()
+    .catch(() => {});
+
+  // Shift-dragged from 6 s to 11 s across the tracks, over the dropout of /steady.
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(await xOf(canvas, 6_000), y);
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.move(await xOf(canvas, 11_000), y, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+
+  // Drawn on the tracks and said above the names, to the millisecond.
+  const from = Number(await canvas.getAttribute("data-slice-from-ms"));
+  const to = Number(await canvas.getAttribute("data-slice-to-ms"));
+  expect(from).toBeCloseTo(6_000, -2);
+  expect(to).toBeCloseTo(11_000, -2);
+  const bar = page.getByTestId("timeline-slice");
+  await expect(bar.getByTestId("timeline-slice-length")).toHaveText(
+    ((to - from) / 1000).toFixed(3),
+  );
+
+  // Handed over, the assistant opens with it, and the question goes with its block.
+  await bar.getByTestId("timeline-ask").click();
+  const assistant = page.getByTestId("assistant");
+  await expect(assistant).toBeVisible();
+  const chip = assistant
+    .getByRole("list", { name: "Slices to ask about" })
+    .getByTestId("assistant-slice");
+  await expect(chip).toContainText("slice.mcap");
+  await assistant.getByTestId("assistant-input").fill("Why did /steady stop?");
+  await assistant.getByTestId("assistant-input").press("Enter");
+  await expect(assistant.getByTestId("assistant-said").last()).toHaveText(
+    "Why did /steady stop?",
+  );
+  await expect(
+    assistant
+      .getByRole("list", { name: "Slices asked about" })
+      .getByTestId("assistant-slice"),
+  ).toContainText("slice.mcap");
+  // What it was told of /steady: half its 100 Hz over 5 s, and quiet through the dropout.
+  await expect(assistant.getByTestId("assistant-answer").last()).toContainText(
+    /Told: \/steady \(demo\.Steady\): 2\d\d messages, [\d.]+ Hz, quiet once, 2\.\d{3} s in all/,
+  );
+  await page.screenshot({ path: "test-results/timeline-slice.png" });
+
+  // Escape on the tracks lets the slice go.
+  await canvas.focus();
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
+});

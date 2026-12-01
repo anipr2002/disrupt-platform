@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type { MachineParts } from "@/lib/datalink/client";
 import { FIELD, PRIMARY, SECONDARY } from "./connect-form";
 import { PartTitle } from "./page";
@@ -114,7 +115,7 @@ export function NewMachineForm({
           disabled={making}
           className={`${PRIMARY} disabled:opacity-40`}
         >
-          {making ? "Starting…" : "Create and open"}
+          <MorphLabel>{making ? "Starting" : "Create and open"}</MorphLabel>
         </button>
         <button type="button" onClick={onCancel} className={SECONDARY}>
           Cancel

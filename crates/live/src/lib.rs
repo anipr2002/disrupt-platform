@@ -60,6 +60,7 @@ pub mod checks;
 mod encode;
 mod files;
 pub mod graph;
+pub mod launch;
 mod live;
 pub mod path;
 pub mod problems;

@@ -1,12 +1,12 @@
 import { once } from "node:events";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
-import { AGENT_SOCKET } from "./agent-socket";
-import { frameCount } from "./helpers";
+import { AGENT_SOCKET, FAKE_CLAUDE_MODELS } from "./agent-socket";
+import { frameCount, plots } from "./helpers";
 
 /**
  * An agent using the machine through the tool server, and the operator watching and
@@ -167,7 +167,9 @@ test.afterEach(() => {
   agent.close();
 });
 
-test("show how to connect an agent, and that one is", async ({ page }) => {
+test("show that an agent is connected, and offer the assistant", async ({
+  page,
+}) => {
   await expect(page.getByTestId("agents")).toHaveAttribute(
     "data-connected",
     "1",
@@ -181,12 +183,252 @@ test("show how to connect an agent, and that one is", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "Agents", level: 1 }),
   ).toBeVisible();
-  const lines = page.locator("code");
-  await expect(lines.first()).toHaveText(
-    new RegExp(`^claude mcp add disrupt -- \\S+ mcp --socket ${AGENT_SOCKET}$`),
-  );
-  await expect(lines.nth(1)).toHaveText(/^codex mcp add disrupt -- /);
+  // No outside agent is told how to connect: the assistant works in the app.
+  await expect(page.getByText("Connect an agent")).toHaveCount(0);
+  await expect(page.getByTestId("open-assistant")).toBeVisible();
   await page.screenshot({ path: "test-results/agents-page.png" });
+});
+
+test("ask the assistant, which thinks, uses the app's tools on the record and answers in Markdown", async ({
+  page,
+}) => {
+  await page.getByTestId("agents").click();
+  await page.getByTestId("open-assistant").click();
+
+  // The engine starts a stand-in (`e2e/fixtures/fake-claude.sh`) only once asked.
+  const assistant = page.getByTestId("assistant");
+  const input = assistant.getByTestId("assistant-input");
+  await expect(input).toBeFocused();
+  await input.fill("What is on the machine?");
+  await input.press("Enter");
+
+  await expect(assistant.getByTestId("assistant-said")).toHaveText(
+    "What is on the machine?",
+  );
+  // What it thought is one line, opened on request.
+  const thought = assistant.getByTestId("assistant-thinking-part");
+  await expect(thought).toHaveText("Thought");
+  await thought.getByRole("button").click();
+  await expect(thought).toContainText("Look at the machine first");
+
+  // Each tool call is a card saying what it did, drawn for what the tool answered.
+  const machine = assistant.locator('[data-tool="machine"]');
+  await expect(machine).toHaveAttribute("data-state", "done");
+  await expect(machine).toContainText("Looked at the machine");
+  const read = assistant.locator('[data-tool="read"]');
+  await expect(read).toHaveAttribute("data-state", "done");
+  await expect(read).toContainText("signals synthetic/0 · points 24");
+  // A read is open: each signal's latest value, and its shape over the read.
+  await expect(read.getByTestId("assistant-read")).toContainText("synthetic/0");
+  await expect(
+    read.getByTestId("assistant-read").locator("svg path"),
+  ).toHaveAttribute("d", /^M.+Z$/);
+
+  // The answer is Markdown: code, bold and a table, with no marks left showing.
+  const answer = assistant.getByTestId("assistant-answer");
+  await expect(answer).toHaveAttribute("data-live", "false");
+  await expect(answer.locator("p").first()).toHaveText(
+    "I looked at the machine through machine: two parts.",
+  );
+  await expect(answer.locator("strong")).toHaveText("two parts");
+  await expect(answer.locator("table tbody tr")).toHaveCount(2);
+  await expect(answer.locator("table tbody tr").first()).toHaveText(
+    "encoder1encoder",
+  );
+  await expect(answer).not.toContainText("**");
+  await expect(assistant.getByTestId("assistant-copy")).toBeVisible();
+  await expect(input).toHaveValue("");
+  // Its program counts as an agent beside the one the tests connect.
+  await expect(page.getByTestId("agents-connected")).toHaveText(
+    "2 agents connected",
+  );
+  await assistant.screenshot({ path: "test-results/assistant.png" });
+
+  // An answer under way is stopped from the same button, while the bot works and
+  // the box says the assistant is at work.
+  await input.fill("Wait for it");
+  await input.press("Enter");
+  const button = assistant.getByTestId("assistant-send");
+  await expect(button).toHaveAccessibleName("Stop the answer");
+  await expect(assistant.getByTestId("assistant-beam")).toHaveAttribute(
+    "data-live",
+    "true",
+  );
+  await expect(assistant.getByTestId("assistant-avatar")).toHaveAttribute(
+    "data-state",
+    "working",
+  );
+  await expect(assistant.getByTestId("assistant-title")).toHaveText("Working");
+  await button.click();
+  await expect(assistant.getByText("Stopped.")).toBeVisible();
+  await expect(button).toHaveAccessibleName("Send");
+  await expect(assistant.getByTestId("assistant-beam")).toHaveAttribute(
+    "data-live",
+    "false",
+  );
+  await expect(assistant.getByTestId("assistant-avatar")).toHaveAttribute(
+    "data-state",
+    "default",
+  );
+
+  // Hidden and shown again from the keyboard, the conversation is still there.
+  await page.keyboard.press("Meta+I");
+  await expect(assistant).toBeHidden();
+  await page.keyboard.press("Meta+I");
+  await expect(assistant.getByTestId("assistant-said")).toHaveCount(2);
+});
+
+test("choose the model in the prompt box from those each agent's own program offers", async ({
+  page,
+}) => {
+  rmSync(FAKE_CLAUDE_MODELS, { force: true });
+  await page.evaluate(() => localStorage.removeItem("disrupt.assistant.model"));
+  const reopen = async () => {
+    await page.reload();
+    await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
+    await page.getByTestId("assistant-toggle").click();
+    await expect(page.getByTestId("assistant")).toBeVisible();
+  };
+  await reopen();
+  const assistant = page.getByTestId("assistant");
+  const picker = assistant.getByTestId("assistant-model");
+  // Named by the model Claude Code says is its default, once asked.
+  await expect(picker).toHaveText("Opus 5.5");
+  await expect(assistant).toContainText("Claude Code · Opus 5.5");
+
+  const input = assistant.getByTestId("assistant-input");
+  await input.fill("What is on the machine?");
+  await input.press("Enter");
+  await expect(assistant.getByTestId("assistant-copy")).toBeVisible();
+
+  // One menu for both agents, each listing what its program offers; Codex hides one.
+  await picker.click();
+  const options = page.getByTestId("assistant-model-option");
+  await expect(options).toHaveText([
+    /Opus 5\.5.*default/,
+    /Haiku 5\.5/,
+    /GPT-Sol.*default/,
+  ]);
+  await expect(page.getByRole("menu")).toContainText(
+    "starts a new conversation",
+  );
+  await page.screenshot({ path: "test-results/assistant-models.png" });
+
+  // Another model of the same agent takes over the conversation, which goes on.
+  await options.filter({ hasText: "Haiku" }).click();
+  await expect(picker).toHaveText("Haiku 5.5");
+  await expect
+    .poll(() => {
+      try {
+        return readFileSync(FAKE_CLAUDE_MODELS, "utf8").trim();
+      } catch {
+        return "";
+      }
+    })
+    .toBe("haiku");
+  await expect(assistant.getByTestId("assistant-said")).toHaveCount(1);
+  await expect(assistant.getByTestId("assistant-problem")).toHaveCount(0);
+
+  // Another agent starts a new conversation, and is remembered.
+  await picker.click();
+  await options.filter({ hasText: "GPT-Sol" }).click();
+  await expect(picker).toHaveText("GPT-Sol");
+  await expect(assistant.getByTestId("assistant-said")).toHaveCount(0);
+  await reopen();
+  await expect(page.getByTestId("assistant-model")).toHaveText("GPT-Sol");
+  await page.evaluate(() => localStorage.removeItem("disrupt.assistant.model"));
+});
+
+test("allow a move the assistant asked for, from its own answer", async ({
+  page,
+}) => {
+  await page.keyboard.press("Meta+I");
+  const assistant = page.getByTestId("assistant");
+  const input = assistant.getByTestId("assistant-input");
+  await input.fill("Turn motor1 once");
+  await input.press("Enter");
+
+  // The move is put to the operator, here as well as in the bar above the page.
+  const control = assistant.locator('[data-tool="control"]');
+  await expect(control).toHaveAttribute("data-state", "asking");
+  await expect(control).toContainText("Waiting for you");
+  await expect(assistant.getByTestId("assistant-title")).toHaveText(
+    "Waiting for you",
+  );
+  const asking = control.getByTestId("assistant-asking");
+  await expect(asking).toContainText("motor1");
+  await assistant.screenshot({ path: "test-results/assistant-asking.png" });
+
+  await asking.getByRole("button", { name: "Allow" }).click();
+  await expect(control).toHaveAttribute("data-state", /done|failed/);
+  await expect(control.getByTestId("assistant-asking")).toHaveCount(0);
+  await expect(assistant.getByTestId("assistant-answer")).toHaveText(
+    "I asked to turn motor1.",
+  );
+});
+
+/** The assistant's column on every frame for `ms`: its width and its contents' opacity. */
+async function columnWhile(page: Page, act: () => Promise<void>, ms = 600) {
+  await page.evaluate((ms) => {
+    const column = document.querySelector<HTMLElement>(
+      '[data-panel="assistant"]',
+    );
+    const samples: { width: number; opacity: number }[] = [];
+    const w = window as unknown as { samples: Promise<typeof samples> };
+    w.samples = new Promise((resolve) => {
+      const start = performance.now();
+      const tick = () => {
+        const inside = column?.firstElementChild;
+        samples.push({
+          width: column?.getBoundingClientRect().width ?? 0,
+          opacity: inside ? Number(getComputedStyle(inside).opacity) : 0,
+        });
+        if (performance.now() - start < ms) requestAnimationFrame(tick);
+        else resolve(samples);
+      };
+      tick();
+    });
+  }, ms);
+  await act();
+  return page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          samples: Promise<{ width: number; opacity: number }[]>;
+        }
+      ).samples,
+  );
+}
+
+test("open the assistant as a column with the pointer, and at once from the keyboard", async ({
+  page,
+}) => {
+  // The suite asks for less motion; this test is about the motion itself.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const toggle = page.getByTestId("assistant-toggle");
+  const moving = (samples: { width: number }[]) =>
+    samples.filter((s) => s.width > 4 && s.width < 376);
+
+  // Opening, the page makes room over several frames, and the words wait for it.
+  const opening = await columnWhile(page, () => toggle.click());
+  expect(moving(opening).length).toBeGreaterThan(2);
+  expect(opening.at(-1)).toEqual({ width: 380, opacity: 1 });
+  expect(
+    opening.filter((s) => s.width < 300).every((s) => s.opacity === 0),
+  ).toBe(true);
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.screenshot({ path: "test-results/assistant-column.png" });
+
+  // Closing, the words go first: mostly gone while the column is still wide.
+  const closing = await columnWhile(page, () => toggle.click());
+  expect(moving(closing).length).toBeGreaterThan(2);
+  expect(closing.some((s) => s.opacity < 0.5 && s.width > 150)).toBe(true);
+  expect(closing.at(-1)?.width).toBe(0);
+
+  // From the keyboard, nothing moves.
+  const keyed = await columnWhile(page, () => page.keyboard.press("Meta+I"));
+  expect(moving(keyed)).toEqual([]);
+  expect(keyed.at(-1)).toEqual({ width: 380, opacity: 1 });
 });
 
 test("put a move to the operator, and run it once allowed", async ({
@@ -400,4 +642,83 @@ test("show what an agent did in a recording that ended before any sample reached
   await page.screenshot({
     path: "test-results/agent-calls-playback-empty.png",
   });
+});
+
+test("show how much of their plans Claude Code and Codex have left", async ({
+  page,
+}) => {
+  await page.getByTestId("agents").click();
+
+  // The engine asks stand-ins (`e2e/fixtures/fake-claude.sh` and `fake-codex.sh`).
+  const claude = page.getByTestId("usage-claude");
+  await expect(claude).toContainText("Claude Code");
+  await expect(claude).toContainText("Max");
+  const windows = claude.getByTestId("usage-window");
+  await expect(windows).toHaveCount(3);
+  await expect(windows.nth(0)).toContainText("Session");
+  await expect(windows.nth(0)).toContainText("58%");
+  await expect(windows.nth(0)).toContainText(/resets in 2h 1[01]m/);
+  await expect(windows.nth(1)).toContainText("Weekly");
+  await expect(windows.nth(1)).toContainText("42%");
+  await expect(windows.nth(1)).toContainText(/resets in 1d 3h/);
+  await expect(windows.nth(2)).toContainText("Weekly · Fable");
+  await expect(windows.nth(2)).toContainText("100%");
+
+  await expect(page.getByTestId("usage-codex")).toContainText(
+    "Codex is not signed in with ChatGPT, so it has no usage limits",
+  );
+  await page.getByTestId("usage-limits").screenshot({
+    path: "test-results/agents-usage-limits.png",
+  });
+});
+
+test("a stretch Shift-dragged on the plots is asked about, its numbers sent with the question", async ({
+  page,
+}) => {
+  // Marked across the middle of the first plot, as the measurement is.
+  const body = plots(page).first().getByTestId("plot-body");
+  const box = await body.boundingBox();
+  if (!box) throw new Error("the plot is not on screen");
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2);
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  const measurement = page.getByRole("region", { name: "Measurement" });
+  const duration = await measurement
+    .getByTestId("measure-duration")
+    .textContent();
+
+  // Handed to the assistant, which opens with it waiting in the box.
+  await measurement.getByTestId("measure-ask").click();
+  const assistant = page.getByTestId("assistant");
+  await expect(assistant).toBeVisible();
+  const waiting = assistant.getByRole("list", { name: "Slices to ask about" });
+  await expect(waiting.getByTestId("assistant-slice")).toHaveCount(1);
+  await expect(waiting.getByTestId("assistant-slice")).toContainText(
+    duration ?? "",
+  );
+  const input = assistant.getByTestId("assistant-input");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAttribute("placeholder", /about this slice$/);
+
+  // Sent with the question: the bubble shows the slice as its chip, then the words
+  // alone, and the box lets go of it.
+  await input.fill("What happened here?");
+  await input.press("Enter");
+  const asked = assistant.getByRole("list", { name: "Slices asked about" });
+  await expect(asked.getByTestId("assistant-slice")).toContainText(
+    duration ?? "",
+  );
+  await expect(assistant.getByTestId("assistant-said").last()).toHaveText(
+    "What happened here?",
+  );
+  await expect(waiting).toHaveCount(0);
+  await expect(assistant.getByTestId("assistant-answer").last()).toContainText(
+    "two parts",
+  );
+  await assistant.screenshot({ path: "test-results/assistant-slice.png" });
 });

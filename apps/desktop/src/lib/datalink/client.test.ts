@@ -632,6 +632,47 @@ describe("DataLink, machine requests", () => {
     await expect(opening).resolves.toBe(3);
   });
 
+  it("asks which models an agent offers, and starts on one", async () => {
+    const { link, socket } = await connected();
+    const listing = link.assistantModels("claude");
+    const starting = link.startAssistant("claude", "sonnet");
+    const plain = link.startAssistant("codex");
+    const changing = link.setAssistantModel(1, "haiku");
+
+    const sonnet = {
+      id: "sonnet",
+      name: "Sonnet 5.5",
+      description: "Quick",
+      default: false,
+    };
+    socket.reply(
+      JSON.stringify({
+        type: "assistant_models",
+        id: 1,
+        agent: "claude",
+        models: [sonnet],
+      }),
+    );
+    socket.reply(
+      JSON.stringify({ type: "assistant_started", id: 2, conversation: 1 }),
+    );
+    socket.reply(
+      JSON.stringify({ type: "assistant_started", id: 3, conversation: 2 }),
+    );
+    socket.reply(JSON.stringify({ type: "assistant_model_set", id: 4 }));
+
+    expect(socket.sent).toEqual([
+      { type: "assistant_models", id: 1, agent: "claude" },
+      { type: "assistant_start", id: 2, agent: "claude", model: "sonnet" },
+      { type: "assistant_start", id: 3, agent: "codex" },
+      { type: "assistant_model", id: 4, conversation: 1, model: "haiku" },
+    ]);
+    await expect(listing).resolves.toEqual([sonnet]);
+    await expect(starting).resolves.toBe(1);
+    await expect(plain).resolves.toBe(2);
+    await expect(changing).resolves.toBeUndefined();
+  });
+
   it("types into a shell, resizes it and closes it", async () => {
     const { link, socket } = await connected();
     const typed = link.writeShell(3, "ls\r");
@@ -2666,5 +2707,73 @@ describe("DataLink plans", () => {
     );
 
     await expect(ran).rejects.toThrow("arm1 has moved since the plan was made");
+  });
+});
+
+describe("DataLink.sourceLaunch", () => {
+  it("starts a bridge of the kind asked and reads how it stands", async () => {
+    const { link, socket } = await connected();
+    const starting = link.sourceLaunchStart("rosbridge");
+
+    socket.reply(
+      JSON.stringify({
+        type: "source_launch",
+        id: 1,
+        state: "starting",
+        kind: "rosbridge",
+        way: "ROS 2 Jazzy",
+        url: "ws://localhost:9090",
+        problem: null,
+        log: [],
+        offers: [],
+      }),
+    );
+
+    expect(socket.sent).toEqual([
+      { type: "source_launch_start", id: 1, kind: "rosbridge" },
+    ]);
+    await expect(starting).resolves.toMatchObject({
+      state: "starting",
+      url: "ws://localhost:9090",
+    });
+  });
+
+  it("rejects saying why a bridge cannot be started", async () => {
+    const { link, socket } = await connected();
+    const starting = link.sourceLaunchStart("foxglove");
+
+    socket.reply(
+      JSON.stringify({
+        type: "error",
+        id: 1,
+        message: "Ports 8765 to 8784 are all taken on this computer",
+      }),
+    );
+
+    await expect(starting).rejects.toThrow("Ports 8765 to 8784 are all taken");
+  });
+
+  it("asks how the bridge stands and stops it", async () => {
+    const { link, socket } = await connected();
+    const asking = link.sourceLaunch();
+    const stopping = link.sourceLaunchStop();
+    const idle = {
+      type: "source_launch",
+      state: "idle",
+      kind: null,
+      way: null,
+      url: null,
+      problem: null,
+    };
+
+    socket.reply(JSON.stringify({ ...idle, id: 2 }));
+    socket.reply(JSON.stringify({ ...idle, id: 1 }));
+
+    expect(socket.sent).toEqual([
+      { type: "source_launch", id: 1 },
+      { type: "source_launch_stop", id: 2 },
+    ]);
+    await expect(asking).resolves.toMatchObject({ state: "idle", log: [] });
+    await expect(stopping).resolves.toMatchObject({ state: "idle" });
   });
 });

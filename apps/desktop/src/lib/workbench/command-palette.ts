@@ -13,6 +13,7 @@ import { MAX_SIGNALS_PER_PLOT } from "./palette";
 import { type RecentMachine, recentId } from "./recent-machines";
 import { ROUTE_TITLES, type Route } from "./route";
 import { searchSignals } from "./search";
+import type { SidebarSize } from "./sidebar-size";
 import type { KeyPress } from "./signal-list-toggle";
 
 /** What running an item does. */
@@ -30,6 +31,8 @@ export type Command =
   | { kind: "go"; route: Route }
   | { kind: "toggle-list" }
   | { kind: "toggle-shell" }
+  | { kind: "toggle-assistant" }
+  | { kind: "toggle-sidebar" }
   | { kind: "add-plot" }
   | { kind: "back-to-live" }
   /** Begins an episode now, or ends the one begun. */
@@ -169,6 +172,8 @@ export interface PaletteState {
   /** Every place the sidebar lists, in its order. */
   places: readonly Route[];
   listShown: boolean;
+  /** How the sidebar is shown now: with names, or collapsed to its icons. */
+  sidebar?: SidebarSize;
   /** Whether there is something to control: connected, with a component. */
   drivable: boolean;
   /**
@@ -188,6 +193,11 @@ export interface PaletteState {
    * machine open, or a recording being played back.
    */
   shell: "shown" | "hidden" | null;
+  /**
+   * Whether the built-in assistant is shown, or null where it cannot be: with no
+   * engine to start it.
+   */
+  assistant?: "shown" | "hidden" | null;
   /** The Dashboards page, while it is shown. */
   dashboards?: DashboardsShown | null;
   /** The ROS source or recording open, if any. */
@@ -244,7 +254,7 @@ function liveActions(state: PaletteState): PaletteItem[] {
   const items: PaletteItem[] = [];
   if (live.connected)
     items.push(
-      action("live-add-panel", "Add panel…", does({ kind: "add-panel" }), {
+      action("live-add-panel", "Add panel", does({ kind: "add-panel" }), {
         keywords:
           "dashboard plot image 3d map log raw messages gauge teleop panel",
       }),
@@ -310,7 +320,7 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       does: d,
     });
     items.push(
-      action("dashboard-add-panel", "Add panel…", does({ kind: "add-panel" }), {
+      action("dashboard-add-panel", "Add panel", does({ kind: "add-panel" }), {
         keywords: "dashboard scene plot camera control log readings tile split",
       }),
     );
@@ -378,6 +388,19 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       ),
     );
   }
+  if (state.assistant) {
+    items.push(
+      action(
+        "toggle-assistant",
+        state.assistant === "shown" ? "Hide assistant" : "Show assistant",
+        { kind: "toggle-assistant" },
+        {
+          shortcut: shortcutWords("I", mac),
+          keywords: "ai agent chat ask claude code codex",
+        },
+      ),
+    );
+  }
   if (state.playing) {
     items.push(
       action(
@@ -422,13 +445,13 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       idle
         ? action(
             "connect",
-            "Connect to a viam-server…",
+            "Connect to a viam-server",
             { kind: "open-machine" },
             { keywords: "address viam-server" },
           )
         : action(
             "switch",
-            "Switch machine…",
+            "Switch machine",
             { kind: "open-machine" },
             { keywords: "connect address" },
           ),
@@ -438,7 +461,7 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
     items.push(
       action(
         "open-bridge",
-        "Connect to a bridge…",
+        "Connect to a bridge",
         { kind: "open-source", what: "bridge" },
         {
           keywords:
@@ -447,7 +470,7 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       ),
       action(
         "open-recording",
-        "Open recording…",
+        "Open recording",
         { kind: "open-source", what: "recording" },
         { keywords: "file mcap bag db3 ulog playback source" },
       ),
@@ -457,7 +480,7 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
     items.push(
       action(
         "new-machine",
-        "New machine…",
+        "New machine",
         { kind: "new-machine" },
         { keywords: "make create add simulated fake robot" },
       ),
@@ -485,6 +508,12 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
     );
   }
   items.push(
+    action(
+      "toggle-sidebar",
+      state.sidebar === "icons" ? "Expand sidebar" : "Collapse sidebar",
+      { kind: "toggle-sidebar" },
+      { shortcut: "[", keywords: "navigation places icons hide show" },
+    ),
     action(
       "shortcuts",
       "Keyboard shortcuts",
@@ -699,6 +728,10 @@ export interface Handlers {
   endEpisode: () => void;
   toggleList: () => void;
   toggleShell: () => void;
+  /** Shows or hides the built-in assistant. */
+  toggleAssistant?: () => void;
+  /** Collapses the sidebar to its icons, or expands it. */
+  toggleSidebar?: () => void;
   stop: () => void;
   /** A fresh id for a plot. */
   newId: () => string;
@@ -756,6 +789,12 @@ export function runCommand(command: Command, on: Handlers): void {
       break;
     case "toggle-shell":
       on.toggleShell();
+      break;
+    case "toggle-assistant":
+      on.toggleAssistant?.();
+      break;
+    case "toggle-sidebar":
+      on.toggleSidebar?.();
       break;
     case "add-plot": {
       const id = on.newId();

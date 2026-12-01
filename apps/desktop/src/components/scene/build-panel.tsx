@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import dynamic from "next/dynamic";
 import { type CSSProperties, useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import {
   type Build,
   type GeometryConfig,
@@ -146,7 +147,7 @@ export function BuildBar({
               title={`Save every change to the configuration (${saveKey})`}
               className={STRONG}
             >
-              {mode.saving ? "Saving…" : "Save"}
+              <MorphLabel>{mode.saving ? "Saving" : "Save"}</MorphLabel>
             </button>
           </>
         )}
@@ -579,7 +580,7 @@ export function BuildEditor({
             title="Take this obstacle out (Delete)"
             className={`${QUIET} -ml-2.5 self-start`}
           >
-            Take out…
+            Take out
           </button>
         ))}
     </div>

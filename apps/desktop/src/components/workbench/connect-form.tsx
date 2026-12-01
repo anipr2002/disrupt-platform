@@ -9,6 +9,7 @@ import {
   type Ref,
   useState,
 } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type { ApiKey, MachineStatus } from "@/lib/datalink/client";
 import { readConnectCode } from "@/lib/workbench/connect-code";
 import { isConfigPath, keyProblemWords } from "@/lib/workbench/machine";
@@ -116,7 +117,7 @@ export function AddressForm({
           className={FIELD}
         />
         <button type="submit" className={PRIMARY}>
-          {isConfigPath(address) ? "Run" : "Connect"}
+          <MorphLabel>{isConfigPath(address) ? "Run" : "Connect"}</MorphLabel>
         </button>
       </form>
 
@@ -238,7 +239,7 @@ export function KeyForm({
       </p>
       <div className="mt-3 flex gap-2">
         <button type="submit" className={`${PRIMARY} flex-1`}>
-          {trying ? "Checking…" : "Connect"}
+          <MorphLabel>{trying ? "Checking" : "Connect"}</MorphLabel>
         </button>
         <button type="button" onClick={onCancel} className={SECONDARY}>
           Cancel

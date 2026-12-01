@@ -9,7 +9,11 @@ import {
   TracePanel,
 } from "@/components/trace-panel/trace-panel";
 import type { View } from "@/components/trace-panel/view";
-import type { RecordingFile, SignalInfo } from "@/lib/datalink/client";
+import type {
+  AgentCall,
+  RecordingFile,
+  SignalInfo,
+} from "@/lib/datalink/client";
 import { useDroppedFiles } from "@/lib/live/open-files";
 import { keepHomeWay, sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { useBridge } from "@/lib/live/use-bridge";
@@ -19,6 +23,8 @@ import { useBaseChoices } from "@/lib/scene/use-base-choices";
 import { useDrawnSomething } from "@/lib/scene/use-drawn";
 import { useRecordedFrames } from "@/lib/scene/use-recorded-frames";
 import { holdShown } from "@/lib/workbench/agents";
+import { isAssistantKey } from "@/lib/workbench/assistant";
+import { onAskAbout } from "@/lib/workbench/assistant-slice";
 import { isCamera } from "@/lib/workbench/camera";
 import {
   type DashboardCommand,
@@ -78,6 +84,15 @@ import {
   sidebarSections,
 } from "@/lib/workbench/sidebar";
 import {
+  isSidebarKey,
+  parseSidebarChoice,
+  SIDEBAR_KEY,
+  type SidebarChoice,
+  sidebarSize,
+  toggledSidebar,
+  WIDE_QUERY,
+} from "@/lib/workbench/sidebar-size";
+import {
   isToggleListKey,
   parseListShown,
   serializeListShown,
@@ -88,13 +103,15 @@ import { useMachine } from "@/lib/workbench/use-machine";
 import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
+import { AskSparkleIcon } from "../icons/ask-sparkle";
 import { SquareListIcon } from "../icons/bulk.generated";
 import { FileDrop } from "../live/file-drop";
 import { ScenePage } from "../scene/scene-page";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
-import { ICON_BUTTON, PILL_BUTTON } from "../ui/styles";
+import { FOCUS, ICON_BUTTON, PILL_BUTTON } from "../ui/styles";
 import { AgentRequests } from "./agent-requests";
 import { AgentsPage } from "./agents-page";
+import { ASSISTANT_PANEL_ID, AssistantPanel } from "./assistant-panel";
 import { CommandPalette } from "./command-palette";
 import { ConfigPanel } from "./config-panel";
 import { ConnectPage } from "./connect-page";
@@ -140,6 +157,12 @@ const LivePage = dynamic(
 
 /** Where the choice to hide the signal list is kept between runs. */
 const LIST_KEY = "disrupt.signal-list.v1";
+
+/** No agent call waiting on the operator, kept as one array so nothing redraws. */
+const NO_CALLS: readonly AgentCall[] = [];
+
+/** The button that shows the assistant, after Serena's "Ask AI": rounded, with a 40 px press area. */
+const ASK_BUTTON = `relative flex h-7 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13px] font-medium whitespace-nowrap transition-[background-color,color,scale] duration-150 ease-out-strong after:absolute after:inset-x-0 after:-inset-y-1.5 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 ${FOCUS}`;
 
 /**
  * The whole window: the sidebar down the left, and beside it the place it leads to.
@@ -431,6 +454,56 @@ export function Workbench() {
 
   const listLabel = listShown ? "Hide signal list" : "Show signal list";
 
+  // The sidebar collapsed to its icons or not: the person's choice once made, until
+  // then the window's width, which the stylesheet reads by itself.
+  const [sidebarChoice, setSidebarChoice] = useState<SidebarChoice>(null);
+  const [wide, setWide] = useState(true);
+  useEffect(() => {
+    try {
+      setSidebarChoice(parseSidebarChoice(localStorage.getItem(SIDEBAR_KEY)));
+    } catch {
+      // No storage: the width decides, as for someone who never chose.
+    }
+    const query = window.matchMedia(WIDE_QUERY);
+    const follow = () => setWide(query.matches);
+    follow();
+    query.addEventListener("change", follow);
+    return () => query.removeEventListener("change", follow);
+  }, []);
+  // How it last changed: it morphs only after a click; from the keyboard, the
+  // palette or the saved choice on the first paint, it changes at once.
+  const [sidebarMotion, setSidebarMotion] = useState<PanelMotion>("instant");
+  const toggleSidebar = useCallback(
+    (motion: PanelMotion = "instant") => {
+      const next = toggledSidebar(sidebarChoice, wide);
+      setSidebarMotion(motion);
+      setSidebarChoice(next);
+      try {
+        localStorage.setItem(SIDEBAR_KEY, next);
+      } catch {
+        // Kept for this window only.
+      }
+    },
+    [sidebarChoice, wide],
+  );
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !isSidebarKey(event)) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "input, textarea, select, [contenteditable=true], .xterm",
+        )
+      )
+        return;
+      event.preventDefault();
+      toggleSidebar("instant");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleSidebar]);
+  const shownSidebar = sidebarSize(sidebarChoice, wide);
+
   // A shell on the open machine, in a drawer under its pages. It lives while the
   // machine is open, shown or not, so going to another page keeps it.
   const shellAlive =
@@ -471,6 +544,48 @@ export function Workbench() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [shellOffered, toggleShell]);
+
+  // The built-in assistant, beside whatever page is shown. Opened from the keyboard it
+  // appears at once; from the pointer it slides.
+  const [assistantShown, setAssistantShown] = useState(false);
+  const [assistantMotion, setAssistantMotion] =
+    useState<PanelMotion>("instant");
+  const [assistantFocus, setAssistantFocus] = useState(0);
+  const assistantToggle = useRef<HTMLButtonElement>(null);
+  const toggleAssistant = useCallback((motion: PanelMotion) => {
+    setAssistantMotion(motion);
+    setAssistantShown((shown) => {
+      if (shown) {
+        if (document.activeElement?.closest(`#${ASSISTANT_PANEL_ID}`)) {
+          assistantToggle.current?.focus();
+        }
+      } else {
+        setAssistantFocus((n) => n + 1);
+      }
+      return !shown;
+    });
+  }, []);
+  // A slice handed to the assistant opens it, with the box waiting for the question.
+  const assistantShownRef = useRef(assistantShown);
+  assistantShownRef.current = assistantShown;
+  useEffect(
+    () =>
+      onAskAbout(() => {
+        if (assistantShownRef.current) setAssistantFocus((n) => n + 1);
+        else toggleAssistant("slide");
+      }),
+    [toggleAssistant],
+  );
+  useEffect(() => {
+    if (!live) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !isAssistantKey(event, mac)) return;
+      event.preventDefault();
+      toggleAssistant("instant");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [live, mac, toggleAssistant]);
 
   const [controlled, setControlled] = useState<string | null>(null);
   const [tuned, setTuned] = useState<string | null>(null);
@@ -529,6 +644,10 @@ export function Workbench() {
       liveLink ? liveLink.probe(addresses) : Promise.resolve([]),
     [liveLink],
   );
+  const usageLimits = useCallback(
+    () => (liveLink ? liveLink.usageLimits() : Promise.resolve([])),
+    [liveLink],
+  );
   // A machine to reach on the home screen, asked for from the palette.
   const [asked, setAsked] = useState<{ to: string } | null>(null);
   const stopButton = useRef<{ stop: () => void }>(null);
@@ -573,11 +692,13 @@ export function Workbench() {
       here,
       places,
       listShown,
+      sidebar: shownSidebar,
       drivable,
       playing: played !== null,
       episode: paletteEpisode,
       canMake,
       shell: shellOffered ? (shellShown ? "shown" : "hidden") : null,
+      assistant: live ? (assistantShown ? "shown" : "hidden") : null,
       dashboards: page === "dashboards" ? dashboardsShown : null,
       live: route === "live" ? liveShown : null,
       sources: recentSources,
@@ -592,12 +713,15 @@ export function Workbench() {
       here,
       places,
       listShown,
+      shownSidebar,
       drivable,
       played,
       paletteEpisode,
       canMake,
       shellOffered,
       shellShown,
+      live,
+      assistantShown,
       dashboardsShown,
       route,
       liveShown,
@@ -639,6 +763,8 @@ export function Workbench() {
       endEpisode: () => changeEpisode(endEpisode),
       toggleList: () => toggleList("instant"),
       toggleShell,
+      toggleAssistant: () => toggleAssistant("instant"),
+      toggleSidebar: () => toggleSidebar("instant"),
       stop: () => stopButton.current?.stop(),
       newId: () => crypto.randomUUID(),
       dashboard: (does) => dashboardCommands.current?.(does),
@@ -675,6 +801,10 @@ export function Workbench() {
         failing={
           played ? null : failingWords(failingCount(status?.health ?? null))
         }
+        choice={sidebarChoice}
+        size={shownSidebar}
+        motion={sidebarMotion}
+        onToggle={toggleSidebar}
       />
       <main className="relative flex min-w-0 flex-1 flex-col">
         {/* On the live page, a bar holding only the search pill would cost the data
@@ -760,6 +890,34 @@ export function Workbench() {
               />
             )}
             <div className="ml-auto flex min-w-0 items-center gap-3">
+              {live && (
+                <button
+                  tabIndex={0}
+                  ref={assistantToggle}
+                  type="button"
+                  data-testid="assistant-toggle"
+                  aria-expanded={assistantShown}
+                  aria-controls={ASSISTANT_PANEL_ID}
+                  aria-keyshortcuts={mac ? "Meta+I" : "Control+I"}
+                  title={`${assistantShown ? "Hide" : "Show"} the assistant (${mac ? "⌘I" : "Ctrl+I"})`}
+                  // A click with no detail came from Enter or Space, not the pointer.
+                  onClick={(event) =>
+                    toggleAssistant(event.detail === 0 ? "instant" : "slide")
+                  }
+                  // Serena's "Ask AI": a grey slab with a sparkle that settles into the
+                  // pressed surface while the panel is open, so the header always
+                  // says whether the column on the right is its.
+                  className={clsx(
+                    ASK_BUTTON,
+                    assistantShown
+                      ? "bg-zinc-200/80 text-zinc-900"
+                      : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200/80 hover:text-zinc-900",
+                  )}
+                >
+                  <AskSparkleIcon className="size-4 shrink-0" />
+                  Assistant
+                </button>
+              )}
               {shellOffered && (
                 <button
                   tabIndex={0}
@@ -828,6 +986,13 @@ export function Workbench() {
                   means nothing on another. The same one across a machine's pages. */}
                 <TracePanel
                   key={played ? `played:${played.file}` : source}
+                  sourceName={
+                    played
+                      ? `${played.name}, a recording of ${played.machine ?? "the demo signals"}`
+                      : source === DEMO_SOURCE
+                        ? "the demo signals, made up by Disrupt"
+                        : source
+                  }
                   link={shownLink}
                   signals={signals}
                   layout={layout}
@@ -988,7 +1153,7 @@ export function Workbench() {
           />
         )}
         {live && page === "connect" && status && (
-          <ConnectPage status={status} agents={agents.status} />
+          <ConnectPage status={status} />
         )}
         {live &&
           page &&
@@ -1060,6 +1225,12 @@ export function Workbench() {
             onRule={agents.setRule}
             onAllowAgents={agents.allowAgents}
             sourceOpen={bridgeOpen}
+            onUsageLimits={usageLimits}
+            onOpenAssistant={() => {
+              if (!assistantShown) toggleAssistant("slide");
+              else setAssistantFocus((n) => n + 1);
+            }}
+            mac={mac}
           />
         )}
         {live &&
@@ -1120,6 +1291,26 @@ export function Workbench() {
           />
         )}
       </main>
+      {live && (
+        <SidePanel
+          name="assistant"
+          open={assistantShown}
+          motion={assistantMotion}
+          side="right"
+          width="w-95"
+          reveal="column"
+        >
+          <AssistantPanel
+            link={live.link}
+            shown={assistantShown}
+            focusAsk={assistantFocus}
+            onHide={() => toggleAssistant("instant")}
+            mac={mac}
+            asking={agents.status?.asking ?? NO_CALLS}
+            onDecide={(call, allow) => void agents.decide(call, allow)}
+          />
+        </SidePanel>
+      )}
     </div>
   );
 }

@@ -32,6 +32,14 @@ interface Props {
    * stays open whatever else opens.
    */
   onDisplaced?: () => void;
+  /**
+   * How it opens with the pointer. "cover" (the default): the width and the contents
+   * move together in 200 ms. "column": the assistant's, from the owner's Serena
+   * apps: the width moves in 300 ms on `--ease-out-strong`, the contents fade out
+   * first and fast (100 ms) and in only once the width has nearly landed (150 ms
+   * after 150 ms), so the panel never shows words in a box too small for them.
+   */
+  reveal?: "cover" | "column";
   children: React.ReactNode;
 }
 
@@ -65,6 +73,7 @@ export function SidePanel({
   side,
   width,
   onDisplaced,
+  reveal = "cover",
   children,
 }: Props) {
   const outer = useRef<HTMLDivElement>(null);
@@ -114,10 +123,22 @@ export function SidePanel({
     };
   }, [open, takesTurns]);
 
-  const timing =
-    motion === "slide"
-      ? "duration-200 ease-(--ease-out) motion-reduce:duration-0"
-      : "duration-0";
+  const slide = motion === "slide";
+  const column = reveal === "column";
+  const timing = !slide
+    ? "duration-0"
+    : column
+      ? "duration-300 ease-out-strong motion-reduce:duration-0"
+      : "duration-200 ease-(--ease-out) motion-reduce:duration-0";
+  // What is inside: with the width, or, for a column, after it opening and before it
+  // closing.
+  const contentTiming = !slide
+    ? "duration-0"
+    : !column
+      ? timing
+      : open
+        ? "delay-150 duration-150 ease-out-strong motion-reduce:delay-0 motion-reduce:duration-0"
+        : "duration-100 ease-out-strong motion-reduce:duration-0";
 
   if (floating)
     return (
@@ -131,7 +152,7 @@ export function SidePanel({
           inert={!open}
           className={clsx(
             "absolute inset-y-0 h-full bg-white transition-[translate,opacity,visibility]",
-            timing,
+            column ? contentTiming : timing,
             width,
             FLOATING,
             "right-0",
@@ -160,7 +181,7 @@ export function SidePanel({
         inert={!open}
         className={clsx(
           "h-full shrink-0 transition-[opacity,visibility]",
-          timing,
+          contentTiming,
           width,
           open ? "visible opacity-100" : "invisible opacity-0",
         )}

@@ -12,6 +12,7 @@ use serde_json::Value as Json;
 use crate::act::{Called, Parameter, Published, Stopped};
 use crate::checks::BridgeChecks;
 use crate::files::{Files, Playback, PlaybackChange, PlayerStats};
+use crate::launch::Launcher;
 use crate::live::{Live, Protocol};
 use crate::path;
 use crate::problems::Problem;
@@ -271,6 +272,8 @@ impl Hub {
 /// processor (see [`crate::processor`]).
 pub struct Sources {
     hub: Arc<Hub>,
+    /// A bridge started on this computer, if one was.
+    launcher: Arc<Launcher>,
 }
 
 impl Sources {
@@ -320,7 +323,13 @@ impl Sources {
                 next_viewer: AtomicU64::new(1),
                 checks,
             }),
+            launcher: Arc::new(Launcher::default()),
         })
+    }
+
+    /// The ROS bridge started on this computer, to connect to (see [`crate::launch`]).
+    pub fn launcher(&self) -> &Arc<Launcher> {
+        &self.launcher
     }
 
     /// The source as processors see it.

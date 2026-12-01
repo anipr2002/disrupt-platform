@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type { DataLink, LogEntry, LogLevel } from "@/lib/datalink/client";
 import { isDebug, setDebug } from "@/lib/workbench/config-parts";
 import {
@@ -196,7 +197,9 @@ export function LogsPage({
                 : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200",
             )}
           >
-            {debug.switching ? "Saving…" : "Debug logging"}
+            <MorphLabel>
+              {debug.switching ? "Saving" : "Debug logging"}
+            </MorphLabel>
           </button>
         )}
         <span data-testid="logs-count" className="text-xs text-zinc-400">

@@ -153,11 +153,11 @@ export function DashboardSwitcher({
                 keepFocus.current = true;
               }}
             >
-              Rename…
+              Rename
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onDuplicate}>Duplicate</DropdownMenuItem>
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Delete…</DropdownMenuSubTrigger>
+              <DropdownMenuSubTrigger>Delete</DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-56">
                 <DropdownMenuItem
                   data-testid="dashboard-delete-confirm"
@@ -173,12 +173,12 @@ export function DashboardSwitcher({
         {(onImport || (onExport && shown)) && <DropdownMenuSeparator />}
         {onImport && (
           <DropdownMenuItem data-testid="dashboard-import" onClick={onImport}>
-            Import Foxglove layout…
+            Import Foxglove layout
           </DropdownMenuItem>
         )}
         {onExport && shown && (
           <DropdownMenuItem data-testid="dashboard-export" onClick={onExport}>
-            Export as Foxglove layout…
+            Export as Foxglove layout
           </DropdownMenuItem>
         )}
       </DropdownMenuContent>

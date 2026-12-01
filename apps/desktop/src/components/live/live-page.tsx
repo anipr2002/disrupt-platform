@@ -509,6 +509,11 @@ export function LivePage({
                 onOpen={(dropped) => dashboard.current?.openDropped(dropped)}
                 link={link}
                 plotted={plotted}
+                sourceName={
+                  files
+                    ? `${title}, a recording`
+                    : `${title}, a live ROS source`
+                }
               />
             )}
             {files && status.playback && (

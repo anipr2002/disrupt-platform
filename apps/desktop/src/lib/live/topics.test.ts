@@ -95,6 +95,12 @@ describe("rateTitle", () => {
     );
     expect(rateTitle(topic("/a"))).toBe("30 messages received");
   });
+
+  it("should say what a recording's count counts, never that it is not subscribed", () => {
+    expect(
+      rateTitle(topic("/a", { subscribed: false, messages: 2698 }), true),
+    ).toBe("2,698 messages in the recording");
+  });
 });
 
 describe("problemCounts", () => {

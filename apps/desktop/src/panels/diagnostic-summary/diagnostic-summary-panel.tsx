@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { Fragment, useMemo, useState } from "react";
 import { LEVEL_LOOK } from "@/components/trace-panel/log-look";
+import { MorphLabel } from "@/components/ui/morph-label";
 import { FOCUS, NUMBER } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import type { DiagnosticSummaryConfig } from ".";
@@ -144,7 +145,7 @@ export default function DiagnosticSummaryPanel({
                     FOCUS,
                   )}
                 >
-                  {pinned ? "Pinned" : "Pin"}
+                  <MorphLabel>{pinned ? "Pinned" : "Pin"}</MorphLabel>
                 </button>
               </div>
               {isOpen && (

@@ -220,3 +220,63 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
   await expect(page.getByTestId("raw-messages")).toHaveCount(1);
   await expect(page.getByTestId("plot-panel")).toHaveCount(1);
 });
+
+test("a bridge started on this computer opens its topics, and stops", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.goto(PAGE);
+  await page.getByTestId("connect-bridge").click();
+
+  // How it would run, before anything is started.
+  const words = page.getByTestId("start-here-words");
+  await expect(words).toHaveText("With ROS 2 Jazzy");
+
+  // Started, it is connected to and its page opens on the containers' topics.
+  await page.getByTestId("start-here-button").click();
+  await expect(page).toHaveURL(/#\/live$/, { timeout: 20_000 });
+  await expect(page.getByTestId("live")).toHaveAttribute(
+    "data-state",
+    "connected",
+    { timeout: 15_000 },
+  );
+  await expect(page.getByTestId("bridge-state")).toContainText("localhost:");
+  await expect(
+    page
+      .getByTestId("bridge-topics")
+      .locator('[data-testid="topic-row"][data-topic="/fixture/pose"]'),
+  ).toBeVisible({ timeout: 10_000 });
+  await page.screenshot({ path: "test-results/started-here.png" });
+
+  // Back home, it says where it runs, with what it printed a press away.
+  await page.goto(PAGE);
+  await page.getByTestId("connect-bridge").click();
+  await expect(words).toContainText(
+    /^foxglove_bridge runs here on ROS 2 Jazzy, at ws:\/\/localhost:\d+\. It stops when Disrupt does/,
+  );
+  await page.getByRole("button", { name: "Show its output" }).click();
+  await expect(page.getByTestId("start-here-output")).toContainText(
+    "Server listening on port",
+  );
+
+  // Stopped, it offers to start again and nothing answers where it listened.
+  const port = Number(
+    /localhost:(\d+)/.exec((await words.textContent()) ?? "")?.[1],
+  );
+  await page.getByTestId("start-here-button").click();
+  await expect(words).toHaveText("With ROS 2 Jazzy");
+  await expect
+    .poll(
+      () =>
+        new Promise<boolean>((resolve) => {
+          const socket = tcp(port, "127.0.0.1");
+          socket.once("connect", () => {
+            socket.destroy();
+            resolve(true);
+          });
+          socket.once("error", () => resolve(false));
+        }),
+      { timeout: 5_000 },
+    )
+    .toBe(false);
+});

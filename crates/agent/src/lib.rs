@@ -31,4 +31,4 @@ pub use socket::{
     AgentError, bridge, default_socket, launch_command, listen, open, run_bridge, serve,
     socket_from_args,
 };
-pub use tools::Tools;
+pub use tools::{INSTRUCTIONS, Tools};

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type { SourceKind } from "@/lib/live/bridge";
 import {
   agoText,
@@ -122,7 +123,7 @@ export function Unreached({
             data-testid="source-retry"
             className={`${PILL_BUTTON} min-w-[5.5rem] justify-center bg-zinc-900 px-3 font-medium text-white hover:bg-zinc-700`}
           >
-            {changed ? "Connect" : "Try now"}
+            <MorphLabel>{changed ? "Connect" : "Try now"}</MorphLabel>
           </button>
           <button
             tabIndex={0}

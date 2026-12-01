@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { AGENT_SOCKET } from "./e2e/agent-socket";
+import { AGENT_SOCKET, FAKE_CLAUDE_MODELS } from "./e2e/agent-socket";
 import {
   BUILD_RECORDINGS_FOLDER,
   BUILD_VERSIONS_FOLDER,
@@ -139,6 +139,11 @@ export default defineConfig({
         DISRUPT_AGENT_SOCKET: AGENT_SOCKET,
         // Episodes agents mark are kept beside the recordings.
         DISRUPT_RECORDINGS: AGENT_RECORDINGS_FOLDER,
+        // Programs that stand in for Claude Code and Codex, so the usage limits on
+        // the Agents page are read without anyone's sign-in.
+        DISRUPT_CLAUDE: "e2e/fixtures/fake-claude.sh",
+        DISRUPT_CODEX: "e2e/fixtures/fake-codex.sh",
+        DISRUPT_FAKE_CLAUDE_MODELS: FAKE_CLAUDE_MODELS,
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

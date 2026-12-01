@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type { DataLink, Gains, MachineSampling } from "@/lib/datalink/client";
 import {
   chartScales,
@@ -229,7 +230,7 @@ export function Tuning({
             disabled={!stepValid || busy !== null}
             className={PRIMARY}
           >
-            {changed ? "Apply and step" : "Step"}
+            <MorphLabel>{changed ? "Apply and step" : "Step"}</MorphLabel>
           </button>
           {changed && (
             <button
@@ -291,7 +292,7 @@ export function Tuning({
           onClick={() => setConfirming(true)}
           className={QUIET}
         >
-          Auto-tune…
+          Auto-tune
         </button>
       )}
     </section>

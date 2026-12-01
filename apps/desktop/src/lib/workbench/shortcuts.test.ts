@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { sceneKey } from "@/lib/scene/tools";
 import { clickKey } from "@/panels/3d/click";
 import { isTimelineKey, zoomKey } from "../timeline/keys";
+import { isAssistantKey } from "./assistant";
 import { isPaletteKey } from "./command-palette";
 import { isSaveKey } from "./config";
 import { isStopKey } from "./machine";
 import { isShellKey } from "./shell";
 import { isShortcutsKey, shortcutGroups } from "./shortcuts";
+import { isSidebarKey } from "./sidebar-size";
 import { isToggleListKey, type KeyPress } from "./signal-list-toggle";
 
 /** The key press a shortcut's keys, as the sheet shows them, stand for. */
@@ -103,6 +105,24 @@ describe("shortcutGroups", () => {
       isShellKey(
         pressOf(keysFor(mac, "Show or hide the shell on the machine")),
       ),
+    ).toBe(true);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the key the assistant shows with (Mac: %s)", (mac) => {
+    expect(
+      isAssistantKey(pressOf(keysFor(mac, "Show or hide the assistant")), mac),
+    ).toBe(true);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("should list the key the sidebar collapses with (Mac: %s)", (mac) => {
+    expect(
+      isSidebarKey(pressOf(keysFor(mac, "Collapse or expand the sidebar"))),
     ).toBe(true);
   });
 

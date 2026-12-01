@@ -9,6 +9,27 @@ and put what was found in `learnings.md`.
 Anything new that is assumed for macOS, or written for Linux and not run there, is
 added here when it is written.
 
+## The coding agents' usage limits
+
+- **Finding `claude` and `codex`.** `crates/usage-limits/src/locate.rs` looks on the
+  `PATH`, in `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`
+  and Bun's, npm's and Volta's folders. Check that a Linux install of each is found
+  from the desktop app (not only from a terminal), and that `claude` finds its sign-in
+  there: on macOS it is in the keychain, on Linux in `~/.claude/.credentials.json`.
+- **Stopping them.** A program that has answered is given 60 s to end after its input
+  closes, then killed (`talk.rs`). Check that nothing is left running after the Agents
+  page has been open a while.
+
+## The assistant
+
+- **Starting `claude` and `codex` from the desktop app.** `crates/assistant` finds them
+  as the usage limits do and starts them in the system's temporary folder with the
+  `PATH` from `child_path`. Check on Linux that a conversation answers from the
+  desktop app, not only from a terminal, for both agents.
+- **Nothing left running.** A conversation's program is killed when its window's
+  connection ends (`assistants.rs`, `CloseOnDrop`). Check that closing the window, and
+  reloading it, leaves no `claude` or `codex app-server` behind.
+
 ## The desktop window (WebKitGTK)
 
 - **WebGL2 and the frame rate.** Every frame-rate number in `learnings.md` is from
@@ -351,7 +372,7 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
   when pushing it would leave it under 480 px; check both at a Linux desktop's usual
   window sizes and scaling.
 - Files dragged over the window are outlined with "Drop to open" through Tauri's
-  drag-drop event, and "Choose files…" filters the dialog to `.mcap`, `.bag`, `.db3` and
+  drag-drop event, and "Choose files" filters the dialog to `.mcap`, `.bag`, `.db3` and
   `.ulg`; check both on Linux (and in a production build on macOS, not checked either).
 
 ## Test fixtures (2026-11-30)
@@ -368,3 +389,18 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
   import and export, video, map tiles, glTF textures (fixed by `blob:` in `connect-src`),
   plots, a camera and Configure's diffs. On WebKitGTK, check the save dialog with
   `writeTextFile`, and whether its user agent also leads three.js to fetch `blob:` URLs.
+
+## A ROS bridge started on this computer (2026-12-01)
+
+Built and tried on macOS only, where ROS is not installed and Docker runs the bridge in
+a virtual machine. On Linux, check:
+
+- With ROS 2 installed under `/opt/ros/<distro>` and `ros-<distro>-foxglove-bridge`,
+  "Start on this computer" sources it and runs `ros2 launch foxglove_bridge …` on
+  loopback, and the app sees the host's topics. The same for rosbridge, and for ROS 1
+  (`roslaunch`, which starts a master if none runs).
+- Without the bridge's package but with Docker, the container runs with `--network
+  host`, and should join the host's ROS 2 graph (DDS multicast, same `ROS_DOMAIN_ID`,
+  which the container does not yet copy from the app's environment). Check the host's
+  topics appear, and that the container's distro (the host's ROS 2, else Jazzy) matters.
+- That a bridge started here stops when the app quits, including when it is killed.

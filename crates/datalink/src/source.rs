@@ -25,6 +25,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use disrupt_live::launch::LaunchStatus;
 use disrupt_live::processor::Answer;
 use disrupt_live::{
     Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction, Protocol, Sources, Status,
@@ -39,7 +40,7 @@ use crate::protocol::Reply;
 pub(crate) const ANSWER_MAGIC: u32 = u32::from_le_bytes(*b"DPA1");
 
 /// Every request of this module, by `type`.
-const TYPES: [&str; 17] = [
+const TYPES: [&str; 20] = [
     "source_open",
     "source_close",
     "source",
@@ -57,6 +58,9 @@ const TYPES: [&str; 17] = [
     "source_set_parameters",
     "source_stop",
     "source_check_bridge",
+    "source_launch",
+    "source_launch_start",
+    "source_launch_stop",
 ];
 
 /// A parameter, as it travels.
@@ -156,6 +160,16 @@ pub(crate) enum Request {
     SourceCheckBridge {
         id: u32,
     },
+    SourceLaunch {
+        id: u32,
+    },
+    SourceLaunchStart {
+        id: u32,
+        kind: String,
+    },
+    SourceLaunchStop {
+        id: u32,
+    },
 }
 
 /// The request in `text`, if it is one of this module's: `None` for any other.
@@ -206,6 +220,32 @@ fn playback_json(playback: &Playback) -> Value {
         "speed": playback.speed,
         "looping": playback.looping,
     })
+}
+
+fn launch_reply(id: u32, status: &LaunchStatus) -> Reply {
+    text(&json!({
+        "type": "source_launch",
+        "id": id,
+        "state": status.state.name(),
+        "kind": status.kind.map(protocol_name),
+        "way": status.way,
+        "url": status.url,
+        "problem": status.problem,
+        "log": status.log,
+        "offers": status.offers.iter().map(|offer| json!({
+            "kind": protocol_name(offer.kind),
+            "way": offer.way.as_ref().ok(),
+            "cannot": offer.way.as_ref().err(),
+            "caveat": offer.caveat,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+fn protocol_name(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Foxglove => Kind::Foxglove.name(),
+        Protocol::Rosbridge => Kind::Rosbridge.name(),
+    }
 }
 
 fn status_reply(id: u32, status: &Status) -> Reply {
@@ -494,6 +534,28 @@ async fn answer_later(sources: Arc<Sources>, viewer: Arc<Viewer>, request: Reque
             Ok(()) => problems_reply(id, &sources.problems()),
             Err(e) => error(Some(id), e.to_string()),
         },
+        Request::SourceLaunch { id } => launch_reply(id, &sources.launcher().status()),
+        Request::SourceLaunchStart { id, kind } => {
+            let protocol = match Kind::from_name(&kind) {
+                Some(Kind::Foxglove) => Protocol::Foxglove,
+                Some(Kind::Rosbridge) => Protocol::Rosbridge,
+                _ => {
+                    return error(
+                        Some(id),
+                        format!("`{kind}` is not a bridge; start `foxglove` or `rosbridge`"),
+                    );
+                }
+            };
+            let connecting = Arc::clone(&sources);
+            match sources.launcher().start(protocol, move |url| {
+                // Said in the source's own status, as any connection that fails is.
+                let _ = connecting.connect(protocol, &url);
+            }) {
+                Ok(status) => launch_reply(id, &status),
+                Err(problem) => error(Some(id), problem),
+            }
+        }
+        Request::SourceLaunchStop { id } => launch_reply(id, &sources.launcher().stop()),
     }
 }
 

@@ -167,29 +167,29 @@ describe("paletteItems", () => {
   it("offers to connect to a machine while nothing is connected", () => {
     const items = paletteItems(state());
 
-    expect(labels(items)).toContain("Connect to a viam-server…");
-    expect(labels(items)).not.toContain("Switch machine…");
+    expect(labels(items)).toContain("Connect to a viam-server");
+    expect(labels(items)).not.toContain("Switch machine");
   });
 
   it("offers to make a machine where this app keeps them", () => {
-    expect(labels(paletteItems(state()))).toContain("New machine…");
+    expect(labels(paletteItems(state()))).toContain("New machine");
   });
 
   it("offers to make no machine where this app keeps none, or while playing back", () => {
     expect(labels(paletteItems(state({ canMake: false })))).not.toContain(
-      "New machine…",
+      "New machine",
     );
     expect(labels(paletteItems(state({ playing: true })))).not.toContain(
-      "New machine…",
+      "New machine",
     );
   });
 
   it("offers to switch machine and to disconnect while connected", () => {
     const items = paletteItems(state({ status: connected() }));
 
-    expect(labels(items)).toContain("Switch machine…");
+    expect(labels(items)).toContain("Switch machine");
     expect(labels(items)).toContain("Disconnect bench:8080");
-    expect(labels(items)).not.toContain("Connect to a viam-server…");
+    expect(labels(items)).not.toContain("Connect to a viam-server");
   });
 
   it("offers nothing to disconnect from while idle", () => {
@@ -302,6 +302,28 @@ describe("paletteItems", () => {
 
     expect(shown.shortcut).toBe("⌃`");
     expect(hidden.shortcut).toBe("Ctrl+`");
+  });
+
+  it("names the assistant's toggle for what it will do, with ⌘I", () => {
+    const shown = find(
+      paletteItems(state({ assistant: "shown" })),
+      "Hide assistant",
+    );
+    const hidden = find(
+      paletteItems(state({ assistant: "hidden", mac: false })),
+      "Show assistant",
+    );
+
+    expect(shown.shortcut).toBe("⌘I");
+    expect(hidden.shortcut).toBe("Ctrl+I");
+  });
+
+  it("offers the assistant only with an engine to start it", () => {
+    const items = paletteItems(state({ assistant: null }));
+
+    expect(items.some((item) => item.command.kind === "toggle-assistant")).toBe(
+      false,
+    );
   });
 
   it("offers the shell only where one can be", () => {
@@ -705,7 +727,7 @@ describe("the Dashboards page's items", () => {
       .map((item) => [item.verb, item.subject, item.shortcut]);
 
     expect(verbs).toEqual([
-      ["Add panel…", null, null],
+      ["Add panel", null, null],
       ["Maximise panel", "arm1/joint0 and 5 more", "⇧⌘↩"],
       ["Close panel", "arm1/joint0 and 5 more", null],
       ["New dashboard", null, null],
@@ -750,6 +772,8 @@ describe("runCommand", () => {
       endEpisode: vi.fn(),
       toggleList: vi.fn(),
       toggleShell: vi.fn(),
+      toggleAssistant: vi.fn(),
+      toggleSidebar: vi.fn(),
       stop: vi.fn(),
       newId: vi.fn(() => "fresh"),
       dashboard: vi.fn(),
@@ -820,6 +844,8 @@ describe("runCommand", () => {
     [{ kind: "end-episode" }, "endEpisode", []],
     [{ kind: "toggle-list" }, "toggleList", []],
     [{ kind: "toggle-shell" }, "toggleShell", []],
+    [{ kind: "toggle-assistant" }, "toggleAssistant", []],
+    [{ kind: "toggle-sidebar" }, "toggleSidebar", []],
     [{ kind: "stop" }, "stop", []],
     [{ kind: "open-source", what: "recording" }, "openSource", ["recording"]],
     [
@@ -868,7 +894,7 @@ describe("the live page's items", () => {
 
   it("offers to add a panel, toggle the lists and disconnect while a bridge answers", () => {
     expect(liveLabels()).toEqual([
-      "Add panel…",
+      "Add panel",
       "Hide topics",
       "Show problems",
       "Disconnect localhost:8765",
@@ -984,11 +1010,11 @@ describe("the palette's sources", () => {
   it("offers to connect to a bridge or open a recording", () => {
     const items = paletteItems(state());
 
-    expect(find(items, "Connect to a bridge…").command).toEqual({
+    expect(find(items, "Connect to a bridge").command).toEqual({
       kind: "open-source",
       what: "bridge",
     });
-    expect(find(items, "Open recording…").command).toEqual({
+    expect(find(items, "Open recording").command).toEqual({
       kind: "open-source",
       what: "recording",
     });
@@ -997,8 +1023,8 @@ describe("the palette's sources", () => {
   it("offers no other source while a machine's recording plays back", () => {
     const items = paletteItems(state({ playing: true, sources }));
 
-    expect(labels(items)).not.toContain("Connect to a bridge…");
-    expect(labels(items)).not.toContain("Open recording…");
+    expect(labels(items)).not.toContain("Connect to a bridge");
+    expect(labels(items)).not.toContain("Open recording");
   });
 
   it("lists the sources opened before, opening recordings and connecting to bridges", () => {
@@ -1065,5 +1091,26 @@ describe("the shortcuts item", () => {
 
     expect(item.shortcut).toBe("?");
     expect(item.command).toEqual({ kind: "shortcuts" });
+  });
+});
+
+describe("the sidebar item", () => {
+  it("offers to collapse the sidebar while it shows names, under [", () => {
+    const item = find(
+      paletteItems(state({ sidebar: "names" })),
+      "Collapse sidebar",
+    );
+
+    expect(item.shortcut).toBe("[");
+    expect(item.command).toEqual({ kind: "toggle-sidebar" });
+  });
+
+  it("offers to expand the sidebar while it shows only icons", () => {
+    const items = paletteItems(state({ sidebar: "icons" }));
+
+    expect(find(items, "Expand sidebar").command).toEqual({
+      kind: "toggle-sidebar",
+    });
+    expect(items.some((item) => item.verb === "Collapse sidebar")).toBe(false);
   });
 });

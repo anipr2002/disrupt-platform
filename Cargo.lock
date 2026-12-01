@@ -1690,6 +1690,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "disrupt-assistant"
+version = "0.1.0"
+dependencies = [
+ "disrupt-usage-limits",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "disrupt-calibration"
 version = "0.1.0"
 dependencies = [
@@ -1730,6 +1742,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "disrupt-agent",
+ "disrupt-assistant",
  "disrupt-calibration",
  "disrupt-dashboards",
  "disrupt-draw",
@@ -1738,6 +1751,7 @@ dependencies = [
  "disrupt-live",
  "disrupt-machine",
  "disrupt-recorder",
+ "disrupt-usage-limits",
  "foxglove",
  "futures-util",
  "nalgebra 0.35.0",
@@ -2013,6 +2027,18 @@ dependencies = [
  "disrupt-transforms",
  "roxmltree",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "disrupt-usage-limits"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

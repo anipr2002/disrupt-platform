@@ -52,6 +52,8 @@ whose machines remain one of its sources.
 | `crates/urdf` | A robot from its URDF: links, joints, limits and mimic joints, visuals of shapes and meshes with their materials, errors with line and column; each link's transform from joint states as robot_state_publisher computes it, the rest pose, and where each mesh is fetched from by Foxglove's rules (`fetchAsset`, `ROS_PACKAGE_PATH`, files, HTTP). Used by the 3D panel. No I/O, no async |
 | `crates/scene-data` | What the 3D panel draws, from each message it draws (laser scans, `PointCloud2`, Foxglove's and Draco clouds, markers of every type, `foxglove.SceneUpdate`, occupancy grids and `foxglove.Grid`, paths and poses, camera calibrations as frustums and pictures placed by them through a pinhole model with `plumb_bob` and `rational_polynomial` distortion): groups of points, shapes, lines, triangles, text and pictures in one frame each, thinned to a budget of points, written in one binary layout ("DSCN", `src/wire.rs`) that `apps/desktop/src/lib/scene-data/drawing.ts` reads without copying. Used by the 3D panel. No I/O, no async |
 | `crates/paths` | Message paths (Foxglove's FoxQL): parsed, checked against a definition with errors a person can act on and completion of fields, evaluated on a decoded message, and compiled to readers that take a value from ROS 1 or CDR bytes without decoding the rest; Plot's series functions. No I/O, no async |
+| `crates/usage-limits` | How much of their plans Claude Code and Codex have left, for the Agents page: each agent's own program asked with the sign-in it already has (`claude -p` over its stream-json control protocol, `get_usage`, with hooks, settings and MCP servers off; `codex app-server`, `account/rateLimits/read`), as T3 Code does. Reads no token or credentials file and spends nothing. Found on the `PATH` and where installers put them, or named by `DISRUPT_CLAUDE` and `DISRUPT_CODEX`; one read kept 30 s. Tested on stand-in programs over real pipes |
+| `crates/assistant` | The assistant built into the app: the person's own Claude Code or Codex, started with the sign-in it already has and talked to from a panel beside any page. This app's agent tools reach the program over the same pipe as the conversation, so nothing is set up: Claude Code gets them as an in-process MCP server through its stream-json control protocol (`mcp_message`), Codex's app server as dynamic tools (`item/tool/call`). Neither gets its own tools (no shell, no files), so it works only through Disrupt's, under the operator's rules and on the record. A conversation is a list of events read from any point: the answer's words and thinking as they stream, and each tool call with its structured answer and pictures, for the panel to draw. It runs on a model the person chooses from those the program itself lists (Claude Code's `initialize`, Codex's `model/list`; `models`), changed between answers without starting again. Reached through the data link's `assistant_*` requests; tested on stand-in programs over real pipes |
 | `crates/ledger` | Where each topic of a source went quiet against its usual rate (the timeline's gaps), and what is missing where messages carry sequence numbers (late arrivals taken back, restarts and shared topics recognised). The app does not promise exact counts of loss (`docs/plan.md`, rule 13). No I/O, no async |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, where a rover has driven by its movement sensors or SLAM and which of them places which base, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`). Dashboard panels are in `src/panels/<type>/`, one folder and one line in `list.ts` each (`registry.ts` says how); every message path, topic or frame a panel asks for goes through one field, `PathField` (and `PathStart`, an empty panel's first step), in `src/components/live/path-field.tsx`, with its rules in `src/lib/live/path-leads.ts`; what a panel shows in its title (`describe`) and what it does with a dragged topic or path (`acceptDrop`) are in `src/panels/hooks.ts`, and topics and paths are dragged through the dashboard's own pointer drag (`src/lib/dashboard/topic-drag.ts`), never HTML5 drag; a panel's Rust side is a processor in `crates/live/src/processor/`, one module and one line in `PROCESSORS` |
@@ -147,7 +149,19 @@ real UI in WebKit, and need no Tauri window.
 - **Every change comes with tests.** No code is finished until a test exists that
   would fail if that code were wrong, and you have seen it pass. This applies to UI
   and glue code as much as to the engine. See "Testing" below for where tests go.
-- Run the checks above that cover what you touched. All of them pass on a clean tree.
+- Run the narrowest checks that cover what you touched, not the whole suite. Building
+  and testing are most of the time a change takes on the owner's laptop (measured
+  2026-12-01), so a change runs only these:
+
+  | You touched | Run |
+  |---|---|
+  | A crate's Rust | `cargo test -p <crate>`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo fmt --all --check` |
+  | UI logic | the Vitest files beside it (`pnpm --filter @disrupt/desktop exec vitest run <files>`), `pnpm typecheck`, `pnpm lint` |
+  | Something visible, or both sides of the data link | also the one Playwright spec that covers it, narrowed with `-g` to the tests you touched or added |
+
+  The workspace-wide checks (`cargo test --workspace`, workspace clippy) and the whole
+  end-to-end suite run when a branch is merged into `foxglove-parity`, or when the
+  owner asks, not after each change. All of them pass on a clean tree.
 - For anything visible, run it and look. The end-to-end tests save a screenshot under
   `apps/desktop/test-results/`.
 - For anything that could be blocked by the window's security policy (new network
@@ -162,6 +176,9 @@ Several agents may be at work at once, each in a checkout of its own made with T
 (`git twig new`), on a branch the main thread merges. `plan/parallel-work.md` is the whole
 of it; the rules that matter while working:
 
+- At most two agents build or test at once (owner's decision, 2026-12-01). Heavy work
+  and the end-to-end tests share one lock for the whole laptop, so a third agent only
+  waits in line and uses up the plan's rate limit faster.
 - Edit only the folders your task gives you. `AGENTS.md`, `docs/`, `plan/` and merging
   belong to the main thread: put what you learned and what the docs should say in your
   final report instead.
@@ -282,13 +299,21 @@ The references and house style:
   `src/components/ui/`: `select.tsx`, `dropdown-menu.tsx` and `combobox.tsx` (a value
   chosen from many, or text with suggestions); no native `<select>` or `<datalist>`, TanStack Virtual for long lists, uFuzzy for search. `border-beam` (from
   Libraries.dev; its skill is in `.agents/skills/libraries-dev`) draws the pulse on the
-  machine popover's edge while connected, the one sign there that the app is live. Keep
-  it to that one place. Diffs are drawn by `@pierre/diffs` (diffs.com, Apache-2.0;
+  machine popover's edge while connected, the one sign there that the app is live, and
+  a beam round the assistant's prompt box while an answer comes (the owner's ask,
+  2026-12-01). Keep it to those two places. `bot-avatars` (also Libraries.dev, MIT) is
+  the assistant's face in its panel's header, at work while it answers; nowhere else. Diffs are drawn by `@pierre/diffs` (diffs.com, Apache-2.0;
   the owner's choice), which colours them with Shiki: load it with `next/dynamic` so
   it stays off the main screen, and ask for the `shiki-js` highlighter, since the
   window's security policy allows no WebAssembly. The shell's terminal is xterm.js
   (`@xterm/xterm`, MIT), also loaded with `next/dynamic` the first time the shell is
-  shown. Use what is installed before adding another. Motion is CSS transitions only; there is no
+  shown. Use what is installed before adding another. Motion is CSS transitions, with
+  one exception the owner asked for: a button's label that changes with its state
+  ("Save" to "Saving", "Pin" to "Pinned") morphs through Lochie Axon's `torph` (MIT),
+  always through `MorphLabel` (`src/components/ui/morph-label.tsx`), which keeps it
+  under 200 ms and still after a key press (`src/lib/last-input.ts`). No button, menu
+  item or command in the palette ends in "…", whether it is under way ("Saving") or
+  opens something more ("Rename", "Choose files"). Otherwise there is no
   animation library, and one should be added only for what CSS cannot do, such as
   animating an element out after it is removed, or drag with momentum.
 - `src/app/design/` holds mock-ups of screens that are not built yet, with made-up

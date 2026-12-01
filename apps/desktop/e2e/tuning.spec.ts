@@ -198,7 +198,7 @@ test("ends a step at once when Stop is pressed", async ({ page }) => {
 test("says Stop cannot end a tune before it starts one", async ({ page }) => {
   await tuneMotorOf(page, machineFile(0.09, 0.6));
 
-  await tuning(page).getByRole("button", { name: "Auto-tune…" }).click();
+  await tuning(page).getByRole("button", { name: "Auto-tune" }).click();
 
   await expect(tuning(page)).toContainText(
     "Stop does not end a tune; shutting the machine down does.",
@@ -212,7 +212,7 @@ test("auto-tune puts the gains viam-server found in the fields and the file", as
   const file = machineFile(0.001, 0.001);
   await tuneMotorOf(page, file);
 
-  await tuning(page).getByRole("button", { name: "Auto-tune…" }).click();
+  await tuning(page).getByRole("button", { name: "Auto-tune" }).click();
   await tuning(page).getByRole("button", { name: "Tune now" }).click();
 
   await expect(gain(page, "P")).not.toHaveValue("0.001", { timeout: 60_000 });

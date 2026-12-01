@@ -119,6 +119,8 @@ export interface Scene {
   hover: { ms: number; text: string } | null;
   /** Each camera's filmstrip, by topic. */
   film: ReadonlyMap<string, FilmRow>;
+  /** A slice Shift-dragged across the tracks, or null. */
+  slice: Range | null;
 }
 
 /** Keeps what an answer said, ready to draw. */
@@ -197,6 +199,20 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
     height,
     rulerHeight + (last ? last.top + last.height : 0) - s.scrollTop,
   );
+  if (s.slice) {
+    // A wash over every track with hairline ends, so the data under it stays readable.
+    const from = Math.max(0, xAt(s.view, width, s.slice.startMs));
+    const to = Math.min(width, xAt(s.view, width, s.slice.endMs));
+    if (to > 0 && from < width) {
+      ctx.fillStyle = "rgba(99,102,241,0.08)";
+      ctx.fillRect(from, 0, Math.max(1, to - from), bottom);
+      ctx.fillStyle = INDIGO;
+      for (const end of [s.slice.startMs, s.slice.endMs]) {
+        const x = Math.round(xAt(s.view, width, end) * dpr) / dpr;
+        if (x >= 0 && x <= width) ctx.fillRect(x, 0, 1, bottom);
+      }
+    }
+  }
   const hoverX = s.hover ? xAt(s.view, width, s.hover.ms) : -1;
   if (s.hover && hoverX >= 0 && hoverX <= width) {
     const x = Math.round(hoverX * dpr) / dpr;

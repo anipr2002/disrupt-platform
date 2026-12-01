@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type {
   DataLink,
   MachineConfig,
@@ -241,7 +242,7 @@ export function ConfigPanel({
                 title={`Save (${mac ? "⌘S" : "Ctrl+S"})`}
                 className={PRIMARY}
               >
-                {saving ? "Saving…" : "Save"}
+                <MorphLabel>{saving ? "Saving" : "Save"}</MorphLabel>
               </button>
               {changed && (
                 <button

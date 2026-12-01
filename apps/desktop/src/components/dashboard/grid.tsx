@@ -1331,7 +1331,7 @@ function PanelMoreMenu({
                 requestAnimationFrame(() => onAddBeside(anchor, fromKeys));
             }}
           >
-            Add panel beside…
+            Add panel beside
           </DropdownMenuItem>
         )}
         {onSplit && (

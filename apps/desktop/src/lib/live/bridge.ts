@@ -250,6 +250,7 @@ const BRIDGE_REPLIES = new Set([
   "source_called",
   "source_parameters",
   "source_stopped",
+  "source_launch",
 ]);
 
 /** Whether a reply's `type` is one about the source. */

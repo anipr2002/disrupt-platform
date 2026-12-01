@@ -430,3 +430,50 @@ async fn check_of_a_server_that_is_no_ros_2_bridge_should_be_refused_saying_why(
         "{refused}"
     );
 }
+
+#[tokio::test]
+async fn source_launch_should_say_what_starting_each_bridge_here_would_do() {
+    let (mut socket, _engine, _port) = link().await;
+
+    let reply = ask(&mut socket, json!({"type": "source_launch", "id": 1})).await;
+
+    assert_eq!(reply["type"], "source_launch", "{reply}");
+    assert_eq!(reply["state"], "idle", "{reply}");
+    let offers = reply["offers"].as_array().expect("offers");
+    let kinds: Vec<&str> = offers.iter().filter_map(|o| o["kind"].as_str()).collect();
+    assert_eq!(kinds, ["foxglove", "rosbridge"]);
+    for offer in offers {
+        // Each says how it would run here, or why it cannot: never neither.
+        assert!(
+            offer["way"].is_string() != offer["cannot"].is_string(),
+            "{offer}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn source_launch_start_should_refuse_what_is_not_a_bridge() {
+    let (mut socket, _engine, _port) = link().await;
+
+    let reply = ask(
+        &mut socket,
+        json!({"type": "source_launch_start", "id": 2, "kind": "files"}),
+    )
+    .await;
+
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_eq!(
+        reply["message"],
+        "`files` is not a bridge; start `foxglove` or `rosbridge`"
+    );
+}
+
+#[tokio::test]
+async fn source_launch_stop_should_leave_nothing_running() {
+    let (mut socket, _engine, _port) = link().await;
+
+    let reply = ask(&mut socket, json!({"type": "source_launch_stop", "id": 3})).await;
+
+    assert_eq!(reply["state"], "idle", "{reply}");
+    assert!(reply["problem"].is_null(), "{reply}");
+}

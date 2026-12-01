@@ -203,7 +203,7 @@ export function TopicsPanel({
                       </span>
                       <span
                         data-testid="topic-rate"
-                        title={rateTitle(topic)}
+                        title={rateTitle(topic, kind === "files")}
                         className={clsx(
                           "ml-auto w-[76px] shrink-0 text-right text-[12px]",
                           NUMBER,

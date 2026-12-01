@@ -1108,7 +1108,7 @@ test.describe("controls", () => {
     });
     await expect(text).toHaveCount(0);
 
-    await page.getByRole("button", { name: "DoCommand…" }).click();
+    await page.getByRole("button", { name: "DoCommand" }).click();
 
     await expect(text).toBeVisible();
   });
@@ -1981,7 +1981,7 @@ test.describe("machines Disrupt makes", () => {
     await expect(palette.getByRole("combobox")).toBeFocused();
     await page.keyboard.type("new machine");
     await expect(palette.getByRole("option", { selected: true })).toHaveText(
-      "New machine…",
+      "New machine",
     );
 
     await page.keyboard.press("Enter");

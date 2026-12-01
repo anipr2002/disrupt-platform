@@ -29,6 +29,7 @@ import {
   machineRows,
   matchRows,
   nextMachineName,
+  pathParts,
   probeTargets,
   STATE_WORDS,
 } from "@/lib/workbench/home";
@@ -354,6 +355,10 @@ export function MachinesPage({
                 autoFocus={fieldFocus}
                 onConnect={connectBridge}
                 closes={closes}
+                launch={bridges.launch}
+                onStartHere={bridges.startHere}
+                onStopHere={bridges.stopHere}
+                onStarted={onOpenBridge}
               />
             ) : (
               <div className="mt-4 [&_[data-quiet]:focus-visible]:ring-0">
@@ -533,7 +538,17 @@ function Row({
         className={`grid w-full gap-0.5 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate font-medium">{row.title}</span>
+          {row.reach === "config" && row.title === row.id ? (
+            // A file's name stays whole; its folder gives way first.
+            <span title={row.id} className="flex min-w-0 font-medium">
+              <span className="truncate text-zinc-500">
+                {pathParts(row.id).folder}
+              </span>
+              <span className="shrink-0">{pathParts(row.id).name}</span>
+            </span>
+          ) : (
+            <span className="truncate font-medium">{row.title}</span>
+          )}
           {row.keyed && (
             <>
               <KeyIcon className="size-3 shrink-0 text-zinc-400" />

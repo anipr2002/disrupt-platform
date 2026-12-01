@@ -7,6 +7,9 @@ publish.workspace = true
 
 [dependencies]
 disrupt-agent.workspace = true
+# The assistant built into the app: the person's own Claude Code or Codex, with this
+# app's agent tools.
+disrupt-assistant.workspace = true
 disrupt-calibration.workspace = true
 disrupt-dashboards.workspace = true
 disrupt-draw.workspace = true
@@ -17,6 +20,8 @@ disrupt-layouts = { path = "../layouts" }
 disrupt-live = { path = "../live" }
 disrupt-machine.workspace = true
 disrupt-recorder.workspace = true
+# How much of their plans the coding agents on this computer have left, for the Agents page.
+disrupt-usage-limits.workspace = true
 futures-util.workspace = true
 # The version disrupt-calibration uses, to carry its poses.
 nalgebra = "0.35"

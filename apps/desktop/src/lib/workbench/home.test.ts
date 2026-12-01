@@ -5,6 +5,7 @@ import {
   machineRows,
   matchRows,
   nextMachineName,
+  pathParts,
   probeTargets,
 } from "./home";
 import type { RecentMachine } from "./recent-machines";
@@ -374,5 +375,18 @@ describe("up or not", () => {
     );
 
     expect(probeTargets(rows)).toEqual(["arm:8080"]);
+  });
+});
+
+describe("pathParts", () => {
+  it("should part a path into its folder, slash kept, and its file's name", () => {
+    expect(pathParts("/private/tmp/run-1/machine.json")).toEqual({
+      folder: "/private/tmp/run-1/",
+      name: "machine.json",
+    });
+  });
+
+  it("should give a bare name no folder", () => {
+    expect(pathParts("arm.json")).toEqual({ folder: "", name: "arm.json" });
   });
 });

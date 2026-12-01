@@ -19,6 +19,8 @@ disrupt-datalink = { path = "crates/datalink" }
 disrupt-draw = { path = "crates/draw" }
 disrupt-machine = { path = "crates/machine" }
 disrupt-recorder = { path = "crates/recorder" }
+disrupt-usage-limits = { path = "crates/usage-limits" }
+disrupt-assistant = { path = "crates/assistant" }
 
 anyhow = "1"
 futures-util = "0.3"

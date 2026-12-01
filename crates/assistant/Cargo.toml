@@ -1,0 +1,22 @@
+[package]
+name = "disrupt-assistant"
+description = "The assistant built into the app: the person's own Claude Code or Codex, driven from the window, with this app's tools handed to it in-process."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Finding `claude` and `codex` where their installers put them, and the PATH to start
+# them with: the same as reading their usage limits.
+disrupt-usage-limits.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true

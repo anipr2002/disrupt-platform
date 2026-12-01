@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { MorphLabel } from "@/components/ui/morph-label";
 import type { DataLink } from "@/lib/datalink/client";
 import type { PlotCursor } from "@/lib/scene/moment";
 import {
@@ -276,7 +277,7 @@ export function TimeStrip({
             live ? "bg-indigo-500" : "bg-zinc-300",
           )}
         />
-        {playback ? "End" : "Live"}
+        <MorphLabel>{playback ? "End" : "Live"}</MorphLabel>
       </button>
       <span
         ref={momentRef}

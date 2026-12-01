@@ -4,6 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeStatus, SourceKind } from "./bridge";
 import {
+  LAUNCH_POLL_MS,
+  type LaunchKind,
+  type LaunchStatus,
+  launching,
+} from "./launch";
+import {
   forgetBridge,
   parseRecentBridges,
   RECENT_BRIDGES_KEY,
@@ -29,6 +35,12 @@ export interface BridgeControls {
   refresh: () => void;
   disconnect: () => Promise<void>;
   forget: (url: string) => void;
+  /** The bridge started on this computer, and what starting one would do. */
+  launch: LaunchStatus | null;
+  /** Starts a bridge on this computer; the engine connects to it once it listens. */
+  startHere: (kind: LaunchKind) => Promise<void>;
+  /** Stops the bridge started on this computer. */
+  stopHere: () => Promise<void>;
 }
 
 /**
@@ -41,6 +53,7 @@ export function useBridge(
 ): BridgeControls {
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [recent, setRecent] = useState<RecentBridge[]>([]);
+  const [launch, setLaunch] = useState<LaunchStatus | null>(null);
   const askRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -127,5 +140,56 @@ export function useBridge(
 
   const refresh = useCallback(() => askRef.current(), []);
 
-  return { status, recent, connect, openFiles, refresh, disconnect, forget };
+  // The bridge started here, asked about every second, and more often on its way up,
+  // so the line under the form keeps up with what it prints.
+  const up = launching(launch);
+  useEffect(() => {
+    if (!link) {
+      setLaunch(null);
+      return;
+    }
+    let current = true;
+    const ask = () => {
+      link
+        .sourceLaunch()
+        .then((next) => {
+          if (current) setLaunch(next);
+        })
+        .catch(() => {
+          // An engine from before bridges could be started here says nothing.
+        });
+    };
+    ask();
+    const timer = setInterval(ask, up ? LAUNCH_POLL_MS : ASK_EVERY_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [link, up]);
+
+  const startHere = useCallback(
+    async (kind: LaunchKind) => {
+      if (!link) return;
+      setLaunch(await link.sourceLaunchStart(kind));
+    },
+    [link],
+  );
+
+  const stopHere = useCallback(async () => {
+    if (!link) return;
+    setLaunch(await link.sourceLaunchStop());
+  }, [link]);
+
+  return {
+    status,
+    recent,
+    connect,
+    openFiles,
+    refresh,
+    disconnect,
+    forget,
+    launch,
+    startHere,
+    stopHere,
+  };
 }

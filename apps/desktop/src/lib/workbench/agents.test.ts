@@ -8,7 +8,6 @@ import {
   clock,
   commandText,
   connectedWords,
-  connectLines,
   holdShown,
   secondsLeft,
   stateWords,
@@ -64,18 +63,6 @@ function status(over: Partial<AgentsStatus> = {}): AgentsStatus {
     ...over,
   };
 }
-
-describe("connectLines", () => {
-  it("adds the app to Claude Code and Codex with the command given", () => {
-    expect(connectLines("/opt/disrupt mcp")).toEqual([
-      {
-        agent: "Claude Code",
-        line: "claude mcp add disrupt -- /opt/disrupt mcp",
-      },
-      { agent: "Codex", line: "codex mcp add disrupt -- /opt/disrupt mcp" },
-    ]);
-  });
-});
 
 describe("connectedWords", () => {
   it.each([

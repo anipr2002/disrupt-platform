@@ -25,6 +25,12 @@ import {
   type WireStatus,
   type WireTopics,
 } from "../live/bridge";
+import {
+  type LaunchKind,
+  type LaunchStatus,
+  readLaunch,
+  type WireLaunch,
+} from "../live/launch";
 import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
 import type { MoveLimit } from "../scene/move-limit";
@@ -575,6 +581,86 @@ export interface AgentsStatus {
   problem: string | null;
 }
 
+/** A coding agent whose usage limits the engine reads. */
+export type CodingAgent = "claude" | "codex";
+
+/** One allowance of a coding agent's plan: a share of its usage over a stretch of time. */
+export interface UsageWindow {
+  /** What the agent's maker calls it: `Session`, `Weekly`, `Weekly · Fable`. */
+  label: string;
+  /** How much of it is used, from 0 to 100. */
+  usedPercent: number;
+  /** When it is given back, in milliseconds since the Unix epoch, if the agent said. */
+  resetsMs: number | null;
+  /** How long the window is, in milliseconds, if known. */
+  lengthMs: number | null;
+}
+
+/**
+ * A coding agent's usage limits, as its own program reports them with the sign-in it
+ * already has, or why they could not be read.
+ */
+export interface AgentUsage {
+  agent: CodingAgent;
+  /** The plan, as the agent names it (`team`, `max`, `plus`), if it said. */
+  plan: string | null;
+  /** Its windows; empty when there is a problem. */
+  windows: UsageWindow[];
+  /** Why there are no windows, in words, when there are none. */
+  problem: string | null;
+}
+
+/** A model an agent's program offers, as the program lists it. */
+export interface AssistantModel {
+  /** What the program is told to use it by: `sonnet`, `gpt-6.2-sol`. */
+  id: string;
+  /** Its name as the program shows it: `Sonnet 5.5`. */
+  name: string;
+  description: string;
+  /** Whether the program uses it when told nothing. */
+  default: boolean;
+}
+
+/** A picture a tool gave the assistant, such as a camera's. */
+export interface AssistantPicture {
+  mime: string;
+  /** Its bytes in base64. */
+  data: string;
+}
+
+/** One thing that happened in a conversation with the built-in assistant, in order. */
+export type AssistantEvent =
+  /** The person said `text`. */
+  | { kind: "said"; text: string }
+  /** The next piece of the assistant's answer. */
+  | { kind: "text"; text: string }
+  /** The next piece of what it thought, as far as its program shows it. */
+  | { kind: "thinking"; text: string }
+  /** The assistant called a tool; `tool_done` with the same `call` follows. */
+  | { kind: "tool"; call: number; name: string; arguments: unknown }
+  /**
+   * A tool answered: whether it did what was asked, the start of what it said, its
+   * structured answer when it has one small enough, and its pictures.
+   */
+  | {
+      kind: "tool_done";
+      call: number;
+      ok: boolean;
+      text: string;
+      data?: unknown;
+      pictures?: AssistantPicture[];
+    }
+  /** The answer ended: stopped by the person, or failed with `error`. */
+  | { kind: "done"; stopped: boolean; error: string | null }
+  /** The agent's program has gone, and the conversation with it. */
+  | { kind: "ended"; reason: string };
+
+/** A conversation's events from some point on, and where to read from next. */
+export interface AssistantRead {
+  events: AssistantEvent[];
+  next: number;
+}
+
 /** The newest calls of a stretch of time, oldest first. */
 export interface CallPage {
   calls: AgentCall[];
@@ -1043,6 +1129,22 @@ type TextReply =
       total: number;
     }
   | { type: "probed"; id: number; up: boolean[] }
+  | {
+      type: "usage_limits";
+      id: number;
+      agents: {
+        agent: CodingAgent;
+        plan: string | null;
+        windows: {
+          label: string;
+          used_percent: number;
+          resets_ms: number | null;
+          length_ms: number | null;
+        }[];
+        problem: string | null;
+        checked_ms: number;
+      }[];
+    }
   | { type: "config"; id: number; path: string; text: string }
   | { type: "config_saved"; id: number }
   | {
@@ -1161,6 +1263,23 @@ type TextReply =
   | { type: "shell_resized"; id: number }
   | { type: "shell_output"; id: number; data: string; ended: string | null }
   | { type: "shell_closed"; id: number }
+  | { type: "assistant_started"; id: number; conversation: number }
+  | {
+      type: "assistant_models";
+      id: number;
+      agent: CodingAgent;
+      models: AssistantModel[];
+    }
+  | { type: "assistant_model_set"; id: number }
+  | { type: "assistant_said"; id: number }
+  | { type: "assistant_stopped"; id: number }
+  | { type: "assistant_closed"; id: number }
+  | {
+      type: "assistant_events";
+      id: number;
+      events: AssistantEvent[];
+      next: number;
+    }
   | { type: "on_screen"; id: number }
   | { type: "error"; id: number | null; message: string; confirm?: string };
 
@@ -1240,6 +1359,7 @@ export class DataLink {
   private readonly gainReplies = new Map<number, Pending<Gains | null>>();
   private readonly steps = new Map<number, Pending<StepRun>>();
   private readonly probes = new Map<number, Pending<boolean[]>>();
+  private readonly usageLimitReads = new Map<number, Pending<AgentUsage[]>>();
   private readonly madeLists = new Map<number, Pending<MadeMachines>>();
   private readonly mades = new Map<number, Pending<MadeMachine>>();
   private readonly dashboardReplies = new Map<
@@ -1254,6 +1374,14 @@ export class DataLink {
   /** Typing, changes of size and closing, which only say they were done. */
   private readonly shellDones = new Map<number, Pending<void>>();
   private readonly shellReads = new Map<number, Pending<ShellOutput>>();
+  private readonly assistantStarts = new Map<number, Pending<number>>();
+  /** Saying, stopping and closing, which only say they were done. */
+  private readonly assistantDones = new Map<number, Pending<void>>();
+  private readonly assistantReads = new Map<number, Pending<AssistantRead>>();
+  private readonly assistantModelLists = new Map<
+    number,
+    Pending<AssistantModel[]>
+  >();
   /** Every reply about the ROS bridge; each request knows which it gets. */
   private readonly bridgeReplies = new Map<number, Pending<BridgeReply>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
@@ -1367,6 +1495,7 @@ export class DataLink {
       this.gainReplies.size +
       this.steps.size +
       this.probes.size +
+      this.usageLimitReads.size +
       this.madeLists.size +
       this.mades.size +
       this.dashboardReplies.size +
@@ -1377,6 +1506,10 @@ export class DataLink {
       this.shellOpens.size +
       this.shellDones.size +
       this.shellReads.size +
+      this.assistantStarts.size +
+      this.assistantDones.size +
+      this.assistantReads.size +
+      this.assistantModelLists.size +
       this.catalogs.length
     );
   }
@@ -2224,6 +2357,15 @@ export class DataLink {
     return this.request(this.agentStatuses, { type: "agents" });
   }
 
+  /**
+   * How much of their plans Claude Code and Codex have left, in that order. The engine
+   * asks each one's own program, signed in as it already is, and keeps the answer for
+   * 30 s; it can take a few seconds when it asks.
+   */
+  usageLimits(): Promise<AgentUsage[]> {
+    return this.request(this.usageLimitReads, { type: "usage_limits" });
+  }
+
   /** Sets what happens when an agent makes a call of `group`. */
   setRule(group: AgentGroup, rule: AgentRule): Promise<AgentsStatus> {
     return this.request(this.agentStatuses, { type: "rule", group, rule });
@@ -2320,6 +2462,76 @@ export class DataLink {
   }
 
   /**
+   * Starts a conversation with the built-in assistant: the person's own Claude Code or
+   * Codex, started by the engine with the sign-in it already has. Gives the number the
+   * other assistant requests name it by. The conversation ends with this connection.
+   */
+  startAssistant(agent: CodingAgent, model?: string | null): Promise<number> {
+    return this.request(this.assistantStarts, {
+      type: "assistant_start",
+      agent,
+      ...(model ? { model } : {}),
+    });
+  }
+
+  /**
+   * The models `agent`'s own program offers. The engine starts the program to ask,
+   * which takes a second or two the first time, and keeps the answer a while.
+   */
+  assistantModels(agent: CodingAgent): Promise<AssistantModel[]> {
+    return this.request(this.assistantModelLists, {
+      type: "assistant_models",
+      agent,
+    });
+  }
+
+  /** Answers from now on with `model`, keeping what was said. */
+  setAssistantModel(conversation: number, model: string): Promise<void> {
+    return this.request(this.assistantDones, {
+      type: "assistant_model",
+      conversation,
+      model,
+    });
+  }
+
+  /** Says `text` to the assistant; refused while it is still answering. */
+  sayToAssistant(conversation: number, text: string): Promise<void> {
+    return this.request(this.assistantDones, {
+      type: "assistant_say",
+      conversation,
+      text,
+    });
+  }
+
+  /**
+   * The conversation's events from `after` on: answered once there is one. Ask again
+   * from `next` as each answer arrives, until an `ended` event.
+   */
+  readAssistant(conversation: number, after: number): Promise<AssistantRead> {
+    return this.request(this.assistantReads, {
+      type: "assistant_read",
+      conversation,
+      after,
+    });
+  }
+
+  /** Stops the answer under way, which then ends with a `done` event, `stopped`. */
+  stopAssistant(conversation: number): Promise<void> {
+    return this.request(this.assistantDones, {
+      type: "assistant_stop",
+      conversation,
+    });
+  }
+
+  /** Ends the conversation and its program. */
+  closeAssistant(conversation: number): Promise<void> {
+    return this.request(this.assistantDones, {
+      type: "assistant_close",
+      conversation,
+    });
+  }
+
+  /**
    * Opens a source, letting go of any other: a Foxglove WebSocket server or rosbridge
    * at `url` (`ws://` and the protocol's port are added when left out), answered at once
    * with the connection being made; or files (paths on the engine's computer, or
@@ -2377,6 +2589,38 @@ export class DataLink {
       type: "source_check_bridge",
     });
     return readProblems(reply as unknown as WireProblems);
+  }
+
+  /**
+   * The ROS bridge started on this computer, and how starting each kind here would
+   * run, or why it cannot.
+   */
+  async sourceLaunch(): Promise<LaunchStatus> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_launch",
+    });
+    return readLaunch(reply as unknown as WireLaunch);
+  }
+
+  /**
+   * Starts a bridge on this computer, stopping one started before; answered at once.
+   * The engine connects to it once it says it listens. Rejects saying why it cannot
+   * be started at all.
+   */
+  async sourceLaunchStart(kind: LaunchKind): Promise<LaunchStatus> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_launch_start",
+      kind,
+    });
+    return readLaunch(reply as unknown as WireLaunch);
+  }
+
+  /** Stops the bridge started on this computer. */
+  async sourceLaunchStop(): Promise<LaunchStatus> {
+    const reply = await this.request(this.bridgeReplies, {
+      type: "source_launch_stop",
+    });
+    return readLaunch(reply as unknown as WireLaunch);
   }
 
   /**
@@ -2696,6 +2940,22 @@ export class DataLink {
       });
     } else if (reply.type === "probed") {
       settle(this.probes, reply.id, reply.up);
+    } else if (reply.type === "usage_limits") {
+      settle(
+        this.usageLimitReads,
+        reply.id,
+        reply.agents.map(({ agent, plan, windows, problem }) => ({
+          agent,
+          plan,
+          problem,
+          windows: windows.map((window) => ({
+            label: window.label,
+            usedPercent: window.used_percent,
+            resetsMs: window.resets_ms,
+            lengthMs: window.length_ms,
+          })),
+        })),
+      );
     } else if (reply.type === "config") {
       settle(this.configs, reply.id, { path: reply.path, text: reply.text });
     } else if (reply.type === "config_saved") {
@@ -2903,6 +3163,22 @@ export class DataLink {
       reply.type === "shell_closed"
     ) {
       settle(this.shellDones, reply.id, undefined);
+    } else if (reply.type === "assistant_started") {
+      settle(this.assistantStarts, reply.id, reply.conversation);
+    } else if (reply.type === "assistant_models") {
+      settle(this.assistantModelLists, reply.id, reply.models);
+    } else if (
+      reply.type === "assistant_said" ||
+      reply.type === "assistant_model_set" ||
+      reply.type === "assistant_stopped" ||
+      reply.type === "assistant_closed"
+    ) {
+      settle(this.assistantDones, reply.id, undefined);
+    } else if (reply.type === "assistant_events") {
+      settle(this.assistantReads, reply.id, {
+        events: reply.events,
+        next: reply.next,
+      });
     } else if (reply.type === "on_screen") {
       settle(this.onScreenSaid, reply.id, undefined);
     } else if (reply.type === "shell_output") {
@@ -2992,6 +3268,7 @@ export class DataLink {
       this.gainReplies,
       this.steps,
       this.probes,
+      this.usageLimitReads,
       this.madeLists,
       this.mades,
       this.dashboardReplies,
@@ -3002,6 +3279,10 @@ export class DataLink {
       this.shellOpens,
       this.shellDones,
       this.shellReads,
+      this.assistantStarts,
+      this.assistantDones,
+      this.assistantReads,
+      this.assistantModelLists,
       this.bridgeReplies,
     ] as Map<number, Pending<never>>[];
   }

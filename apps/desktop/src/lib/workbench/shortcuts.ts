@@ -32,6 +32,8 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
         { keys: [cmd, "K"], does: "Search or run anything" },
         { keys: ["?"], does: "Show these shortcuts" },
         { keys: [ctrl, "`"], does: "Show or hide the shell on the machine" },
+        { keys: [cmd, "I"], does: "Show or hide the assistant" },
+        { keys: ["["], does: "Collapse or expand the sidebar" },
       ],
     },
     {

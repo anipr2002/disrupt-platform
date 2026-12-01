@@ -157,10 +157,15 @@ Around those five, Viam offers several ways in, and we plan each:
 
 - **A tool server for outside agents.** Viam's is hosted in their cloud and needs a
   Viam account. Ours runs inside the desktop app and speaks the same open protocol
-  (MCP), so Claude Code, Codex or any other agent can use it offline.
+  (MCP). Since 2026-12-01 the app no longer tells people how to point an outside
+  agent at it (owner's decision): the AI works in the app, through the built-in
+  assistant. The server stays as the tools' one implementation, which the assistant
+  and the tests use.
 - **A built-in assistant.** In Viam's app it proposes configuration changes that take
   effect only when a person saves them, and shell commands that run only when a person
-  approves each one. Ours follows the same propose-then-approve pattern.
+  approves each one. Ours is the person's own Claude Code or Codex, in a panel beside
+  any page, using the same tools under the same rules as any agent: what it would move
+  is put to the operator.
 - **A place to write and run control code** against the live machine without setup.
 - **A simulated machine** to try things on before touching hardware.
 
@@ -258,14 +263,14 @@ A machine's pages:
 | Tuning | Control loops: step responses, gains, auto-tune, runs compared | 5 |
 | Scene | The 3D scene, motion planning and vision results, on a page of its own, sharing the timeline's cursor through a strip of time along its bottom | 6 |
 | Code | Control code written and run against this machine | 7 |
-| Connect | How to reach this machine from elsewhere: its address, API keys, code for Viam's SDKs, and how to point an agent at it | 2, 3 |
+| Connect | How to reach this machine from elsewhere: its address, API keys and code for Viam's SDKs | 2, 3 |
 
 The app's areas:
 
 | Area | What it holds | Milestone |
 |---|---|---|
 | Machines | The home screen | 2 |
-| Agents | How to point an agent at this app, the operator's rules for each group of tools, every call agents made on any machine, memory and skills, and the built-in assistant, which also opens beside any page | 3, 7 |
+| Agents | The built-in assistant, which also opens beside any page, the operator's rules for each group of tools, every call agents made on any machine, how much of their plans the agents have left, memory and skills | 3, 7 |
 | Recordings | Every recording on this computer, to open, keep, mark episodes in, query and set alerts on | 4 |
 | Modules | Modules to write, run and update, from Viam's registry and ours | 7, 9 |
 | Data | Datasets made from recordings, and their annotation; in the cloud, capture, sync, query and pipelines | 10 |
@@ -307,6 +312,7 @@ The app's areas:
 | The Scene is a page of its own, not a panel beside the plots, and moves the same place in time as the timeline through a thin strip along its bottom | Owner's decision, 2026-11-20, for a 3D workspace that is quick to use. The strip moves the plots' own view (its end is the moment shown, as with the pointer off the plots), so either page opens on the moment the other left. It shows live or not, the moment to the millisecond and how far behind the newest sample, and a track over everything the engine holds, to scrub, step and play from; nothing else, so the view keeps the page |
 | Operator workspaces are a machine page of their own, Dashboards: panels tiled in splits and tab stacks with no gaps, as in Foxglove or VS Code, several named dashboards per machine, kept by the engine per machine so an agent can arrange one | Owner's decision, 2026-11-23: "a dashboard where I can add multiple things, like a scene control and plots, all together". Tiling gives every pixel to data and works from the keyboard; free-floating windows would not. A machine is offered one made from what it has, so the page never opens empty. Arranging a dashboard changes nothing on the machine, so agents do it in the group that looks (to confirm) |
 | The built-in assistant in the free app drives the user's installed agent program; our app has no provider sign-in | Owner's decision. People use the subscription they already pay for, and we never hold their credentials |
+| The AI works in the app: the app does not show how to connect an outside agent over MCP, and hands its tools to the assistant's program over the program's own pipe | Owner's decision, 2026-12-01: "I dont want external mcp. I want AI to work in the app itself." Claude Code takes them as an in-process MCP server of its Agent SDK's kind, Codex as dynamic tools; neither needs anything set up, and both go through the same agent access, rules and record as before |
 | In the paid cloud we host the model and charge for it | Owner's decision |
 | The app profiles the robot's software and shows where its time goes as a flame graph, over the same stretch of time as the plots | Owner's decision. Slow control loops are a common reason a robot misbehaves, and seeing the planner run exactly while a joint moves answers "why" next to "what" |
 | Models train on this computer when it is capable; when it is not, the app recommends training in our cloud | Owner's decision. Follows from offline first. Before a run, the app reads this computer's GPU, memory and free disk, estimates what the job needs, and shows both as numbers. When the computer falls short, it says which number decided that and points to cloud training. The person can still start a local run, and can always export the dataset to train with their own tools, so a weak computer with no account is never stuck |
@@ -317,10 +323,10 @@ An agent needs a model, and someone pays for it. The three big providers each se
 subscription, and each restricts how other companies' software may use it. What we
 found, with sources, is in `learnings.md`. The rules below follow from it.
 
-- **Bring your own agent.** A person runs the agent app they already have (Claude Code,
-  Codex, Antigravity), signed in with their own subscription, and points it at our
-  tool server. This needs nobody's permission, costs us nothing, and is the first
-  thing we ship.
+- **Bring your own agent.** A person's agent app (Claude Code, Codex), signed in with
+  their own subscription, is what the built-in assistant runs. Pointing one at our
+  tool server from outside was the first thing we shipped; since 2026-12-01 the app no
+  longer offers it.
 - **We never handle a subscription login ourselves.** We do not sign people in to a
   provider inside our app, store their provider tokens, or send requests on their
   subscription. Every provider forbids some form of this and accounts have been
