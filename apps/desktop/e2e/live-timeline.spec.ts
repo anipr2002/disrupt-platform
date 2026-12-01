@@ -93,6 +93,23 @@ async function playbackMs(page: Page): Promise<number> {
   return Number(await page.getByTestId("playback-time").textContent()) * 1000;
 }
 
+/**
+ * Steps the playhead to `ms` with the arrow keys, `step` ms a press (Alt for 500),
+ * waiting for each step to land: a press made while the last seek is still out steps from
+ * where the bar last heard it was, so pressing faster than the engine answers, as on a
+ * busy computer, would lose steps.
+ */
+async function stepTo(page: Page, ms: number, step: 100 | 500 = 100) {
+  for (;;) {
+    const at = Math.round(await playbackMs(page));
+    if (at >= ms) return;
+    await page.keyboard.press(step === 500 ? "Alt+ArrowRight" : "ArrowRight");
+    await expect
+      .poll(async () => Math.round(await playbackMs(page)))
+      .toBe(Math.min(ms, at + step));
+  }
+}
+
 async function pause(page: Page) {
   const play = page.getByTestId("play");
   if ((await play.getAttribute("aria-label")) === "Pause") await play.click();
@@ -176,7 +193,7 @@ test("zooming keeps the playhead where it is, and the playback bar shows the str
   await pause(page);
   await canvas.focus();
   await page.keyboard.press("Home");
-  for (let i = 0; i < 80; i++) await page.keyboard.press("ArrowRight");
+  await stepTo(page, 8_000, 500);
   await expect.poll(() => playbackMs(page)).toBe(8_000);
   const whole = await shown(canvas);
   const box = await canvas.boundingBox();
@@ -702,10 +719,10 @@ test("I and O set a range's ends at the playhead; Z zooms to it, Cmd C copies it
   await pause(page);
   await canvas.focus();
   await page.keyboard.press("Home");
-  for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowRight");
+  await stepTo(page, 2_000);
   await expect.poll(() => playbackMs(page)).toBe(2_000);
   await page.keyboard.press("i");
-  for (let i = 0; i < 15; i++) await page.keyboard.press("ArrowRight");
+  await stepTo(page, 3_500);
   await expect.poll(() => playbackMs(page)).toBe(3_500);
   await page.keyboard.press("o");
 
@@ -824,7 +841,7 @@ test("Cmd E marks an event at the playhead or over the range, kept beside the re
   await pause(page);
   await canvas.focus();
   await page.keyboard.press("Home");
-  for (let i = 0; i < 24; i++) await page.keyboard.press("Alt+ArrowRight");
+  await stepTo(page, 12_000, 500);
   await expect.poll(() => playbackMs(page)).toBe(12_000);
 
   // A moment at the playhead, its card open to type its name.
@@ -841,9 +858,9 @@ test("Cmd E marks an event at the playhead or over the range, kept beside the re
 
   // Over the range, from the range's menu, with a property added.
   await canvas.focus();
-  for (let i = 0; i < 4; i++) await page.keyboard.press("Alt+ArrowRight");
+  await stepTo(page, 14_000, 500);
   await page.keyboard.press("i");
-  for (let i = 0; i < 2; i++) await page.keyboard.press("Alt+ArrowRight");
+  await stepTo(page, 15_000, 500);
   await page.keyboard.press("o");
   await expect
     .poll(() => rangeWords(page))
