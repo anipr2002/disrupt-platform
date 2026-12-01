@@ -56,7 +56,7 @@ import {
 import type { SourceKind } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
 import { levelLook, levelWords } from "@/panels/ros-out/rows";
-import { MoreIcon } from "../icons/bulk.generated";
+import { MoreIcon } from "../icons/bulk/more";
 import { askThroughPanel, PathField } from "../live/path-field";
 import { LEVEL_LOOK } from "../trace-panel/log-look";
 import type { View as PlotView } from "../trace-panel/view";

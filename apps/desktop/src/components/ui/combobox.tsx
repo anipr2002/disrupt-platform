@@ -27,7 +27,8 @@ import { Autocomplete as BaseAutocomplete } from "@base-ui/react/autocomplete";
 import { Combobox as Base } from "@base-ui/react/combobox";
 import { clsx } from "clsx";
 import type { ComponentProps, ReactNode } from "react";
-import { ArrowDown2Icon, CheckIcon } from "../icons/bulk.generated";
+import { ArrowDown2Icon } from "../icons/bulk/arrow-down-2";
+import { CheckIcon } from "../icons/bulk/check";
 import {
   DROPDOWN_ITEM,
   DROPDOWN_LABEL,

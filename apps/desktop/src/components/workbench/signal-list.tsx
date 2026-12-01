@@ -7,7 +7,7 @@ import type { SignalInfo } from "@/lib/datalink/client";
 import type { Layout } from "@/lib/workbench/layout";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import { searchSignals } from "@/lib/workbench/search";
-import { MagnifierIcon } from "../icons/bulk.generated";
+import { MagnifierIcon } from "../icons/bulk/magnifier";
 import { FOCUS } from "../ui/styles";
 
 const ROW_HEIGHT = 32;

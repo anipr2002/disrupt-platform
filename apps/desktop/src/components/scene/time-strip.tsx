@@ -14,7 +14,8 @@ import {
   timeAtPosition,
   viewAt,
 } from "@/lib/scene/time-strip";
-import { PauseIcon, PlayIcon } from "../icons/bulk.generated";
+import { PauseIcon } from "../icons/bulk/pause";
+import { PlayIcon } from "../icons/bulk/play";
 import { clockTime } from "../trace-panel/axis";
 import type { View } from "../trace-panel/view";
 import {

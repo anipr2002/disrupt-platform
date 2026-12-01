@@ -47,13 +47,11 @@ import {
   panelTitle,
   panelTooltip,
 } from "@/lib/dashboard/panels";
-import {
-  GearSettingIcon,
-  MinimizeIcon,
-  MoreIcon,
-  PencilIcon,
-  XIcon,
-} from "../icons/bulk.generated";
+import { GearSettingIcon } from "../icons/bulk/gear-setting";
+import { MinimizeIcon } from "../icons/bulk/minimize";
+import { MoreIcon } from "../icons/bulk/more";
+import { PencilIcon } from "../icons/bulk/pencil";
+import { XIcon } from "../icons/bulk/x";
 import {
   DropdownMenu,
   DropdownMenuContent,

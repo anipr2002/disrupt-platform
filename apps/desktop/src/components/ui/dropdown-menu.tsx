@@ -23,7 +23,8 @@
 import { Menu as Base } from "@base-ui/react/menu";
 import { clsx } from "clsx";
 import type { ComponentProps, ReactNode } from "react";
-import { ArrowRight2Icon, CheckIcon } from "../icons/bulk.generated";
+import { ArrowRight2Icon } from "../icons/bulk/arrow-right-2";
+import { CheckIcon } from "../icons/bulk/check";
 import {
   DROPDOWN_ITEM,
   DROPDOWN_LABEL,

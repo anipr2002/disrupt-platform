@@ -13,7 +13,7 @@ import {
   paletteItems,
   shortcutWords,
 } from "@/lib/workbench/command-palette";
-import { MagnifierIcon } from "../icons/bulk.generated";
+import { MagnifierIcon } from "../icons/bulk/magnifier";
 import { FLOATING, HAIRLINE, PILL_BUTTON } from "../ui/styles";
 
 interface Props {

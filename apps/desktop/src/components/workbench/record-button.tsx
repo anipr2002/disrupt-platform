@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { RecordingStatus } from "@/lib/datalink/client";
 import { defaultRecordingName } from "@/lib/workbench/recordings";
 import type { RecordingControls } from "@/lib/workbench/use-recordings";
-import { RecordIcon } from "../icons/bulk.generated";
+import { RecordIcon } from "../icons/bulk/record";
 import { PILL_BUTTON } from "../ui/styles";
 
 /**

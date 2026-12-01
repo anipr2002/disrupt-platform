@@ -16,7 +16,8 @@ import {
   SourceDashboard,
   type SourceDashboardHandle,
 } from "../dashboard/source-dashboard";
-import { AlertTriangleIcon, SquareListIcon } from "../icons/bulk.generated";
+import { AlertTriangleIcon } from "../icons/bulk/alert-triangle";
+import { SquareListIcon } from "../icons/bulk/square-list";
 import { type Shown, TimelinePanel } from "../timeline/timeline-panel";
 import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";

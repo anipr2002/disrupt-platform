@@ -12,13 +12,11 @@ import {
   elapsedText,
   isClockTime,
 } from "@/lib/live/playback-time";
-import {
-  ArrowLeft2Icon,
-  ArrowRight2Icon,
-  PauseIcon,
-  PlayIcon,
-  RectangleRepeatIcon,
-} from "../icons/bulk.generated";
+import { ArrowLeft2Icon } from "../icons/bulk/arrow-left-2";
+import { ArrowRight2Icon } from "../icons/bulk/arrow-right-2";
+import { PauseIcon } from "../icons/bulk/pause";
+import { PlayIcon } from "../icons/bulk/play";
+import { RectangleRepeatIcon } from "../icons/bulk/rectangle-repeat";
 import type { Shown } from "../timeline/timeline-panel";
 import type { View } from "../trace-panel/view";
 import {

@@ -8,7 +8,7 @@ import type {
   MachineHealth,
 } from "@/lib/datalink/client";
 import { configProblem, isSaveKey } from "@/lib/workbench/config";
-import { XIcon } from "../icons/bulk.generated";
+import { XIcon } from "../icons/bulk/x";
 import { FOCUS, ICON_BUTTON, NUMBER, PRESS } from "../ui/styles";
 import { ConfigComponents } from "./config-components";
 import { ConfigHistoryView } from "./config-history-view";

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckIcon, CopyIcon } from "../icons/bulk.generated";
+import { CheckIcon } from "../icons/bulk/check";
+import { CopyIcon } from "../icons/bulk/copy";
 import { ICON_BUTTON, NUMBER } from "../ui/styles";
 
 /** A line to paste into a terminal, with a button that copies it. */

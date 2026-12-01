@@ -13,6 +13,7 @@
       "!.next",
       "!.next-e2e",
       "!src/components/icons/bulk.generated.ts",
+      "!src/components/icons/bulk",
       "!src/lib/user-scripts/lib.generated.ts",
       "!out",
       "!src-tauri/gen",

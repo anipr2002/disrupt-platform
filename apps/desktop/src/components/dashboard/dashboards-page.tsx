@@ -44,7 +44,7 @@ import type {
 } from "@/lib/workbench/command-palette";
 import { controllableOf } from "@/lib/workbench/controls";
 import { useMachineParts } from "@/lib/workbench/use-machine-parts";
-import { PlusIcon } from "../icons/bulk.generated";
+import { PlusIcon } from "../icons/bulk/plus";
 import { TimeStrip } from "../scene/time-strip";
 import { CameraTile } from "../trace-panel/camera-panel";
 import { LogPanel } from "../trace-panel/log-panel";

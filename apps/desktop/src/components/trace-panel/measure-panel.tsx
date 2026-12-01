@@ -5,13 +5,11 @@ import { useEffect, useRef, useState } from "react";
 import type { Episode } from "@/lib/datalink/client";
 import { LONGEST_NOTE, markedByWords } from "@/lib/workbench/episodes";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
-import {
-  ArrowDown1Icon,
-  ArrowUp1Icon,
-  FlagIcon,
-  TrashIcon,
-  XIcon,
-} from "../icons/bulk.generated";
+import { ArrowDown1Icon } from "../icons/bulk/arrow-down-1";
+import { ArrowUp1Icon } from "../icons/bulk/arrow-up-1";
+import { FlagIcon } from "../icons/bulk/flag";
+import { TrashIcon } from "../icons/bulk/trash";
+import { XIcon } from "../icons/bulk/x";
 import type { PanelMotion } from "../ui/side-panel";
 import { HAIRLINE, ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 import { type MeasuredRow, sharedCount } from "./readout";

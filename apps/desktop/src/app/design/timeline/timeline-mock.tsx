@@ -2,15 +2,13 @@
 
 import { clsx } from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowDown2Icon,
-  ArrowUp2Icon,
-  FlagIcon,
-  PauseIcon,
-  PlayIcon,
-  RectangleRepeatIcon,
-  XIcon,
-} from "@/components/icons/bulk.generated";
+import { ArrowDown2Icon } from "@/components/icons/bulk/arrow-down-2";
+import { ArrowUp2Icon } from "@/components/icons/bulk/arrow-up-2";
+import { FlagIcon } from "@/components/icons/bulk/flag";
+import { PauseIcon } from "@/components/icons/bulk/pause";
+import { PlayIcon } from "@/components/icons/bulk/play";
+import { RectangleRepeatIcon } from "@/components/icons/bulk/rectangle-repeat";
+import { XIcon } from "@/components/icons/bulk/x";
 import { LEVEL_LOOK } from "@/components/trace-panel/log-look";
 import {
   FOCUS,

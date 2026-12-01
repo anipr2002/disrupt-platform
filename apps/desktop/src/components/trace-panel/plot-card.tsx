@@ -5,12 +5,10 @@ import { clsx } from "clsx";
 import { useId, useState } from "react";
 import type { Plot, ValueRange } from "@/lib/workbench/layout";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
-import {
-  ArrowDown1Icon,
-  ArrowUp1Icon,
-  Filter2Icon,
-  XIcon,
-} from "../icons/bulk.generated";
+import { ArrowDown1Icon } from "../icons/bulk/arrow-down-1";
+import { ArrowUp1Icon } from "../icons/bulk/arrow-up-1";
+import { Filter2Icon } from "../icons/bulk/filter-2";
+import { XIcon } from "../icons/bulk/x";
 import { FLOATING, FOCUS, ICON_BUTTON, NUMBER, PRESS } from "../ui/styles";
 
 interface Props {

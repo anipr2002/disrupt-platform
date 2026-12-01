@@ -88,7 +88,7 @@ import { useMachine } from "@/lib/workbench/use-machine";
 import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
-import { SquareListIcon } from "../icons/bulk.generated";
+import { SquareListIcon } from "../icons/bulk/square-list";
 import { FileDrop } from "../live/file-drop";
 import { ScenePage } from "../scene/scene-page";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";

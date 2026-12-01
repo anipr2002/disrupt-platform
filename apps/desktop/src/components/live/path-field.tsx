@@ -31,7 +31,7 @@ import {
   typingTopic,
   type Wants,
 } from "@/lib/live/path-leads";
-import { XIcon } from "../icons/bulk.generated";
+import { XIcon } from "../icons/bulk/x";
 import { FLOATING, FOCUS, PILL_BUTTON } from "../ui/styles";
 
 export type { Choice, PathAsk, Wants } from "@/lib/live/path-leads";

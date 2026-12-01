@@ -1,8 +1,9 @@
 // Checks the built app for things that would slow its main screen down without
 // anyone noticing. Run after `next build`: `pnpm --filter @disrupt/desktop check:bundle`.
 //
-// It checks two things. The main screen ships only the icons it uses: the icon module
-// holds all 180, and if the bundler stops dropping the unused ones they all land in
+// It checks two things. The main screen ships only the icons it uses: the set has 180,
+// one module each (`src/components/icons/bulk/`), and if the bundler stops dropping
+// the unused ones, or puts the icons of every page in one script again, they land in
 // the main screen's scripts. And three.js, which only the Scene page draws with, is
 // fetched when that page is first shown, not with the main screen.
 
@@ -14,7 +15,7 @@ const ICON_NAMES = new Set(
     new URL("../src/components/icons/bulk.generated.ts", import.meta.url),
     "utf8",
   )
-    .matchAll(/createIcon\("([^"]+)"/g)
+    .matchAll(/from "\.\/bulk\/([a-z0-9-]+)"/g)
     .map((match) => match[1]),
 );
 /** More than any screen needs; far fewer than the whole set. */
@@ -44,8 +45,10 @@ console.log(
 );
 if (shipped.size > MOST_ICONS_ON_ONE_SCREEN) {
   console.error(
-    "That is the whole set or close to it: unused icons are not being dropped. " +
-      "Check that each icon in bulk.generated.ts is marked /*#__PURE__*/.",
+    "More than one screen shows: icons it does not show are in its scripts " +
+      `(${[...shipped].sort().join(", ")}). Check that each icon in ` +
+      "src/components/icons/bulk/ is marked /*#__PURE__*/ and is a module of its " +
+      "own, and that bulk.generated.ts only names them.",
   );
   process.exit(1);
 }

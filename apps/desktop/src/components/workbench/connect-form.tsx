@@ -12,7 +12,8 @@ import {
 import type { ApiKey, MachineStatus } from "@/lib/datalink/client";
 import { readConnectCode } from "@/lib/workbench/connect-code";
 import { isConfigPath, keyProblemWords } from "@/lib/workbench/machine";
-import { KeyIcon, XIcon } from "../icons/bulk.generated";
+import { KeyIcon } from "../icons/bulk/key";
+import { XIcon } from "../icons/bulk/x";
 import { FOCUS, PRESS } from "../ui/styles";
 
 /**

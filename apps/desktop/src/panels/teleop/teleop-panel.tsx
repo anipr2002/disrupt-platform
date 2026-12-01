@@ -9,12 +9,10 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  ArrowDown1Icon,
-  ArrowLeft1Icon,
-  ArrowRight1Icon,
-  ArrowUp1Icon,
-} from "@/components/icons/bulk.generated";
+import { ArrowDown1Icon } from "@/components/icons/bulk/arrow-down-1";
+import { ArrowLeft1Icon } from "@/components/icons/bulk/arrow-left-1";
+import { ArrowRight1Icon } from "@/components/icons/bulk/arrow-right-1";
+import { ArrowUp1Icon } from "@/components/icons/bulk/arrow-up-1";
 import { FOCUS, NUMBER, PRESS } from "@/components/ui/styles";
 import type { PanelProps } from "../context";
 import {

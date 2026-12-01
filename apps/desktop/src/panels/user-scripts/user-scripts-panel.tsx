@@ -10,7 +10,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { MoreIcon, PlusIcon } from "@/components/icons/bulk.generated";
+import { MoreIcon } from "@/components/icons/bulk/more";
+import { PlusIcon } from "@/components/icons/bulk/plus";
 import {
   DropdownMenu,
   DropdownMenuContent,

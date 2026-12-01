@@ -9,7 +9,7 @@ import type { BridgeTopic } from "@/lib/live/bridge";
 import { addPath } from "@/lib/live/path-input";
 import { findTopics } from "@/lib/live/topics";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
-import { XIcon } from "../icons/bulk.generated";
+import { XIcon } from "../icons/bulk/x";
 import { FLOATING, FOCUS, PRESS } from "../ui/styles";
 import { askThrough, PathField } from "./path-field";
 

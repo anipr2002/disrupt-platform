@@ -38,7 +38,10 @@ import {
   type RecentMachine,
 } from "@/lib/workbench/recent-machines";
 import type { MadeMachinesControls } from "@/lib/workbench/use-made-machines";
-import { KeyIcon, PlusIcon, TrashIcon, XIcon } from "../icons/bulk.generated";
+import { KeyIcon } from "../icons/bulk/key";
+import { PlusIcon } from "../icons/bulk/plus";
+import { TrashIcon } from "../icons/bulk/trash";
+import { XIcon } from "../icons/bulk/x";
 import {
   BridgeForm,
   BridgeRows,

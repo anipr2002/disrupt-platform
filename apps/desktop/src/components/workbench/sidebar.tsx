@@ -7,20 +7,18 @@ import { connectedWords } from "@/lib/workbench/agents";
 import { elapsedText } from "@/lib/workbench/recordings";
 import { type Route, routeHash } from "@/lib/workbench/route";
 import type { SidebarSection } from "@/lib/workbench/sidebar";
-import {
-  AiSquareSparkleIcon,
-  BarChartIcon,
-  BoxIcon,
-  CategoryIcon,
-  ChartActivityCircleNotificationIcon,
-  ClipboardIcon,
-  Filter2Icon,
-  GamingControllerIcon,
-  GearSettingIcon,
-  Home2Icon,
-  Link1Icon,
-  RecordIcon,
-} from "../icons/bulk.generated";
+import { AiSquareSparkleIcon } from "../icons/bulk/ai-square-sparkle";
+import { BarChartIcon } from "../icons/bulk/bar-chart";
+import { BoxIcon } from "../icons/bulk/box";
+import { CategoryIcon } from "../icons/bulk/category";
+import { ChartActivityCircleNotificationIcon } from "../icons/bulk/chart-activity-circle-notification";
+import { ClipboardIcon } from "../icons/bulk/clipboard";
+import { Filter2Icon } from "../icons/bulk/filter-2";
+import { GamingControllerIcon } from "../icons/bulk/gaming-controller";
+import { GearSettingIcon } from "../icons/bulk/gear-setting";
+import { Home2Icon } from "../icons/bulk/home-2";
+import { Link1Icon } from "../icons/bulk/link-1";
+import { RecordIcon } from "../icons/bulk/record";
 import { FOCUS, NUMBER } from "../ui/styles";
 
 const ICONS: Record<Route, ComponentType<{ className?: string }>> = {

@@ -10,7 +10,8 @@ import {
   type SdkTarget,
   sdkCode,
 } from "@/lib/workbench/sdk-code";
-import { CheckIcon, CopyIcon } from "../icons/bulk.generated";
+import { CheckIcon } from "../icons/bulk/check";
+import { CopyIcon } from "../icons/bulk/copy";
 import { HAIRLINE, ICON_BUTTON } from "../ui/styles";
 import { CopyLine } from "./copy-line";
 

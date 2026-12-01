@@ -8,7 +8,7 @@ import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeTopic, SourceKind } from "@/lib/live/bridge";
 import { type Connection, serverName } from "@/lib/live/connection";
 import { findTopics, rateTitle, rowFigure } from "@/lib/live/topics";
-import { MagnifierIcon } from "../icons/bulk.generated";
+import { MagnifierIcon } from "../icons/bulk/magnifier";
 import { FOCUS, NUMBER } from "../ui/styles";
 
 const ROW_HEIGHT = 44;

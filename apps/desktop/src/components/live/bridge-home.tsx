@@ -16,12 +16,10 @@ import {
   DEFAULT_ROSBRIDGE,
   type HomeWay,
 } from "@/lib/live/recent-bridges";
-import {
-  ChipsetCircuitIcon,
-  FolderIcon,
-  TransferHorizontalyIcon,
-  XIcon,
-} from "../icons/bulk.generated";
+import { ChipsetCircuitIcon } from "../icons/bulk/chipset-circuit";
+import { FolderIcon } from "../icons/bulk/folder";
+import { TransferHorizontalyIcon } from "../icons/bulk/transfer-horizontaly";
+import { XIcon } from "../icons/bulk/x";
 import { FOCUS, HAIRLINE, PRESS } from "../ui/styles";
 import { SECONDARY } from "../workbench/connect-form";
 
