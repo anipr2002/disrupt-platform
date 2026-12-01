@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { readProblems, type WireProblems } from "./bridge";
+import {
+  isBridgeReply,
+  readPlayback,
+  readProblems,
+  type WireProblems,
+} from "./bridge";
 
 const wire = (
   problem: Partial<WireProblems["problems"][number]>,
@@ -36,5 +41,39 @@ describe("readProblems", () => {
 
     expect([missing.action, missing.checkedNs]).toEqual([null, null]);
     expect([none.action, none.checkedNs]).toEqual([null, null]);
+  });
+});
+
+describe("isBridgeReply", () => {
+  it("should take the replies about a recording's events as replies about the source", () => {
+    for (const type of [
+      "source_events",
+      "source_event",
+      "source_event_deleted",
+    ])
+      expect(isBridgeReply(type)).toBe(true);
+    expect(isBridgeReply("episodes")).toBe(false);
+  });
+});
+
+describe("readPlayback", () => {
+  const wire = {
+    start_ns: "1",
+    end_ns: "1763400000000000009",
+    at_ns: "2",
+    playing: false,
+    speed: 1,
+    looping: false,
+  };
+
+  it("should read the range playback is held to, to the nanosecond", () => {
+    expect(
+      readPlayback({ ...wire, range_ns: ["3", "1763400000000000008"] }).rangeNs,
+    ).toEqual([3n, 1_763_400_000_000_000_008n]);
+  });
+
+  it("should read no range from an engine that sends none", () => {
+    expect(readPlayback({ ...wire, range_ns: null }).rangeNs).toBeNull();
+    expect(readPlayback(wire).rangeNs).toBeNull();
   });
 });

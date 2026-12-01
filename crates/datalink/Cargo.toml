@@ -42,6 +42,8 @@ tempfile = "3"
 # A real server for the live source's tests: Foxglove's own SDK, which foxglove_bridge
 # builds on.
 foxglove = { version = "0.31", default-features = false, features = ["websocket"] }
+# Recordings with metadata records written for the events' tests, by MCAP's own writer.
+mcap = "0.26"
 
 [lints]
 workspace = true

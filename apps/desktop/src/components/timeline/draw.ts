@@ -46,6 +46,8 @@ const RADIUS = 3;
 
 /** A track as the canvas needs it. */
 export interface DrawnTrack {
+  /** Whether it is the recording compared's, which slides with `Scene.slideMs`. */
+  slid?: boolean;
   topic: string;
   /** Its top, in pixels from the top of the tracks (below the ruler), unscrolled. */
   top: number;
@@ -101,12 +103,25 @@ export interface FilmRow {
   againAt: number;
 }
 
+/** An event as the canvas draws it, on its row above the tracks. */
+export interface DrawnEvent {
+  startMs: number;
+  endMs: number;
+  label: string;
+  color: string;
+  /** Whether its card is open, outlined in indigo. */
+  selected: boolean;
+}
+
 /** Everything one frame draws. */
 export interface Scene {
   width: number;
   height: number;
   dpr: number;
   rulerHeight: number;
+  /** The row of events under the ruler; 0 for none, as for a live source. */
+  eventsHeight: number;
+  events: readonly DrawnEvent[];
   scrollTop: number;
   view: View;
   ticks: { major: Tick[]; minor: number[] };
@@ -119,6 +134,10 @@ export interface Scene {
   hover: { ms: number; text: string } | null;
   /** Each camera's filmstrip, by topic. */
   film: ReadonlyMap<string, FilmRow>;
+  /** The range chosen, in ms from the origin, or null. */
+  range: Range | null;
+  /** How far the recording compared's tracks are being slid, in ms. */
+  slideMs?: number;
 }
 
 /** Keeps what an answer said, ready to draw. */
@@ -174,16 +193,34 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
   }
   ctx.fillStyle = "rgba(0,0,0,0.06)";
   ctx.fillRect(0, rulerHeight - 1, width, 1);
+  const top = rulerHeight + s.eventsHeight;
+  if (s.eventsHeight > 0) {
+    drawEvents(ctx, s, rulerHeight, s.eventsHeight);
+    ctx.fillStyle = "rgba(0,0,0,0.06)";
+    ctx.fillRect(0, top - 1, width, 1);
+  }
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, rulerHeight, width, height - rulerHeight);
+  ctx.rect(0, top, width, height - top);
   ctx.clip();
   const index = new Map(s.held?.topics.map((t, i) => [t, i]) ?? []);
   for (const track of s.tracks) {
-    const y = rulerHeight + track.top - s.scrollTop;
-    if (y + track.height < rulerHeight || y > height) continue;
-    drawTrack(ctx, s, track, y, index.get(track.topic));
+    const y = top + track.top - s.scrollTop;
+    if (y + track.height < top || y > height) continue;
+    const slide = track.slid ? (s.slideMs ?? 0) : 0;
+    drawTrack(
+      ctx,
+      slide === 0
+        ? s
+        : {
+            ...s,
+            view: { startMs: s.view.startMs - slide, spanMs: s.view.spanMs },
+          },
+      track,
+      y,
+      index.get(track.topic),
+    );
     if (track.selected) {
       ctx.strokeStyle = INDIGO;
       ctx.lineWidth = 1;
@@ -195,8 +232,9 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
   const last = s.tracks[s.tracks.length - 1];
   const bottom = Math.min(
     height,
-    rulerHeight + (last ? last.top + last.height : 0) - s.scrollTop,
+    Math.max(top, top + (last ? last.top + last.height : 0) - s.scrollTop),
   );
+  if (s.range) drawRange(ctx, s, s.range, bottom);
   const hoverX = s.hover ? xAt(s.view, width, s.hover.ms) : -1;
   if (s.hover && hoverX >= 0 && hoverX <= width) {
     const x = Math.round(hoverX * dpr) / dpr;
@@ -221,6 +259,90 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
       ctx.lineTo(x + 0.5, rulerHeight - 4);
       ctx.closePath();
       ctx.fill();
+    }
+  }
+}
+
+/**
+ * The range: a band on the ruler and a faint one through the tracks, so what lies inside
+ * still reads, between its two ends in indigo.
+ */
+function drawRange(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  range: Range,
+  bottom: number,
+) {
+  const { width, rulerHeight, dpr } = s;
+  const x0 = xAt(s.view, width, range.startMs);
+  const x1 = xAt(s.view, width, range.endMs);
+  if (x1 < -1 || x0 > width + 1) return;
+  const left = Math.max(-1, x0);
+  const right = Math.min(width + 1, x1);
+  ctx.fillStyle = "rgba(99,102,241,0.14)";
+  ctx.fillRect(left, 0, right - left, rulerHeight - 1);
+  ctx.fillStyle = "rgba(99,102,241,0.05)";
+  ctx.fillRect(left, rulerHeight, right - left, bottom - rulerHeight);
+  ctx.fillStyle = INDIGO;
+  for (const x of [x0, x1 - 1])
+    if (x >= -1 && x <= width)
+      ctx.fillRect(Math.round(x * dpr) / dpr, 0, 1, bottom);
+}
+
+/**
+ * The events, on their row: a stretch as a pale band in its type's colour with a stronger
+ * left edge and its name inside where it fits; a moment as a line with a mark on top.
+ */
+function drawEvents(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  top: number,
+  height: number,
+) {
+  const y = top + 4;
+  const h = height - 8;
+  ctx.font = `11px ${SANS}`;
+  ctx.textBaseline = "middle";
+  for (const event of s.events) {
+    const x0 = xAt(s.view, s.width, event.startMs);
+    const x1 = xAt(s.view, s.width, event.endMs);
+    if (x1 < -8 || x0 > s.width + 8) continue;
+    ctx.fillStyle = event.color;
+    if (x1 - x0 < 3) {
+      const x = Math.round(x0 * s.dpr) / s.dpr;
+      ctx.fillRect(x - 0.5, y, 1.5, h);
+      ctx.beginPath();
+      ctx.moveTo(x - 3.5, y);
+      ctx.lineTo(x + 4, y);
+      ctx.lineTo(x + 0.25, y + 4);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      const left = Math.max(-4, x0);
+      const right = Math.min(s.width + 4, x1);
+      ctx.globalAlpha = 0.18;
+      ctx.beginPath();
+      ctx.roundRect(left, y, right - left, h, 3);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      if (x0 >= -2) ctx.fillRect(Math.round(x0), y, 2, h);
+      const room = right - Math.max(left, 0) - 10;
+      if (room > 16) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(Math.max(left, 0) + 6, y, room, h);
+        ctx.clip();
+        ctx.fillStyle = "#3f3f46";
+        ctx.fillText(event.label, Math.max(left, 0) + 6, y + h / 2);
+        ctx.restore();
+      }
+    }
+    if (event.selected) {
+      ctx.strokeStyle = INDIGO;
+      ctx.lineWidth = 1;
+      const left = Math.max(-1, x0 - 3);
+      const right = Math.min(s.width + 1, Math.max(x1, x0 + 1) + 3);
+      ctx.strokeRect(left + 0.5, y - 1.5, right - left - 1, h + 3);
     }
   }
 }

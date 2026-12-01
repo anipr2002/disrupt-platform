@@ -5,6 +5,12 @@
  * Plot's processors. Kept free of React and of the socket so the reading can be tested.
  */
 
+import {
+  type ComparedRecording,
+  readCompared,
+  type WireCompared,
+} from "./compare";
+
 /** How the source stands. */
 export type BridgeState = "idle" | "connecting" | "connected" | "reconnecting";
 
@@ -41,6 +47,8 @@ export interface Playback {
   playing: boolean;
   speed: number;
   looping: boolean;
+  /** The stretch playback is held to: playing plays it, and stops or loops at its end. */
+  rangeNs: readonly [bigint, bigint] | null;
 }
 
 export interface BridgeStatus {
@@ -64,6 +72,8 @@ export interface BridgeStatus {
   epoch: number;
   /** For files. */
   playback: Playback | null;
+  /** For files: the recordings compared with them, each in its slot. */
+  compared: ComparedRecording[];
   /** For a live source not connected: attempts that failed since it was opened or lost. */
   attempts?: number;
   /** For a live source not connected: when the next attempt starts; null while one is made. */
@@ -158,6 +168,8 @@ export interface WirePlayback {
   playing: boolean;
   speed: number;
   looping: boolean;
+  /** Absent from an engine older than ranges. */
+  range_ns?: [string, string] | null;
 }
 
 export interface WireStatus {
@@ -181,6 +193,8 @@ export interface WireStatus {
   problems: number;
   epoch: number;
   playback: WirePlayback | null;
+  /** Absent from an engine older than comparing recordings. */
+  compared?: WireCompared[];
   /** Absent from an engine older than these fields. */
   attempts?: number;
   retry_ns?: string | null;
@@ -254,6 +268,9 @@ const BRIDGE_REPLIES = new Set([
   "source_stopped",
   "source_scripts",
   "source_script_messages",
+  "source_events",
+  "source_event",
+  "source_event_deleted",
 ]);
 
 /** Whether a reply's `type` is one about the source. */
@@ -271,6 +288,9 @@ export function readPlayback(wire: WirePlayback): Playback {
     playing: wire.playing,
     speed: wire.speed,
     looping: wire.looping,
+    rangeNs: wire.range_ns
+      ? [BigInt(wire.range_ns[0]), BigInt(wire.range_ns[1])]
+      : null,
   };
 }
 
@@ -294,6 +314,7 @@ export function readStatus(reply: WireStatus): BridgeStatus {
     problems: reply.problems,
     epoch: reply.epoch,
     playback: reply.playback && readPlayback(reply.playback),
+    compared: (reply.compared ?? []).map(readCompared),
     attempts: reply.attempts ?? 0,
     retryNs: big(reply.retry_ns ?? null),
   };

@@ -26,6 +26,7 @@ import {
 import { HAIRLINE, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import type { Reading } from "@/lib/datalink/client";
 import { decodeFrame, type Frame } from "@/lib/datalink/frame";
+import { inSlots } from "@/lib/live/compare";
 import { topicOfPath } from "@/lib/live/panel-data";
 import { clockText } from "@/lib/live/playback-time";
 import { rgb } from "@/lib/workbench/palette";
@@ -128,9 +129,15 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
     context.variables,
     typed.map((s) => s.path),
   );
+  // Recordings compared: each path drawn from each, as Foxglove's Plot does.
+  const compared = context.source.compared;
   const series = useMemo(
-    () => typed.map((s, i) => ({ ...s, path: resolved[i] ?? s.path })),
-    [typed, resolved],
+    () =>
+      inSlots(
+        typed.map((s, i) => ({ ...s, path: resolved[i] ?? s.path })),
+        compared ?? [],
+      ),
+    [typed, resolved, compared],
   );
   const seriesKey = JSON.stringify(series);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when they changed
@@ -214,6 +221,13 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
   }, [statuses]);
   const signalPathRef = useRef(signalPath);
   signalPathRef.current = signalPath;
+  // A path's status changing renders its readout afresh, empty: its reading is asked
+  // again rather than taken as written.
+  const legendDrawn = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: counts each new set of statuses
+  const legendKey = useMemo(() => ++legendDrawn.current, [statuses]);
+  const legendKeyRef = useRef(legendKey);
+  legendKeyRef.current = legendKey;
 
   const ownView = useRef<View>({ spanNs: windowOf(config), endNs: null });
   const viewOf = () =>
@@ -328,7 +342,7 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         writeReadouts([]);
         return;
       }
-      const key = `${column.t0Ns}|${column.t1Ns}|${ids}`;
+      const key = `${column.t0Ns}|${column.t1Ns}|${ids}|${legendKeyRef.current}`;
       // A path read as a recording plays may gain its sample at the moment after it
       // was asked, so it is asked again while it shows one.
       if (!run.readPacer.shouldRequest(key, draw.played)) return;
@@ -614,6 +628,14 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
               className="size-1.5 shrink-0 rounded-full"
               style={{ backgroundColor: s.color }}
             />
+            {s.slot && (
+              <span
+                data-testid="plot-slot"
+                className="shrink-0 rounded bg-zinc-100 px-1 text-[10px] font-medium text-zinc-600"
+              >
+                {s.slot}
+              </span>
+            )}
             <span className="truncate text-zinc-500">{s.label}</span>
             {why ? (
               <span

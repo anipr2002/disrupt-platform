@@ -58,6 +58,7 @@
 mod act;
 pub mod checks;
 mod encode;
+pub mod events;
 mod files;
 pub mod graph;
 mod live;
@@ -77,13 +78,16 @@ mod testing;
 
 pub use act::{Called, Parameter, Published, Stopped};
 pub use checks::{BridgeChecks, Checked};
-pub use files::{Playback, PlaybackChange, PlayerStats, SPEEDS};
+pub use events::{Event, EventBook, EventError, EventFrom};
+pub use files::{Compare, Playback, PlaybackChange, PlayerStats, SPEEDS};
 pub use graph::{Graph, GraphState};
 pub use live::{Protocol, normalise_url, port_of};
 pub use path::{PathCheck, PathProblem, Suggestion};
 pub use problems::{Action as ProblemAction, Kind as ProblemKind, Level, Problem};
 pub use scripts::{ScriptMessage, ScriptOutput};
-pub use source::{Recorded, SourceView};
-pub use sources::{Kind, LiveError, ServerSummary, Sources, State, Status, TopicInfo, Viewer};
+pub use source::{Compared, Recorded, SourceView};
+pub use sources::{
+    Kind, LiveError, RecordingEvents, ServerSummary, Sources, State, Status, TopicInfo, Viewer,
+};
 pub use summary::Opened;
 pub use topic::{SchemaRef, Topic};

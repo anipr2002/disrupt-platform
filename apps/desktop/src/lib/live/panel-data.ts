@@ -72,7 +72,10 @@ export function clockNow(clock: Clock, now: number): bigint {
     Math.max(0, Math.round((now - clock.at) * 1e6 * playback.speed)),
   );
   const at = playback.atNs + ran;
-  return at > playback.endNs ? playback.endNs : at;
+  // As the engine's clock: held to the range's end while it stood before it.
+  const range = playback.rangeNs;
+  const stop = range && playback.atNs <= range[1] ? range[1] : playback.endNs;
+  return at > stop ? stop : at;
 }
 
 /**

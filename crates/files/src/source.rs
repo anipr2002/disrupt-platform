@@ -1,11 +1,150 @@
-//! Several recordings opened as one source, their messages merged by log time.
+//! Several recordings opened as one source, their messages merged by log time; and
+//! recordings compared, each placed on the first's clock with its topics apart.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
-use std::ops::{Range, RangeBounds};
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::ops::{Bound, Range, RangeBounds};
 use std::path::Path;
+use std::sync::Arc;
 
-use crate::{FileError, Message, Messages, READ_AHEAD, Recording, Summary, Times, Topics};
+use crate::{
+    Channel, FileError, Message, Messages, Metadata, READ_AHEAD, Recording, Summary, Times, Topics,
+};
+
+/// Where a recording's messages appear among recordings compared, as Foxglove's
+/// comparison mode puts each in a slot (A, B, …) on one timeline: its topics behind a
+/// prefix (`//B` makes `/imu` `//B/imu`, which no ROS name can be, since ROS forbids `//`)
+/// and its times moved by `shift_ns`, so its start lines up with the first's or wherever
+/// it is slid to. A plain placing, the first recording's and every merged one's, changes
+/// nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placing {
+    /// Put before each of its topics.
+    pub prefix: String,
+    /// Added to each of its times, in nanoseconds.
+    pub shift_ns: i64,
+}
+
+impl Placing {
+    /// Whether it changes nothing.
+    pub fn is_plain(&self) -> bool {
+        self.prefix.is_empty() && self.shift_ns == 0
+    }
+
+    /// The source's name for one of the recording's topics.
+    pub fn topic(&self, topic: &str) -> String {
+        format!("{}{topic}", self.prefix)
+    }
+
+    /// The recording's own name for one of the source's topics, or `None` when it is not
+    /// one of the recording's.
+    pub fn own_topic<'a>(&self, topic: &'a str) -> Option<&'a str> {
+        topic.strip_prefix(self.prefix.as_str())
+    }
+
+    /// The source's time for one of the recording's.
+    pub fn time(&self, t: u64) -> u64 {
+        t.saturating_add_signed(self.shift_ns)
+    }
+
+    /// The recording's own time for one of the source's.
+    pub fn own_time(&self, t: u64) -> u64 {
+        t.saturating_add_signed(self.shift_ns.saturating_neg())
+    }
+}
+
+/// A recording's placing, and each of its channels as the source names it, by the
+/// channel's address.
+#[derive(Debug, Clone)]
+struct Placed {
+    placing: Placing,
+    channels: Arc<HashMap<usize, Arc<Channel>>>,
+}
+
+impl Placed {
+    fn of(recording: &Recording, placing: Placing) -> Self {
+        let channels = if placing.prefix.is_empty() {
+            HashMap::new()
+        } else {
+            recording
+                .summary()
+                .channels
+                .iter()
+                .map(|listed| {
+                    let channel = &listed.channel;
+                    let renamed = Channel {
+                        topic: placing.topic(&channel.topic),
+                        ..(**channel).clone()
+                    };
+                    (Arc::as_ptr(channel) as usize, Arc::new(renamed))
+                })
+                .collect()
+        };
+        Self {
+            placing,
+            channels: Arc::new(channels),
+        }
+    }
+
+    fn channel(&self, channel: &Arc<Channel>) -> Arc<Channel> {
+        self.channels
+            .get(&(Arc::as_ptr(channel) as usize))
+            .cloned()
+            .unwrap_or_else(|| {
+                if self.placing.prefix.is_empty() {
+                    Arc::clone(channel)
+                } else {
+                    Arc::new(Channel {
+                        topic: self.placing.topic(&channel.topic),
+                        ..(**channel).clone()
+                    })
+                }
+            })
+    }
+
+    fn message(&self, mut message: Message) -> Message {
+        message.log_time = self.placing.time(message.log_time);
+        message.publish_time = self.placing.time(message.publish_time);
+        message.channel = self.channel(&message.channel);
+        message
+    }
+
+    fn topics(&self, topics: &Topics) -> Topics {
+        match topics {
+            Topics::All => Topics::All,
+            Topics::Only(only) => Topics::Only(
+                only.iter()
+                    .filter_map(|topic| self.placing.own_topic(topic))
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+        }
+    }
+
+    fn range(&self, range: &impl RangeBounds<u64>) -> (Bound<u64>, Bound<u64>) {
+        let own = |bound: Bound<&u64>| match bound {
+            Bound::Included(&t) => Bound::Included(self.placing.own_time(t)),
+            Bound::Excluded(&t) => Bound::Excluded(self.placing.own_time(t)),
+            Bound::Unbounded => Bound::Unbounded,
+        };
+        (own(range.start_bound()), own(range.end_bound()))
+    }
+
+    fn times(&self, times: Times) -> Times {
+        if self.placing.is_plain() {
+            return times;
+        }
+        times
+            .into_iter()
+            .map(|(topic, list)| {
+                (
+                    self.placing.topic(&topic),
+                    list.into_iter().map(|t| self.placing.time(t)).collect(),
+                )
+            })
+            .collect()
+    }
+}
 
 /// Recordings opened as one, as when a robot's day is split across files, or a bag and
 /// an MCAP file were recorded side by side. Their messages are merged into one stream in
@@ -13,6 +152,8 @@ use crate::{FileError, Message, Messages, READ_AHEAD, Recording, Summary, Times,
 #[derive(Debug)]
 pub struct Source {
     recordings: Vec<Recording>,
+    /// Each recording's placing, in the same order.
+    placed: Vec<Placed>,
 }
 
 impl Source {
@@ -25,9 +166,30 @@ impl Source {
         Ok(Self::from(recordings))
     }
 
+    /// Recordings compared: each group (several files of one run, merged) placed as
+    /// its [`Placing`] says, the first group usually plainly.
+    pub fn compared(groups: Vec<(Vec<Recording>, Placing)>) -> Self {
+        let mut recordings = Vec::new();
+        let mut placed = Vec::new();
+        for (group, placing) in groups {
+            for recording in group {
+                placed.push(Placed::of(&recording, placing.clone()));
+                recordings.push(recording);
+            }
+        }
+        Self { recordings, placed }
+    }
+
     /// The recordings, in the order given.
     pub fn recordings(&self) -> &[Recording] {
         &self.recordings
+    }
+
+    /// Each recording with its placing, in the order given.
+    pub fn placings(&self) -> impl Iterator<Item = (&Recording, &Placing)> {
+        self.recordings
+            .iter()
+            .zip(self.placed.iter().map(|placed| &placed.placing))
     }
 
     /// What the recordings hold between them: every channel of each, in the order the
@@ -36,20 +198,21 @@ impl Source {
     /// read through.
     pub fn summary(&self) -> Summary {
         let summaries: Vec<&Summary> = self.recordings.iter().map(Recording::summary).collect();
-        let start = summaries
-            .iter()
-            .filter_map(|s| s.time.as_ref())
-            .map(|t| *t.start())
+        let placed = || summaries.iter().zip(&self.placed);
+        let start = placed()
+            .filter_map(|(s, p)| s.time.as_ref().map(|t| p.placing.time(*t.start())))
             .min();
-        let end = summaries
-            .iter()
-            .filter_map(|s| s.time.as_ref())
-            .map(|t| *t.end())
+        let end = placed()
+            .filter_map(|(s, p)| s.time.as_ref().map(|t| p.placing.time(*t.end())))
             .max();
         Summary {
-            channels: summaries
-                .iter()
-                .flat_map(|s| s.channels.iter().cloned())
+            channels: placed()
+                .flat_map(|(s, p)| {
+                    s.channels.iter().map(move |listed| crate::ChannelSummary {
+                        channel: p.channel(&listed.channel),
+                        ..listed.clone()
+                    })
+                })
                 .collect(),
             time: start.zip(end).map(|(start, end)| start..=end),
             message_count: summaries.iter().map(|s| s.message_count).sum(),
@@ -68,7 +231,17 @@ impl Source {
         Merged::new(
             self.recordings
                 .iter()
-                .map(|recording| recording.messages(topics, range.clone()))
+                .zip(&self.placed)
+                .map(|(recording, placed)| {
+                    if placed.placing.is_plain() {
+                        (recording.messages(topics, range.clone()), None)
+                    } else {
+                        (
+                            recording.messages(&placed.topics(topics), placed.range(&range)),
+                            Some(placed.clone()),
+                        )
+                    }
+                })
                 .collect(),
         )
     }
@@ -78,8 +251,17 @@ impl Source {
     /// the one in the recording given last. Blocks.
     pub fn latest(&self, topics: &Topics, at: u64) -> Result<Vec<Message>, FileError> {
         let mut latest: BTreeMap<String, Message> = BTreeMap::new();
-        for recording in &self.recordings {
-            for message in recording.latest(topics, at)? {
+        for (recording, placed) in self.recordings.iter().zip(&self.placed) {
+            let found = if placed.placing.is_plain() {
+                recording.latest(topics, at)?
+            } else {
+                recording
+                    .latest(&placed.topics(topics), placed.placing.own_time(at))?
+                    .into_iter()
+                    .map(|message| placed.message(message))
+                    .collect()
+            };
+            for message in found {
                 match latest.get(&message.channel.topic) {
                     Some(kept) if kept.log_time > message.log_time => {}
                     _ => {
@@ -93,12 +275,22 @@ impl Source {
 }
 
 impl Source {
+    /// Every recording's metadata records ([`Recording::metadata`]), the recordings in
+    /// the order given. Blocks.
+    pub fn metadata(&self) -> Result<Vec<Metadata>, FileError> {
+        let mut all = Vec::new();
+        for recording in &self.recordings {
+            all.extend(recording.metadata()?);
+        }
+        Ok(all)
+    }
+
     /// When every message on each topic was logged, across every recording, in order, by
     /// topic, without decoding any ([`Recording::times`]). Blocks.
     pub fn times(&self) -> Result<Times, FileError> {
         let mut times = Times::new();
-        for recording in &self.recordings {
-            crate::times::merge(&mut times, recording.times()?);
+        for (recording, placed) in self.recordings.iter().zip(&self.placed) {
+            crate::times::merge(&mut times, placed.times(recording.times()?));
         }
         Ok(times)
     }
@@ -120,15 +312,16 @@ impl Source {
         let mut blocks: Vec<(u64, usize, usize)> = self
             .recordings
             .iter()
+            .zip(&self.placed)
             .enumerate()
-            .flat_map(|(r, recording)| {
+            .flat_map(|(r, (recording, placed))| {
                 recording
                     .reader()
                     .index
                     .blocks
                     .iter()
                     .enumerate()
-                    .map(move |(b, block)| (block.start, r, b))
+                    .map(move |(b, block)| (placed.placing.time(block.start), r, b))
             })
             .collect();
         blocks.sort_unstable();
@@ -141,7 +334,8 @@ impl Source {
                     .map(|&(_, _, b)| b)
                     .collect();
                 if !mine.is_empty() {
-                    crate::times::merge(&mut held, recording.reader().times_of(&mine)?);
+                    let found = self.placed[r].times(recording.reader().times_of(&mine)?);
+                    crate::times::merge(&mut held, found);
                 }
             }
             // Nothing yet to read starts before this.
@@ -170,9 +364,11 @@ impl Source {
     /// only the blocks that can hold them. Blocks.
     pub fn times_between(&self, topics: &Topics, range: Range<u64>) -> Result<Times, FileError> {
         let mut times = Times::new();
-        for recording in &self.recordings {
+        for (recording, placed) in self.recordings.iter().zip(&self.placed) {
             let reader = recording.reader();
-            let keys = reader.index.keys(topics);
+            let own = placed.topics(topics);
+            let range = placed.placing.own_time(range.start)..placed.placing.own_time(range.end);
+            let keys = reader.index.keys(&own);
             let blocks: Vec<usize> = reader
                 .index
                 .blocks
@@ -185,9 +381,9 @@ impl Source {
             let mut found = reader.times_of(&blocks)?;
             found.retain(|topic, list| {
                 list.retain(|t| range.contains(t));
-                topics.wants(topic) && !list.is_empty()
+                own.wants(topic) && !list.is_empty()
             });
-            crate::times::merge(&mut times, found);
+            crate::times::merge(&mut times, placed.times(found));
         }
         Ok(times)
     }
@@ -199,7 +395,11 @@ pub const TIMES_BATCH: usize = 64;
 
 impl From<Vec<Recording>> for Source {
     fn from(recordings: Vec<Recording>) -> Self {
-        Self { recordings }
+        let placed = recordings
+            .iter()
+            .map(|recording| Placed::of(recording, Placing::default()))
+            .collect();
+        Self { recordings, placed }
     }
 }
 
@@ -210,6 +410,8 @@ impl From<Vec<Recording>> for Source {
 /// An error from any recording ends the iteration: after one, nothing more is returned.
 pub struct Merged {
     streams: Vec<Messages>,
+    /// How each stream's messages are placed, for recordings compared.
+    placed: Vec<Option<Placed>>,
     /// The next message of each stream, once it has been read.
     heads: Vec<Option<Message>>,
     /// The log time of each stream's next message, and which stream.
@@ -221,10 +423,12 @@ pub struct Merged {
 }
 
 impl Merged {
-    fn new(streams: Vec<Messages>) -> Self {
+    fn new(streams: Vec<(Messages, Option<Placed>)>) -> Self {
         let heads = streams.iter().map(|_| None).collect();
+        let (streams, placed) = streams.into_iter().unzip();
         Self {
             streams,
+            placed,
             heads,
             order: BinaryHeap::new(),
             started: false,
@@ -251,6 +455,10 @@ impl Merged {
     /// Reads the next message of stream `i` into its place.
     fn advance(&mut self, i: usize) -> Result<(), FileError> {
         if let Some(message) = self.streams[i].next().transpose()? {
+            let message = match &self.placed[i] {
+                Some(placed) => placed.message(message),
+                None => message,
+            };
             self.order.push(Reverse((message.log_time, i)));
             self.heads[i] = Some(message);
         }

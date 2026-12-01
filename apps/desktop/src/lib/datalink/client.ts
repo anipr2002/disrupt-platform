@@ -45,6 +45,11 @@ import {
   recordedPlanFromWire,
   type WireRecordedPlan,
 } from "../scene/recorded-plans";
+import {
+  readEvent,
+  type TimelineEvent,
+  type WireEvent,
+} from "../timeline/events";
 import { decodeAnswer, isAnswer } from "./answer";
 import {
   type Board,
@@ -2338,12 +2343,29 @@ export class DataLink {
    */
   async sourceOpen(
     kind: SourceKind,
-    target: { url: string } | { paths: string[] },
+    target:
+      | { url: string }
+      | {
+          paths: string[];
+          /** Recordings to compare with them, each slid by an offset from starting with them. */
+          compare?: { paths: string[]; offsetNs: bigint }[];
+        },
   ): Promise<BridgeStatus> {
+    const { compare, ...rest } = target as {
+      compare?: { paths: string[]; offsetNs: bigint }[];
+    };
     const reply = await this.request(this.bridgeReplies, {
       type: "source_open",
       kind,
-      ...target,
+      ...rest,
+      ...(compare === undefined
+        ? {}
+        : {
+            compare: compare.map((other) => ({
+              paths: other.paths,
+              offset_ns: other.offsetNs.toString(),
+            })),
+          }),
     });
     return readStatus(reply as unknown as WireStatus);
   }
@@ -2490,6 +2512,8 @@ export class DataLink {
     seekNs?: bigint;
     speed?: number;
     looping?: boolean;
+    /** Holds playback to a stretch; null lets it go. */
+    rangeNs?: readonly [bigint, bigint] | null;
   }): Promise<{ playback: Playback; epoch: number }> {
     const reply = (await this.request(this.bridgeReplies, {
       type: "playback",
@@ -2499,8 +2523,52 @@ export class DataLink {
         : { seek_ns: change.seekNs.toString() }),
       ...(change.speed === undefined ? {} : { speed: change.speed }),
       ...(change.looping === undefined ? {} : { looping: change.looping }),
+      ...(change.rangeNs === undefined
+        ? {}
+        : {
+            range_ns:
+              change.rangeNs === null
+                ? null
+                : [change.rangeNs[0].toString(), change.rangeNs[1].toString()],
+          }),
     })) as unknown as WirePlaybackReply;
     return { playback: readPlayback(reply.playback), epoch: reply.epoch };
+  }
+
+  /**
+   * The events of the recordings open, by when they start, and whether this app keeps
+   * the ones made here.
+   */
+  async sourceEvents(): Promise<{ kept: boolean; events: TimelineEvent[] }> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_events",
+    })) as unknown as { kept: boolean; events: WireEvent[] };
+    return { kept: reply.kept, events: reply.events.map(readEvent) };
+  }
+
+  /** Makes an event of the recordings open, or changes the one made here with `id`. */
+  async saveEvent(change: {
+    id?: string;
+    startNs: bigint;
+    endNs: bigint;
+    metadata: Record<string, string>;
+  }): Promise<TimelineEvent> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_event_save",
+      ...(change.id === undefined ? {} : { event: change.id }),
+      start_ns: change.startNs.toString(),
+      end_ns: change.endNs.toString(),
+      metadata: change.metadata,
+    })) as unknown as { event: WireEvent };
+    return readEvent(reply.event);
+  }
+
+  /** Deletes the event made here with `id`. */
+  async deleteEvent(id: string): Promise<void> {
+    await this.request(this.bridgeReplies, {
+      type: "source_event_delete",
+      event: id,
+    });
   }
 
   /** Publishes one message, written as JSON with its type's field names. */

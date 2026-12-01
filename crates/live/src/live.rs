@@ -583,6 +583,7 @@ impl Live {
             problems: 0,
             epoch,
             playback: None,
+            compared: Vec::new(),
             attempts: inner.attempts,
             retry_ns: inner.retry_ns,
         }

@@ -11,6 +11,11 @@
 //! the start when looping is on, and otherwise pauses there. A topic wanted while paused
 //! or playing is given its latest message at once in the same way.
 //!
+//! A range (a stretch chosen on the timeline) holds playback to it, as an editor plays
+//! from its in point to its out point: playing from outside it starts at its start, and
+//! at its end playback pauses, or loops to its start when looping is on. Seeking
+//! anywhere is still allowed.
+//!
 //! Reading blocks, and is done only on the player's thread and on the panels' own; what
 //! is read ahead is bounded by bytes (`disrupt_files::READ_AHEAD`). The topic list gives
 //! each topic's rate over the whole recording, from the counts the files hold, since
@@ -21,11 +26,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use disrupt_files::{Channel, Http, Recording, Source, Topics};
+use disrupt_files::{Channel, Http, Placing, Recording, Source, Topics};
 
 use crate::problems::{Kind as ProblemKind, Level, Problem};
 use crate::processor::{Message, Why};
-use crate::source::{Feed, Recorded};
+use crate::source::{Compared, Feed, Recorded};
 use crate::sources::{Kind, State, Status, TopicInfo, lock, now_ns};
 use crate::topic::{SchemaRef, Topic};
 
@@ -51,6 +56,9 @@ pub struct Playback {
     pub speed: f64,
     /// Whether playback starts again at the start when it reaches the end.
     pub looping: bool,
+    /// The stretch playback is held to, when one is chosen: its start and end, within
+    /// the recording, the start before the end.
+    pub range_ns: Option<(u64, u64)>,
 }
 
 /// A change to playback; what is left out stays as it is. A seek comes first, then the
@@ -65,11 +73,86 @@ pub struct PlaybackChange {
     pub speed: Option<f64>,
     /// Loops at the end, or not.
     pub looping: Option<bool>,
+    /// Holds playback to a stretch (`Some(Some((start, end)))`, in either order, kept
+    /// within the recording), or lets it go (`Some(None)`). A stretch of no length lets
+    /// it go too.
+    pub range_ns: Option<Option<(u64, u64)>>,
+}
+
+/// A recording to compare with the first, as asked for: its files, and how far to slide
+/// it from starting when the first does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Compare {
+    /// Its files, opened as [`open_recorded`] opens the first's.
+    pub paths: Vec<String>,
+    /// How far later it is placed than starting with the first, in nanoseconds.
+    pub offset_ns: i64,
 }
 
 /// Opens each of `paths` (a file, a ROS 2 bag's folder, or an `http://`, `https://` or
 /// `file://` URL) as one source. Blocks.
+#[cfg(test)]
 pub(crate) fn open_recorded(paths: &[String]) -> Result<Recorded, String> {
+    open_compared(paths, &[])
+}
+
+/// Opens `paths` as [`open_recorded`] does, with each of `others` compared with it: in a
+/// slot of its own (B, C, …), its topics behind `//B`, its start placed on the first's
+/// and slid by its offset. Blocks.
+pub(crate) fn open_compared(paths: &[String], others: &[Compare]) -> Result<Recorded, String> {
+    let first = open_group(paths)?;
+    let start_of = |group: &[Recording]| {
+        let starts = group
+            .iter()
+            .filter_map(|r| r.summary().time.as_ref().map(|t| *t.start()));
+        let ends = group
+            .iter()
+            .filter_map(|r| r.summary().time.as_ref().map(|t| *t.end()));
+        (starts.min().unwrap_or(0), ends.max().unwrap_or(0))
+    };
+    let (first_start, _) = start_of(&first);
+    let mut groups = vec![(first, Placing::default())];
+    let mut compared = Vec::new();
+    for (i, other) in others.iter().enumerate() {
+        if other.paths.is_empty() {
+            return Err("Choose at least one file to compare".into());
+        }
+        let group = open_group(&other.paths)?;
+        let (start_ns, end_ns) = start_of(&group);
+        let shift = (i128::from(first_start) - i128::from(start_ns) + i128::from(other.offset_ns))
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+        let shift_ns = i64::try_from(shift).unwrap_or(0);
+        let slot = char::from(b'B' + u8::try_from(i.min(24)).unwrap_or(24)).to_string();
+        let prefix = format!("//{slot}");
+        compared.push(Compared {
+            slot,
+            prefix: prefix.clone(),
+            paths: other.paths.clone(),
+            offset_ns: other.offset_ns,
+            shift_ns,
+            start_ns,
+            end_ns,
+        });
+        groups.push((group, Placing { prefix, shift_ns }));
+    }
+    let files = Source::compared(groups);
+    let summary = files.summary();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for channel in &summary.channels {
+        if let Some(count) = channel.message_count {
+            *counts.entry(channel.channel.topic.clone()).or_default() += count;
+        }
+    }
+    Ok(Recorded {
+        time: summary.time.clone(),
+        counts,
+        files,
+        compared,
+    })
+}
+
+/// The recordings at `paths`, opened.
+fn open_group(paths: &[String]) -> Result<Vec<Recording>, String> {
     let mut recordings = Vec::new();
     for path in paths {
         let path = path.trim();
@@ -88,19 +171,7 @@ pub(crate) fn open_recorded(paths: &[String]) -> Result<Recorded, String> {
             recordings.push(Recording::open(&local).map_err(|e| e.to_string())?);
         }
     }
-    let files = Source::from(recordings);
-    let summary = files.summary();
-    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    for channel in &summary.channels {
-        if let Some(count) = channel.message_count {
-            *counts.entry(channel.channel.topic.clone()).or_default() += count;
-        }
-    }
-    Ok(Recorded {
-        time: summary.time.clone(),
-        counts,
-        files,
-    })
+    Ok(recordings)
 }
 
 /// The recordings in a ROS 2 bag's folder: its `.db3` and `.mcap` files, by name.
@@ -241,6 +312,8 @@ struct Clock {
     playing: bool,
     speed: f64,
     looping: bool,
+    /// The stretch playback is held to.
+    range: Option<(u64, u64)>,
     /// Where the clock stood when it last started or stopped, or was moved.
     at_ns: u64,
     /// When it last started, while it runs.
@@ -272,9 +345,23 @@ impl Clock {
         }
     }
 
+    /// Where playing stops, or loops from: the range's end while the clock stands
+    /// before it, otherwise the recording's.
+    fn stop_at(&self, end_ns: u64) -> u64 {
+        match self.range {
+            Some((_, to)) if self.at_ns <= to => to,
+            _ => end_ns,
+        }
+    }
+
+    /// The time the clock shows now, kept within the range it plays.
+    fn shown(&self, end_ns: u64) -> u64 {
+        self.now(self.stop_at(end_ns))
+    }
+
     /// Stops or starts the clock where it is.
     fn set_playing(&mut self, playing: bool, end_ns: u64) {
-        self.at_ns = self.now(end_ns);
+        self.at_ns = self.shown(end_ns);
         self.playing = playing;
         self.since = playing.then(Instant::now);
     }
@@ -292,10 +379,11 @@ impl Shared {
         Playback {
             start_ns: self.start_ns,
             end_ns: self.end_ns,
-            at_ns: clock.now(self.end_ns),
+            at_ns: clock.shown(self.end_ns),
             playing: clock.playing,
             speed: clock.speed,
             looping: clock.looping,
+            range_ns: clock.range,
         }
     }
 }
@@ -337,7 +425,16 @@ impl Files {
             .time
             .as_ref()
             .map_or((0, 0), |time| (*time.start(), *time.end()));
-        let name = paths.join(", ");
+        // Named apart from the same recording alone or placed elsewhere, so what panels
+        // made of it before is not taken for what they make of this.
+        let mut name = paths.join(", ");
+        for other in &recorded.compared {
+            name.push_str(&format!(
+                " compared with {} at {:+.9} s",
+                other.paths.join(", "),
+                other.offset_ns as f64 / 1e9
+            ));
+        }
         feed.open(
             Some(name.clone()),
             Some(Arc::clone(&recorded)),
@@ -350,6 +447,7 @@ impl Files {
                 playing: false,
                 speed: 1.0,
                 looping: false,
+                range: None,
                 at_ns: start_ns,
                 since: None,
                 // Opening shows each wanted topic's first message, as a seek to the start.
@@ -419,6 +517,7 @@ impl Files {
             problems: 0,
             epoch,
             playback: Some(self.shared.playback(&clock)),
+            compared: self.recorded.compared.clone(),
             attempts: 0,
             retry_ns: None,
         }
@@ -533,13 +632,32 @@ impl Files {
         if let Some(looping) = change.looping {
             clock.looping = looping;
         }
+        if let Some(range) = change.range_ns {
+            // The clock carries on from where it stands under the range it had.
+            let playing = clock.playing;
+            clock.set_playing(playing, end);
+            clock.range = range
+                .map(|(a, b)| {
+                    let within = |t: u64| t.clamp(self.shared.start_ns, end);
+                    (within(a.min(b)), within(a.max(b)))
+                })
+                .filter(|(from, to)| from < to);
+        }
         if let Some(playing) = change.playing
             && playing != clock.playing
         {
-            if playing && clock.now(end) >= end && change.seek_ns.is_none() {
-                // Playing at the end starts again from the start.
-                clock.at_ns = self.shared.start_ns;
-                clock.seek = Some(self.shared.start_ns);
+            if playing && change.seek_ns.is_none() {
+                let now = clock.shown(end);
+                // Playing at the end starts again from the start; with a range, playing
+                // from outside it starts at its start.
+                let from = match clock.range {
+                    Some((from, to)) => (now < from || now >= to).then_some(from),
+                    None => (now >= end).then_some(self.shared.start_ns),
+                };
+                if let Some(from) = from {
+                    clock.at_ns = from;
+                    clock.seek = Some(from);
+                }
             }
             clock.set_playing(playing, end);
         }
@@ -547,6 +665,16 @@ impl Files {
         drop(clock);
         self.shared.wake.notify_all();
         playback
+    }
+
+    /// The recordings open.
+    pub(crate) fn recorded(&self) -> &Arc<Recorded> {
+        &self.recorded
+    }
+
+    /// The paths they were opened from.
+    pub(crate) fn paths(&self) -> &[String] {
+        &self.paths
     }
 
     /// How far the player has gone, for measuring.
@@ -620,7 +748,8 @@ impl Player {
                 );
                 continue;
             }
-            let now = clock.now(end);
+            let stop = clock.stop_at(end);
+            let now = clock.now(stop);
             let speed = clock.speed;
             drop(clock);
 
@@ -672,22 +801,24 @@ impl Player {
             if clock.seek.is_some() || clock.wanted_changed || clock.stop || !clock.playing {
                 continue;
             }
-            if next_due.is_none() && clock.now(end) >= end {
-                // The end: loop to the start, or stop there.
+            let stop = clock.stop_at(end);
+            if next_due.is_none_or(|due| due > stop) && clock.now(stop) >= stop {
+                // The end, or the range's: loop to its start, or stop there.
                 if clock.looping {
-                    clock.at_ns = self.shared.start_ns;
+                    let from = clock.range.map_or(self.shared.start_ns, |(from, _)| from);
+                    clock.at_ns = from;
                     clock.since = Some(Instant::now());
-                    clock.seek = Some(self.shared.start_ns);
+                    clock.seek = Some(from);
                 } else {
-                    clock.at_ns = end;
+                    clock.at_ns = stop;
                     clock.playing = false;
                     clock.since = None;
                 }
                 continue;
             }
             // Asleep until the next message is due, or the end; woken by any change.
-            let target = next_due.unwrap_or(end);
-            let wait_ns = (target.saturating_sub(clock.now(end))) as f64 / speed;
+            let target = next_due.unwrap_or(stop).min(stop);
+            let wait_ns = (target.saturating_sub(clock.now(stop))) as f64 / speed;
             let wait =
                 Duration::from_secs_f64((wait_ns / 1e9).clamp(0.0, MOST_SLEEP.as_secs_f64()));
             if !wait.is_zero() {
@@ -1021,6 +1152,129 @@ mod tests {
     }
 
     #[test]
+    fn a_range_should_be_played_from_its_start_and_pause_at_its_end() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 10), &["/v"]);
+        until("opened", || seen(&diary).len() >= 3);
+        lock(&diary.0).clear();
+
+        let set = files.change(PlaybackChange {
+            range_ns: Some(Some((1_062_000_000, 1_032_000_000))),
+            ..PlaybackChange::default()
+        });
+        assert_eq!(set.range_ns, Some((1_032_000_000, 1_062_000_000)));
+        let started = files.change(PlaybackChange {
+            playing: Some(true),
+            speed: Some(5.0),
+            ..PlaybackChange::default()
+        });
+        // From the range's start, the clock already running.
+        assert!(
+            (1_032_000_000..1_042_000_000).contains(&started.at_ns),
+            "{started:?}"
+        );
+        until("the range's end", || {
+            !files.status(0).playback.expect("playback").playing
+        });
+        std::thread::sleep(Duration::from_millis(30));
+
+        assert_eq!(
+            files.status(0).playback.expect("playback").at_ns,
+            1_062_000_000
+        );
+        // The latest before its start, then only what it holds.
+        assert_eq!(
+            seen(&diary),
+            [
+                "seek Some(1032000000)",
+                "/v@1030000000",
+                "/v@1040000000",
+                "/v@1050000000",
+                "/v@1060000000"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_should_loop_back_to_its_own_start() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 10), &["/v"]);
+        until("opened", || seen(&diary).len() >= 3);
+
+        files.change(PlaybackChange {
+            playing: Some(true),
+            speed: Some(5.0),
+            looping: Some(true),
+            range_ns: Some(Some((1_020_000_000, 1_040_000_000))),
+            ..PlaybackChange::default()
+        });
+        until("a second time round", || {
+            seen(&diary)
+                .iter()
+                .filter(|s| s.as_str() == "seek Some(1020000000)")
+                .count()
+                >= 2
+        });
+
+        let seen = seen(&diary);
+        assert!(
+            !seen.iter().any(|s| s.as_str() == "/v@1050000000"),
+            "{seen:?}"
+        );
+        assert!(files.status(0).playback.expect("playback").playing);
+    }
+
+    #[test]
+    fn a_range_let_go_should_play_on_to_the_end() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, _diary) = files(&recording(folder.path(), 10), &["/v"]);
+        files.change(PlaybackChange {
+            range_ns: Some(Some((1_020_000_000, 1_040_000_000))),
+            seek_ns: Some(1_040_000_000),
+            ..PlaybackChange::default()
+        });
+
+        let cleared = files.change(PlaybackChange {
+            range_ns: Some(None),
+            playing: Some(true),
+            speed: Some(5.0),
+            ..PlaybackChange::default()
+        });
+        until("the end", || {
+            !files.status(0).playback.expect("playback").playing
+        });
+
+        assert_eq!(cleared.range_ns, None);
+        // Played on from where it stood, not from the range's start.
+        assert!(
+            (1_040_000_000..1_050_000_000).contains(&cleared.at_ns),
+            "{cleared:?}"
+        );
+        assert_eq!(
+            files.status(0).playback.expect("playback").at_ns,
+            1_095_000_000
+        );
+    }
+
+    #[test]
+    fn a_range_should_be_kept_within_the_recording_and_one_of_no_length_let_go() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, _diary) = files(&recording(folder.path(), 10), &[]);
+
+        let wide = files.change(PlaybackChange {
+            range_ns: Some(Some((5, u64::MAX))),
+            ..PlaybackChange::default()
+        });
+        let none = files.change(PlaybackChange {
+            range_ns: Some(Some((1_050_000_000, 1_050_000_000))),
+            ..PlaybackChange::default()
+        });
+
+        assert_eq!(wide.range_ns, Some((1_000_000_000, 1_095_000_000)));
+        assert_eq!(none.range_ns, None);
+    }
+
+    #[test]
     fn speed_should_be_kept_within_foxgloves_range() {
         let folder = tempfile::tempdir().expect("a folder");
         let (files, _diary) = files(&recording(folder.path(), 5), &[]);
@@ -1052,6 +1306,65 @@ mod tests {
         // Nine gaps of 10 ms over the 95 ms between the first message and the last.
         let rate = topics[0].rate_hz.expect("a rate");
         assert!((rate - 9.0 / 0.095).abs() < 1e-6, "{rate}");
+    }
+
+    #[test]
+    fn a_recording_compared_should_start_with_the_first_slid_by_its_offset_its_topics_apart() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let first = recording(folder.path(), 10);
+        let second = folder.path().join("second.mcap");
+        crate::testing::write_mcap_topics(
+            &second,
+            &[(
+                "/v",
+                (0..5)
+                    .map(|i| (7_000_000_000 + i * 10_000_000, 0.0))
+                    .collect(),
+            )],
+        );
+
+        let recorded = open_compared(
+            &[first.display().to_string()],
+            &[Compare {
+                paths: vec![second.display().to_string()],
+                offset_ns: 2_000_000,
+            }],
+        )
+        .expect("opens");
+
+        assert_eq!(
+            recorded.compared,
+            [Compared {
+                slot: "B".into(),
+                prefix: "//B".into(),
+                paths: vec![second.display().to_string()],
+                offset_ns: 2_000_000,
+                shift_ns: 1_000_000_000 - 7_000_000_000 + 2_000_000,
+                start_ns: 7_000_000_000,
+                end_ns: 7_040_000_000,
+            }]
+        );
+        assert_eq!(recorded.counts.get("//B/v"), Some(&5));
+        assert_eq!(recorded.counts.get("/v"), Some(&10));
+        let times = recorded.files.times().expect("times");
+        assert_eq!(times["//B/v"][0], 1_002_000_000);
+        assert_eq!(recorded.time, Some(1_000_000_000..=1_095_000_000));
+        let (files, _diary) = {
+            let diary = Arc::new(Diary::default());
+            let feed = Feed {
+                board: Arc::new(Board::default()),
+                dispatch: Arc::new(
+                    Dispatch::start(vec![("diary", Arc::clone(&diary) as Arc<dyn Processor>)])
+                        .expect("starts"),
+                ),
+            };
+            let files =
+                Files::start(vec![first.display().to_string()], recorded, feed).expect("starts");
+            (files, diary)
+        };
+        let status = files.status(0);
+        assert_eq!(status.compared.len(), 1);
+        assert_eq!(status.paths, [first.display().to_string()]);
     }
 
     #[test]

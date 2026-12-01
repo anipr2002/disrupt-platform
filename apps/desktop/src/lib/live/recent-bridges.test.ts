@@ -28,6 +28,7 @@ const status = (over: Partial<BridgeStatus>): BridgeStatus => ({
   paths: [],
   epoch: 0,
   playback: null,
+  compared: [],
   state: "connected",
   url: "ws://localhost:8765",
   problem: null,

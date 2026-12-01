@@ -8,7 +8,9 @@ use crate::disk::Disk;
 use crate::index::Index;
 use crate::read::{Kind, Reader};
 use crate::remote::Http;
-use crate::{FileError, Format, Message, Messages, Summary, Times, Topics, bag, db3, mcap, ulog};
+use crate::{
+    FileError, Format, Message, Messages, Metadata, Summary, Times, Topics, bag, db3, mcap, ulog,
+};
 
 /// What opening a file finds: its index, for reading, and its summary, for showing.
 #[derive(Debug)]
@@ -125,6 +127,13 @@ impl Recording {
     /// once on rayon's threads. Holds eight bytes per message. Blocks.
     pub fn times(&self) -> Result<Times, FileError> {
         self.reader.times()
+    }
+
+    /// Its metadata records (an MCAP file's; other formats have none), in the order the
+    /// file holds them. Reads each, a few bytes, unless opening read the file through.
+    /// Blocks.
+    pub fn metadata(&self) -> Result<Vec<Metadata>, FileError> {
+        self.reader.metadata()
     }
 
     /// Its reader, for reading across several recordings at once.

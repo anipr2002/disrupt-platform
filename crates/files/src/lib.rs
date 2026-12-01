@@ -94,7 +94,7 @@ use bytes::Bytes;
 pub use read::{Messages, READ_AHEAD};
 pub use recording::Recording;
 pub use remote::Http;
-pub use source::{Merged, Source, TIMES_BATCH};
+pub use source::{Merged, Placing, Source, TIMES_BATCH};
 pub use times::Times;
 
 /// What kind of file a recording is.
@@ -134,6 +134,17 @@ pub struct Channel {
     pub schema: Option<Arc<Schema>>,
     /// Whatever else the file says about the channel. A bag's connection gives its
     /// `md5sum`, and `callerid` and `latching` when they were recorded.
+    pub metadata: BTreeMap<String, String>,
+}
+
+/// A metadata record: a name and a map of strings, which MCAP files carry beside their
+/// messages for whatever a writer wants to say about the recording (the app's own say
+/// which machine was recorded; others mark events).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metadata {
+    /// What the record is called.
+    pub name: String,
+    /// What it says.
     pub metadata: BTreeMap<String, String>,
 }
 
