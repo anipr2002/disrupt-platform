@@ -823,11 +823,13 @@ export function Workbench() {
         motion={sidebarMotion}
         onToggle={toggleSidebar}
         footer={
-          <UpdateLine
-            state={updates.state}
-            held={updateHeld}
-            onRestart={() => updates.restart(updateHeld)}
-          />
+          updates.state.kind === "none" ? null : (
+            <UpdateLine
+              state={updates.state}
+              held={updateHeld}
+              onRestart={() => updates.restart(updateHeld)}
+            />
+          )
         }
       />
       <main className="relative flex min-w-0 flex-1 flex-col">

@@ -1,6 +1,6 @@
 # Releasing the desktop app, and how installed copies update
 
-Set up 2026-12-01. Nothing has been released through it yet.
+Set up 2026-12-01. The first release through it is the alpha, `v0.1.0-alpha.1`.
 
 ## How an update reaches people
 
@@ -18,12 +18,15 @@ in `apps/desktop/src/lib/workbench/updates.ts`.
 
 ## To release
 
-1. Set `version` in `apps/desktop/src-tauri/tauri.conf.json` (three numbers) and commit
-   it on `main`. That is the version the app reports and compares with.
-2. `git tag v0.2.0 && git push origin v0.2.0`. The workflow fails at once if the tag
-   and the file disagree.
+1. Set `version` in `apps/desktop/src-tauri/tauri.conf.json` and commit it on `main`.
+   That is the version the app reports and compares with, by semver: `0.1.0-alpha.1`,
+   then `0.1.0-alpha.2`, …, `0.1.0-beta.1`, and `0.1.0` is newer than all of them.
+2. `git tag v0.1.0-alpha.2 && git push origin v0.1.0-alpha.2`. The workflow fails at
+   once if the tag and the file disagree.
 3. When the three builds finish, install the draft's bundles and try them. Then write
-   the notes and publish the draft.
+   the notes and publish the draft. **Do not tick "Set as a pre-release"**, even for
+   an alpha: installed copies read `releases/latest`, which skips pre-releases, so a
+   release marked so reaches no one. The version's `-alpha.N` says what stage it is.
 
 A release cannot be taken back from copies that have already installed it. To undo a
 bad one, release a fixed version with a higher number.

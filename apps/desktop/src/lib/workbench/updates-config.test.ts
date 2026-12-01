@@ -36,8 +36,8 @@ describe("the updater's settings", () => {
     expect(config.bundle.createUpdaterArtifacts).toBe(true);
   });
 
-  it("should version the app with three numbers, as the release tags are", () => {
-    expect(config.version).toMatch(/^\d+\.\d+\.\d+$/);
+  it("should version the app with three numbers, and a numbered stage before 1.0", () => {
+    expect(config.version).toMatch(/^\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$/);
   });
 
   it("should let the window check, download, install and restart, and nothing more", () => {
@@ -63,5 +63,9 @@ describe("the release workflow", () => {
       ),
       workflow.includes("releaseDraft: true"),
     ]).toEqual([true, true]);
+  });
+
+  it("should never mark a release a pre-release, which releases/latest skips", () => {
+    expect(workflow).toContain("prerelease: false");
   });
 });
