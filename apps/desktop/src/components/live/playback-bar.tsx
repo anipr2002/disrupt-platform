@@ -89,7 +89,8 @@ function typing(target: EventTarget | null): boolean {
  * start and end a range at the playhead, as an editor's in and out points.
  *
  * A range is drawn on the track, with its exact start, end and length beside it, and
- * playback is held to it: Play plays it, and Loop loops it.
+ * playback is held to it: Play plays it, and Loop loops it. Its menu zooms the tracks
+ * to it, copies its times, marks it as an event and exports it to a new MCAP file.
  *
  * The clock is run here between the engine's answers and drawn outside React, every
  * frame; only a change made by a person reaches React.
@@ -110,6 +111,8 @@ export function PlaybackBar({
   events = [],
   eventColor,
   onMarkEvent,
+  onExport,
+  rangeElementRef,
 }: {
   link: DataLink;
   session: SourceSession;
@@ -137,6 +140,10 @@ export function PlaybackBar({
   eventColor?: (event: TimelineEvent) => string;
   /** Marks an event over the range. */
   onMarkEvent?: () => void;
+  /** Opens the export of the range to a new MCAP file. */
+  onExport?: () => void;
+  /** Set to the range's words and buttons, which the export floats over. */
+  rangeElementRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const { startNs, endNs } = playback;
   const length = endNs - startNs;
@@ -523,6 +530,7 @@ export function PlaybackBar({
       </div>
       {hasRange && (
         <div
+          ref={rangeElementRef}
           data-testid="playback-range"
           className="flex shrink-0 items-center gap-0.5 text-[13px] text-zinc-500"
         >
@@ -594,6 +602,17 @@ export function PlaybackBar({
                   {mac ? "⌘E" : "Ctrl+E"}
                 </DropdownMenuShortcut>
               </DropdownMenuItem>
+              {onExport && (
+                <DropdownMenuItem
+                  data-testid="playback-range-export"
+                  onClick={onExport}
+                >
+                  Export it to a new file
+                  <DropdownMenuShortcut>
+                    {mac ? "⇧⌘E" : "Ctrl+Shift+E"}
+                  </DropdownMenuShortcut>
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
           <button

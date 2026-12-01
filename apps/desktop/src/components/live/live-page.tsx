@@ -17,7 +17,8 @@ import {
   stretchForNew,
   type TimelineEvent,
 } from "@/lib/timeline/events";
-import { isEventKey, isTimelineKey } from "@/lib/timeline/keys";
+import { exportableTopics } from "@/lib/timeline/export";
+import { isEventKey, isExportKey, isTimelineKey } from "@/lib/timeline/keys";
 import type { RangeNs } from "@/lib/timeline/range";
 import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
@@ -34,6 +35,7 @@ import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 import { ComparePopover } from "./compare-popover";
 import { LostBand, Unreached } from "./connection-state";
+import { ExportPopover } from "./export-popover";
 import { PlaybackBar } from "./playback-bar";
 import { PROBLEMS_ID, ProblemsPanel } from "./problems-panel";
 import { SourceStop } from "./source-stop";
@@ -327,6 +329,29 @@ export function LivePage({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mac, recording]);
+  // ── Exporting the range to a new MCAP file ──────────────────────────────────────
+  const [exportOpen, setExportOpen] = useState(false);
+  const rangeElementRef = useRef<HTMLDivElement>(null);
+  const openExport = useCallback(() => {
+    if (rangeRef.current) setExportOpen(true);
+  }, []);
+  useEffect(() => {
+    if (!recording) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isExportKey(event, mac)) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable]")) return;
+      event.preventDefault();
+      openExport();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mac, recording, openExport]);
+  // A range let go takes its export popover with it.
+  useEffect(() => {
+    if (!hasRange) setExportOpen(false);
+  }, [hasRange]);
+
   /** Jumps to an event: the playhead to its start and the range to its stretch. */
   const selectEvent = useCallback(
     (event: TimelineEvent) => {
@@ -392,6 +417,8 @@ export function LivePage({
   // ── The command palette ─────────────────────────────────────────────────────────
   // The topics, for the palette to find by name whether or not the list is shown.
   const [topics, setTopics] = useState<LiveShown["topics"]>([]);
+  /** Every topic of the recording, readable or not, for an export to hold. */
+  const [ownTopics, setOwnTopics] = useState<readonly string[]>([]);
   useEffect(() => {
     if (!live) return;
     let current = true;
@@ -400,6 +427,10 @@ export function LivePage({
         .sourceTopics()
         .then((next) => {
           if (!current) return;
+          const own = exportableTopics(next);
+          setOwnTopics((before) =>
+            before.join("\n") === own.join("\n") ? before : own,
+          );
           setTopics((before) => {
             const readable = next
               .filter((t) => t.problem === null)
@@ -430,8 +461,10 @@ export function LivePage({
       topicsShown: topicsOpen,
       problemsShown: problemsOpen,
       playing,
+      hasRange: files && hasRange,
     });
   }, [
+    hasRange,
     onShown,
     title,
     files,
@@ -474,6 +507,9 @@ export function LivePage({
             .catch((error: unknown) =>
               onError(error instanceof Error ? error.message : String(error)),
             );
+          break;
+        case "export-range":
+          openExport();
           break;
         case "stop":
           stopSource(link).catch(() => {});
@@ -750,6 +786,21 @@ export function LivePage({
                 events={events}
                 eventColor={eventColor}
                 onMarkEvent={markEvent}
+                onExport={openExport}
+                rangeElementRef={rangeElementRef}
+              />
+            )}
+            {files && status.playback && (
+              <ExportPopover
+                link={link}
+                open={exportOpen && hasRange}
+                onOpenChange={setExportOpen}
+                anchor={rangeElementRef}
+                rangeRef={rangeRef}
+                startNs={status.playback.startNs}
+                endNs={status.playback.endNs}
+                paths={status.paths}
+                topics={ownTopics}
               />
             )}
           </div>

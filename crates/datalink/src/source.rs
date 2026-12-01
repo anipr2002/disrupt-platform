@@ -29,7 +29,7 @@ use std::sync::Arc;
 use disrupt_live::launch::LaunchStatus;
 use disrupt_live::processor::Answer;
 use disrupt_live::{
-    Compare, Event, EventFrom, Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction,
+    Compare, Event, EventFrom, Export, ExportState, Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction,
     Protocol, RecordingEvents, ScriptMessage, ScriptOutput, Sources, Status, Stopped, TopicInfo,
     Viewer,
 };
@@ -43,7 +43,7 @@ use crate::protocol::Reply;
 pub(crate) const ANSWER_MAGIC: u32 = u32::from_le_bytes(*b"DPA1");
 
 /// Every request of this module, by `type`.
-const TYPES: [&str; 25] = [
+const TYPES: [&str; 28] = [
     "source_open",
     "source_close",
     "source",
@@ -69,6 +69,9 @@ const TYPES: [&str; 25] = [
     "source_events",
     "source_event_save",
     "source_event_delete",
+    "source_export",
+    "source_export_state",
+    "source_export_cancel",
 ];
 
 /// A parameter, as it travels.
@@ -212,6 +215,25 @@ pub(crate) enum Request {
     SourceEventDelete {
         id: u32,
         event: String,
+    },
+    SourceExport {
+        id: u32,
+        /// The file to write, a whole path.
+        path: String,
+        /// The stretch to copy, as two decimal strings.
+        range_ns: Value,
+        /// The topics to copy; left out or `null`, every topic.
+        #[serde(default)]
+        topics: Option<Vec<String>>,
+        /// Whether a file already there may be replaced.
+        #[serde(default)]
+        replace: bool,
+    },
+    SourceExportState {
+        id: u32,
+    },
+    SourceExportCancel {
+        id: u32,
     },
 }
 
@@ -760,6 +782,36 @@ async fn answer_later(
                 Err(e) => error(Some(id), e.to_string()),
             }
         }
+        Request::SourceExport {
+            id,
+            path,
+            range_ns,
+            topics,
+            replace,
+        } => {
+            let range = match range_of(&range_ns) {
+                Ok(Some((from, to))) => from..=to,
+                Ok(None) => return error(Some(id), "range_ns must be two whole numbers in strings"),
+                Err(why) => return error(Some(id), why),
+            };
+            match sources.export(Export {
+                path: path.into(),
+                range,
+                topics: topics.map(|topics| topics.into_iter().collect()),
+                replace,
+            }) {
+                Ok(state) => export_reply(id, &state),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
+        Request::SourceExportState { id } => export_reply(id, &sources.export_state()),
+        // Waits for the writing thread to stop and take its partial file away.
+        Request::SourceExportCancel { id } => {
+            match tokio::task::spawn_blocking(move || sources.cancel_export()).await {
+                Ok(state) => export_reply(id, &state),
+                Err(e) => error(Some(id), e.to_string()),
+            }
+        }
         Request::SourceEventDelete { id, event } => {
             let deleted = tokio::task::spawn_blocking(move || sources.delete_event(&event)).await;
             match deleted {
@@ -769,6 +821,43 @@ async fn answer_later(
             }
         }
     }
+}
+
+/// How the export under way, or the last one, stands, as it travels.
+fn export_reply(id: u32, state: &ExportState) -> Reply {
+    let path = |path: &std::path::Path| path.display().to_string();
+    let export = match state {
+        ExportState::Idle => json!({"state": "idle"}),
+        ExportState::Writing {
+            path: to,
+            done,
+            messages,
+            bytes,
+        } => json!({
+            "state": "writing",
+            "path": path(to),
+            "done": done,
+            "messages": messages,
+            "bytes": bytes,
+        }),
+        ExportState::Done(done) => json!({
+            "state": "done",
+            "path": path(&done.path),
+            "done": 1.0,
+            "messages": done.messages,
+            "bytes": done.bytes,
+            "file_bytes": done.file_bytes,
+            "topics": done.topics,
+            "latched": done.latched,
+            "events": done.events,
+            "took_ms": done.took.as_secs_f64() * 1e3,
+        }),
+        ExportState::Failed { path: to, problem } => {
+            json!({"state": "failed", "path": path(to), "problem": problem})
+        }
+        ExportState::Cancelled { path: to } => json!({"state": "cancelled", "path": path(to)}),
+    };
+    text(&json!({"type": "source_export", "id": id, "export": export}))
 }
 
 /// The episodes marked on the machines the app's own recordings among those open were

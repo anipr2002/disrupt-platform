@@ -56,6 +56,11 @@ import {
   type TimelineEvent,
   type WireEvent,
 } from "../timeline/events";
+import {
+  type ExportState,
+  readExport,
+  type WireExport,
+} from "../timeline/export";
 import { decodeAnswer, isAnswer } from "./answer";
 import {
   type Board,
@@ -2813,6 +2818,43 @@ export class DataLink {
       type: "source_event_delete",
       event: id,
     });
+  }
+
+  /**
+   * Starts writing `rangeNs` of the recording open to a new MCAP file at `path`, with
+   * `topics` or every topic when null; answered at once, while it is written. `replace`
+   * lets it write over a file already there, as when the save dialog asked.
+   */
+  async exportRange(change: {
+    path: string;
+    rangeNs: readonly [bigint, bigint];
+    topics: readonly string[] | null;
+    replace: boolean;
+  }): Promise<ExportState> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_export",
+      path: change.path,
+      range_ns: [change.rangeNs[0].toString(), change.rangeNs[1].toString()],
+      topics: change.topics,
+      replace: change.replace,
+    })) as unknown as { export: WireExport };
+    return readExport(reply.export);
+  }
+
+  /** How the export under way, or the last one, stands. */
+  async exportState(): Promise<ExportState> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_export_state",
+    })) as unknown as { export: WireExport };
+    return readExport(reply.export);
+  }
+
+  /** Cancels the export under way; answered once nothing is left at its destination. */
+  async cancelExport(): Promise<ExportState> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "source_export_cancel",
+    })) as unknown as { export: WireExport };
+    return readExport(reply.export);
   }
 
   /** Publishes one message, written as JSON with its type's field names. */

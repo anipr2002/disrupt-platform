@@ -1100,3 +1100,122 @@ test("a second recording opened to compare shows its tracks beside the first's, 
   });
   await expect(page.getByTestId("plot-slot")).toHaveCount(0);
 });
+
+/** What `fixtures/read_export.py` finds in `copy`, against `original` over the range. */
+function readExport(
+  original: string,
+  copy: string,
+  fromMs: number,
+  toMs: number,
+) {
+  const out = execFileSync(
+    "uv",
+    [
+      "run",
+      "--with",
+      "mcap==1.6.0",
+      "python",
+      "-I",
+      path.join(__dirname, "fixtures", "read_export.py"),
+      original,
+      copy,
+      String(fromMs),
+      String(toMs),
+    ],
+    { encoding: "utf8" },
+  );
+  return JSON.parse(out.trim().split("\n").at(-1) ?? "{}");
+}
+
+test("a range is exported to a new MCAP file with every topic or those chosen, each message as it was, and the recording left as it was", async ({
+  page,
+}) => {
+  const original = recording("export");
+  const before = execFileSync("shasum", [original], { encoding: "utf8" });
+  const canvas = await openTimeline(page, "export");
+  await pause(page);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const ruler = box.y + 12;
+
+  // A range from about 2 s to about 4 s, over the `lift` event and none of the dropout.
+  const at = Math.round(await xOf(canvas, 2_000));
+  const to = Math.round(await xOf(canvas, 4_000));
+  await page.mouse.move(at, ruler);
+  await page.mouse.down();
+  for (let x = at; x <= to; x += 30) await page.mouse.move(x, ruler);
+  await page.mouse.move(to, ruler);
+  await page.mouse.up();
+  await expect.poll(() => rangeShown(canvas)).not.toBeNull();
+  const range = await rangeShown(canvas);
+  if (!range) throw new Error("no range");
+
+  // From the range's menu: every topic, to a file beside the recording, named for it.
+  await page.getByTestId("playback-range-menu").click();
+  await page.getByTestId("playback-range-export").click();
+  const popup = page.getByTestId("export-popup");
+  await expect(popup).toBeVisible();
+  const field = page.getByTestId("export-path");
+  const suggested = await field.inputValue();
+  expect(suggested).toBe(
+    path.join(
+      path.dirname(original),
+      `export-${(range.fromMs / 1000).toFixed(3)}-${(range.toMs / 1000).toFixed(3)}.mcap`,
+    ),
+  );
+  await page.getByTestId("export-start").click();
+  const progress = page.getByTestId("export-progress");
+  await expect(progress).toHaveAttribute("data-state", "done", {
+    timeout: 15_000,
+  });
+  await expect(page.getByTestId("export-written")).toHaveText(
+    path.basename(suggested),
+  );
+  await page.screenshot({ path: "test-results/timeline-export.png" });
+
+  const every = readExport(original, suggested, range.fromMs, range.toMs);
+  expect(every).toMatchObject({
+    same_messages: true,
+    same_kinds: true,
+    records: ["lift", "made by"],
+    indexed: true,
+    compression: ["zstd"],
+  });
+  expect(every.messages).toBe(every.expected);
+  expect(Object.keys(every.counts)).toHaveLength(35);
+  await expect(progress).toHaveAttribute(
+    "data-messages",
+    String(every.messages),
+  );
+
+  // Exporting to the same file again is refused until replacing it is asked for.
+  await page.getByTestId("export-start").click();
+  await expect(progress).toHaveAttribute("data-state", "failed");
+  await expect(progress).toContainText("already exists");
+
+  // With Shift-Command-E and two topics chosen, to another file.
+  await page.keyboard.press("Escape");
+  await expect(popup).toHaveCount(0);
+  await page.keyboard.press(`Shift+${MOD}+E`);
+  await expect(popup).toBeVisible();
+  await page.getByTestId("export-choose").click();
+  await popup.getByRole("button", { name: "None", exact: true }).click();
+  for (const topic of ["/steady", "/slow"])
+    await page
+      .locator(`[data-testid="export-topic"][data-topic="${topic}"]`)
+      .click();
+  const two = path.join(path.dirname(original), "export-two-topics.mcap");
+  await field.fill(two);
+  await page.screenshot({ path: "test-results/timeline-export-topics.png" });
+  await page.getByTestId("export-start").click();
+  await expect(progress).toHaveAttribute("data-state", "done", {
+    timeout: 15_000,
+  });
+  const chosen = readExport(original, two, range.fromMs, range.toMs);
+  expect(Object.keys(chosen.counts).sort()).toEqual(["/slow", "/steady"]);
+  expect(chosen.counts["/steady"]).toBe(every.counts["/steady"]);
+  expect(chosen.counts["/slow"]).toBe(every.counts["/slow"]);
+
+  // The recording itself is as it was.
+  expect(execFileSync("shasum", [original], { encoding: "utf8" })).toBe(before);
+});

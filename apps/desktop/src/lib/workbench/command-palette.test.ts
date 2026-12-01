@@ -931,6 +931,26 @@ describe("the live page's items", () => {
     expect(toggle(false)).toBe("Ctrl+B");
   });
 
+  it("offers to export a recording's range only while one is chosen, by Shift-Command-E", () => {
+    const exporting = (change: Partial<LiveShown>, mac = true) =>
+      items({ files: true, playing: false, ...change }, mac).find(
+        (item) => item.id === "action:live-export-range",
+      );
+
+    expect(exporting({ hasRange: false })).toBeUndefined();
+    expect(exporting({ files: false, playing: null, hasRange: true })).toBe(
+      undefined,
+    );
+    expect(exporting({ hasRange: true })?.command).toEqual({
+      kind: "live",
+      does: { kind: "export-range" },
+    });
+    expect([
+      exporting({ hasRange: true })?.shortcut,
+      exporting({ hasRange: true }, false)?.shortcut,
+    ]).toEqual(["⇧⌘E", "Ctrl+Shift+E"]);
+  });
+
   it("offers to play or pause a recording, by Space, and to close it", () => {
     expect(liveLabels({ files: true, playing: false })).toContain("Play");
     expect(liveLabels({ files: true, playing: true })).toContain("Pause");
