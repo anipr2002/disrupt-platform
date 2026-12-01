@@ -117,9 +117,9 @@ fn answer_now(request: Request) -> Reply {
             server,
             recording,
         } => match Client::new(&server).and_then(|client| client.stream_link(&recording)) {
-            Ok(link) => Reply::Text(
-                json!({"type": "platform_link", "id": id, "link": link}).to_string(),
-            ),
+            Ok(link) => {
+                Reply::Text(json!({"type": "platform_link", "id": id, "link": link}).to_string())
+            }
             Err(e) => error(Some(id), &e.to_string()),
         },
     }
@@ -168,7 +168,12 @@ mod tests {
         let said = json_of(reply);
 
         assert_eq!(said["id"], 8);
-        assert!(said["message"].as_str().is_some_and(|m| m.contains("recording")), "{said}");
+        assert!(
+            said["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("recording")),
+            "{said}"
+        );
     }
 
     #[tokio::test]
@@ -190,7 +195,12 @@ mod tests {
         );
 
         assert_eq!(said["type"], "error");
-        assert!(said["message"].as_str().is_some_and(|m| m.contains("nothing answers")), "{said}");
+        assert!(
+            said["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("nothing answers")),
+            "{said}"
+        );
     }
 
     /// An MCAP file of one JSON topic, a message a second for `seconds` from `start`.
@@ -230,7 +240,10 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let server = running.url();
         let t0: u64 = 1_764_000_000_000_000_000;
-        for (name, device, start) in [("old.mcap", "rover-1", t0), ("new.mcap", "rover-2", t0 + 3_600_000_000_000)] {
+        for (name, device, start) in [
+            ("old.mcap", "rover-1", t0),
+            ("new.mcap", "rover-2", t0 + 3_600_000_000_000),
+        ] {
             let path = folder.path().join(name);
             std::fs::write(&path, recording(start, 5)).unwrap_or_else(|e| panic!("{e}"));
             let address = server.clone();
@@ -262,7 +275,10 @@ mod tests {
             })
             .await,
         );
-        let newest = listed["recordings"][0]["id"].as_str().unwrap_or("").to_owned();
+        let newest = listed["recordings"][0]["id"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
         let linked = json_of(
             answer(Request::PlatformLink {
                 id: 5,
@@ -283,7 +299,10 @@ mod tests {
         assert_eq!(listed["recordings"][0]["device"]["name"], "rover-2");
         assert_eq!(listed["devices"].as_array().map(Vec::len), Some(2));
         let link = linked["link"].as_str().unwrap_or("");
-        assert!(link.starts_with(&format!("{server}/v1/recordings/rec_")), "{linked}");
+        assert!(
+            link.starts_with(&format!("{server}/v1/recordings/rec_")),
+            "{linked}"
+        );
         assert!(link.ends_with("/new.mcap"), "{link}");
     }
 }
