@@ -108,20 +108,24 @@ export function useBuildMode(
     [link],
   );
 
-  /** Turns build mode on, reading the configuration unless changes are waiting. */
-  const enter = useCallback(async () => {
-    if (playback) return;
+  /**
+   * Turns build mode on, reading the configuration unless changes are waiting; true
+   * once it is on, false if it could not be.
+   */
+  const enter = useCallback(async (): Promise<boolean> => {
+    if (playback) return false;
     setSaid(null);
     const now = buildRef.current;
     if (now && unsavedCount(now) > 0) {
       setOn(true);
-      return;
+      return true;
     }
     const fresh = await read(null);
-    if (!fresh) return;
+    if (!fresh) return false;
     setBuild(fresh);
     setConflict(false);
     setOn(true);
+    return true;
   }, [playback, read, setBuild]);
 
   const leave = useCallback(() => {

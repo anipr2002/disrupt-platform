@@ -471,6 +471,62 @@ test("takes out an obstacle only once Delete is confirmed", async ({
   expect(component("obstacle-1")).toBeUndefined();
 });
 
+test("keys typed while build mode reads the configuration wait for it", async ({
+  page,
+}) => {
+  // The engine's answer to `config` held back a second, as a busy engine's can be;
+  // every other message passes as it is.
+  await page.routeWebSocket(/:4801/, (socket) => {
+    const server = socket.connectToServer();
+    const reads = new Set<number>();
+    const asked = (message: string) => {
+      try {
+        return JSON.parse(message) as { type?: string; id?: number };
+      } catch {
+        return {};
+      }
+    };
+    socket.onMessage((message) => {
+      if (typeof message === "string") {
+        const request = asked(message);
+        if (request.type === "config" && request.id !== undefined)
+          reads.add(request.id);
+      }
+      server.send(message);
+    });
+    server.onMessage((message) => {
+      const id = typeof message === "string" ? asked(message).id : undefined;
+      if (id !== undefined && reads.has(id))
+        setTimeout(() => socket.send(message), 1000);
+      else socket.send(message);
+    });
+  });
+  await page.reload();
+  await expect(treeRow(page, "ball")).toBeVisible({ timeout: 30_000 });
+  const building = page.getByTestId("scene-build");
+  await page.getByTestId("scene-frames").focus();
+
+  // An obstacle asked for before build mode is on.
+  await page.keyboard.press("b");
+  await page.keyboard.press("o");
+
+  await expect(building).toHaveAttribute("aria-pressed", "true");
+  await expect(unsaved(page)).toHaveText("1 change not saved");
+
+  // Off and on again at once: on, then off.
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(unsaved(page)).toHaveText("Nothing to save");
+  await page.getByTestId("scene-frames").focus();
+  await page.keyboard.press("b");
+  await expect(building).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("b");
+  await page.keyboard.press("b");
+  await page.waitForTimeout(1500);
+  await expect(building).toHaveAttribute("aria-pressed", "false");
+  await page.unrouteAll();
+});
+
 test("move mode and build mode are never on together", async ({ page }) => {
   const scene = page.getByTestId("scene");
   const building = page.getByTestId("scene-build");
