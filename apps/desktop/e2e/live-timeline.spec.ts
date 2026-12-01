@@ -255,7 +255,11 @@ test("a track is selected by its name and the arrows, and its menu pins, hides a
 
   // Hidden, it leaves the list, and the header offers it back.
   await row(page, "/lane/0").click({ button: "right" });
-  await page.getByTestId("timeline-row-hide").click();
+  // The menu of the track pinned may still be leaving the page.
+  await page
+    .getByRole("menu", { name: "What to do with /lane/0" })
+    .getByTestId("timeline-row-hide")
+    .click();
   await expect(row(page, "/lane/0")).toHaveCount(0);
   const hidden = page.getByTestId("timeline-show-hidden");
   await expect(hidden).toHaveText("1 hidden");

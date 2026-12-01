@@ -1235,8 +1235,21 @@ export function SceneView({
   const leaveBuildRef = useRef(build.leave);
   leaveBuildRef.current = build.leave;
 
+  /**
+   * Build mode coming on: the configuration is being read. Keys pressed meanwhile wait
+   * for it rather than being lost, as `b` then `o` typed at once would be.
+   */
+  const enteringRef = useRef<Promise<boolean> | null>(null);
+
   /** Turns build mode on, with the gizmo ready to move what is selected, or off. */
   const toggleBuild = useCallback(() => {
+    const entering = enteringRef.current;
+    if (entering) {
+      void entering.then((on) => {
+        if (on) toggleBuild();
+      });
+      return;
+    }
     if (buildOnRef.current) {
       build.leave();
       setConfirming(null);
@@ -1245,7 +1258,13 @@ export function SceneView({
     // One mode at a time: building leaves move mode, and drops its goal.
     setArmMode(false);
     setCalibrationOpen(false);
-    void build.enter();
+    const coming = build.enter().then((on) => {
+      // Before the page draws again, for what waited on it.
+      if (on) buildOnRef.current = true;
+      if (enteringRef.current === coming) enteringRef.current = null;
+      return on;
+    });
+    enteringRef.current = coming;
     setTool((now) =>
       now === "select" || now === "measure" ? "translate" : now,
     );
@@ -1380,6 +1399,12 @@ export function SceneView({
         toggleBuild();
         break;
       case "obstacle":
+        if (enteringRef.current) {
+          void enteringRef.current.then((on) => {
+            if (on) addObstacle();
+          });
+          break;
+        }
         if (!build.on) return;
         addObstacle();
         break;

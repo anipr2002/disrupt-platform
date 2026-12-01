@@ -14,6 +14,13 @@ export const signalsRequested = async (page: Page) =>
  */
 export const TIMELINE = "/#/timeline";
 
+/**
+ * How long a real viam-server is given to be connected to. A connection is two dials,
+ * a session and a list of resources, each call given 2 s and tried again after a
+ * failure; under the full suite's load the default 5 s was too short.
+ */
+export const CONNECTING = { timeout: 20_000 };
+
 /** Opens the demo's plots and waits until they are drawing live data. */
 export async function openPlot(page: Page) {
   await page.goto(TIMELINE);
