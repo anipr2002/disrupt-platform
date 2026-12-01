@@ -39,7 +39,7 @@ export type Command =
   /** Something done on the dashboard shown. */
   | { kind: "dashboard"; does: DashboardCommand }
   /** Goes to the home screen, to connect to a ROS bridge or open a recording. */
-  | { kind: "open-source"; what: "bridge" | "recording" }
+  | { kind: "open-source"; what: "bridge" | "recording" | "server" }
   /** Opens a source opened before: an address, or files one per line. */
   | { kind: "source"; source: SourceKind; url: string }
   /** Something done on the live page. */
@@ -451,6 +451,15 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
         { kind: "open-source", what: "recording" },
         { keywords: "file mcap bag db3 ulog playback source" },
       ),
+      action(
+        "open-from-server",
+        "Open a recording from a server",
+        { kind: "open-source", what: "server" },
+        {
+          keywords:
+            "platform server data upload device recordings remote foxglove",
+        },
+      ),
     );
   }
   if (state.canMake && !state.playing) {
@@ -705,7 +714,7 @@ export interface Handlers {
   /** Does something on the dashboard shown. */
   dashboard?: (does: DashboardCommand) => void;
   /** Goes to the home screen to open a ROS source or a recording. */
-  openSource?: (what: "bridge" | "recording") => void;
+  openSource?: (what: "bridge" | "recording" | "server") => void;
   /** Opens a source opened before. */
   source?: (kind: SourceKind, url: string) => void;
   /** Does something on the live page. */

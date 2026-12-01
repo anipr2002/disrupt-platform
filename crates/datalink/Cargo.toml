@@ -16,6 +16,8 @@ disrupt-layouts = { path = "../layouts" }
 # A live source: a ROS bridge or anything else that serves the Foxglove WebSocket protocol.
 disrupt-live = { path = "../live" }
 disrupt-machine.workspace = true
+# A data platform server's recordings, listed and opened from the app.
+disrupt-platform-api = { path = "../platform-api" }
 disrupt-recorder.workspace = true
 futures-util.workspace = true
 # The version disrupt-calibration uses, to carry its poses.
@@ -32,6 +34,10 @@ anyhow.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# A real platform server, listed and linked to through the module that reaches one, and
+# MCAP files written for it.
+disrupt-platform-server = { path = "../platform-server" }
+mcap = "0.26"
 tempfile = "3"
 # A real server for the live source's tests: Foxglove's own SDK, which foxglove_bridge
 # builds on.

@@ -25,6 +25,7 @@ import {
   type WireStatus,
   type WireTopics,
 } from "../live/bridge";
+import { type PlatformListing, readListing } from "../live/platform";
 import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
 import type { MoveLimit } from "../scene/move-limit";
@@ -1162,6 +1163,8 @@ type TextReply =
   | { type: "shell_output"; id: number; data: string; ended: string | null }
   | { type: "shell_closed"; id: number }
   | { type: "on_screen"; id: number }
+  | { type: "platform_recordings"; id: number }
+  | { type: "platform_link"; id: number; link: string }
   | { type: "error"; id: number | null; message: string; confirm?: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
@@ -1256,6 +1259,12 @@ export class DataLink {
   private readonly shellReads = new Map<number, Pending<ShellOutput>>();
   /** Every reply about the ROS bridge; each request knows which it gets. */
   private readonly bridgeReplies = new Map<number, Pending<BridgeReply>>();
+  /** Data platform servers' recordings, and where one is read from. */
+  private readonly platformListings = new Map<
+    number,
+    Pending<PlatformListing>
+  >();
+  private readonly platformLinks = new Map<number, Pending<string>>();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -1377,6 +1386,8 @@ export class DataLink {
       this.shellOpens.size +
       this.shellDones.size +
       this.shellReads.size +
+      this.platformListings.size +
+      this.platformLinks.size +
       this.catalogs.length
     );
   }
@@ -2337,6 +2348,31 @@ export class DataLink {
     return readStatus(reply as unknown as WireStatus);
   }
 
+  /**
+   * The recordings a data platform server at `server` keeps, newest first, and its
+   * devices; only `deviceId`'s when given. The engine asks the server, not this window.
+   * Refused, saying why, when nothing answers there.
+   */
+  platformRecordings(
+    server: string,
+    deviceId: string | null = null,
+  ): Promise<PlatformListing> {
+    return this.request(this.platformListings, {
+      type: "platform_recordings",
+      server,
+      ...(deviceId === null ? {} : { device_id: deviceId }),
+    });
+  }
+
+  /** Where the recording `recording` of the server at `server` is read from, by range. */
+  platformLink(server: string, recording: string): Promise<string> {
+    return this.request(this.platformLinks, {
+      type: "platform_link",
+      server,
+      recording,
+    });
+  }
+
   /** Lets go of the source. */
   async sourceClose(): Promise<BridgeStatus> {
     const reply = await this.request(this.bridgeReplies, {
@@ -2661,6 +2697,14 @@ export class DataLink {
     if (isBridgeReply(reply.type)) {
       const about = reply as unknown as BridgeReply;
       settle(this.bridgeReplies, about.id, about);
+      return;
+    }
+    if (reply.type === "platform_recordings") {
+      settle(this.platformListings, reply.id, readListing(reply));
+      return;
+    }
+    if (reply.type === "platform_link") {
+      settle(this.platformLinks, reply.id, reply.link);
       return;
     }
     if (reply.type === "catalog") {
@@ -3042,6 +3086,8 @@ export class DataLink {
       this.shellDones,
       this.shellReads,
       this.bridgeReplies,
+      this.platformListings,
+      this.platformLinks,
     ] as Map<number, Pending<never>>[];
   }
 

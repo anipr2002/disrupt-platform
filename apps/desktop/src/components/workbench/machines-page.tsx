@@ -14,6 +14,12 @@ import type {
   MachineStatus,
 } from "@/lib/datalink/client";
 import {
+  keepRecordingFrom,
+  parseRecordingFrom,
+  RECORDING_FROM_KEY,
+  type RecordingFrom,
+} from "@/lib/live/platform";
+import {
   bridgeRows,
   HOME_WAY_KEY,
   type HomeWay,
@@ -95,7 +101,7 @@ interface Props {
   /** For putting the keyboard in the address field from elsewhere. */
   ref?: Ref<{
     focusAddress: () => void;
-    openSource: (what: "bridge" | "recording") => void;
+    openSource: (what: "bridge" | "recording" | "server") => void;
   }>;
   /** The ROS bridge connected, and those connected to before. */
   bridges: BridgeControls;
@@ -146,6 +152,19 @@ export function MachinesPage({
       return parseHomeWay(null);
     }
   });
+  // Whether a recording is opened from files or from a server's list, as last chosen.
+  const [recordingFrom, setRecordingFromNow] = useState<RecordingFrom>(() => {
+    try {
+      return parseRecordingFrom(localStorage.getItem(RECORDING_FROM_KEY));
+    } catch {
+      return parseRecordingFrom(null);
+    }
+  });
+  const setRecordingFrom = (next: RecordingFrom) => {
+    setFieldFocus(true);
+    setRecordingFromNow(next);
+    keepRecordingFrom(next);
+  };
   // Whether the way's field takes the keyboard when it shows: not while arrow keys
   // move between the ways.
   const [fieldFocus, setFieldFocus] = useState(true);
@@ -181,6 +200,8 @@ export function MachinesPage({
     openSource: (what) => {
       setAdding(false);
       setWay(what === "bridge" ? "bridge" : "files");
+      if (what === "server") setRecordingFrom("server");
+      else if (what === "recording") setRecordingFrom("files");
     },
   }));
 
@@ -304,6 +325,11 @@ export function MachinesPage({
     onOpenBridge();
   };
 
+  const openFromServer = async (server: string, recording: string) => {
+    await bridges.openFromServer(server, recording);
+    onOpenBridge();
+  };
+
   // The source open now, which opening another closes: one source at a time.
   const openStatus = bridges.status;
   const openKey = openStatus ? sourceKey(openStatus) : null;
@@ -350,6 +376,12 @@ export function MachinesPage({
                 autoFocus={fieldFocus}
                 onConnect={connectBridge}
                 closes={closes}
+                from={recordingFrom}
+                onFrom={setRecordingFrom}
+                server={{
+                  list: bridges.serverRecordings,
+                  open: openFromServer,
+                }}
               />
             ) : way === "bridge" ? (
               <BridgeForm

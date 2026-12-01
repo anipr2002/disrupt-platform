@@ -123,6 +123,8 @@
 //! | `{"type":"source_scripts","id":111,"outputs":[{"topic":"/studio_script/doubled","schema_name":"doubled","schema":"{…}"}]}` | text: `{"type":"source_scripts","id":111,"taken":[null]}`: the output topics this renderer's user scripts write from now on, replacing what it said before, each with the name and JSON Schema its TypeScript gives; `taken` says, for each in turn, null or why it was refused (a topic the source offers itself, or another renderer's script writes). See `disrupt_live::scripts` |
 //! | `{"type":"source_script_messages","id":112,"epoch":3,"messages":[{"topic":"/studio_script/doubled","log_time_ns":"…","message":{…}}]}` | text: `{"type":"source_script_messages","id":112,"handed":1}`: what this renderer's scripts returned, each with the log time of the message it answered, handed to every processor as messages of the output topic, unless the processors started over since `epoch` (the epoch of the `user_scripts` take that brought the inputs) |
 //! | `{"type":"source_stop","id":109}` | text: `{"type":"source_stopped","id":109,"zeroed":["/cmd_vel"],"unadvertised":["/cmd_vel"],"failed":[{"topic","why"}],"cannot":"…"}`, at once |
+//! | `{"type":"platform_recordings","id":113,"server":"http://127.0.0.1:4890","device_id":"dev_…","start":"…","end":"…"}` | text: `{"type":"platform_recordings","id":113,"server","recordings":[…],"devices":[…],"most":2000}`: a data platform server's recordings, newest first, at most `most`, and its devices, as its API gives them (`disrupt_platform_api`); `device_id`, `start` and `end` (RFC 3339) are optional. The engine reaches the server, not the window |
+//! | `{"type":"platform_link","id":114,"server":"…","recording":"rec_…"}` | text: `{"type":"platform_link","id":114,"link":"http://…"}`, where the recording is read from by range, to open as `files` |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
@@ -500,6 +502,7 @@ mod drawn;
 mod layouts;
 mod motion;
 mod picture;
+mod platform;
 mod protocol;
 mod scene;
 mod segments;
@@ -695,7 +698,18 @@ async fn handle_connection(
                     // protocol.
                     continue;
                 };
-                if let Some(asked) = source::parse(text.as_str()) {
+                if let Some(asked) = platform::parse(text.as_str()) {
+                    match asked {
+                        Err(reply) => reply,
+                        Ok(request) => {
+                            let finished = finished.clone();
+                            tokio::spawn(async move {
+                                let _ = finished.send(platform::answer(request).await);
+                            });
+                            continue;
+                        }
+                    }
+                } else if let Some(asked) = source::parse(text.as_str()) {
                     match asked {
                         Err(reply) => reply,
                         Ok(request) => {
