@@ -38,7 +38,9 @@ How robot data maps onto it:
 - **Live**, the right edge is now and the tracks grow; scrubbing back pauses the view,
   says how far behind it is, and one action returns to live.
 - **Ranges**: dragging along the ruler selects a stretch, to play, loop, trim, export or
-  mark as an event.
+  mark as an event. Export (and trim, which is the same) writes the range to a new MCAP
+  file with every topic or those chosen, latched topics' last message carried to its
+  start, and the events over it, from the range's menu, the palette or ⇧⌘E.
 - **Zoom** with a pinch or Cmd and scroll, around the pointer; the ruler's labels change
   scale. Axis labels are scale and stay in Inter.
 - **Keys** are Foxglove's: Space plays and pauses; ← and → step 100 ms, with Shift 10 ms,

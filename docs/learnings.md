@@ -5355,3 +5355,20 @@ hours took two cores.
 - The timeline's `times_in_order` reads 64 chunks a request, one batch after another:
   about 21 round trips for the benchmark recording, roughly 0.4 s more at 20 ms latency.
   Not measured yet.
+
+## 2026-12-02: exporting a range
+
+- A range exported to a new MCAP: each message as stored, every chosen channel declared
+  even if quiet in the range (ULog lists formats never logged; without them the copy
+  listed fewer topics), zstd chunks of 1 MiB with a summary, written to a hidden partial
+  file beside the destination and renamed once synced. A 10 % range of a 0.99 GB
+  recording (100 MB out) took 0.203 s, 488 MB/s of file, against 0.060 s to copy the same
+  bytes raw; copying whole chunks would need `crates/files` to hand out a chunk's raw
+  bytes and the `mcap` writer to take them, and would save at most about 0.14 s per 100 MB.
+- Latched topics: a bag's `latching: 1`, rosbag2's `offered_qos_profiles` durability
+  `transient_local` (or `1`, as Humble and earlier write it), else `/tf_static` and
+  `/robot_description` by name. Their last message before the range is logged at the
+  range's start, keeping its publish time, as a recorder started then would log it. This
+  is the one place a copy does not keep a message's log time.
+- `crates/files` does not hand back MCAP sequence numbers or attachments, so a copy
+  numbers each channel from 0 and carries no attachments.
