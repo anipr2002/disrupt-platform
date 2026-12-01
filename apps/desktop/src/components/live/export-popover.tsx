@@ -2,7 +2,7 @@
 
 import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import { inDesktop } from "@/lib/live/open-files";
 import { elapsedShape } from "@/lib/live/playback-time";
@@ -128,6 +128,19 @@ function ExportForm({
   const [job, setJob] = useState<ExportState>({ state: "idle" });
   const [problem, setProblem] = useState<string | null>(null);
   const writing = job.state === "writing";
+  // A failure or a cancel said of what was asked before goes once anything is changed,
+  // so it is never read as said of what is asked now.
+  const changed = () => {
+    if (job.state === "failed" || job.state === "cancelled")
+      setJob({ state: "idle" });
+    setProblem(null);
+  };
+  // The path's end, the file's name, is what is read first.
+  const pathRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const field = pathRef.current;
+    if (field) field.scrollLeft = field.scrollWidth;
+  }, []);
 
   // An export started earlier, still being written or just ended, shows at once.
   useEffect(() => {
@@ -237,7 +250,10 @@ function ExportForm({
           <TopicsChoice
             on={every}
             testId="export-every"
-            onClick={() => setEvery(true)}
+            onClick={() => {
+              changed();
+              setEvery(true);
+            }}
           >
             Every topic{" "}
             <span className={`text-zinc-400 ${NUMBER}`}>{topics.length}</span>
@@ -245,7 +261,10 @@ function ExportForm({
           <TopicsChoice
             on={!every}
             testId="export-choose"
-            onClick={() => setEvery(false)}
+            onClick={() => {
+              changed();
+              setEvery(false);
+            }}
           >
             Choose
             {!every && (
@@ -259,14 +278,20 @@ function ExportForm({
               <button
                 type="button"
                 className={`${QUIET} h-7 text-xs`}
-                onClick={() => setChosen(new Set(topics))}
+                onClick={() => {
+                  changed();
+                  setChosen(new Set(topics));
+                }}
               >
                 All
               </button>
               <button
                 type="button"
                 className={`${QUIET} h-7 text-xs`}
-                onClick={() => setChosen(new Set())}
+                onClick={() => {
+                  changed();
+                  setChosen(new Set());
+                }}
               >
                 None
               </button>
@@ -290,14 +315,15 @@ function ExportForm({
                     <input
                       type="checkbox"
                       checked={on}
-                      onChange={() =>
+                      onChange={() => {
+                        changed();
                         setChosen((was) => {
                           const next = new Set(was);
                           if (on) next.delete(topic);
                           else next.add(topic);
                           return next;
-                        })
-                      }
+                        });
+                      }}
                       className="sr-only"
                     />
                     <span
@@ -337,7 +363,11 @@ function ExportForm({
           disabled={writing}
           autoComplete="off"
           spellCheck={false}
-          onChange={(event) => setPath(event.target.value)}
+          ref={pathRef}
+          onChange={(event) => {
+            changed();
+            setPath(event.target.value);
+          }}
           className={`mt-3 h-8 w-full rounded-2xl bg-zinc-100 px-3 text-zinc-900 placeholder:text-zinc-400 disabled:text-zinc-500 ${FOCUS}`}
         />
       )}

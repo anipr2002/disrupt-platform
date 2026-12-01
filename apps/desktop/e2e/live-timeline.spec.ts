@@ -1206,6 +1206,8 @@ test("a range is exported to a new MCAP file with every topic or those chosen, e
       .click();
   const two = path.join(path.dirname(original), "export-two-topics.mcap");
   await field.fill(two);
+  // What was said of the file asked for before is gone once another is asked for.
+  await expect(progress).toHaveCount(0);
   await page.screenshot({ path: "test-results/timeline-export-topics.png" });
   await page.getByTestId("export-start").click();
   await expect(progress).toHaveAttribute("data-state", "done", {

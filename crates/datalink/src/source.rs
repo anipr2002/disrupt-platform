@@ -29,9 +29,9 @@ use std::sync::Arc;
 use disrupt_live::launch::LaunchStatus;
 use disrupt_live::processor::Answer;
 use disrupt_live::{
-    Compare, Event, EventFrom, Export, ExportState, Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction,
-    Protocol, RecordingEvents, ScriptMessage, ScriptOutput, Sources, Status, Stopped, TopicInfo,
-    Viewer,
+    Compare, Event, EventFrom, Export, ExportState, Kind, Parameter, Playback, PlaybackChange,
+    Problem, ProblemAction, Protocol, RecordingEvents, ScriptMessage, ScriptOutput, Sources,
+    Status, Stopped, TopicInfo, Viewer,
 };
 use disrupt_recorder::Recordings;
 use serde::{Deserialize, Serialize};
@@ -791,7 +791,9 @@ async fn answer_later(
         } => {
             let range = match range_of(&range_ns) {
                 Ok(Some((from, to))) => from..=to,
-                Ok(None) => return error(Some(id), "range_ns must be two whole numbers in strings"),
+                Ok(None) => {
+                    return error(Some(id), "range_ns must be two whole numbers in strings");
+                }
                 Err(why) => return error(Some(id), why),
             };
             match sources.export(Export {

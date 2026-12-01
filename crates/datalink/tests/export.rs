@@ -209,10 +209,18 @@ async fn an_export_over_a_file_should_fail_saying_why_unless_replacing_it_was_as
     let replaced = finished(&mut socket).await;
 
     assert_eq!(
-        (&refused["state"], refused["problem"].as_str().map(|p| p.ends_with("already exists: choose another name, or replace it"))),
+        (
+            &refused["state"],
+            refused["problem"]
+                .as_str()
+                .map(|p| p.ends_with("already exists: choose another name, or replace it"))
+        ),
         (&json!("failed"), Some(true))
     );
-    assert_eq!((&replaced["state"], &replaced["messages"]), (&json!("done"), &json!(2)));
+    assert_eq!(
+        (&replaced["state"], &replaced["messages"]),
+        (&json!("done"), &json!(2))
+    );
 }
 
 #[tokio::test]
@@ -238,7 +246,11 @@ async fn an_export_should_be_refused_with_no_recording_open_or_a_range_unreadabl
         json!({"type": "source_export", "id": 3, "path": to, "range_ns": [1, 2]}),
     )
     .await;
-    let idle = ask(&mut socket, json!({"type": "source_export_cancel", "id": 4})).await;
+    let idle = ask(
+        &mut socket,
+        json!({"type": "source_export_cancel", "id": 4}),
+    )
+    .await;
 
     assert_eq!(
         (

@@ -316,7 +316,11 @@ pub fn write(
         return Err(ExportError::Relative(path.clone()));
     }
     if path.exists() {
-        if held.originals.iter().any(|original| same_file(original, path)) {
+        if held
+            .originals
+            .iter()
+            .any(|original| same_file(original, path))
+        {
             return Err(ExportError::Original(path.clone()));
         }
         if !export.replace {
@@ -341,7 +345,9 @@ pub fn write(
     let mut writer = WriteOptions::new()
         .compression(Some(Compression::Zstd))
         .profile(profile(
-            chosen.iter().map(|channel| channel.message_encoding.as_str()),
+            chosen
+                .iter()
+                .map(|channel| channel.message_encoding.as_str()),
         ))
         .create(BufWriter::new(file))
         .map_err(|e| failed(&e))?;
@@ -392,7 +398,9 @@ pub fn write(
             .latest(&Topics::Only(latched), before)
             .map_err(read)?
         {
-            let id = channels.id(&mut writer, &message.channel).map_err(|e| failed(&e))?;
+            let id = channels
+                .id(&mut writer, &message.channel)
+                .map_err(|e| failed(&e))?;
             let sequence = channels.next(id);
             writer
                 .write_to_known_channel(
@@ -413,12 +421,17 @@ pub fn write(
         }
     }
 
-    for message in held.source.messages(&Topics::Only(topics.clone()), range.clone()) {
+    for message in held
+        .source
+        .messages(&Topics::Only(topics.clone()), range.clone())
+    {
         if progress.cancelled() {
             return Err(ExportError::Cancelled);
         }
         let message = message.map_err(read)?;
-        let id = channels.id(&mut writer, &message.channel).map_err(|e| failed(&e))?;
+        let id = channels
+            .id(&mut writer, &message.channel)
+            .map_err(|e| failed(&e))?;
         let sequence = channels.next(id);
         writer
             .write_to_known_channel(
@@ -578,7 +591,9 @@ pub struct Exports {
 
 impl std::fmt::Debug for Exports {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Exports").field("state", &self.state()).finish()
+        f.debug_struct("Exports")
+            .field("state", &self.state())
+            .finish()
     }
 }
 
@@ -684,13 +699,22 @@ mod tests {
             .add_schema("Imu", "jsonschema", br#"{"type":"object"}"#)
             .expect("a schema");
         let tf = writer
-            .add_schema("tf2_msgs/TFMessage", "ros1msg", b"geometry_msgs/TransformStamped[] transforms")
+            .add_schema(
+                "tf2_msgs/TFMessage",
+                "ros1msg",
+                b"geometry_msgs/TransformStamped[] transforms",
+            )
             .expect("a schema");
         let text = writer
             .add_schema("std_msgs/String", "ros1msg", b"string data")
             .expect("a schema");
         let imu = writer
-            .add_channel(json, "/imu", "json", &BTreeMap::from([("rate".into(), "10".into())]))
+            .add_channel(
+                json,
+                "/imu",
+                "json",
+                &BTreeMap::from([("rate".into(), "10".into())]),
+            )
             .expect("a channel");
         let tf_static = writer
             .add_channel(tf, "/tf_static", "ros1", &BTreeMap::new())
@@ -777,7 +801,12 @@ mod tests {
             .messages(&Topics::All, ..)
             .map(|m| {
                 let m = m.expect("a message");
-                (m.channel.topic.clone(), m.log_time, m.publish_time, m.data.to_vec())
+                (
+                    m.channel.topic.clone(),
+                    m.log_time,
+                    m.publish_time,
+                    m.data.to_vec(),
+                )
             })
             .collect()
     }
@@ -789,14 +818,23 @@ mod tests {
         let to = folder.path().join("copy.mcap");
         let range = T0 + 3 * S..=T0 + 6 * S;
 
-        write(&held(&source, vec![]), &export(to.clone(), range.clone()), &Progress::default())
-            .expect("written");
+        write(
+            &held(&source, vec![]),
+            &export(to.clone(), range.clone()),
+            &Progress::default(),
+        )
+        .expect("written");
 
         let want: Vec<_> = source
             .messages(&Topics::only(["/imu"]), range)
             .map(|m| {
                 let m = m.expect("a message");
-                (m.channel.topic.clone(), m.log_time, m.publish_time, m.data.to_vec())
+                (
+                    m.channel.topic.clone(),
+                    m.log_time,
+                    m.publish_time,
+                    m.data.to_vec(),
+                )
             })
             .collect();
         let got: Vec<_> = messages(&to)
@@ -826,10 +864,16 @@ mod tests {
                 .iter()
                 .map(|c| {
                     let c = &c.channel;
-                    let schema = c.schema.as_ref().map(|s| {
-                        (s.name.clone(), s.encoding.clone(), s.data.to_vec())
-                    });
-                    (c.topic.clone(), c.message_encoding.clone(), schema, c.metadata.clone())
+                    let schema = c
+                        .schema
+                        .as_ref()
+                        .map(|s| (s.name.clone(), s.encoding.clone(), s.data.to_vec()));
+                    (
+                        c.topic.clone(),
+                        c.message_encoding.clone(),
+                        schema,
+                        c.metadata.clone(),
+                    )
                 })
                 .collect();
             channels.sort();
@@ -861,7 +905,12 @@ mod tests {
             (
                 vec!["/robot_description".to_owned(), "/tf_static".to_owned()],
                 vec![
-                    ("/robot_description".into(), T0 + 3 * S, T0 + S - 1_000, b"urdf".to_vec()),
+                    (
+                        "/robot_description".into(),
+                        T0 + 3 * S,
+                        T0 + S - 1_000,
+                        b"urdf".to_vec()
+                    ),
                     ("/tf_static".into(), T0 + 3 * S, T0 - 1_000, b"tf".to_vec()),
                 ]
             )
@@ -993,7 +1042,10 @@ mod tests {
             .expect("the folder")
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
-        assert_eq!((done, left), (Err(ExportError::Cancelled), vec!["run.mcap".into()]));
+        assert_eq!(
+            (done, left),
+            (Err(ExportError::Cancelled), vec!["run.mcap".into()])
+        );
     }
 
     #[test]
@@ -1052,7 +1104,11 @@ mod tests {
         let source = Source::open([recording(folder.path())]).expect("opens");
         let held = held(&source, vec![]);
 
-        let relative = write(&held, &export("copy.mcap".into(), T0..=T0 + S), &Progress::default());
+        let relative = write(
+            &held,
+            &export("copy.mcap".into(), T0..=T0 + S),
+            &Progress::default(),
+        );
         #[allow(clippy::reversed_empty_ranges)]
         let backwards = write(
             &held,
@@ -1083,14 +1139,25 @@ mod tests {
         .expect("written");
 
         assert_eq!(
-            (progress.done(), progress.messages(), done.messages, done.topics),
+            (
+                progress.done(),
+                progress.messages(),
+                done.messages,
+                done.topics
+            ),
             (1.0, 33, 33, 3)
         );
     }
 
     /// What a recording holds, read back through `disrupt_files`: each channel's topic,
     /// encodings, schema and metadata, and every message.
-    fn everything(source: &Source) -> (Vec<String>, Vec<(String, u64, u64, Vec<u8>)>) {
+    /// A message as `(topic, log time, publish time, bytes)`.
+    type Stored = (String, u64, u64, Vec<u8>);
+
+    /// What a recording holds: each channel described in words, and every message.
+    type Holds = (Vec<String>, Vec<Stored>);
+
+    fn everything(source: &Source) -> Holds {
         let mut channels: Vec<String> = source
             .summary()
             .channels
@@ -1101,7 +1168,10 @@ mod tests {
                     .schema
                     .as_ref()
                     .map(|s| (s.name.clone(), s.encoding.clone(), s.data.to_vec()));
-                format!("{} {} {schema:?} {:?}", c.topic, c.message_encoding, c.metadata)
+                format!(
+                    "{} {} {schema:?} {:?}",
+                    c.topic, c.message_encoding, c.metadata
+                )
             })
             .collect();
         channels.sort();
@@ -1110,7 +1180,12 @@ mod tests {
             .messages(&Topics::All, ..)
             .map(|m| {
                 let m = m.expect("a message");
-                (m.channel.topic.clone(), m.log_time, m.publish_time, m.data.to_vec())
+                (
+                    m.channel.topic.clone(),
+                    m.log_time,
+                    m.publish_time,
+                    m.data.to_vec(),
+                )
             })
             .collect();
         (channels, messages)
@@ -1118,15 +1193,21 @@ mod tests {
 
     /// Exports the whole of the fixture `name` of `disrupt_files` and says what the copy
     /// holds, what the original holds, and the copy's profile.
-    fn round_trip(name: &str) -> ((Vec<String>, Vec<(String, u64, u64, Vec<u8>)>), (Vec<String>, Vec<(String, u64, u64, Vec<u8>)>), String) {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../files/fixtures").join(name);
+    fn round_trip(name: &str) -> (Holds, Holds, String) {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../files/fixtures")
+            .join(name);
         let source = Source::open([&fixture]).expect("the fixture opens");
         let time = source.summary().time.expect("it has messages");
         let folder = tempfile::tempdir().expect("a folder");
         let to = folder.path().join("copy.mcap");
 
-        write(&held(&source, vec![]), &export(to.clone(), time), &Progress::default())
-            .expect("written");
+        write(
+            &held(&source, vec![]),
+            &export(to.clone(), time),
+            &Progress::default(),
+        )
+        .expect("written");
 
         let copy = Source::open([&to]).expect("the copy opens");
         let bytes = std::fs::read(&to).expect("the copy");
@@ -1171,7 +1252,10 @@ mod tests {
         let cases = [
             channel("/map", &[("latching", "1")]),
             channel("/map", &[("latching", "0")]),
-            channel("/map", &[("offered_qos_profiles", &profiles("transient_local"))]),
+            channel(
+                "/map",
+                &[("offered_qos_profiles", &profiles("transient_local"))],
+            ),
             channel("/map", &[("offered_qos_profiles", &profiles("1"))]),
             channel("/map", &[("offered_qos_profiles", &profiles("volatile"))]),
             channel("/map", &[("offered_qos_profiles", &profiles("2"))]),
@@ -1183,7 +1267,9 @@ mod tests {
 
         assert_eq!(
             cases.iter().map(is_latched).collect::<Vec<_>>(),
-            [true, false, true, true, false, false, true, true, false, false]
+            [
+                true, false, true, true, false, false, true, true, false, false
+            ]
         );
     }
 
