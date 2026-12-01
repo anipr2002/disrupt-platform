@@ -7,7 +7,7 @@ import { startTopicDrag } from "@/lib/dashboard/topic-drag";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeTopic, SourceKind } from "@/lib/live/bridge";
 import { type Connection, serverName } from "@/lib/live/connection";
-import { findTopics, rateTitle, rowFigure } from "@/lib/live/topics";
+import { findTopics, listTakes, rateTitle, rowFigure } from "@/lib/live/topics";
 import { MagnifierIcon } from "../icons/bulk/magnifier";
 import { FOCUS, NUMBER } from "../ui/styles";
 
@@ -24,8 +24,10 @@ export const TOPICS_ID = "bridge-topics";
 /**
  * Every topic the bridge offers, summoned from the left as in Foxglove: its name,
  * schema and rate, and why it cannot be read when it cannot. Searchable by name or
- * schema. While it is open every readable topic is taken, so each one's rate is known;
- * pressing one shows its latest message.
+ * schema. While it is open every readable light topic is taken, so each one's rate is
+ * known; pictures, video, clouds and other heavy topics show theirs only while a panel
+ * takes them, so counting them never takes bandwidth from what is shown. Pressing a
+ * topic shows its latest message.
  *
  * Only the rows on screen exist in the page, so a robot with hundreds of topics lists
  * as quickly as one with three.
@@ -74,17 +76,10 @@ export function TopicsPanel({
     };
   }, [link, open]);
 
-  // While open, the list takes every readable topic, as a panel takes its own, so each
-  // one's rate is known. A recording has no rates, only counts, so nothing is taken.
-  const taken = useMemo(
-    () =>
-      (topics ?? [])
-        .filter((t) => !t.problem)
-        .map((t) => t.topic)
-        .sort()
-        .join("\n"),
-    [topics],
-  );
+  // While open, the list takes every readable light topic, as a panel takes its own, so
+  // each one's rate is known; a heavy one only shows its rate while a panel takes it. A
+  // recording has no rates, only counts, so nothing is taken.
+  const taken = useMemo(() => listTakes(topics ?? []).join("\n"), [topics]);
   const takes = open && kind !== "files";
   useEffect(() => {
     if (!takes) return;

@@ -6,11 +6,14 @@ import {
   checkLabel,
   clockText,
   findTopics,
+  heavyKind,
   lastedText,
+  listTakes,
   problemCounts,
   problemWhen,
   rateText,
   rateTitle,
+  rowFigure,
 } from "./topics";
 
 const topic = (name: string, over: Partial<BridgeTopic> = {}): BridgeTopic => ({
@@ -94,6 +97,106 @@ describe("rateTitle", () => {
       "Not subscribed",
     );
     expect(rateTitle(topic("/a"))).toBe("30 messages received");
+  });
+
+  it("should say why a heavy topic's rate is not taken", () => {
+    expect(
+      rateTitle(
+        topic("/camera/rgb", {
+          schema: "sensor_msgs/msg/Image",
+          subscribed: false,
+        }),
+      ),
+    ).toBe(
+      "Rate not taken: pictures are taken only while a panel shows them, so the list leaves the bridge's bandwidth to the panels",
+    );
+  });
+});
+
+describe("heavyKind", () => {
+  it("should find pictures, video, clouds, grids, meshes and sound however the source names them", () => {
+    for (const [schema, kind] of [
+      ["sensor_msgs/msg/Image", "Pictures"],
+      ["sensor_msgs/CompressedImage", "Pictures"],
+      ["foxglove.RawImage", "Pictures"],
+      ["foxglove_msgs::msg::CompressedImage", "Pictures"],
+      ["foxglove_msgs/msg/CompressedVideo", "Video"],
+      ["foxglove.CompressedVideo", "Video"],
+      ["sensor_msgs/msg/PointCloud2", "Point clouds"],
+      ["foxglove.PointCloud", "Point clouds"],
+      ["nav_msgs/msg/OccupancyGrid", "Grids"],
+      ["foxglove.Grid", "Grids"],
+      ["shape_msgs/msg/Mesh", "Meshes"],
+      ["foxglove.RawAudio", "Audio"],
+      ["audio_common_msgs/msg/AudioData", "Audio"],
+    ] as const) {
+      expect(heavyKind(schema), schema).toBe(kind);
+    }
+  });
+
+  it("should leave poses, numbers, scans, markers, logs and transforms light", () => {
+    for (const schema of [
+      "geometry_msgs/msg/PoseStamped",
+      "std_msgs/msg/Float64",
+      "std_msgs/msg/String",
+      "std_msgs/msg/UInt8MultiArray",
+      "sensor_msgs/msg/LaserScan",
+      "sensor_msgs/msg/CameraInfo",
+      "sensor_msgs/msg/NavSatFix",
+      "visualization_msgs/msg/MarkerArray",
+      "foxglove.SceneUpdate",
+      "rcl_interfaces/msg/Log",
+      "tf2_msgs/msg/TFMessage",
+      "",
+    ]) {
+      expect(heavyKind(schema), schema).toBeNull();
+    }
+  });
+});
+
+describe("listTakes", () => {
+  it("should take every readable light topic and no heavy one, by name", () => {
+    expect(
+      listTakes([
+        topic("/video/h264", { schema: "foxglove_msgs/msg/CompressedVideo" }),
+        topic("/fixture/pose", { schema: "geometry_msgs/msg/PoseStamped" }),
+        topic("/camera/rgb", { schema: "sensor_msgs/msg/Image" }),
+        topic("/broken", { problem: "no schema" }),
+        topic("/demo/sine", { schema: "std_msgs/msg/Float64" }),
+      ]),
+    ).toEqual(["/demo/sine", "/fixture/pose"]);
+  });
+});
+
+describe("rowFigure", () => {
+  const video = (over: Partial<BridgeTopic> = {}) =>
+    topic("/video/h264", {
+      schema: "foxglove_msgs/msg/CompressedVideo",
+      ...over,
+    });
+
+  it("should show a heavy topic's rate while a panel takes it", () => {
+    expect(rowFigure(video({ rateHz: 30 }), false, true)).toBe("30.0 Hz");
+  });
+
+  it("should show a dash, never a rate, for a heavy topic nothing takes", () => {
+    expect(
+      rowFigure(video({ subscribed: false, rateHz: null }), false, true),
+    ).toBe("—");
+  });
+
+  it("should show nothing for a light topic not taken yet, or while not connected", () => {
+    expect(
+      rowFigure(topic("/a", { subscribed: false, rateHz: null }), false, true),
+    ).toBe("");
+    expect(rowFigure(video({ subscribed: false }), false, false)).toBe("");
+    expect(rowFigure(video(), false, false)).toBe("");
+  });
+
+  it("should show a recording's count, heavy or not", () => {
+    expect(
+      rowFigure(video({ messages: 1200, subscribed: false }), true, true),
+    ).toBe("1,200");
   });
 });
 

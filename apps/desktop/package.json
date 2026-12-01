@@ -23,6 +23,7 @@
     "bench:scene": "next build && playwright test -c playwright.scene-bench.config.ts",
     "bench:dashboard": "next build && playwright test -c playwright.dashboard-bench.config.ts",
     "bench:timeline": "playwright test -c playwright.timeline-bench.config.ts",
+    "bench:rates": "playwright test -c playwright.rates-bench.config.ts",
     "docs:shots": "playwright test -c playwright.docs.config.ts"
   },
   "dependencies": {

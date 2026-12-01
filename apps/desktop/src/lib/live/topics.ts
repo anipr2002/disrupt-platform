@@ -5,7 +5,87 @@
  */
 
 import { searchSignals } from "@/lib/workbench/search";
+import { AUDIO_SCHEMAS } from "@/panels/audio/audio";
+import { schemaIn } from "@/panels/describe";
+import { IMAGE_SCHEMAS } from "@/panels/image/image";
+import { VIDEO_SCHEMAS } from "@/panels/image/video";
 import type { BridgeProblem, BridgeTopic, ProblemLevel } from "./bridge";
+
+/** What a heavy topic carries, as its tooltip names it. */
+export type HeavyKind =
+  | "Pictures"
+  | "Video"
+  | "Point clouds"
+  | "Grids"
+  | "Meshes"
+  | "Audio";
+
+/**
+ * The schemas whose messages are bulk (Foxglove's that carry `bytes` of a picture,
+ * video, cloud, grid or sound, and their ROS counterparts), by what they carry. Each
+ * is a picture or a cloud at a camera's or a lidar's rate: tens of MB a second for one
+ * raw camera, where a pose or a number is a few KB.
+ */
+const HEAVY: readonly (readonly [HeavyKind, readonly string[]])[] = [
+  ["Pictures", [...IMAGE_SCHEMAS, "stereo_msgs/DisparityImage"]],
+  ["Video", [...VIDEO_SCHEMAS, "ffmpeg_image_transport_msgs/FFMPEGPacket"]],
+  [
+    "Point clouds",
+    [
+      "sensor_msgs/PointCloud2",
+      "sensor_msgs/PointCloud",
+      "foxglove.PointCloud",
+      "foxglove_msgs/PointCloud",
+      "foxglove.CompressedPointCloud",
+      "foxglove_msgs/CompressedPointCloud",
+    ],
+  ],
+  [
+    "Grids",
+    [
+      "nav_msgs/OccupancyGrid",
+      "map_msgs/OccupancyGridUpdate",
+      "grid_map_msgs/GridMap",
+      "foxglove.Grid",
+      "foxglove_msgs/Grid",
+      "foxglove.VoxelGrid",
+      "foxglove_msgs/VoxelGrid",
+    ],
+  ],
+  ["Meshes", ["shape_msgs/Mesh", "mesh_msgs/MeshGeometryStamped"]],
+  [
+    "Audio",
+    [
+      ...AUDIO_SCHEMAS,
+      "audio_common_msgs/AudioData",
+      "audio_common_msgs/AudioDataStamped",
+    ],
+  ],
+];
+
+/**
+ * What a topic of `schema` carries when it is too heavy to take only to know its rate,
+ * or null for a light one. Taking every camera and cloud of a bridge to count them
+ * starved video shown on the same bridge (`docs/learnings.md`, 2026-12-01).
+ */
+export function heavyKind(schema: string): HeavyKind | null {
+  for (const [kind, schemas] of HEAVY) {
+    if (schemaIn(schema, schemas)) return kind;
+  }
+  return null;
+}
+
+/**
+ * The topics the list takes while it is open, so each one's rate is known: those it
+ * can read, except heavy ones. A heavy topic's rate is known only while a panel takes
+ * it, and then costs nothing more.
+ */
+export function listTakes(topics: readonly BridgeTopic[]): string[] {
+  return topics
+    .filter((t) => !t.problem && heavyKind(t.schema) === null)
+    .map((t) => t.topic)
+    .sort();
+}
 
 /**
  * The topics matching `query` by name or schema, best first, found by uFuzzy; with
@@ -32,8 +112,10 @@ export function rateText(topic: BridgeTopic): string {
 
 /**
  * The figure at the end of a topic's row. A live source's rate only once it is known
- * and only while connected, so a row never shows a dash for "not asked" or an old
- * rate for a lost source; a recording's message count, known at once from its summary.
+ * and only while connected, so a row never shows a dash for "not asked yet" or an old
+ * rate for a lost source; `—` for a heavy topic no panel takes, whose rate the list
+ * does not take ([`listTakes`]); a recording's message count, known at once from its
+ * summary.
  */
 export function rowFigure(
   topic: BridgeTopic,
@@ -41,7 +123,8 @@ export function rowFigure(
   connected: boolean,
 ): string {
   if (files) return topic.messages.toLocaleString("en-US");
-  if (!connected || !topic.subscribed) return "";
+  if (!connected) return "";
+  if (!topic.subscribed) return heavyKind(topic.schema) === null ? "" : "—";
   if (topic.rateHz !== null) return `${topic.rateHz.toFixed(1)} Hz`;
   return topic.messages === 0 ? "none yet" : "< 0.2 Hz";
 }
@@ -49,8 +132,12 @@ export function rowFigure(
 /** Why a rate is not shown, for its tooltip. */
 export function rateTitle(topic: BridgeTopic): string {
   if (topic.problem) return `Cannot be read: ${topic.problem}`;
-  if (!topic.subscribed)
+  if (!topic.subscribed) {
+    const heavy = heavyKind(topic.schema);
+    if (heavy !== null)
+      return `Rate not taken: ${heavy.toLowerCase()} are taken only while a panel shows them, so the list leaves the bridge's bandwidth to the panels`;
     return "Not subscribed: taken while a panel shows it or this list is open";
+  }
   return `${topic.messages} messages received`;
 }
 
