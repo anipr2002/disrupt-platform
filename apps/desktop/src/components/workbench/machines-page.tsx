@@ -574,12 +574,17 @@ function Row({
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {row.reach === "config" && row.title === row.id ? (
-            // A file's name stays whole; its folder gives way first.
+            // A file's name stays whole; its folder gives way first. The two parts are
+            // flex items, which an accessible name would part with a space, so the path
+            // is said once, whole.
             <span title={row.id} className="flex min-w-0 font-medium">
-              <span className="truncate text-zinc-500">
+              <span className="sr-only">{row.id}</span>
+              <span aria-hidden="true" className="truncate text-zinc-500">
                 {pathParts(row.id).folder}
               </span>
-              <span className="shrink-0">{pathParts(row.id).name}</span>
+              <span aria-hidden="true" className="shrink-0">
+                {pathParts(row.id).name}
+              </span>
             </span>
           ) : (
             <span className="truncate font-medium">{row.title}</span>

@@ -5293,3 +5293,33 @@ hours took two cores.
   viam-server (stopped when the app's end of its standard input closes). `docker rm -f`
   by the container's name (`disrupt-bridge-<port>`) is also run on stop, and before a
   start, in case an app that died left one holding the port.
+
+## 2026-12-01: merging the assistant with ranges and the platform
+
+- Two checkouts must not share a build folder (`CARGO_TARGET_DIR`). A second checkout
+  of the same workspace built into the first's `target/` replaced the workspace's own
+  crates there, and the first then compiled its `disrupt-datalink` against the other
+  checkout's `disrupt-live` and `disrupt-agent`, which lacked what it used: Cargo keys
+  path crates by their place in the workspace, not by folder, and judges them fresh by
+  the files' times, which were newer in the fresh checkout. Touching the first's sources
+  made it build its own again. sccache already shares what can safely be shared.
+- foxglove_bridge on Noetic in `scripts/ros/` stopped accepting connections after 21
+  hours up ("handle_read_handshake error … End of File"), its container marked
+  unhealthy, and every ROS test failed at `docker compose up`. Restarting it fixed
+  that; Noetic's rosbridge, joined to that master, had to be restarted after it.
+- Disk had fallen to 3.5 GB free with thirteen finished checkouts' build folders kept;
+  removing them gave 68 GB.
+- A test that moves the pointer to a fraction of the canvas's width must round it:
+  WebKit hands the page whole pixels, and once zoomed a quarter pixel was 4.4 ms on
+  the timeline, beyond the 1 ms the zoom test allows.
+- `playwright.live.config.ts` did not ask for reduced motion, as the main suite does, so
+  a label through `MorphLabel` (torph) read as its text twice there ("MuteMute": torph's
+  hidden whole copy and its letters). It asks now.
+- A label split into flex items (a file's folder and name, so the folder gives way
+  first) is read with a space between them, since flex items are blocks to an
+  accessible name: "…/ machine.json". The row says the path once to assistive
+  technology and hides the two parts.
+- Under the ROS containers' stress nodes (OrbStack at 180 % CPU, load average 20) the
+  full end-to-end suite failed three different timing-bound tests on each of two runs,
+  each passing alone, and `machine.spec.ts`, which is serial, skipped the rest of
+  itself after any one. Run alone at a load of about 6 it passed all 115.

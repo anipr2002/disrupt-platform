@@ -35,6 +35,8 @@ export default defineConfig({
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: "retain-on-failure",
+    // As the main suite: labels that morph are plain text, and nothing waits on motion.
+    contextOptions: { reducedMotion: "reduce" },
   },
   projects: [
     {
