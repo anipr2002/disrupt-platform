@@ -5323,3 +5323,35 @@ hours took two cores.
   full end-to-end suite failed three different timing-bound tests on each of two runs,
   each passing alone, and `machine.spec.ts`, which is serial, skipped the rest of
   itself after any one. Run alone at a load of about 6 it passed all 115.
+
+## 2026-12-02: first tracks from a server without reading the file
+
+- A remote MCAP's message indexes are now read exactly, by the ranges its chunk index
+  gives, joined within 8 KiB, up to 200 to a request as HTTP multi-range
+  (`multipart/byteranges`, RFC 9110 §14.6), several requests at once. A server that sends
+  the whole file or one range for several (S3 and GCS do) is asked for one range a
+  request from then on, the whole-file answer left unread. The platform server answers
+  several ranges in one answer. Opening asks for 64 KiB, not a 1 MiB page, and fetches an
+  MCAP's footer and summary exactly.
+- First tracks of the 1.00 GB benchmark recording from the platform: 954 MB in 908
+  requests and 382 s at 20 Mbps (20 ms a request) before; 1.57 MB in 8 requests and
+  0.77 s after (open 0.99 s → 0.15 s). Loopback 426 ms → 38 ms. Reading topics after
+  opening unchanged (a second of every topic 2.1–2.2 s at 20 Mbps, the same bytes).
+- A plain 94 MB remote MCAP at 20 Mbps: every message's time 35.7 s and 89 MB before;
+  0.23 s in one request from a server that answers several ranges, 0.36 s in 87 from one
+  that does not. Open 965 ms → 110 ms.
+- The message-index object beside each recording was not built: multi-range comes within
+  a round trip of it with no upload step, migration or route outside Foxglove's API, and
+  serves any HTTP host. It pays once the bucket is S3, where the server's multipart answer
+  costs one bucket GET per part and presigned links reach a store without multi-range
+  (about 1,300 requests for the benchmark recording).
+- Matching the parts a server sent to the ranges asked for was first written as every
+  part against every range, which grows with the square of the chunks: harmless at 1,300,
+  about a billion comparisons for a 25 GB recording in MCAP's default 768 KiB chunks. It
+  is found by halving now. Watch for the same shape wherever per-chunk work is matched.
+- The chunk index's `message_index_offsets` give each channel's exact message count per
+  chunk (the gap between offsets, less the record's 15 bytes, over 16), with no further
+  read: a coarse timeline before any index arrives. Not used yet.
+- The timeline's `times_in_order` reads 64 chunks a request, one batch after another:
+  about 21 round trips for the benchmark recording, roughly 0.4 s more at 20 ms latency.
+  Not measured yet.
