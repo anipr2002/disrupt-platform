@@ -101,10 +101,12 @@ fn recordings_should_be_listed_by_device_and_by_time() {
         sort_order: Some(SortOrder::Desc),
         ..RecordingQuery::default()
     });
-    // From half an hour in to an hour and a half in: only the second has data then.
-    let second_hour = paths(RecordingQuery {
-        start: Some("2025-11-24T16:30:00Z".into()),
+    // From five seconds into the first, which runs ten, to half an hour past the start
+    // of the second: both have data then, the third none.
+    let overlapping = paths(RecordingQuery {
+        start: Some("2025-11-24T16:00:05Z".into()),
         end: Some("2025-11-24T17:30:00Z".into()),
+        sort_by: Some("start".into()),
         ..RecordingQuery::default()
     });
     let by_device_id = paths(RecordingQuery {
@@ -114,7 +116,7 @@ fn recordings_should_be_listed_by_device_and_by_time() {
 
     assert_eq!(rover_1, ["a.mcap", "c.mcap"]);
     assert_eq!(newest_first, ["c.mcap", "b.mcap", "a.mcap"]);
-    assert_eq!(second_hour, ["b.mcap"]);
+    assert_eq!(overlapping, ["a.mcap", "b.mcap"]);
     assert_eq!(by_device_id, ["b.mcap"]);
 }
 

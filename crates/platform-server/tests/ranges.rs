@@ -156,12 +156,20 @@ fn a_range_longer_than_one_read_should_be_streamed_whole() {
         .1
         .to_owned();
 
-    let answer = request(server.address, "GET", &path, &[("Range", "bytes=1-")], b"");
+    // Short of the end, so a piece read past the range would show.
+    let last = bytes.len() - 1000;
+    let answer = request(
+        server.address,
+        "GET",
+        &path,
+        &[("Range", &format!("bytes=1-{last}"))],
+        b"",
+    );
 
     assert_eq!(answer.status, 206);
-    assert_eq!(answer.body.len(), bytes.len() - 1);
+    assert_eq!(answer.body.len(), last);
     assert!(
-        answer.body == bytes[1..],
+        answer.body == bytes[1..=last],
         "the streamed bytes differ from the file's"
     );
 }
