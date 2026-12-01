@@ -24,6 +24,9 @@ old one through; do not rewrite history.
 | 2026-11-29 | "Foxglove" means current Foxglove: OMG IDL is matched to `@foxglove/omgidl-serialization` 1.2.5 (defaults for absent mutable members, the missing tail of an appendable struct left out), not 1.0.3, which the last open-source app shipped | Owner's decision |
 | 2026-11-29 | Deprecated FlatBuffers fields are shown, with their defaults, as Foxglove shows them | Owner's decision |
 | 2026-11-29 | Raw Messages lists fields in the schema's own order, not Foxglove's per-format orders (protobufjs's repeated fields first, FlatBuffers by name) | Owner's decision: no message path depends on order |
+| 2026-12-01 | The app reaches the platform's server through the engine, never from the window | The window's security policy stays as it is, and the engine already reads remote MCAPs by range (`crates/files`) |
+| 2026-12-01 | Until sign-in exists the platform's server listens on loopback only and refuses requests carrying an `Origin` or a non-loopback `Host` | A server with no sign-in must not be reachable from another computer, nor from a web page through the browser |
+| 2026-12-01 | Recordings are kept as uploaded and read in place by range; `/recordings/{id}/bytes/{name}` is ours, where Foxglove serves a signed link on another host | One route serves a folder bucket now; on S3 the stream link becomes a presigned bucket URL, so bytes never pass through the server |
 
 ## Open
 

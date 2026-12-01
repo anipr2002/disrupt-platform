@@ -5159,3 +5159,14 @@ hours took two cores.
   of re-exports was kept whole too. One module per icon, imported icon by icon, gave the
   main screen the 28 it shows (scripts 1,265.7 → 1,243.8 KB). The limit was crossed on
   2026-11-30 by Home's three ways in and the Add panel menu's icons.
+
+## 2026-12-01: the platform's first slice
+
+- Uploading and indexing a 1.00 GB MCAP took 1.37 s (735 MB/s, debug build, loopback);
+  listing recordings 0.33 ms; opening one from the server 2.6 ms against 0.4 ms from disk.
+- First tracks from the server read 958 MB of the 1 GB file: `crates/files` fetches each
+  chunk's message index through 1 MiB pages, and chunks sit less than a page apart, so
+  nearly every page comes over. 381 ms on loopback, about 6 minutes at 20 Mbps. Before
+  recordings come from a server over a real network, either the server keeps all message
+  indexes as one object beside each recording, or `crates/files` reads small ranges
+  exactly (the platform's slice 2).

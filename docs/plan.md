@@ -132,7 +132,7 @@ here first, with the reason.
   says where it is, since viam-server's own fakes move nothing; and an
   access service that serves the machine's log and configuration file, which the
   stock API cannot.
-- **Data platform** (not built yet). The open equivalent of Foxglove's paid platform:
+- **Data platform** (started 2026-12-01: `plan/f6-data-platform.md`). The open equivalent of Foxglove's paid platform:
   a server the user runs, recordings in a bucket they choose, a catalogue in PostgreSQL
   or SQLite, sign-in through Better Auth, an index read from each MCAP file's summary, and an agent on each robot that
   uploads. Accounts and shared state for teams live here too, and a gateway that robots

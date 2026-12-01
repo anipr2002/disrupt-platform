@@ -372,3 +372,6 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
   sideways; check it in WebKitGTK.
 - User scripts' `blob:` workers, with `eval` and `importScripts` blocked inside them, were
   checked in macOS WebKit only; check them on WebKitGTK and in a production build.
+- The platform's server stages uploads in its folder bucket and renames them through
+  `object_store`; check that on Linux, and the live spec's spawning of
+  `target/debug/disrupt-platform`.
