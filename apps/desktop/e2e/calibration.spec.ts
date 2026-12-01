@@ -483,11 +483,14 @@ test("takes turns with build mode and move mode, keeping its pictures", async ({
   await expect(found(page)).toHaveAttribute("data-found", "54", {
     timeout: 30_000,
   });
-  await page.getByTestId("calibration-take").click({ force: true });
-  await expect(page.getByTestId("calibration-count")).toHaveAttribute(
-    "data-count",
-    "1",
-  );
+  // Take works only while the board is seen in the newest look; under load a look
+  // can fail and leave it unseen for a moment, when the press does nothing.
+  const count = page.getByTestId("calibration-count");
+  await expect(async () => {
+    if ((await count.getAttribute("data-count")) === "0")
+      await page.getByTestId("calibration-take").click({ force: true });
+    await expect(count).toHaveAttribute("data-count", "1", { timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
 
   // Move mode puts the panel away, and Calibrate brings it back as it was.
   await page.getByTestId("scene-view").focus();
