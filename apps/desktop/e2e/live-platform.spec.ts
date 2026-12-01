@@ -86,14 +86,17 @@ test("a server's recordings are listed by device, and one opens read from the se
   await expect(row(page, first)).toBeVisible();
   await expect(row(page, second)).toBeVisible();
   await expect(row(page, second)).toContainText("platform-rover-2.mcap");
-  await expect(row(page, second)).toContainText(/rover-2 · 19 s · [\d.]+ kB/);
+  await expect(row(page, second)).toContainText(/rover-2 · 20 s · [\d.]+ kB/);
   await expect(page.getByText("There is no sign-in yet")).toBeVisible();
+
+  await page.screenshot({ path: "test-results/live-platform-list.png" });
 
   await page.getByTestId("server-device").click();
   await page.getByRole("option", { name: "rover-2" }).click();
   await expect(row(page, first)).toHaveCount(0);
   await expect(page.getByTestId("server-row")).toHaveCount(1);
-  await page.screenshot({ path: "test-results/live-platform-list.png" });
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/live-platform-device.png" });
 
   await row(page, second).click();
 

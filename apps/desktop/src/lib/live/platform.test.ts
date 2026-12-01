@@ -86,6 +86,15 @@ describe("rfc3339Ns", () => {
     );
   });
 
+  it("reads a shorter fraction as tenths, hundredths and so on", () => {
+    expect(rfc3339Ns("2023-04-06T09:15:30.5Z")).toBe(
+      1_680_772_530_500_000_000n,
+    );
+    expect(rfc3339Ns("2023-04-06T09:15:30.250Z")).toBe(
+      1_680_772_530_250_000_000n,
+    );
+  });
+
   it("reads a whole second and an offset", () => {
     expect(rfc3339Ns("2023-04-06T09:15:30Z")).toBe(1_680_772_530_000_000_000n);
     expect(rfc3339Ns("2023-04-06T11:15:30+02:00")).toBe(
