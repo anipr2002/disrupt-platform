@@ -1,0 +1,31 @@
+//! The data platform's API, as the server (`disrupt-platform-server`) serves it and the
+//! app reaches it: its resources, named and shaped as Foxglove's API names and shapes
+//! them (<https://docs.foxglove.dev/api>), so scripts written against Foxglove's port with
+//! little change; and [`Client`], which reaches a server from threads that may block.
+//!
+//! Times travel as Foxglove's do: RFC 3339 in UTC with up to nine digits of fractions,
+//! `2023-04-06T18:27:45.876543210Z`. Only what the server serves so far is here:
+//! recordings, devices, topics, uploads and the link a recording is read from. Every
+//! route is under `/v1`, as Foxglove's are.
+//!
+//! A recording is read in place, by range requests, as `disrupt-files` reads any MCAP
+//! file over HTTP: [`Client::stream_link`] asks the server where (Foxglove's
+//! `POST /data/stream`), and the answer is opened like any URL of a recording.
+//!
+//! There is no sign-in yet: a server answers only on its own computer until there is.
+
+mod client;
+mod types;
+
+pub use client::{Client, ClientError, normalise_address};
+pub use types::{
+    ApiError, Device, DeviceSummary, ImportStatus, Link, NewDevice, Recording, RecordingQuery,
+    SortOrder, StreamRequest, Topic, TopicQuery, UploadRequest,
+};
+
+/// Where a server listens unless told otherwise.
+pub const DEFAULT_ADDRESS: &str = "http://127.0.0.1:4890";
+
+/// The most items one listing returns, as Foxglove's API allows; asking for more is an
+/// error.
+pub const MOST_LISTED: u32 = 2000;

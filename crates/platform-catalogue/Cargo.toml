@@ -1,0 +1,18 @@
+[package]
+name = "disrupt-platform-catalogue"
+description = "The data platform's catalogue: devices, uploads, and recordings with the index read from each MCAP file's summary, in SQLite."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# IDs and upload links are random.
+getrandom.workspace = true
+# SQLite built in, the same as `disrupt-files` reads ROS 2 bags with, so nothing has to be
+# installed and nothing new is compiled.
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
