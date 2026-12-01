@@ -389,9 +389,16 @@ test("a goal set again while one is being planned shows only the newer plan", as
   // Dragged again at once, before the first plan has come back.
   await dragGoal(page, 0, 60);
 
-  await expect(goalCard(page)).toHaveAttribute("data-state", "planned", {
-    timeout: 30_000,
-  });
+  await expect
+    .poll(
+      async () =>
+        `${await goalCard(page).getAttribute("data-state")}: ${await page
+          .getByTestId("move-goal-said")
+          .textContent()
+          .catch(() => "")}`,
+      { timeout: 30_000 },
+    )
+    .toMatch(/^planned/);
   const number = Number(await panel(page).getAttribute("data-plan"));
   const plan = await engine((link) => link.planned(number));
   // Not the older goal's plan, which is 60 mm away.
