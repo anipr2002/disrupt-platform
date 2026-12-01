@@ -129,6 +129,17 @@ impl Disk {
         }
     }
 
+    /// Reads `len` bytes at `offset`, as [`Disk::read_many`] reads each of several: over
+    /// HTTP, exactly those bytes, not the pages that hold them. For what is read once,
+    /// such as an index at the end of a file. Blocks.
+    pub(crate) fn read_exactly(&self, offset: u64, len: u64) -> Result<Vec<u8>, FileError> {
+        Ok(self
+            .read_many(&[(offset, len)])?
+            .into_iter()
+            .next()
+            .unwrap_or_default())
+    }
+
     /// Fills `buf` with the bytes at `offset`, which the caller has checked are in the
     /// file. Blocks.
     fn read_into(&self, offset: u64, buf: &mut [u8]) -> Result<(), FileError> {

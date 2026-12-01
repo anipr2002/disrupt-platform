@@ -330,10 +330,14 @@ fn every_time_should_be_read_in_one_request_of_only_the_message_indexes_when_ser
     let summary = mcap::Summary::read(&bytes)
         .expect("a summary")
         .expect("one is there");
+    // Those wholly within the first 64 KiB came when the file was opened.
     let index_bytes: u64 = summary
         .chunk_indexes
         .iter()
-        .map(|c| c.message_index_length)
+        .filter_map(|c| {
+            let offset = *c.message_index_offsets.values().min()?;
+            (offset + c.message_index_length > 64 * 1024).then_some(c.message_index_length)
+        })
         .sum();
     let on_disk =
         Recording::open(file(server.folder.path(), "local.mcap", &bytes)).expect("opened");

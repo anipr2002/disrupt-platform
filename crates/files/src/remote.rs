@@ -11,9 +11,10 @@
 //! connection and fell to half speed on a 20 Mbps link. The cache keeps at most
 //! [`Http::cache`] bytes, dropping the pages used longest ago.
 //!
-//! The first request asks for the first page, which also says how long the file is. A
-//! server must serve parts of files (range requests, answering `206 Partial Content`); a
-//! file no longer than a page may come whole. Each answer says how long the whole file
+//! The first request asks for the first page or the first [`HEAD`] bytes, whichever is
+//! less, which also says how long the file is, and they are kept for reading the start of
+//! the file. A server must serve parts of files (range requests, answering `206 Partial
+//! Content`); a file no longer than a page may come whole. Each answer says how long the whole file
 //! is, and a file whose length changes while it is read is refused.
 //!
 //! Many small, scattered parts of a file, such as the message indexes after each of an
@@ -33,6 +34,9 @@ use rayon::prelude::*;
 
 use crate::FileError;
 
+/// The most the first request asks for: enough for any format's first records, and a
+/// fortieth of a second at 20 Mbps where a page of 1 MiB takes almost half a second.
+pub(crate) const HEAD: u64 = 64 << 10;
 /// Parts of a file at most this far apart are read as one range, the bytes between them
 /// with them: a few milliseconds at 20 Mbps, less than a request costs.
 pub(crate) const GAP: u64 = 8 << 10;
@@ -82,6 +86,8 @@ pub(crate) struct Remote {
     len: u64,
     pages: Mutex<Pages>,
     arrived: Condvar,
+    /// The first bytes of the file, as the first request brought them.
+    head: Arc<[u8]>,
     /// Whether the server answers several ranges in one request: `MULTI_*`.
     multi: AtomicU8,
 }
@@ -140,8 +146,8 @@ struct Answer {
 }
 
 impl Remote {
-    /// Opens the file at `url`, fetching its first page, which also says how long it is.
-    /// Blocks.
+    /// Opens the file at `url`, fetching its first page or first [`HEAD`] bytes, whichever
+    /// is less, which also says how long it is. Blocks.
     pub(crate) fn open(url: &str, options: &Http) -> Result<Self, FileError> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(options.timeout))
@@ -157,12 +163,19 @@ impl Remote {
             len: 0,
             pages: Mutex::new(Pages::default()),
             arrived: Condvar::new(),
+            head: Arc::from(Vec::new()),
             multi: AtomicU8::new(MULTI_UNKNOWN),
         };
-        let first = remote.request(0, page - 1, None)?;
+        let first = remote.request(0, page.min(HEAD) - 1, None, page)?;
         remote.len = first.len;
-        let pages = remote.pages(&first.bytes);
+        // Whole pages are kept as pages, and so is all of a file that came whole.
+        let whole = len_of(&first.bytes) == first.len;
+        let mut pages = remote.pages(&first.bytes);
+        if !whole {
+            pages.retain(|bytes| len_of(bytes) == page);
+        }
         remote.store(0, &pages);
+        remote.head = Arc::from(first.bytes);
         Ok(remote)
     }
 
@@ -179,9 +192,15 @@ impl Remote {
     }
 
     /// Asks for the bytes from `first` to `last`, both included. A server that does not
-    /// serve ranges may send the whole file, if it is no longer than was asked for; `len`
+    /// serve ranges may send the whole file, if it is no longer than `whole` bytes; `len`
     /// is the file's length as known, which the answer must agree with. Blocks.
-    fn request(&self, first: u64, last: u64, len: Option<u64>) -> Result<Answer, FileError> {
+    fn request(
+        &self,
+        first: u64,
+        last: u64,
+        len: Option<u64>,
+        whole: u64,
+    ) -> Result<Answer, FileError> {
         let mut response = self
             .agent
             .get(&self.url)
@@ -199,6 +218,7 @@ impl Remote {
         };
         let content_range = header("content-range");
         let most = last - first + 1;
+        let whole_most = whole.max(most);
         let answer = match status {
             206 => {
                 let (start, end, total) = content_range
@@ -233,7 +253,7 @@ impl Remote {
                 let bytes = response
                     .body_mut()
                     .with_config()
-                    .limit(most)
+                    .limit(whole_most)
                     .read_to_vec()
                     .map_err(|_| whole())?;
                 let len = bytes.len() as u64;
@@ -296,6 +316,13 @@ impl Remote {
         if len == 0 {
             return Ok(Vec::new());
         }
+        if let Some(bytes) = usize::try_from(offset)
+            .ok()
+            .zip(usize::try_from(len).ok())
+            .and_then(|(from, len)| self.head.get(from..from.checked_add(len)?))
+        {
+            return Ok(bytes.to_vec());
+        }
         let first = offset / self.page;
         let last = (offset + len - 1) / self.page;
         let mut got: Vec<Option<Arc<[u8]>>> = vec![None; (last - first + 1) as usize];
@@ -320,12 +347,9 @@ impl Remote {
                 }
             }
             for &(from, to) in &runs {
+                let (start, end) = (from * self.page, ((to + 1) * self.page).min(self.len) - 1);
                 let fetched = self
-                    .request(
-                        from * self.page,
-                        ((to + 1) * self.page).min(self.len) - 1,
-                        Some(self.len),
-                    )
+                    .request(start, end, Some(self.len), end - start + 1)
                     .map(|answer| {
                         let pages = self.pages(&answer.bytes);
                         for (n, page) in (from..).zip(&pages) {
@@ -392,6 +416,31 @@ impl Remote {
     /// as one range, and up to [`MOST_RANGES`] ranges in one request while the server
     /// answers them so, those requests made at once. Answers in the order asked. Blocks.
     pub(crate) fn read_ranges(&self, wanted: &[(u64, u64)]) -> Result<Vec<Vec<u8>>, FileError> {
+        // What the first request brought, which is all of a file that came whole, is not
+        // asked for again.
+        let head = Part {
+            first: 0,
+            bytes: Arc::clone(&self.head),
+        };
+        let fetch: Vec<(u64, u64)> = wanted
+            .iter()
+            .filter(|&&(offset, len)| head.cut(offset, len).is_none())
+            .copied()
+            .collect();
+        let mut fetched = self.fetch_ranges(&fetch)?.into_iter();
+        wanted
+            .iter()
+            .map(|&(offset, len)| match head.cut(offset, len) {
+                Some(bytes) => Ok(bytes),
+                None => fetched.next().ok_or_else(|| {
+                    self.error("the server sent less of the file than it says it holds")
+                }),
+            })
+            .collect()
+    }
+
+    /// Reads each of `wanted` from the server, as [`Remote::read_ranges`] says. Blocks.
+    fn fetch_ranges(&self, wanted: &[(u64, u64)]) -> Result<Vec<Vec<u8>>, FileError> {
         let spans = spans(wanted, GAP);
         let mut got: Vec<Option<Part>> = vec![None; spans.len()];
         if self.multi.load(Ordering::Relaxed) != MULTI_NO {
@@ -414,7 +463,7 @@ impl Remote {
             .par_iter()
             .map(|&i| {
                 let (first, last) = spans[i];
-                let answer = self.request(first, last, Some(self.len))?;
+                let answer = self.request(first, last, Some(self.len), last - first + 1)?;
                 Ok((
                     i,
                     Part {
@@ -445,7 +494,7 @@ impl Remote {
     /// as any range is. Blocks.
     fn request_many(&self, spans: &[(u64, u64)]) -> Result<Vec<Part>, FileError> {
         if let [(first, last)] = spans {
-            let answer = self.request(*first, *last, Some(self.len))?;
+            let answer = self.request(*first, *last, Some(self.len), last - first + 1)?;
             return Ok(vec![Part {
                 first: *first,
                 bytes: Arc::from(answer.bytes),
