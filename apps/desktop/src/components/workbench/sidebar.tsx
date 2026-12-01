@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { type ComponentType, useEffect, useRef } from "react";
+import { type ComponentType, type ReactNode, useEffect, useRef } from "react";
 import type { RecordingStatus } from "@/lib/datalink/client";
 import { connectedWords } from "@/lib/workbench/agents";
 import { elapsedText } from "@/lib/workbench/recordings";
@@ -48,6 +48,8 @@ interface Props {
   recording: RecordingStatus | null;
   /** `2 failing` beside the open machine's name, when viam-server says so. */
   failing?: string | null;
+  /** Shown at the foot, below the places: the app's update, when one is ready. */
+  footer?: ReactNode;
 }
 
 /** Whether a section is the open machine's, whose name may carry `failing`. */
@@ -69,6 +71,7 @@ export function Sidebar({
   agents,
   recording,
   failing = null,
+  footer = null,
 }: Props) {
   return (
     <nav
@@ -116,6 +119,7 @@ export function Sidebar({
           </ul>
         </section>
       ))}
+      {footer && <div className="mt-auto">{footer}</div>}
     </nav>
   );
 }

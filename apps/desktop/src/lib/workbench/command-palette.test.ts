@@ -757,6 +757,7 @@ describe("runCommand", () => {
       source: vi.fn(),
       live: vi.fn(),
       shortcuts: vi.fn(),
+      update: vi.fn(),
     } satisfies Handlers;
     return { on, layout: () => shown };
   };
@@ -833,6 +834,7 @@ describe("runCommand", () => {
       [{ kind: "show-topic", topic: "/odom" }],
     ],
     [{ kind: "shortcuts" }, "shortcuts", []],
+    [{ kind: "update" }, "update", []],
   ])("runs %o through %s", (command, handler, args) => {
     const { on } = handlers();
 
@@ -1065,5 +1067,24 @@ describe("the shortcuts item", () => {
 
     expect(item.shortcut).toBe("?");
     expect(item.command).toEqual({ kind: "shortcuts" });
+  });
+});
+
+describe("the update item", () => {
+  it("offers to restart into a release downloaded and installable now", () => {
+    const item = find(
+      paletteItems(state({ update: "0.2.0" })),
+      "Restart to update to 0.2.0",
+    );
+
+    expect(item.command).toEqual({ kind: "update" });
+  });
+
+  it("is not offered with no release, or while restarting must wait", () => {
+    const verbs = paletteItems(state({ update: null })).map((i) => i.verb);
+
+    expect(verbs.some((verb) => verb.startsWith("Restart to update"))).toBe(
+      false,
+    );
   });
 });

@@ -18,18 +18,21 @@ disrupt-machine.workspace = true
 disrupt-recorder.workspace = true
 getrandom.workspace = true
 serde.workspace = true
+# Tauri's generated context reads the plugins' settings in `tauri.conf.json` as JSON.
+serde_json.workspace = true
 tauri = { version = "2", features = [] }
 # The system's file dialog, to choose recordings to open.
 tauri-plugin-dialog = "2"
 # Writing a file only where the save dialog was told to, as Export layout does: the
 # window cannot download.
 tauri-plugin-fs = "2"
+# Updates: each release's signed bundle, found through `latest.json` on GitHub's
+# releases, checked against the key in `tauri.conf.json`, and the restart that runs it.
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

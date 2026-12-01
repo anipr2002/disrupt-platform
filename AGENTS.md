@@ -23,6 +23,8 @@ whose machines remain one of its sources.
 - [docs/robot-setup.md](docs/robot-setup.md): putting viam-server and Disrupt's module
   on a robot's Linux computer from a local configuration file, reaching it over the
   network, and what was measured over a link like Wi-Fi.
+- [docs/releasing.md](docs/releasing.md): releasing the desktop app from a version tag,
+  how installed copies find and install updates, and the keys that must not be lost.
 - [docs/user-docs.md](docs/user-docs.md): the documentation users read, which is a
   Mintlify site and not in this repository: who it is for, its pages, which code each
   page is checked against, and what is still to write.

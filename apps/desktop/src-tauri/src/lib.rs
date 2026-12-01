@@ -94,6 +94,11 @@ pub fn run() -> tauri::Result<()> {
         // Exported layouts are written to the place the save dialog was given, the only
         // place the window's capabilities let it write; the window cannot download.
         .plugin(tauri_plugin_fs::init())
+        // A new release is found, downloaded and checked against the updater key in
+        // `tauri.conf.json`; the window installs it and restarts only when the person
+        // asks and nothing that can move is connected (`lib/workbench/updates.ts`).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             // Each signal sizes its own history from its rate.
             let engine = Arc::new(Engine::new(1));
