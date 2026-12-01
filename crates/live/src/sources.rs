@@ -12,18 +12,28 @@ use serde_json::Value as Json;
 use crate::act::{Called, Parameter, Published, Stopped};
 use crate::checks::BridgeChecks;
 use crate::events::{self, Event, EventBook, EventError};
-use crate::files::{Files, Playback, PlaybackChange, PlayerStats};
+use crate::files::{Compare, Files, Playback, PlaybackChange, PlayerStats};
 use crate::live::{Live, Protocol};
 use crate::path;
 use crate::problems::Problem;
 use crate::processor::dispatch::Dispatch;
 use crate::processor::{Answer, Asked, Context, Make, Message, PROCESSORS, Panel, Processor};
 use crate::scripts::{self, ScriptMessage, ScriptOutput, Scripted};
-use crate::source::{Board, Feed, Recorded, SourceView};
+use crate::source::{Board, Compared, Feed, Recorded, SourceView};
 
 /// The name of the metadata record the app's own recordings say what they are of with
 /// (`disrupt_recorder`'s `ABOUT`), whose `machine` is the machine's address.
 const RECORDED_BY_THIS_APP: &str = "disrupt";
+
+/// The recordings of the slot whose topics are behind `prefix`: the first's for none.
+fn slot_of<'a>(recorded: &'a Recorded, prefix: &str) -> Vec<&'a disrupt_files::Recording> {
+    recorded
+        .files
+        .placings()
+        .filter(|(_, placing)| placing.prefix == prefix)
+        .map(|(recording, _)| recording)
+        .collect()
+}
 
 /// A recording's events, and what the data link needs to add the episodes of the
 /// machine it was made of.
@@ -190,6 +200,8 @@ pub struct Status {
     pub epoch: u64,
     /// For files, where playback is.
     pub playback: Option<Playback>,
+    /// The recordings compared with the files open, in their slots; none otherwise.
+    pub compared: Vec<Compared>,
     /// For a live source not connected: the attempts to reach it that failed since it
     /// was opened or lost, so a person can see it is still being tried.
     pub attempts: u32,
@@ -213,6 +225,7 @@ impl Status {
             problems: 0,
             epoch,
             playback: None,
+            compared: Vec::new(),
             attempts: 0,
             retry_ns: None,
         }
@@ -407,14 +420,28 @@ impl Sources {
     /// first, and starts at their beginning, paused. Opening reads only each file's
     /// index where it has one, on a blocking thread.
     pub async fn open_files(&self, paths: Vec<String>) -> Result<Status, LiveError> {
+        self.compare_files(paths, Vec::new()).await
+    }
+
+    /// Opens recordings as [`Sources::open_files`] does, with each of `others` compared
+    /// with them, as Foxglove's comparison mode does: in a slot of its own (B, C, …), its
+    /// topics behind `//B`, placed to start with the first and slid by its offset
+    /// (`Status::compared` says where). Opening the same ones again with another offset
+    /// slides them.
+    pub async fn compare_files(
+        &self,
+        paths: Vec<String>,
+        others: Vec<Compare>,
+    ) -> Result<Status, LiveError> {
         if paths.is_empty() {
             return Err(LiveError::Files("Choose at least one file to open".into()));
         }
         let opening = paths.clone();
-        let recorded = tokio::task::spawn_blocking(move || crate::files::open_recorded(&opening))
-            .await
-            .map_err(|error| LiveError::Worker(error.to_string()))?
-            .map_err(LiveError::Files)?;
+        let recorded =
+            tokio::task::spawn_blocking(move || crate::files::open_compared(&opening, &others))
+                .await
+                .map_err(|error| LiveError::Worker(error.to_string()))?
+                .map_err(LiveError::Files)?;
         {
             let mut current = lock(&self.hub.current);
             if let Some(old) = current.take() {
@@ -495,13 +522,13 @@ impl Sources {
         path::check(text, &references)
     }
 
-    /// The recordings open, their paths, and what their events are kept by.
+    /// The recordings open, their paths, and what the first's events are kept by.
     fn recording(&self) -> Result<(Arc<Recorded>, Vec<String>, String), LiveError> {
         match lock(&self.hub.current).as_ref() {
             Some(Current::Files(files)) => {
                 let recorded = Arc::clone(files.recorded());
                 let paths = files.paths().to_vec();
-                let key = events::recording_key(&recorded);
+                let key = events::recording_key(&slot_of(&recorded, ""));
                 Ok((recorded, paths, key))
             }
             Some(Current::Live(_)) => Err(LiveError::NotOffered(
@@ -512,17 +539,34 @@ impl Sources {
     }
 
     /// The events of the recordings open: those they carry in their metadata records,
-    /// then those made here, each by when it starts; and the machines the app's own
-    /// recordings say they were made of, for the episodes marked on them. Reads the
-    /// files' metadata records and the events file, so blocks.
+    /// then those made here, each by when it starts; a recording compared's in its slot,
+    /// on the first's clock. And the machines the first's own recordings say they were
+    /// made of, with its time, for the episodes marked on them. Reads the files' metadata
+    /// records and the events files, so blocks.
     pub fn events(&self) -> Result<RecordingEvents, LiveError> {
         let (recorded, _paths, key) = self.recording()?;
-        let records = recorded
-            .files
-            .metadata()
-            .map_err(|error| LiveError::Files(error.to_string()))?;
+        let read = |group: &[&disrupt_files::Recording]| {
+            let mut records = Vec::new();
+            for recording in group {
+                records.extend(
+                    recording
+                        .metadata()
+                        .map_err(|error| LiveError::Files(error.to_string()))?,
+                );
+            }
+            Ok::<_, LiveError>(records)
+        };
+        let first = slot_of(&recorded, "");
+        let records = read(&first)?;
         let mut all = events::in_metadata(&records);
         all.extend(self.hub.events.kept(&key)?);
+        for compared in &recorded.compared {
+            let group = slot_of(&recorded, &compared.prefix);
+            let place = |event: Event| event.placed(&compared.slot, compared.shift_ns);
+            all.extend(events::in_metadata(&read(&group)?).into_iter().map(place));
+            let kept = self.hub.events.kept(&events::recording_key(&group))?;
+            all.extend(kept.into_iter().map(place));
+        }
         all.sort_by_key(|event| (event.start_ns, event.end_ns));
         let machines = records
             .iter()
@@ -531,10 +575,9 @@ impl Sources {
             .collect::<BTreeSet<String>>()
             .into_iter()
             .collect();
-        let (start_ns, end_ns) = recorded
-            .time
-            .as_ref()
-            .map_or((0, 0), |time| (*time.start(), *time.end()));
+        let times = first.iter().filter_map(|r| r.summary().time.as_ref());
+        let start_ns = times.clone().map(|t| *t.start()).min().unwrap_or(0);
+        let end_ns = times.map(|t| *t.end()).max().unwrap_or(0);
         Ok(RecordingEvents {
             events: all,
             kept: self.hub.events.keeps(),

@@ -28,8 +28,9 @@ use std::sync::Arc;
 
 use disrupt_live::processor::Answer;
 use disrupt_live::{
-    Event, EventFrom, Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction, Protocol,
-    RecordingEvents, ScriptMessage, ScriptOutput, Sources, Status, Stopped, TopicInfo, Viewer,
+    Compare, Event, EventFrom, Kind, Parameter, Playback, PlaybackChange, Problem, ProblemAction,
+    Protocol, RecordingEvents, ScriptMessage, ScriptOutput, Sources, Status, Stopped, TopicInfo,
+    Viewer,
 };
 use disrupt_recorder::Recordings;
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,9 @@ pub(crate) enum Request {
         url: Option<String>,
         #[serde(default)]
         paths: Vec<String>,
+        /// Recordings to compare with `paths`, each in a slot of its own.
+        #[serde(default)]
+        compare: Vec<WireCompare>,
     },
     SourceClose {
         id: u32,
@@ -197,6 +201,15 @@ pub(crate) enum Request {
     },
 }
 
+/// A recording to compare, as it travels: its files, and how far it is slid from
+/// starting with the first, in nanoseconds as a decimal string, which may be negative.
+#[derive(Debug, Deserialize)]
+pub(crate) struct WireCompare {
+    paths: Vec<String>,
+    #[serde(default)]
+    offset_ns: Option<String>,
+}
+
 /// What a user script returned, as it travels: the log time as a decimal string, since
 /// JavaScript's numbers cannot hold every nanosecond.
 #[derive(Debug, Deserialize)]
@@ -304,6 +317,15 @@ fn status_reply(id: u32, status: &Status) -> Reply {
         "problems": status.problems,
         "epoch": status.epoch,
         "playback": status.playback.as_ref().map(playback_json),
+        "compared": status.compared.iter().map(|c| json!({
+            "slot": c.slot,
+            "prefix": c.prefix,
+            "paths": c.paths,
+            "offset_ns": c.offset_ns.to_string(),
+            "shift_ns": c.shift_ns.to_string(),
+            "start_ns": c.start_ns.to_string(),
+            "end_ns": c.end_ns.to_string(),
+        })).collect::<Vec<_>>(),
         "attempts": status.attempts,
         "retry_ns": status.retry_ns.map(|ns| ns.to_string()),
     }))
@@ -429,7 +451,18 @@ async fn answer_later(
             kind,
             url,
             paths,
+            compare,
         } => {
+            let mut others = Vec::with_capacity(compare.len());
+            for other in compare {
+                let Ok(offset_ns) = other.offset_ns.as_deref().unwrap_or("0").parse::<i64>() else {
+                    return error(Some(id), "offset_ns must be a whole number in a string");
+                };
+                others.push(Compare {
+                    paths: other.paths,
+                    offset_ns,
+                });
+            }
             let opened = match Kind::from_name(&kind) {
                 Some(Kind::Foxglove) => {
                     sources.connect(Protocol::Foxglove, url.as_deref().unwrap_or(""))
@@ -437,7 +470,7 @@ async fn answer_later(
                 Some(Kind::Rosbridge) => {
                     sources.connect(Protocol::Rosbridge, url.as_deref().unwrap_or(""))
                 }
-                Some(Kind::Files) => sources.open_files(paths).await,
+                Some(Kind::Files) => sources.compare_files(paths, others).await,
                 None => {
                     return error(
                         Some(id),
@@ -701,6 +734,7 @@ fn episodes_of(recordings: &Recordings, found: &RecordingEvents) -> Vec<Event> {
                 end_ns: u64::try_from(episode.t1_ns).unwrap_or(0),
                 metadata,
                 from: EventFrom::Episode,
+                slot: None,
             }
         })
         .collect()
@@ -715,6 +749,7 @@ fn event_json(event: &Event) -> Value {
         "end_ns": event.end_ns.to_string(),
         "metadata": event.metadata,
         "from": event.from.name(),
+        "slot": event.slot,
     })
 }
 

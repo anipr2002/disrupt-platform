@@ -26,11 +26,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use disrupt_files::{Channel, Http, Recording, Source, Topics};
+use disrupt_files::{Channel, Http, Placing, Recording, Source, Topics};
 
 use crate::problems::{Kind as ProblemKind, Level, Problem};
 use crate::processor::{Message, Why};
-use crate::source::{Feed, Recorded};
+use crate::source::{Compared, Feed, Recorded};
 use crate::sources::{Kind, State, Status, TopicInfo, lock, now_ns};
 use crate::topic::{SchemaRef, Topic};
 
@@ -79,9 +79,80 @@ pub struct PlaybackChange {
     pub range_ns: Option<Option<(u64, u64)>>,
 }
 
+/// A recording to compare with the first, as asked for: its files, and how far to slide
+/// it from starting when the first does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Compare {
+    /// Its files, opened as [`open_recorded`] opens the first's.
+    pub paths: Vec<String>,
+    /// How far later it is placed than starting with the first, in nanoseconds.
+    pub offset_ns: i64,
+}
+
 /// Opens each of `paths` (a file, a ROS 2 bag's folder, or an `http://`, `https://` or
 /// `file://` URL) as one source. Blocks.
+#[cfg(test)]
 pub(crate) fn open_recorded(paths: &[String]) -> Result<Recorded, String> {
+    open_compared(paths, &[])
+}
+
+/// Opens `paths` as [`open_recorded`] does, with each of `others` compared with it: in a
+/// slot of its own (B, C, …), its topics behind `//B`, its start placed on the first's
+/// and slid by its offset. Blocks.
+pub(crate) fn open_compared(paths: &[String], others: &[Compare]) -> Result<Recorded, String> {
+    let first = open_group(paths)?;
+    let start_of = |group: &[Recording]| {
+        let starts = group
+            .iter()
+            .filter_map(|r| r.summary().time.as_ref().map(|t| *t.start()));
+        let ends = group
+            .iter()
+            .filter_map(|r| r.summary().time.as_ref().map(|t| *t.end()));
+        (starts.min().unwrap_or(0), ends.max().unwrap_or(0))
+    };
+    let (first_start, _) = start_of(&first);
+    let mut groups = vec![(first, Placing::default())];
+    let mut compared = Vec::new();
+    for (i, other) in others.iter().enumerate() {
+        if other.paths.is_empty() {
+            return Err("Choose at least one file to compare".into());
+        }
+        let group = open_group(&other.paths)?;
+        let (start_ns, end_ns) = start_of(&group);
+        let shift = (i128::from(first_start) - i128::from(start_ns) + i128::from(other.offset_ns))
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+        let shift_ns = i64::try_from(shift).unwrap_or(0);
+        let slot = char::from(b'B' + u8::try_from(i.min(24)).unwrap_or(24)).to_string();
+        let prefix = format!("//{slot}");
+        compared.push(Compared {
+            slot,
+            prefix: prefix.clone(),
+            paths: other.paths.clone(),
+            offset_ns: other.offset_ns,
+            shift_ns,
+            start_ns,
+            end_ns,
+        });
+        groups.push((group, Placing { prefix, shift_ns }));
+    }
+    let files = Source::compared(groups);
+    let summary = files.summary();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for channel in &summary.channels {
+        if let Some(count) = channel.message_count {
+            *counts.entry(channel.channel.topic.clone()).or_default() += count;
+        }
+    }
+    Ok(Recorded {
+        time: summary.time.clone(),
+        counts,
+        files,
+        compared,
+    })
+}
+
+/// The recordings at `paths`, opened.
+fn open_group(paths: &[String]) -> Result<Vec<Recording>, String> {
     let mut recordings = Vec::new();
     for path in paths {
         let path = path.trim();
@@ -100,19 +171,7 @@ pub(crate) fn open_recorded(paths: &[String]) -> Result<Recorded, String> {
             recordings.push(Recording::open(&local).map_err(|e| e.to_string())?);
         }
     }
-    let files = Source::from(recordings);
-    let summary = files.summary();
-    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    for channel in &summary.channels {
-        if let Some(count) = channel.message_count {
-            *counts.entry(channel.channel.topic.clone()).or_default() += count;
-        }
-    }
-    Ok(Recorded {
-        time: summary.time.clone(),
-        counts,
-        files,
-    })
+    Ok(recordings)
 }
 
 /// The recordings in a ROS 2 bag's folder: its `.db3` and `.mcap` files, by name.
@@ -366,7 +425,16 @@ impl Files {
             .time
             .as_ref()
             .map_or((0, 0), |time| (*time.start(), *time.end()));
-        let name = paths.join(", ");
+        // Named apart from the same recording alone or placed elsewhere, so what panels
+        // made of it before is not taken for what they make of this.
+        let mut name = paths.join(", ");
+        for other in &recorded.compared {
+            name.push_str(&format!(
+                " compared with {} at {:+.9} s",
+                other.paths.join(", "),
+                other.offset_ns as f64 / 1e9
+            ));
+        }
         feed.open(
             Some(name.clone()),
             Some(Arc::clone(&recorded)),
@@ -449,6 +517,7 @@ impl Files {
             problems: 0,
             epoch,
             playback: Some(self.shared.playback(&clock)),
+            compared: self.recorded.compared.clone(),
             attempts: 0,
             retry_ns: None,
         }
@@ -1237,6 +1306,65 @@ mod tests {
         // Nine gaps of 10 ms over the 95 ms between the first message and the last.
         let rate = topics[0].rate_hz.expect("a rate");
         assert!((rate - 9.0 / 0.095).abs() < 1e-6, "{rate}");
+    }
+
+    #[test]
+    fn a_recording_compared_should_start_with_the_first_slid_by_its_offset_its_topics_apart() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let first = recording(folder.path(), 10);
+        let second = folder.path().join("second.mcap");
+        crate::testing::write_mcap_topics(
+            &second,
+            &[(
+                "/v",
+                (0..5)
+                    .map(|i| (7_000_000_000 + i * 10_000_000, 0.0))
+                    .collect(),
+            )],
+        );
+
+        let recorded = open_compared(
+            &[first.display().to_string()],
+            &[Compare {
+                paths: vec![second.display().to_string()],
+                offset_ns: 2_000_000,
+            }],
+        )
+        .expect("opens");
+
+        assert_eq!(
+            recorded.compared,
+            [Compared {
+                slot: "B".into(),
+                prefix: "//B".into(),
+                paths: vec![second.display().to_string()],
+                offset_ns: 2_000_000,
+                shift_ns: 1_000_000_000 - 7_000_000_000 + 2_000_000,
+                start_ns: 7_000_000_000,
+                end_ns: 7_040_000_000,
+            }]
+        );
+        assert_eq!(recorded.counts.get("//B/v"), Some(&5));
+        assert_eq!(recorded.counts.get("/v"), Some(&10));
+        let times = recorded.files.times().expect("times");
+        assert_eq!(times["//B/v"][0], 1_002_000_000);
+        assert_eq!(recorded.time, Some(1_000_000_000..=1_095_000_000));
+        let (files, _diary) = {
+            let diary = Arc::new(Diary::default());
+            let feed = Feed {
+                board: Arc::new(Board::default()),
+                dispatch: Arc::new(
+                    Dispatch::start(vec![("diary", Arc::clone(&diary) as Arc<dyn Processor>)])
+                        .expect("starts"),
+                ),
+            };
+            let files =
+                Files::start(vec![first.display().to_string()], recorded, feed).expect("starts");
+            (files, diary)
+        };
+        let status = files.status(0);
+        assert_eq!(status.compared.len(), 1);
+        assert_eq!(status.paths, [first.display().to_string()]);
     }
 
     #[test]

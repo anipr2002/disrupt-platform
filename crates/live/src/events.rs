@@ -32,8 +32,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use crate::source::Recorded;
-
 /// The most events kept for one recording.
 pub const MOST_EVENTS: usize = 10_000;
 /// The most properties one event has.
@@ -78,6 +76,21 @@ pub struct Event {
     pub metadata: BTreeMap<String, String>,
     /// Where it came from.
     pub from: EventFrom,
+    /// The slot of the recording compared it belongs to (`B`, …), its times placed on
+    /// the first's clock and its id behind `B/`; `None` for the first recording's. Only
+    /// the first's can be changed.
+    pub slot: Option<String>,
+}
+
+impl Event {
+    /// The event as it is among recordings compared: in `slot`, moved by `shift_ns`.
+    pub fn placed(mut self, slot: &str, shift_ns: i64) -> Self {
+        self.id = format!("{slot}/{}", self.id);
+        self.start_ns = self.start_ns.saturating_add_signed(shift_ns);
+        self.end_ns = self.end_ns.saturating_add_signed(shift_ns);
+        self.slot = Some(slot.to_owned());
+        self
+    }
 }
 
 /// Why an event could not be read, made, changed or deleted.
@@ -137,6 +150,7 @@ pub fn in_metadata(records: &[disrupt_files::Metadata]) -> Vec<Event> {
                 end_ns: end,
                 metadata,
                 from: EventFrom::Recording,
+                slot: None,
             })
         })
         .collect()
@@ -176,17 +190,35 @@ fn nanoseconds(text: &str) -> Option<u64> {
     whole.checked_mul(1_000_000_000)?.checked_add(fraction)
 }
 
-/// What a recording is called by its events: a hash of what the recordings hold (each
-/// file's time and every topic's count), so a file moved or renamed keeps its events,
-/// copies of one recording share them, and two different recordings never do. The files'
-/// names are written inside, for a person looking through the folder.
-pub fn recording_key(recorded: &Recorded) -> String {
-    let mut hash = Fnv::default();
-    if let Some(time) = &recorded.time {
-        hash.add(&time.start().to_le_bytes());
-        hash.add(&time.end().to_le_bytes());
+/// What a recording is called by its events: a hash of what its files hold (their time
+/// and every topic's count), so a file moved or renamed keeps its events, copies of one
+/// recording share them, and two different recordings never do. Compared with another,
+/// it is still called the same. The files' names are written inside, for a person
+/// looking through the folder.
+pub fn recording_key(recordings: &[&disrupt_files::Recording]) -> String {
+    let summaries = recordings.iter().map(|r| r.summary());
+    let start = summaries
+        .clone()
+        .filter_map(|s| s.time.as_ref().map(|t| *t.start()))
+        .min();
+    let end = summaries
+        .clone()
+        .filter_map(|s| s.time.as_ref().map(|t| *t.end()))
+        .max();
+    let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    for summary in summaries {
+        for channel in &summary.channels {
+            if let Some(count) = channel.message_count {
+                *counts.entry(channel.channel.topic.as_str()).or_default() += count;
+            }
+        }
     }
-    for (topic, count) in &recorded.counts {
+    let mut hash = Fnv::default();
+    if let (Some(start), Some(end)) = (start, end) {
+        hash.add(&start.to_le_bytes());
+        hash.add(&end.to_le_bytes());
+    }
+    for (topic, count) in counts {
         hash.add(topic.as_bytes());
         hash.add(&[0]);
         hash.add(&count.to_le_bytes());
@@ -247,6 +279,7 @@ impl KeptEvent {
             end_ns: self.end_ns,
             metadata: self.metadata.clone(),
             from: EventFrom::Kept,
+            slot: None,
         }
     }
 }
@@ -404,7 +437,9 @@ fn own_id(id: &str) -> Result<&str, EventError> {
     if let Some(own) = id.strip_prefix("kept:") {
         return Ok(own);
     }
-    Err(EventError::Fixed(if id.starts_with("recording:") {
+    Err(EventError::Fixed(if id.contains('/') {
+        "an event of the recording compared cannot be changed here; open it alone".into()
+    } else if id.starts_with("recording:") {
         "an event the recording carries cannot be changed: the file is not written to".into()
     } else if id.starts_with("episode:") {
         "an episode is changed where episodes are, not here".into()
@@ -483,6 +518,7 @@ mod tests {
                 end_ns: 1_763_400_006_500_000_000,
                 metadata: props(&[("arm", "left"), ("name", "grasp")]),
                 from: EventFrom::Recording,
+                slot: None,
             }]
         );
     }
@@ -524,34 +560,51 @@ mod tests {
         assert_eq!(events[0].id, "recording:3");
     }
 
-    fn recorded(counts: &[(&str, u64)], start: u64, end: u64) -> Recorded {
-        Recorded {
-            files: disrupt_files::Source::from(Vec::new()),
-            time: Some(start..=end),
-            counts: counts.iter().map(|(t, c)| ((*t).to_owned(), *c)).collect(),
-        }
+    /// A recording of `/a` and `/b`, `count` messages of `/a` from `start_ms`.
+    fn written(folder: &Path, name: &str, start_ms: u64, count: u64) -> disrupt_files::Recording {
+        let file = folder.join(name);
+        crate::testing::write_mcap_topics(
+            &file,
+            &[
+                (
+                    "/a",
+                    (0..count)
+                        .map(|i| ((start_ms + i) * 1_000_000, 0.0))
+                        .collect(),
+                ),
+                ("/b", vec![(start_ms * 1_000_000, 1.0)]),
+            ],
+        );
+        disrupt_files::Recording::open(&file).expect("opens")
     }
 
     #[test]
     fn a_recordings_key_should_follow_what_it_holds_not_where_it_is() {
-        let one = recorded(&[("/a", 10), ("/b", 3)], 5, 90);
+        let folder = tempfile::tempdir().expect("a folder");
+        let one = written(folder.path(), "one.mcap", 5, 10);
+        let moved = written(folder.path(), "renamed.mcap", 5, 10);
+        let longer = written(folder.path(), "longer.mcap", 5, 11);
+        let later = written(folder.path(), "later.mcap", 6, 10);
 
-        let key = recording_key(&one);
+        let key = recording_key(&[&one]);
 
         assert_eq!(key.len(), 16);
         assert!(key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
-        assert_eq!(
-            key,
-            recording_key(&recorded(&[("/a", 10), ("/b", 3)], 5, 90))
-        );
-        assert_ne!(
-            key,
-            recording_key(&recorded(&[("/a", 11), ("/b", 3)], 5, 90))
-        );
-        assert_ne!(
-            key,
-            recording_key(&recorded(&[("/a", 10), ("/b", 3)], 5, 91))
-        );
+        assert_eq!(key, recording_key(&[&moved]));
+        assert_ne!(key, recording_key(&[&longer]));
+        assert_ne!(key, recording_key(&[&later]));
+        assert_ne!(key, recording_key(&[&one, &later]));
+    }
+
+    #[test]
+    fn an_event_of_a_recording_compared_should_be_in_its_slot_on_the_firsts_clock() {
+        let event = in_metadata(&[record("lift", &[("start_ns", "100"), ("end_ns", "150")])])
+            .remove(0)
+            .placed("B", -40);
+
+        assert_eq!(event.id, "B/recording:0");
+        assert_eq!((event.start_ns, event.end_ns), (60, 110));
+        assert_eq!(event.slot.as_deref(), Some("B"));
     }
 
     fn about() -> About {

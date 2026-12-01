@@ -36,6 +36,29 @@ pub struct Recorded {
     pub time: Option<RangeInclusive<u64>>,
     /// How many messages each topic holds, when the files say.
     pub counts: BTreeMap<String, u64>,
+    /// The recordings compared with the first, in their slots (see [`Compared`]).
+    pub compared: Vec<Compared>,
+}
+
+/// A recording compared with the first, as Foxglove's comparison mode puts each in a slot
+/// (A, B, …) on one timeline: its topics behind a prefix of its own and its times moved
+/// onto the first's clock (`disrupt_files::Placing`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compared {
+    /// Its slot's letter: `B`, then `C`.
+    pub slot: String,
+    /// What its topics are named behind here: `//B` makes its `/imu` `//B/imu`.
+    pub prefix: String,
+    /// Its files, as asked for.
+    pub paths: Vec<String>,
+    /// How far it is slid from starting with the first, in nanoseconds.
+    pub offset_ns: i64,
+    /// What is added to its own times: the first's start less its own, and the offset.
+    pub shift_ns: i64,
+    /// Its own first message's log time, before it is moved.
+    pub start_ns: u64,
+    /// Its own last message's.
+    pub end_ns: u64,
 }
 
 #[derive(Default)]

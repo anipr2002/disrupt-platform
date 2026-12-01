@@ -94,7 +94,7 @@ use bytes::Bytes;
 pub use read::{Messages, READ_AHEAD};
 pub use recording::Recording;
 pub use remote::Http;
-pub use source::{Merged, Source, TIMES_BATCH};
+pub use source::{Merged, Placing, Source, TIMES_BATCH};
 pub use times::Times;
 
 /// What kind of file a recording is.
