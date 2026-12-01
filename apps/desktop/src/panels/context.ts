@@ -26,6 +26,12 @@ export interface Source {
   kind: SourceKind;
   /** As the person knows it, such as `127.0.0.1:18765`. */
   name: string;
+  /**
+   * The recordings compared with the files open, each in its slot, its topics behind its
+   * prefix (`//B/imu`); none otherwise. A panel that compares, as Plot does, draws a
+   * path from each.
+   */
+  compared?: readonly ComparedRecording[];
 }
 
 /** One topic of the source, as Foxglove's panels are told of it. */
@@ -65,6 +71,7 @@ export interface PanelMoment {
  */
 export type { PanelData } from "@/lib/live/panel-data";
 
+import type { ComparedRecording } from "@/lib/live/compare";
 import type { PanelData } from "@/lib/live/panel-data";
 
 /** A panel's data where there is none to be had: it wants nothing and is told so. */

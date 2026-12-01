@@ -874,9 +874,7 @@ test("Cmd E marks an event at the playhead or over the range, kept beside the re
     ]);
   await page.getByTestId("timeline-events").click();
   await expect(page.getByTestId("timeline-event")).toHaveCount(4);
-  await expect(page.getByTestId("timeline-event").nth(2)).toContainText(
-    "bump",
-  );
+  await expect(page.getByTestId("timeline-event").nth(2)).toContainText("bump");
   await expect(page.getByTestId("timeline-event").nth(3)).toContainText(
     "type: contact",
   );
@@ -893,4 +891,136 @@ test("Cmd E marks an event at the playhead or over the range, kept beside the re
   await expect(card).toHaveAttribute("data-event", "kept:1");
   await page.getByTestId("timeline-event-delete").click();
   await expect.poll(async () => (await eventsShown(canvas)).length).toBe(2);
+});
+
+/** The offset the Compare pill says, in ms. */
+async function offsetMs(page: Page): Promise<number> {
+  const text = (await page.getByTestId("compare-offset").textContent()) ?? "";
+  const ms = Number(text.replace("−", "-").replace(" s", "")) * 1000;
+  return Math.round(ms);
+}
+
+test("a second recording opened to compare shows its tracks beside the first's, slides, lines up by an event, and Plot draws a path from both", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "compare-a");
+  await pause(page);
+  const second = recording("compare-b");
+
+  // Opened from the page's bar, in slot B, starting where the first starts.
+  await page.getByTestId("compare").click();
+  await page.getByTestId("compare-paths").fill(second);
+  await page.screenshot({ path: "test-results/timeline-compare-open.png" });
+  await page.getByTestId("compare-open").click();
+  await expect(page.getByTestId("compare")).toHaveAttribute(
+    "data-compared",
+    "B",
+  );
+  await expect(page.getByTestId("compare-offset")).toHaveText("+0.000 s");
+  await expect(page.getByTestId("timeline")).toContainText("70 topics", {
+    timeout: 10_000,
+  });
+
+  // Interleaved: each of B's tracks under the first's of the same name.
+  await page
+    .getByTestId("timeline-names")
+    .evaluate((names) => names.scrollTo(0, names.scrollHeight));
+  await expect(row(page, "//B/steady")).toBeVisible();
+  const order = async () => {
+    const topics = await page
+      .getByTestId("timeline-row")
+      .evaluateAll((all) =>
+        all
+          .map((r) => ({
+            topic: r.getAttribute("data-topic"),
+            top: Number.parseFloat((r as HTMLElement).style.top),
+          }))
+          .sort((a, b) => a.top - b.top)
+          .map((r) => r.topic),
+      );
+    return topics[topics.indexOf("/steady") + 1];
+  };
+  await expect.poll(order).toBe("//B/steady");
+  await expect(row(page, "//B/steady")).toContainText("B");
+  await expect(row(page, "//B/steady")).toHaveAttribute(
+    "data-gaps",
+    "7250.000-9750.000",
+    { timeout: 10_000 },
+  );
+  // Its events come too, in slot B.
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain("B/recording:0:3000.000-4500.000");
+
+  // Slid by dragging its tracks: its dropout moves with it.
+  const box = await row(page, "//B/steady").boundingBox();
+  if (!box) throw new Error("B's row is not on screen");
+  const y = box.y + box.height / 2;
+  const from = Math.round(await xOf(canvas, 5_000));
+  const to = Math.round(await xOf(canvas, 6_500));
+  await page.mouse.move(from, y);
+  await page.mouse.down();
+  for (let x = from; x <= to; x += 25) await page.mouse.move(x, y);
+  await page.mouse.move(to, y);
+  await page.screenshot({ path: "test-results/timeline-compare-sliding.png" });
+  await page.mouse.up();
+  await expect.poll(() => offsetMs(page), { timeout: 10_000 }).not.toBe(0);
+  const slid = await offsetMs(page);
+  expect(Math.abs(slid - 1_500)).toBeLessThan(40);
+  await expect(row(page, "//B/steady")).toHaveAttribute(
+    "data-gaps",
+    `${(7_250 + slid).toFixed(3)}-${(9_750 + slid).toFixed(3)}`,
+    { timeout: 10_000 },
+  );
+  // The first's did not move.
+  await expect(row(page, "/steady")).toHaveAttribute(
+    "data-gaps",
+    "7250.000-9750.000",
+  );
+  await page.screenshot({ path: "test-results/timeline-compare.png" });
+
+  // Lined up by an event chosen in each: its lift on the first's.
+  await page.getByTestId("compare").click();
+  await expect(page.getByTestId("compare-event-a")).toContainText("lift");
+  await expect(page.getByTestId("compare-event-b")).toContainText("lift");
+  await page.getByTestId("compare-align-events").click();
+  await expect(page.getByTestId("compare-offset")).toHaveText("+0.000 s", {
+    timeout: 10_000,
+  });
+  await page.keyboard.press("Escape");
+
+  // A Plot draws its path from both, each labelled with its slot.
+  await addPanel(page, "Plot");
+  const start = page.getByTestId("path-start").getByTestId("path-field");
+  await start.fill("/slow.at_ms");
+  await start.press("Enter");
+  await expect(page.getByTestId("plot-slot")).toHaveText(["A", "B"]);
+  // Read under the pointer: lined up, the same run reads the same from both.
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("End");
+  const body = page.getByTestId("plot-body");
+  const plotBox = await body.boundingBox();
+  if (!plotBox) throw new Error("the plot is not on screen");
+  await page.mouse.move(
+    plotBox.x + plotBox.width * 0.6,
+    plotBox.y + plotBox.height / 2,
+  );
+  const readout = (path: string) =>
+    page.locator(`[data-testid="plot-readout"][data-path="${path}"]`);
+  await expect(readout("//B/slow.at_ms")).toHaveText(/\d/, {
+    timeout: 15_000,
+  });
+  await expect(readout("/slow.at_ms")).toHaveText(/\d/);
+  expect(await readout("//B/slow.at_ms").textContent()).toBe(
+    await readout("/slow.at_ms").textContent(),
+  );
+  await page.screenshot({ path: "test-results/timeline-compare-plot.png" });
+
+  // Let go, the first is alone again.
+  await page.getByTestId("compare").click();
+  await page.getByTestId("compare-stop").click();
+  await expect(page.getByTestId("timeline")).toContainText("35 topics", {
+    timeout: 10_000,
+  });
+  await expect(page.getByTestId("plot-slot")).toHaveCount(0);
 });

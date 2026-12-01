@@ -46,6 +46,8 @@ const RADIUS = 3;
 
 /** A track as the canvas needs it. */
 export interface DrawnTrack {
+  /** Whether it is the recording compared's, which slides with `Scene.slideMs`. */
+  slid?: boolean;
   topic: string;
   /** Its top, in pixels from the top of the tracks (below the ruler), unscrolled. */
   top: number;
@@ -134,6 +136,8 @@ export interface Scene {
   film: ReadonlyMap<string, FilmRow>;
   /** The range chosen, in ms from the origin, or null. */
   range: Range | null;
+  /** How far the recording compared's tracks are being slid, in ms. */
+  slideMs?: number;
 }
 
 /** Keeps what an answer said, ready to draw. */
@@ -204,7 +208,19 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
   for (const track of s.tracks) {
     const y = top + track.top - s.scrollTop;
     if (y + track.height < top || y > height) continue;
-    drawTrack(ctx, s, track, y, index.get(track.topic));
+    const slide = track.slid ? (s.slideMs ?? 0) : 0;
+    drawTrack(
+      ctx,
+      slide === 0
+        ? s
+        : {
+            ...s,
+            view: { startMs: s.view.startMs - slide, spanMs: s.view.spanMs },
+          },
+      track,
+      y,
+      index.get(track.topic),
+    );
     if (track.selected) {
       ctx.strokeStyle = INDIGO;
       ctx.lineWidth = 1;

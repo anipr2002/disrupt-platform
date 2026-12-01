@@ -26,6 +26,8 @@ export interface TimelineEvent {
   endNs: bigint;
   metadata: Readonly<Record<string, string>>;
   from: EventFrom;
+  /** The slot of the recording compared it belongs to (`B`); null for the first's. */
+  slot: string | null;
 }
 
 /** An event as it travels. */
@@ -35,6 +37,8 @@ export interface WireEvent {
   end_ns: string;
   metadata: Record<string, string>;
   from: EventFrom;
+  /** Absent from an engine older than comparing recordings. */
+  slot?: string | null;
 }
 
 /** The colour of an event with no `type`. */
@@ -48,6 +52,7 @@ export function readEvent(wire: WireEvent): TimelineEvent {
     endNs: BigInt(wire.end_ns),
     metadata: wire.metadata ?? {},
     from: wire.from,
+    slot: wire.slot ?? null,
   };
 }
 
@@ -169,6 +174,8 @@ export function sameProperties(
 
 /** What an event's card says of where it came from, when it cannot be changed here. */
 export function fixedBecause(event: TimelineEvent): string | null {
+  if (event.slot)
+    return `Of the recording compared in slot ${event.slot}; open it alone to change it.`;
   switch (event.from) {
     case "recording":
       return "Carried by the recording, which is not written to.";

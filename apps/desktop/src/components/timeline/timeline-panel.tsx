@@ -7,6 +7,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { panelForDropped } from "@/lib/dashboard/dropped";
 import type { DataLink } from "@/lib/datalink/client";
 import type { Frame } from "@/lib/datalink/frame";
+import {
+  type ComparedRecording,
+  offsetText,
+  orderCompared,
+  slotOfTopic,
+} from "@/lib/live/compare";
 import type { SourcePanelData, SourceSession } from "@/lib/live/panel-data";
 import { topicOfPath } from "@/lib/live/panel-data";
 import {
@@ -74,6 +80,7 @@ import type { SourceKind } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
 import { levelLook, levelWords } from "@/panels/ros-out/rows";
 import { MoreIcon } from "../icons/bulk/more";
+import { SlotBadge } from "../live/compare-popover";
 import { askThroughPanel, PathField } from "../live/path-field";
 import { LEVEL_LOOK } from "../trace-panel/log-look";
 import type { View as PlotView } from "../trace-panel/view";
@@ -104,6 +111,8 @@ import { imageOf } from "./film-pictures";
 
 /** One track's row. */
 export const ROW_HEIGHT = 28;
+/** Nothing compared, one list for every render. */
+const NONE_COMPARED: readonly ComparedRecording[] = [];
 /** The ruler along the top. */
 const RULER_HEIGHT = 28;
 /** The row of a recording's events, under the ruler. */
@@ -198,6 +207,10 @@ export function TimelinePanel({
   onRange,
   zoomToRangeRef,
   events,
+  compared = NONE_COMPARED,
+  openedAs,
+  interleaved = true,
+  onSlide,
   editing = null,
   onSelectEvent,
   onCloseEvent,
@@ -235,6 +248,14 @@ export function TimelinePanel({
   zoomToRangeRef?: React.RefObject<boolean>;
   /** The recording's events, drawn on a row above the tracks; none for a live source. */
   events?: readonly TimelineEvent[];
+  /** The recordings compared with the one open, their tracks beside its. */
+  compared?: readonly ComparedRecording[];
+  /** Changes whenever the source is opened again (compared, slid), so its tracks are asked for again. */
+  openedAs?: string;
+  /** Whether each of B's tracks sits under A's of the same name, or in a group of its own. */
+  interleaved?: boolean;
+  /** Slides the recording compared to start `offsetNs` after the first's start. */
+  onSlide?: (offsetNs: bigint) => void;
   /** The event whose card is open. */
   editing?: string | null;
   /** Jumps to an event and opens its card. */
@@ -272,11 +293,17 @@ export function TimelinePanel({
   const [behind, setBehind] = useState(false);
 
   // ── The list of tracks ───────────────────────────────────────────────────────
+  const opened = openedAs ?? sourceKey;
+  /** The source the tracks listed are of: the same one opened again keeps them until new ones come, so the list stays where it is scrolled. */
+  const listedFor = useRef(sourceKey);
   useEffect(() => {
-    void sourceKey;
+    void opened;
     let current = true;
-    listingRef.current = null;
-    setListing(null);
+    if (listedFor.current !== sourceKey) {
+      listedFor.current = sourceKey;
+      listingRef.current = null;
+      setListing(null);
+    }
     const ask = () =>
       data
         .ask("timeline", { what: "tracks" })
@@ -301,7 +328,7 @@ export function TimelinePanel({
       current = false;
       clearInterval(timer);
     };
-  }, [data, sourceKey, live, onError]);
+  }, [data, opened, sourceKey, live, onError]);
 
   // ── Rows: pinned, hidden, selected ────────────────────────────────────────────
   const [arrangement, setArrangement] = useState<Arrangement>(() =>
@@ -320,8 +347,13 @@ export function TimelinePanel({
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const tracks = useMemo(
-    () => arrange(listing?.tracks ?? [], arrangement),
-    [listing, arrangement],
+    () =>
+      orderCompared(
+        arrange(listing?.tracks ?? [], arrangement),
+        compared,
+        interleaved,
+      ),
+    [listing, arrangement, compared, interleaved],
   );
   const hiddenRows = hiddenCount(listing?.tracks ?? [], arrangement);
   const rows = useVirtualizer({
@@ -413,6 +445,17 @@ export function TimelinePanel({
     heldRef.current = null;
     following.current = true;
   }, [sourceKey]);
+  /** How far B's tracks are slid while dragged, in ms, until the engine places them there. */
+  const slideRef = useRef(0);
+  const comparedRef = useRef(compared);
+  comparedRef.current = compared;
+  // The same recordings opened again, compared or slid: the view stays, what it showed goes.
+  useEffect(() => {
+    void opened;
+    heldRef.current = null;
+    filmRef.current = new Map();
+    slideRef.current = 0;
+  }, [opened]);
 
   useEffect(() => {
     if (!listing) return;
@@ -691,6 +734,7 @@ export function TimelinePanel({
   useEffect(() => {
     const origin = listing?.fromNs ?? null;
     tracksRef.current = tracks.map((t, i) => ({
+      slid: slotOfTopic(t.topic, compared).slot !== "A",
       topic: t.topic,
       top: i * ROW_HEIGHT,
       height: ROW_HEIGHT,
@@ -707,7 +751,7 @@ export function TimelinePanel({
       selected: t.topic === selected,
       valueColor: values.get(t.topic)?.color ?? null,
     }));
-  }, [listing, tracks, selected, values]);
+  }, [listing, tracks, selected, values, compared]);
 
   const shape = useMemo(() => {
     if (!listing || listing.fromNs === null || listing.toNs === null)
@@ -785,12 +829,19 @@ export function TimelinePanel({
         playheadMs: head,
         film: filmRef.current,
         range: ranged,
+        slideMs: slideRef.current,
         hover:
           hover === null
             ? null
             : {
                 ms: hover,
-                text: timeText(hover, origin, live, shape, clocked),
+                text:
+                  slideRef.current !== 0 && comparedRef.current[0]
+                    ? `${comparedRef.current[0].slot} ${offsetText(
+                        comparedRef.current[0].offsetNs +
+                          BigInt(slideRef.current) * 1_000_000n,
+                      )}`
+                    : timeText(hover, origin, live, shape, clocked),
               },
       });
       askCounts(shown, width);
@@ -942,7 +993,7 @@ export function TimelinePanel({
      * On the tracks it scrubs; on the ruler it chooses a range, or moves one end; on
      * the events row it chooses the event under it.
      */
-    kind: "scrub" | "ruler" | "from" | "to" | "event";
+    kind: "scrub" | "ruler" | "from" | "to" | "event" | "slide";
     x: number;
     moved: boolean;
     /** Where a press on the ruler began, in ms from the origin. */
@@ -952,12 +1003,27 @@ export function TimelinePanel({
   const pressAt = (
     clientX: number,
     clientY: number,
-  ): "scrub" | "ruler" | "from" | "to" | "event" => {
+  ): "scrub" | "ruler" | "from" | "to" | "event" | "slide" => {
     const canvas = canvasRef.current;
     const view = viewMs.current;
     if (live || !onRange || !canvas || !view) return "scrub";
     const box = canvas.getBoundingClientRect();
-    if (clientY - box.top >= tracksTop) return "scrub";
+    if (clientY - box.top >= tracksTop) {
+      // The compared recording's tracks slide it, as Foxglove's source bars do.
+      const row =
+        tracks[
+          Math.floor(
+            (clientY -
+              box.top -
+              tracksTop +
+              (scroller.current?.scrollTop ?? 0)) /
+              ROW_HEIGHT,
+          )
+        ];
+      return onSlide && row && slotOfTopic(row.topic, compared).slot !== "A"
+        ? "slide"
+        : "scrub";
+    }
     if (clientY - box.top >= RULER_HEIGHT) return "event";
     const range = rangeRef?.current;
     const origin = originRef.current;
@@ -1293,6 +1359,11 @@ export function TimelinePanel({
                     )}
                     style={{ height: ROW_HEIGHT, top: row.start }}
                   >
+                    {compared.length > 0 && (
+                      <SlotBadge
+                        slot={slotOfTopic(track.topic, compared).slot}
+                      />
+                    )}
                     <span
                       className={clsx(
                         "min-w-0 shrink truncate",
@@ -1303,7 +1374,7 @@ export function TimelinePanel({
                             : "text-zinc-400",
                       )}
                     >
-                      {track.topic}
+                      {slotOfTopic(track.topic, compared).topic}
                     </span>
                     {values.has(track.topic) ? (
                       <span
@@ -1401,6 +1472,15 @@ export function TimelinePanel({
             if (Math.abs(event.clientX - press.x) >= DRAG_THRESHOLD_PX)
               press.moved = true;
             if (!press.moved || press.kind === "event") return;
+            if (press.kind === "slide") {
+              const view = viewMs.current;
+              const box = event.currentTarget.getBoundingClientRect();
+              if (view)
+                slideRef.current = Math.round(
+                  ((event.clientX - press.x) / box.width) * view.spanMs,
+                );
+              return;
+            }
             if (press.kind !== "scrub") {
               const range = dragRange(event.clientX);
               if (range) onRange?.(range, false);
@@ -1413,6 +1493,15 @@ export function TimelinePanel({
             const press = pressRef.current;
             pressRef.current = null;
             if (!press || press.kind === "scrub") return;
+            if (press.kind === "slide") {
+              const other = compared[0];
+              if (!press.moved) seekTo(press.atMs);
+              else if (other && slideRef.current !== 0)
+                onSlide?.(
+                  other.offsetNs + BigInt(slideRef.current) * 1_000_000n,
+                );
+              return;
+            }
             if (press.kind === "event") {
               const chosen = press.moved ? null : eventUnder(press.x);
               if (chosen) onSelectEvent?.(chosen);

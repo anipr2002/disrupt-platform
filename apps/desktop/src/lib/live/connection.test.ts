@@ -19,6 +19,7 @@ const status = (change: Partial<BridgeStatus>): BridgeStatus => ({
   paths: [],
   epoch: 0,
   playback: null,
+  compared: [],
   state: "connecting",
   url: "ws://robot.local:8765",
   problem: null,

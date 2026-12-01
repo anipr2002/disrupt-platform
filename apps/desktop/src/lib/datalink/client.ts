@@ -2332,12 +2332,29 @@ export class DataLink {
    */
   async sourceOpen(
     kind: SourceKind,
-    target: { url: string } | { paths: string[] },
+    target:
+      | { url: string }
+      | {
+          paths: string[];
+          /** Recordings to compare with them, each slid by an offset from starting with them. */
+          compare?: { paths: string[]; offsetNs: bigint }[];
+        },
   ): Promise<BridgeStatus> {
+    const { compare, ...rest } = target as {
+      compare?: { paths: string[]; offsetNs: bigint }[];
+    };
     const reply = await this.request(this.bridgeReplies, {
       type: "source_open",
       kind,
-      ...target,
+      ...rest,
+      ...(compare === undefined
+        ? {}
+        : {
+            compare: compare.map((other) => ({
+              paths: other.paths,
+              offset_ns: other.offsetNs.toString(),
+            })),
+          }),
     });
     return readStatus(reply as unknown as WireStatus);
   }

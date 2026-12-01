@@ -5,6 +5,12 @@
  * Plot's processors. Kept free of React and of the socket so the reading can be tested.
  */
 
+import {
+  type ComparedRecording,
+  readCompared,
+  type WireCompared,
+} from "./compare";
+
 /** How the source stands. */
 export type BridgeState = "idle" | "connecting" | "connected" | "reconnecting";
 
@@ -66,6 +72,8 @@ export interface BridgeStatus {
   epoch: number;
   /** For files. */
   playback: Playback | null;
+  /** For files: the recordings compared with them, each in its slot. */
+  compared: ComparedRecording[];
   /** For a live source not connected: attempts that failed since it was opened or lost. */
   attempts?: number;
   /** For a live source not connected: when the next attempt starts; null while one is made. */
@@ -185,6 +193,8 @@ export interface WireStatus {
   problems: number;
   epoch: number;
   playback: WirePlayback | null;
+  /** Absent from an engine older than comparing recordings. */
+  compared?: WireCompared[];
   /** Absent from an engine older than these fields. */
   attempts?: number;
   retry_ns?: string | null;
@@ -304,6 +314,7 @@ export function readStatus(reply: WireStatus): BridgeStatus {
     problems: reply.problems,
     epoch: reply.epoch,
     playback: reply.playback && readPlayback(reply.playback),
+    compared: (reply.compared ?? []).map(readCompared),
     attempts: reply.attempts ?? 0,
     retryNs: big(reply.retry_ns ?? null),
   };

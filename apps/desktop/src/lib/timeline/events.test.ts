@@ -30,6 +30,7 @@ const event = (
   endNs: T0 + BigInt(endMs) * MS,
   metadata,
   from,
+  slot: null,
 });
 
 describe("readEvent", () => {
@@ -48,7 +49,18 @@ describe("readEvent", () => {
       endNs: 1_763_400_000_000_000_002n,
       metadata: { name: "lift" },
       from: "recording",
+      slot: null,
     });
+    expect(
+      readEvent({
+        id: "B/recording:0",
+        start_ns: "1",
+        end_ns: "2",
+        metadata: {},
+        from: "recording",
+        slot: "B",
+      }).slot,
+    ).toBe("B");
   });
 });
 
@@ -163,6 +175,7 @@ describe("editing properties", () => {
     expect(
       fixedBecause(event(0, 1, { machine: "bench:8080" }, "episode")),
     ).toContain("bench:8080");
+    expect(fixedBecause({ ...event(0, 1), slot: "B" })).toContain("slot B");
   });
 });
 

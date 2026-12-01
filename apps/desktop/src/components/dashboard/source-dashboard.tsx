@@ -27,6 +27,7 @@ import { DashboardStore } from "@/lib/dashboard/store";
 import type { Variables } from "@/lib/dashboard/variables";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeTopic, PlotStatus, SourceKind } from "@/lib/live/bridge";
+import type { ComparedRecording } from "@/lib/live/compare";
 import {
   type SourcePanelData,
   type SourceSession,
@@ -120,9 +121,12 @@ export const SourceDashboard = forwardRef<
     pointerRef: React.RefObject<bigint | null>;
     /** The strip of time along the bottom, for a live source; files have a playback bar. */
     strip: boolean;
+    /** The recordings compared with the files open, for panels that draw from each. */
+    compared?: readonly ComparedRecording[];
   }
 >(function SourceDashboard(
   {
+    compared,
     link,
     session,
     kind,
@@ -438,8 +442,8 @@ export const SourceDashboard = forwardRef<
 
   const plottedIds = useMemo(() => [...idByName.values()], [idByName]);
   const source = useMemo(
-    () => ({ kind: PANEL_SOURCE[kind ?? "foxglove"], name }),
-    [kind, name],
+    () => ({ kind: PANEL_SOURCE[kind ?? "foxglove"], name, compared }),
+    [kind, name, compared],
   );
 
   const renderPanel = (panel: Panel) => {

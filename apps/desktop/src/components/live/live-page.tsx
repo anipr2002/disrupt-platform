@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeStatus, SourceKind } from "@/lib/live/bridge";
+import { comparedKey } from "@/lib/live/compare";
 import { connectionOf } from "@/lib/live/connection";
 import { canAct, stopSource } from "@/lib/live/panel-act";
 import { SourceSession } from "@/lib/live/panel-data";
@@ -31,6 +32,7 @@ import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
+import { ComparePopover } from "./compare-popover";
 import { LostBand, Unreached } from "./connection-state";
 import { PlaybackBar } from "./playback-bar";
 import { PROBLEMS_ID, ProblemsPanel } from "./problems-panel";
@@ -235,6 +237,43 @@ export function LivePage({
     setHasRange(engineRange !== null);
   }, [key, engineRange]);
 
+  // ── Comparing: another recording opened beside this one, in slot B ─────────────
+  const comparedSig = comparedKey(status.compared ?? []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when what is compared changed
+  const compared = useMemo(() => status.compared ?? [], [comparedSig]);
+  /** Changes whenever the recordings are opened again: compared, slid or let go. */
+  const openedAs = `${key}\n${comparedSig}`;
+  const [interleaved, setInterleaved] = useState(true);
+  /**
+   * Opens the recording again with `others` compared, back where the playhead was and
+   * with the range it had, as Foxglove keeps its place while a comparison changes.
+   */
+  const reopen = useCallback(
+    async (others: { paths: string[]; offsetNs: bigint }[]) => {
+      const at = session.playbackNow()?.atNs;
+      const range = rangeRef.current;
+      await link.sourceOpen("files", { paths: status.paths, compare: others });
+      const { playback, epoch } = await link.playback({
+        ...(at === undefined ? {} : { seekNs: at }),
+        rangeNs: range ? [range.fromNs, range.toNs] : null,
+      });
+      session.notePlayback(playback);
+      session.noteEpoch(epoch);
+      onPlayback();
+    },
+    [link, session, status.paths, onPlayback],
+  );
+  const slide = useCallback(
+    (offsetNs: bigint) => {
+      const other = compared[0];
+      if (!other) return;
+      reopen([{ paths: other.paths, offsetNs }]).catch((error: unknown) =>
+        onError(error instanceof Error ? error.message : String(error)),
+      );
+    },
+    [compared, reopen, onError],
+  );
+
   // ── Events: the recording's, shown on the timeline and the bar ─────────────────
   const [events, setEvents] = useState<readonly TimelineEvent[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
@@ -245,7 +284,7 @@ export function LivePage({
   );
   const recording = status.kind === "files" && status.state === "connected";
   useEffect(() => {
-    void key;
+    void openedAs;
     setEvents([]);
     setEditing(null);
     if (!recording) return;
@@ -259,7 +298,7 @@ export function LivePage({
     return () => {
       current = false;
     };
-  }, [link, key, recording]);
+  }, [link, openedAs, recording]);
   /** Marks an event over the range, or at the playhead, and opens its card. */
   const markEvent = useCallback(() => {
     const at = session.playbackNow()?.atNs;
@@ -498,6 +537,28 @@ export function LivePage({
           {/* The search pill, put here by the workbench, so this page has one bar. */}
           <div ref={paletteSlot} className="flex items-center empty:hidden" />
           {stoppable && <SourceStop link={link} mac={mac} />}
+          {files && live && (
+            <ComparePopover
+              paths={status.paths}
+              compared={compared}
+              events={events}
+              interleaved={interleaved}
+              onCompare={(others) =>
+                reopen([{ paths: others, offsetNs: 0n }]).then(() =>
+                  keepTimeline((was) => ({ ...was, open: true })),
+                )
+              }
+              onSlide={slide}
+              onInterleaved={setInterleaved}
+              onStop={() => {
+                reopen([]).catch((error: unknown) =>
+                  onError(
+                    error instanceof Error ? error.message : String(error),
+                  ),
+                );
+              }}
+            />
+          )}
           {!unreached && (
             <button
               tabIndex={0}
@@ -619,6 +680,7 @@ export function LivePage({
               viewRef={viewRef}
               pointerRef={pointerRef}
               strip={!files}
+              compared={compared}
             />
             {timeline.open && (
               <TimelinePanel
@@ -651,6 +713,10 @@ export function LivePage({
                 onRange={files ? putRange : undefined}
                 zoomToRangeRef={zoomToRangeRef}
                 events={files ? events : undefined}
+                compared={compared}
+                openedAs={openedAs}
+                interleaved={interleaved}
+                onSlide={slide}
                 editing={editing}
                 onSelectEvent={selectEvent}
                 onCloseEvent={() => setEditing(null)}
