@@ -8,7 +8,7 @@ mod support;
 
 use disrupt_files::{Http, Message, Recording, Topics};
 use disrupt_platform_api::UploadRequest;
-use support::{SECOND, Server, T0, file, incompressible_mcap, mcap_file, request};
+use support::{Proxy, SECOND, Server, T0, file, incompressible_mcap, mcap_file, request};
 
 /// Uploads `bytes` as `name` and answers the path of the link it is read from.
 fn uploaded(server: &Server, name: &str, bytes: &[u8]) -> String {
@@ -185,4 +185,175 @@ fn the_link_should_end_with_the_files_name_for_whoever_reads_it() {
         "{link}"
     );
     assert!(link.ends_with("/bytes/drive%201.mcap"), "{link}");
+}
+
+/// The path of a recording's link, for requests written by hand.
+fn path_of(server: &Server, link: &str) -> String {
+    link.split_once(&server.address.to_string())
+        .expect("on the server")
+        .1
+        .to_owned()
+}
+
+/// The parts of a `multipart/byteranges` answer: each one's `Content-Range` and bytes,
+/// read as long as the `Content-Range` says.
+fn parts(answer: &support::Answer) -> Vec<(String, Vec<u8>)> {
+    let content_type = &answer.headers["content-type"];
+    let boundary = content_type
+        .strip_prefix("multipart/byteranges; boundary=")
+        .expect("several parts");
+    let delimiter = format!("--{boundary}");
+    let body = &answer.body;
+    let find = |from: usize, what: &[u8]| {
+        body[from..]
+            .windows(what.len())
+            .position(|w| w == what)
+            .map(|at| at + from)
+    };
+    let mut parts = Vec::new();
+    let mut at = find(0, delimiter.as_bytes()).expect("a first part");
+    loop {
+        at += delimiter.len();
+        if &body[at..at + 2] == b"--" {
+            assert_eq!(&body[at + 2..], b"\r\n", "what follows the last part");
+            return parts;
+        }
+        let end = find(at, b"\r\n\r\n").expect("the part's headers");
+        let headers = std::str::from_utf8(&body[at..end]).expect("text");
+        let range = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Range: bytes "))
+            .expect("a content range")
+            .to_owned();
+        let (first, last) = range
+            .split('/')
+            .next()
+            .and_then(|r| r.split_once('-'))
+            .expect("first and last");
+        let len = last.parse::<usize>().expect("a number")
+            - first.parse::<usize>().expect("a number")
+            + 1;
+        parts.push((range, body[end + 4..end + 4 + len].to_vec()));
+        at = end + 4 + len;
+        assert_eq!(&body[at..at + 2], b"\r\n", "after a part's bytes");
+        at += 2;
+    }
+}
+
+#[test]
+fn several_ranges_should_be_answered_as_the_parts_of_one_multipart_answer() {
+    let server = Server::start();
+    let bytes = mcap_file(T0, 5, 4096);
+    let len = bytes.len();
+    let path = path_of(&server, &uploaded(&server, "drive.mcap", &bytes));
+
+    let answer = request(
+        server.address,
+        "GET",
+        &path,
+        &[("Range", "bytes=1000-1009,0-9,-5,5-12")],
+        b"",
+    );
+
+    assert_eq!(answer.status, 206);
+    assert_eq!(
+        answer.headers["content-length"],
+        answer.body.len().to_string()
+    );
+    assert_eq!(
+        parts(&answer),
+        [
+            ("0-12/".to_owned() + &len.to_string(), bytes[0..13].to_vec()),
+            (format!("1000-1009/{len}"), bytes[1000..1010].to_vec()),
+            (
+                format!("{}-{}/{len}", len - 5, len - 1),
+                bytes[len - 5..].to_vec()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_part_longer_than_one_read_should_be_streamed_whole() {
+    let server = Server::start();
+    let bytes = incompressible_mcap(12);
+    let path = path_of(&server, &uploaded(&server, "large.mcap", &bytes));
+
+    let answer = request(
+        server.address,
+        "GET",
+        &path,
+        &[("Range", "bytes=1-9000000,10000000-10000099")],
+        b"",
+    );
+
+    let parts = parts(&answer);
+    assert_eq!(parts.len(), 2);
+    assert!(parts[0].1 == bytes[1..=9_000_000], "the first part differs");
+    assert_eq!(parts[1].1, bytes[10_000_000..10_000_100]);
+}
+
+#[test]
+fn a_head_request_for_several_ranges_should_say_how_long_the_answer_is_and_send_none() {
+    let server = Server::start();
+    let bytes = mcap_file(T0, 5, 4096);
+    let path = path_of(&server, &uploaded(&server, "drive.mcap", &bytes));
+
+    let head = request(
+        server.address,
+        "HEAD",
+        &path,
+        &[("Range", "bytes=0-9,100-109")],
+        b"",
+    );
+
+    assert_eq!(head.status, 206);
+    assert!(head.headers["content-type"].starts_with("multipart/byteranges; boundary="));
+    assert!(
+        head.headers["content-length"]
+            .parse::<usize>()
+            .expect("a length")
+            > 20
+    );
+    assert!(head.body.is_empty());
+}
+
+#[test]
+fn every_time_should_be_read_in_one_request_of_only_the_message_indexes_when_served_by_platform() {
+    let server = Server::start();
+    // Chunks of 64 kB, each with its message indexes after it, far more than a page
+    // apart in all.
+    let bytes = mcap_file(T0, 300, 64 * 1024);
+    let link = uploaded(&server, "drive.mcap", &bytes);
+    let proxy = Proxy::to(server.address);
+    let link = link.replace(&server.address.to_string(), &proxy.address.to_string());
+    let summary = mcap::Summary::read(&bytes)
+        .expect("a summary")
+        .expect("one is there");
+    let index_bytes: u64 = summary
+        .chunk_indexes
+        .iter()
+        .map(|c| c.message_index_length)
+        .sum();
+    let on_disk =
+        Recording::open(file(server.folder.path(), "local.mcap", &bytes)).expect("opened");
+    let remote = Recording::open_url(&link, &Http::default()).expect("opened from the server");
+    let (requests, sent) = proxy.counts();
+
+    let times = remote.times().expect("times");
+
+    let (more_requests, more_sent) = proxy.counts();
+    assert_eq!(times, on_disk.times().expect("times"));
+    assert!(
+        summary.chunk_indexes.len() > 20,
+        "{} chunks",
+        summary.chunk_indexes.len()
+    );
+    assert_eq!(more_requests - requests, 1);
+    let sent = more_sent - sent;
+    // The indexes, and each part's few lines of headers.
+    assert!(
+        (index_bytes..index_bytes + 200 * summary.chunk_indexes.len() as u64).contains(&sent),
+        "sent {sent} bytes for {index_bytes} of message indexes"
+    );
 }

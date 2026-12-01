@@ -29,11 +29,18 @@ impl Reader {
     /// The log times of every message in the blocks at `blocks` (places in the index),
     /// by topic, in order. Blocks.
     pub(crate) fn times_of(&self, blocks: &[usize]) -> Result<Times, FileError> {
-        let found: Vec<Vec<(Key, u64)>> = blocks
-            .par_iter()
+        let blocks: Vec<&Block> = blocks
+            .iter()
             .filter_map(|&i| self.index.blocks.get(i))
-            .map(|block| self.block_times(block))
-            .collect::<Result<_, _>>()?;
+            .collect();
+        let found: Vec<Vec<(Key, u64)>> = if self.disk.is_remote() {
+            self.remote_times(&blocks)?
+        } else {
+            blocks
+                .par_iter()
+                .map(|block| self.block_times(block))
+                .collect::<Result<_, _>>()?
+        };
         let mut by_key: BTreeMap<Key, Vec<u64>> = BTreeMap::new();
         for (key, time) in found.into_iter().flatten() {
             by_key.entry(key).or_default().push(time);
@@ -52,24 +59,65 @@ impl Reader {
         Ok(times)
     }
 
+    /// Where `block`'s message indexes are, when the file keeps them: `len` bytes at
+    /// `offset`.
+    fn index_at(&self, block: &Block) -> Option<(u64, u64)> {
+        match self.kind {
+            Kind::Mcap => self.index.times.get(&block.order).copied(),
+            _ => None,
+        }
+    }
+
+    /// What [`Reader::block_times`] gives for each of `blocks` of a file read over HTTP:
+    /// every message index wanted read exactly, as few requests as the server allows,
+    /// rather than through pages, which would fetch nearly the whole file, since each
+    /// chunk's indexes are less than a page from the next's. Blocks.
+    fn remote_times(&self, blocks: &[&Block]) -> Result<Vec<Vec<(Key, u64)>>, FileError> {
+        let wanted: Vec<(u64, u64)> = blocks.iter().filter_map(|b| self.index_at(b)).collect();
+        let mut read = self.disk.read_many(&wanted)?.into_iter();
+        let indexes: Vec<Option<Vec<u8>>> = blocks
+            .iter()
+            .map(|block| self.index_at(block).and_then(|_| read.next()))
+            .collect();
+        blocks
+            .par_iter()
+            .zip(indexes)
+            .map(|(block, bytes)| match (self.index_at(block), bytes) {
+                (Some((offset, _)), Some(bytes)) => self.index_times(block, offset, &bytes),
+                _ => self.block_times(block),
+            })
+            .collect()
+    }
+
+    /// The channel and log time of every entry in `bytes`, the message indexes of
+    /// `block`, read from `offset`.
+    fn index_times(
+        &self,
+        block: &Block,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<Vec<(Key, u64)>, FileError> {
+        let mut found = Vec::new();
+        mcap::index_times(bytes, |key, time| found.push((key, time))).map_err(|damage| {
+            self.disk.damaged(
+                offset + damage.at as u64,
+                format!(
+                    "{}, in the message indexes of the chunk at byte {}",
+                    damage.what, block.order
+                ),
+            )
+        })?;
+        Ok(found)
+    }
+
     /// The channel and log time of every message in `block`, from its message indexes
     /// when the file keeps them, otherwise from its messages. Blocks.
     fn block_times(&self, block: &Block) -> Result<Vec<(Key, u64)>, FileError> {
-        let mut found = Vec::new();
-        if let (Kind::Mcap, Some(&(offset, len))) = (&self.kind, self.index.times.get(&block.order))
-        {
+        if let Some((offset, len)) = self.index_at(block) {
             let bytes = self.disk.read(offset, len)?;
-            mcap::index_times(&bytes, |key, time| found.push((key, time))).map_err(|damage| {
-                self.disk.damaged(
-                    offset + damage.at as u64,
-                    format!(
-                        "{}, in the message indexes of the chunk at byte {}",
-                        damage.what, block.order
-                    ),
-                )
-            })?;
-            return Ok(found);
+            return self.index_times(block, offset, &bytes);
         }
+        let mut found = Vec::new();
         let plain = self.load(block, None)?;
         self.walk(block, &plain, |raw| found.push((raw.key, raw.log_time)))?;
         Ok(found)

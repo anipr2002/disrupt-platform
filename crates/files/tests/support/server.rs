@@ -1,5 +1,7 @@
 //! An HTTP server for tests, on this computer's loopback, that serves one file and
-//! honours `Range`, and can be told to be slow, to ignore ranges, or to fail.
+//! honours `Range`, and can be told to be slow, to ignore ranges, or to fail. Asked for
+//! several ranges at once, it sends the whole file, as S3 does, unless told to answer
+//! them as `multipart/byteranges`, as nginx does, or with only the first.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -17,12 +19,28 @@ pub struct Behaviour {
     pub status: Option<u16>,
     /// The most bytes it sends of any range, sending less than asked for beyond it.
     pub most: Option<u64>,
+    /// Whether it answers several ranges at once as `multipart/byteranges`.
+    pub multi: bool,
+    /// Whether it answers several ranges at once with only the first.
+    pub first: bool,
 }
 
-/// A request the server answered: the range asked for, if any.
+/// A request the server answered: the range asked for, if it asked for one, and every
+/// range asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Served {
     pub range: Option<(u64, u64)>,
+    pub ranges: Vec<(u64, u64)>,
+}
+
+impl Served {
+    /// How many bytes it asked for.
+    pub fn asked(&self) -> u64 {
+        self.ranges
+            .iter()
+            .map(|(first, last)| last - first + 1)
+            .sum()
+    }
 }
 
 /// A running server. It stops when the test process ends.
@@ -80,12 +98,33 @@ impl Server {
     }
 }
 
+/// What separates the parts of an answer of several ranges.
+const BOUNDARY: &str = "3d6b6a416f9b5";
+
+/// The `ranges` of `bytes` as the body of a `multipart/byteranges` answer.
+fn parts(bytes: &[u8], ranges: &[(u64, u64)]) -> Vec<u8> {
+    let mut body = b"a preamble, which is ignored".to_vec();
+    for &(first, last) in ranges {
+        let last = last.min(bytes.len() as u64 - 1);
+        body.extend(
+            format!(
+                "\r\n--{BOUNDARY}\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {first}-{last}/{}\r\n\r\n",
+                bytes.len()
+            )
+            .into_bytes(),
+        );
+        body.extend(&bytes[first as usize..=last as usize]);
+    }
+    body.extend(format!("\r\n--{BOUNDARY}--\r\n").into_bytes());
+    body
+}
+
 /// Answers the requests that come on one connection, one after another, until it closes.
 fn connection(stream: TcpStream, shared: &Shared) {
     let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
     let mut writer = stream;
     loop {
-        let mut range = None;
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
         let mut lines = 0;
         loop {
             let mut line = String::new();
@@ -98,25 +137,48 @@ fn connection(stream: TcpStream, shared: &Shared) {
             }
             lines += 1;
             if let Some(value) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
-                let (first, last) = value.trim().split_once('-').expect("a range");
-                range = Some((
-                    first.parse::<u64>().expect("a start"),
-                    last.parse::<u64>().expect("an end"),
-                ));
+                for one in value.trim().split(',') {
+                    let (first, last) = one.split_once('-').expect("a range");
+                    ranges.push((
+                        first.parse::<u64>().expect("a start"),
+                        last.parse::<u64>().expect("an end"),
+                    ));
+                }
             }
         }
         assert!(lines > 0, "a request with no request line");
         std::thread::sleep(shared.behaviour.delay);
+        let mut range = match ranges[..] {
+            [one] => Some(one),
+            _ => None,
+        };
         let number = {
             let mut served = shared.served.lock().expect("unpoisoned");
-            served.push(Served { range });
+            served.push(Served {
+                range,
+                ranges: ranges.clone(),
+            });
             served.len() - 1
         };
         let failed = shared.fail.lock().expect("unpoisoned").contains(&number);
         let status = shared.behaviour.status.or(failed.then_some(500));
         let bytes = shared.file.lock().expect("unpoisoned").clone();
         let len = bytes.len() as u64;
+        if ranges.len() > 1 && shared.behaviour.first {
+            range = Some(ranges[0]);
+        }
+        let multipart;
         let (head, body): (String, &[u8]) = match (status, range) {
+            (None, None) if ranges.len() > 1 && shared.behaviour.multi => {
+                multipart = parts(&bytes, &ranges);
+                (
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: multipart/byteranges; boundary={BOUNDARY}\r\nContent-Length: {}\r\n",
+                        multipart.len()
+                    ),
+                    &multipart[..],
+                )
+            }
             (Some(status), _) => (
                 format!("HTTP/1.1 {status} Nope\r\nContent-Length: 0\r\n"),
                 &[],

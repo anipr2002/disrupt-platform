@@ -502,3 +502,160 @@ fn a_read_waiting_on_a_fetch_that_fails_should_fetch_the_pages_itself() {
         "{results:?}"
     );
 }
+
+/// How many chunks an MCAP file has, as its summary says.
+fn chunks(file: &[u8]) -> usize {
+    summary(file).chunk_indexes.len()
+}
+
+/// How many bytes of message indexes an MCAP file has, as its summary says.
+fn index_bytes(file: &[u8]) -> u64 {
+    summary(file)
+        .chunk_indexes
+        .iter()
+        .map(|c| c.message_index_length)
+        .sum()
+}
+
+/// How many bytes of message indexes the first chunk of an MCAP file has.
+fn first_index(file: &[u8]) -> u64 {
+    summary(file).chunk_indexes[0].message_index_length
+}
+
+fn summary(file: &[u8]) -> mcap::Summary {
+    mcap::Summary::read(file)
+        .expect("a summary")
+        .expect("one is there")
+}
+
+/// What `times` asked a server for after the file was opened: the requests, and how many
+/// bytes they asked for in all.
+fn times_asked(server: &Server, file: &[u8]) -> (Vec<support::server::Served>, u64) {
+    let (_folder, local) = on_disk(file);
+    let remote = Recording::open_url(&server.url, &Http::default()).expect("opens");
+    let opened = server.served().len();
+
+    assert_eq!(
+        remote.times().expect("times"),
+        local.times().expect("times")
+    );
+
+    let asked: Vec<_> = server.served()[opened..].to_vec();
+    let bytes = asked.iter().map(support::server::Served::asked).sum();
+    (asked, bytes)
+}
+
+#[test]
+fn every_time_should_be_read_in_one_request_of_only_the_message_indexes_when_the_server_answers_several_ranges()
+ {
+    let file = mcap(40, 64 << 10);
+    let server = Server::start(
+        file.clone(),
+        Behaviour {
+            multi: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let (asked, bytes) = times_asked(&server, &file);
+
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].ranges.len(), chunks(&file));
+    assert_eq!(bytes, index_bytes(&file));
+}
+
+#[test]
+fn every_time_should_be_read_in_as_many_requests_as_the_ranges_need_when_there_are_many() {
+    let file = mcap(250, 16 << 10);
+    let server = Server::start(
+        file.clone(),
+        Behaviour {
+            multi: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let (asked, _) = times_asked(&server, &file);
+
+    // Asked for at once, so in either order.
+    let mut ranges: Vec<usize> = asked.iter().map(|a| a.ranges.len()).collect();
+    ranges.sort_unstable();
+    assert_eq!(ranges.len(), 2, "{ranges:?}");
+    assert_eq!(ranges[1], 200);
+    assert_eq!(ranges.iter().sum::<usize>(), chunks(&file));
+}
+
+#[test]
+fn every_time_should_be_read_a_range_a_request_when_the_server_sends_whole_files_for_several() {
+    let file = mcap(20, 64 << 10);
+    let server = Server::start(file.clone(), Behaviour::default());
+
+    let (asked, bytes) = times_asked(&server, &file);
+
+    // One request for several ranges, answered with the whole file and left unread, then
+    // each range alone.
+    assert!(asked[0].ranges.len() >= 20, "{:?}", asked[0]);
+    assert!(asked[1..].iter().all(|a| a.range.is_some()), "{asked:?}");
+    assert_eq!(asked.len() - 1, asked[0].ranges.len());
+    assert_eq!(bytes - asked[0].asked(), index_bytes(&file));
+}
+
+/// What a second `times` asks a server behaving as `behaviour` says for.
+fn asked_again(behaviour: Behaviour) -> Vec<support::server::Served> {
+    let server = Server::start(mcap(20, 64 << 10), behaviour);
+    let remote = Recording::open_url(&server.url, &Http::default()).expect("opens");
+    remote.times().expect("times");
+    let before = server.served().len();
+
+    remote.times().expect("times");
+
+    server.served()[before..].to_vec()
+}
+
+#[test]
+fn a_server_that_sends_whole_files_for_several_ranges_should_be_asked_for_one_at_a_time_after() {
+    let asked = asked_again(Behaviour::default());
+
+    assert!(asked.iter().all(|a| a.range.is_some()), "{asked:?}");
+}
+
+#[test]
+fn a_server_that_sends_only_the_first_of_several_ranges_should_be_asked_for_one_at_a_time_after() {
+    let asked = asked_again(Behaviour {
+        first: true,
+        ..Behaviour::default()
+    });
+
+    assert!(asked.iter().all(|a| a.range.is_some()), "{asked:?}");
+}
+
+#[test]
+fn a_server_that_answers_several_ranges_should_be_asked_for_them_together_again() {
+    let asked = asked_again(Behaviour {
+        multi: true,
+        ..Behaviour::default()
+    });
+
+    assert_eq!(asked.len(), 1, "{asked:?}");
+}
+
+#[test]
+fn every_time_should_be_read_when_the_server_sends_only_the_first_of_several_ranges() {
+    let file = mcap(20, 64 << 10);
+    let server = Server::start(
+        file.clone(),
+        Behaviour {
+            first: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let (asked, bytes) = times_asked(&server, &file);
+
+    // The first range came with the request for all of them; the rest come alone.
+    assert_eq!(asked.len(), chunks(&file), "{asked:?}");
+    assert_eq!(
+        bytes - asked[0].asked(),
+        index_bytes(&file) - first_index(&file)
+    );
+}

@@ -15,12 +15,37 @@
 //! server must serve parts of files (range requests, answering `206 Partial Content`); a
 //! file no longer than a page may come whole. Each answer says how long the whole file
 //! is, and a file whose length changes while it is read is refused.
+//!
+//! Many small, scattered parts of a file, such as the message indexes after each of an
+//! MCAP file's chunks, are read exactly instead ([`Remote::read_ranges`]): parts close
+//! together become one range, and up to [`MOST_RANGES`] ranges go in one request, as RFC
+//! 9110 allows (`Range: bytes=a-b,c-d`), answered as `multipart/byteranges`. A server
+//! that sends one range or the whole file instead, as S3 and Google Cloud Storage do, is
+//! asked for each range on its own from then on, several requests at once. Pages would
+//! fetch nearly the whole file for them, since such parts sit less than a page apart.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use rayon::prelude::*;
+
 use crate::FileError;
+
+/// Parts of a file at most this far apart are read as one range, the bytes between them
+/// with them: a few milliseconds at 20 Mbps, less than a request costs.
+pub(crate) const GAP: u64 = 8 << 10;
+/// The most ranges asked for in one request. Apache's `MaxRanges` is 200 by default, and
+/// it sends the whole file for more.
+pub(crate) const MOST_RANGES: usize = 200;
+/// The longest `Range` header sent: nginx and Apache take header lines of 8 KiB.
+const MOST_HEADER: usize = 6 << 10;
+/// What a server has shown about answering several ranges in one request: nothing yet,
+/// that it does, or that it does not.
+const MULTI_UNKNOWN: u8 = 0;
+const MULTI_YES: u8 = 1;
+const MULTI_NO: u8 = 2;
 
 /// How a recording is read over HTTP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +82,8 @@ pub(crate) struct Remote {
     len: u64,
     pages: Mutex<Pages>,
     arrived: Condvar,
+    /// Whether the server answers several ranges in one request: `MULTI_*`.
+    multi: AtomicU8,
 }
 
 /// The pages held, and those being fetched.
@@ -130,6 +157,7 @@ impl Remote {
             len: 0,
             pages: Mutex::new(Pages::default()),
             arrived: Condvar::new(),
+            multi: AtomicU8::new(MULTI_UNKNOWN),
         };
         let first = remote.request(0, page - 1, None)?;
         remote.len = first.len;
@@ -358,6 +386,262 @@ impl Remote {
     }
 }
 
+impl Remote {
+    /// Reads each of `wanted` (`len` bytes at `offset`, which the caller has checked are
+    /// in the file) exactly, not by pages, and keeps none of it: parts closer than [`GAP`]
+    /// as one range, and up to [`MOST_RANGES`] ranges in one request while the server
+    /// answers them so, those requests made at once. Answers in the order asked. Blocks.
+    pub(crate) fn read_ranges(&self, wanted: &[(u64, u64)]) -> Result<Vec<Vec<u8>>, FileError> {
+        let spans = spans(wanted, GAP);
+        let mut got: Vec<Option<Part>> = vec![None; spans.len()];
+        if self.multi.load(Ordering::Relaxed) != MULTI_NO {
+            let batches = batches(&spans);
+            let answers: Vec<Vec<Part>> = batches
+                .par_iter()
+                .map(|&(from, to)| self.request_many(&spans[from..to]))
+                .collect::<Result<_, _>>()?;
+            for part in answers.into_iter().flatten() {
+                for (span, slot) in spans.iter().zip(&mut got) {
+                    if slot.is_none() && part.covers(*span) {
+                        *slot = Some(part.clone());
+                    }
+                }
+            }
+        }
+        // What did not come, one range a request.
+        let missing: Vec<usize> = (0..spans.len()).filter(|&i| got[i].is_none()).collect();
+        let fetched: Vec<(usize, Part)> = missing
+            .par_iter()
+            .map(|&i| {
+                let (first, last) = spans[i];
+                let answer = self.request(first, last, Some(self.len))?;
+                Ok((
+                    i,
+                    Part {
+                        first,
+                        bytes: Arc::from(answer.bytes),
+                    },
+                ))
+            })
+            .collect::<Result<_, FileError>>()?;
+        for (i, part) in fetched {
+            got[i] = Some(part);
+        }
+        wanted
+            .iter()
+            .map(|&(offset, len)| {
+                got.iter()
+                    .flatten()
+                    .find_map(|part| part.cut(offset, len))
+                    .ok_or_else(|| {
+                        self.error("the server sent less of the file than it says it holds")
+                    })
+            })
+            .collect()
+    }
+
+    /// Asks for `spans` in one request, and answers the parts sent; none when the server
+    /// does not answer several ranges at once, which is remembered. One span is asked for
+    /// as any range is. Blocks.
+    fn request_many(&self, spans: &[(u64, u64)]) -> Result<Vec<Part>, FileError> {
+        if let [(first, last)] = spans {
+            let answer = self.request(*first, *last, Some(self.len))?;
+            return Ok(vec![Part {
+                first: *first,
+                bytes: Arc::from(answer.bytes),
+            }]);
+        }
+        let header = spans
+            .iter()
+            .map(|(first, last)| format!("{first}-{last}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let refused = || {
+            self.multi.store(MULTI_NO, Ordering::Relaxed);
+            Ok(Vec::new())
+        };
+        let Ok(mut response) = self
+            .agent
+            .get(&self.url)
+            .header("Range", format!("bytes={header}"))
+            .header("Accept-Encoding", "identity")
+            .call()
+        else {
+            return refused();
+        };
+        // Anything but a part of the file, such as the whole of it, is left unread.
+        if response.status().as_u16() != 206 {
+            return refused();
+        }
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let (content_type, content_range) = (header("content-type"), header("content-range"));
+        let wanted: u64 = spans.iter().map(|(first, last)| last - first + 1).sum();
+        // Each part's boundary and headers come to well under this.
+        let most = wanted + len_of(spans) * 512 + 1024;
+        let Ok(body) = response.body_mut().with_config().limit(most).read_to_vec() else {
+            return refused();
+        };
+        let parts = match content_type.as_deref().and_then(boundary) {
+            Some(boundary) => multipart(&body, &boundary, self.len),
+            // One range in answer to several: the server joined them, or sent only one.
+            None => content_range
+                .as_deref()
+                .and_then(parse_content_range)
+                .filter(|&(first, last, total)| {
+                    total == self.len && len_of(&body) == last - first + 1
+                })
+                .map(|(first, _, _)| {
+                    vec![Part {
+                        first,
+                        bytes: Arc::from(body),
+                    }]
+                }),
+        };
+        match parts {
+            Some(parts) => {
+                // A server that sends fewer ranges than asked for, such as only the
+                // first, is asked for one at a time from then on.
+                let all = spans
+                    .iter()
+                    .all(|span| parts.iter().any(|part| part.covers(*span)));
+                let multi = if all { MULTI_YES } else { MULTI_NO };
+                self.multi.store(multi, Ordering::Relaxed);
+                Ok(parts)
+            }
+            None => refused(),
+        }
+    }
+}
+
+/// Bytes of a file from `first` on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Part {
+    first: u64,
+    bytes: Arc<[u8]>,
+}
+
+impl Part {
+    /// Whether it holds every byte from `first` to `last`.
+    fn covers(&self, (first, last): (u64, u64)) -> bool {
+        first >= self.first && last < self.first + len_of(&self.bytes)
+    }
+
+    /// The `len` bytes at `offset`, when it holds them.
+    fn cut(&self, offset: u64, len: u64) -> Option<Vec<u8>> {
+        let from = usize::try_from(offset.checked_sub(self.first)?).ok()?;
+        let to = from.checked_add(usize::try_from(len).ok()?)?;
+        self.bytes.get(from..to).map(<[u8]>::to_vec)
+    }
+}
+
+/// The ranges, first and last byte, that cover `wanted` (`len` bytes at `offset`, none
+/// empty), in order, those less than `gap` apart joined.
+pub(crate) fn spans(wanted: &[(u64, u64)], gap: u64) -> Vec<(u64, u64)> {
+    let mut sorted: Vec<(u64, u64)> = wanted
+        .iter()
+        .filter(|(_, len)| *len > 0)
+        .map(|&(offset, len)| (offset, offset + len - 1))
+        .collect();
+    sorted.sort_unstable();
+    let mut spans: Vec<(u64, u64)> = Vec::with_capacity(sorted.len());
+    for (first, last) in sorted {
+        match spans.last_mut() {
+            Some((_, end)) if first <= end.saturating_add(gap).saturating_add(1) => {
+                *end = (*end).max(last);
+            }
+            _ => spans.push((first, last)),
+        }
+    }
+    spans
+}
+
+/// `spans` cut into runs of at most [`MOST_RANGES`] whose `Range` header stays under
+/// [`MOST_HEADER`] bytes, each as the places of its first span and of the span after it.
+fn batches(spans: &[(u64, u64)]) -> Vec<(usize, usize)> {
+    let mut batches = Vec::new();
+    let (mut from, mut header) = (0, 0);
+    for (i, (first, last)) in spans.iter().enumerate() {
+        // Both numbers, a dash and a comma.
+        let size = first.to_string().len() + last.to_string().len() + 2;
+        if i > from && (i - from >= MOST_RANGES || header + size > MOST_HEADER) {
+            batches.push((from, i));
+            (from, header) = (i, 0);
+        }
+        header += size;
+    }
+    if from < spans.len() {
+        batches.push((from, spans.len()));
+    }
+    batches
+}
+
+/// The boundary a `multipart/byteranges` content type names.
+fn boundary(content_type: &str) -> Option<String> {
+    let (kind, rest) = content_type.split_once(';')?;
+    if !kind.trim().eq_ignore_ascii_case("multipart/byteranges") {
+        return None;
+    }
+    rest.split(';').find_map(|parameter| {
+        let (name, value) = parameter.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("boundary")
+            .then(|| value.trim().trim_matches('"').to_owned())
+            .filter(|value| !value.is_empty())
+    })
+}
+
+/// The parts of a `multipart/byteranges` body (RFC 9110, §14.6) of a file `len` bytes
+/// long, each as long as its `Content-Range` says, or `None` when it cannot be read so.
+fn multipart(body: &[u8], boundary: &str, len: u64) -> Option<Vec<Part>> {
+    let delimiter = format!("--{boundary}").into_bytes();
+    let mut parts = Vec::new();
+    let mut at = find(body, &delimiter, 0)?;
+    loop {
+        at += delimiter.len();
+        if body.get(at..at + 2) == Some(b"--") {
+            return Some(parts);
+        }
+        let headers_end = find(body, b"\r\n\r\n", at)?;
+        let headers = std::str::from_utf8(body.get(at..headers_end)?).ok()?;
+        let (first, last, total) = headers.split("\r\n").find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-range")
+                .then(|| parse_content_range(value))
+                .flatten()
+        })?;
+        if total != len {
+            return None;
+        }
+        let start = headers_end + 4;
+        let end = start.checked_add(usize::try_from(last - first + 1).ok()?)?;
+        parts.push(Part {
+            first,
+            bytes: Arc::from(body.get(start..end)?),
+        });
+        at = find(body, &delimiter, end)?;
+    }
+}
+
+/// Where `needle` first appears in `haystack` from `from` on.
+fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    haystack
+        .get(from..)?
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|at| at + from)
+}
+
+fn len_of<T>(items: &[T]) -> u64 {
+    u64::try_from(items.len()).unwrap_or(u64::MAX)
+}
+
 /// `bytes FIRST-LAST/TOTAL`, as numbers.
 fn parse_content_range(text: &str) -> Option<(u64, u64, u64)> {
     let (range, total) = text.trim().strip_prefix("bytes ")?.split_once('/')?;
@@ -427,5 +711,138 @@ mod tests {
             (pages.held.len(), pages.by_use.len(), pages.bytes),
             (1, 1, 10)
         );
+    }
+
+    #[test]
+    fn parts_closer_than_the_gap_should_be_asked_for_as_one_range() {
+        assert_eq!(
+            spans(&[(100, 10), (0, 10), (115, 5), (200, 1), (40, 0)], 5),
+            [(0, 9), (100, 119), (200, 200)]
+        );
+    }
+
+    #[test]
+    fn a_part_inside_another_should_not_shorten_it() {
+        assert_eq!(spans(&[(0, 100), (10, 5)], 0), [(0, 99)]);
+    }
+
+    #[test]
+    fn ranges_should_be_asked_for_at_most_so_many_a_request() {
+        let many: Vec<(u64, u64)> = (0..450).map(|i| (i * 10, i * 10 + 1)).collect();
+
+        assert_eq!(batches(&many), [(0, 200), (200, 400), (400, 450)]);
+    }
+
+    #[test]
+    fn ranges_should_be_asked_for_in_headers_no_longer_than_servers_take() {
+        let far = 10_000_000_000_000_000u64;
+        let many: Vec<(u64, u64)> = (0..190)
+            .map(|i| (far + i * 100, far + i * 100 + 1))
+            .collect();
+
+        let batches = batches(&many);
+
+        assert_eq!(batches.len(), 2, "{batches:?}");
+        for (from, to) in batches {
+            let header: usize = many[from..to]
+                .iter()
+                .map(|(a, b)| format!("{a}-{b},").len())
+                .sum();
+            assert!(header <= MOST_HEADER, "{header}");
+        }
+    }
+
+    #[test]
+    fn no_ranges_should_make_no_request() {
+        assert!(batches(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_multipart_content_type_should_give_its_boundary() {
+        assert_eq!(
+            [
+                boundary("multipart/byteranges; boundary=3d6b6a416f9b5"),
+                boundary("Multipart/Byteranges;charset=x; Boundary=\"a b\""),
+                boundary("application/octet-stream"),
+                boundary("multipart/mixed; boundary=x"),
+                boundary("multipart/byteranges; boundary="),
+            ],
+            [
+                Some("3d6b6a416f9b5".into()),
+                Some("a b".into()),
+                None,
+                None,
+                None
+            ]
+        );
+    }
+
+    fn body(parts: &[(u64, &[u8])], len: u64) -> Vec<u8> {
+        let mut body = b"ignored\r\n".to_vec();
+        for (first, bytes) in parts {
+            let last = first + bytes.len() as u64 - 1;
+            body.extend(
+                format!(
+                    "--B\r\ncontent-type: x\r\nContent-Range: bytes {first}-{last}/{len}\r\n\r\n"
+                )
+                .into_bytes(),
+            );
+            body.extend(*bytes);
+            body.extend(b"\r\n");
+        }
+        body.extend(b"--B--\r\n");
+        body
+    }
+
+    #[test]
+    fn a_multipart_answer_should_give_each_part_where_it_is_in_the_file() {
+        // The second part holds the boundary, which only its length tells apart.
+        let parts = multipart(&body(&[(10, b"abc"), (90, b"\r\n--B\r\n")], 100), "B", 100);
+
+        assert_eq!(
+            parts,
+            Some(vec![
+                Part {
+                    first: 10,
+                    bytes: Arc::from(&b"abc"[..])
+                },
+                Part {
+                    first: 90,
+                    bytes: Arc::from(&b"\r\n--B\r\n"[..])
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn a_multipart_answer_cut_short_should_be_refused() {
+        let mut whole = body(&[(10, b"abcdef")], 100);
+        whole.truncate(whole.len() - 12);
+
+        assert_eq!(multipart(&whole, "B", 100), None);
+    }
+
+    #[test]
+    fn a_multipart_answer_about_a_file_of_another_length_should_be_refused() {
+        assert_eq!(multipart(&body(&[(10, b"abc")], 99), "B", 100), None);
+    }
+
+    #[test]
+    fn a_part_should_give_only_bytes_it_holds() {
+        let part = Part {
+            first: 10,
+            bytes: Arc::from(&b"abcdef"[..]),
+        };
+
+        assert_eq!(
+            [
+                part.cut(11, 3),
+                part.cut(10, 6),
+                part.cut(9, 2),
+                part.cut(14, 3)
+            ],
+            [Some(b"bcd".to_vec()), Some(b"abcdef".to_vec()), None, None]
+        );
+        assert!(part.covers((10, 15)) && !part.covers((10, 16)) && !part.covers((9, 10)));
     }
 }
