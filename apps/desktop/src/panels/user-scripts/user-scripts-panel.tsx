@@ -380,7 +380,7 @@ function Status({
     return <span className="text-[12px] text-zinc-400">Compiling…</span>;
   }
   return (
-    <span className="flex min-w-0 items-center gap-2 text-[12px] text-zinc-500">
+    <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-[12px] text-zinc-500">
       {state.output && (
         <span className={clsx(NUMBER, "truncate text-zinc-600")}>
           → {state.output}
@@ -396,7 +396,7 @@ function Status({
         {state.running ? "Running" : "Not running"}
       </span>
       {state.running && state.msPerMessage !== null && (
-        <span className={clsx(NUMBER, "whitespace-nowrap")}>
+        <span className={clsx(NUMBER, "min-w-0 truncate")}>
           {costText(state.msPerMessage)}
         </span>
       )}
