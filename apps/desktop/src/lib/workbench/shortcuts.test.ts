@@ -4,6 +4,7 @@ import { clickKey } from "@/panels/3d/click";
 import { isScriptSaveKey } from "@/panels/user-scripts/scripts";
 import {
   isEventKey,
+  isExportKey,
   isTimelineKey,
   rangeEndKey,
   rangeKey,
@@ -190,6 +191,13 @@ describe("shortcutGroups", () => {
         mac,
       ),
     ).toBe(true);
+    const exporting = pressOf(
+      keysFor(mac, "Export the range to a new MCAP file"),
+    );
+    expect([isExportKey(exporting, mac), isEventKey(exporting, mac)]).toEqual([
+      true,
+      false,
+    ]);
   });
 
   it("should list the keys the tracks zoom with", () => {

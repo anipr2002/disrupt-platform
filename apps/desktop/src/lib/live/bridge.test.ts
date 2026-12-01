@@ -45,11 +45,12 @@ describe("readProblems", () => {
 });
 
 describe("isBridgeReply", () => {
-  it("should take the replies about a recording's events as replies about the source", () => {
+  it("should take the replies about a recording's events and exports as replies about the source", () => {
     for (const type of [
       "source_events",
       "source_event",
       "source_event_deleted",
+      "source_export",
     ])
       expect(isBridgeReply(type)).toBe(true);
     expect(isBridgeReply("episodes")).toBe(false);

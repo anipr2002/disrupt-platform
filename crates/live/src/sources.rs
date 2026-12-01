@@ -12,6 +12,7 @@ use serde_json::Value as Json;
 use crate::act::{Called, Parameter, Published, Stopped};
 use crate::checks::BridgeChecks;
 use crate::events::{self, Event, EventBook, EventError};
+use crate::export::{Export, ExportError, ExportState, Exports, Held};
 use crate::files::{Compare, Files, Playback, PlaybackChange, PlayerStats};
 use crate::launch::Launcher;
 use crate::live::{Live, Protocol};
@@ -285,6 +286,7 @@ struct Hub {
     next_viewer: AtomicU64,
     checks: Arc<BridgeChecks>,
     events: Arc<EventBook>,
+    exports: Exports,
 }
 
 impl Hub {
@@ -377,6 +379,7 @@ impl Sources {
                 next_viewer: AtomicU64::new(1),
                 checks,
                 events,
+                exports: Exports::default(),
             }),
             launcher: Arc::new(Launcher::default()),
         })
@@ -628,6 +631,52 @@ impl Sources {
     pub fn delete_event(&self, id: &str) -> Result<(), LiveError> {
         let (_recorded, _paths, key) = self.recording()?;
         Ok(self.hub.events.delete(&key, id)?)
+    }
+
+    /// Starts writing a stretch of the recordings open to a new MCAP file, as `export`
+    /// asks (see [`crate::export`]), on a thread of its own, and returns at once. Only
+    /// the first recording's topics, records and events are written, not those of a
+    /// recording compared with it: a copy is of one recording, and the second's topics
+    /// are named behind `//B` only while they are compared. Refused while another
+    /// export is being written.
+    pub fn export(&self, export: Export) -> Result<ExportState, LiveError> {
+        let (recorded, _paths, key) = self.recording()?;
+        let events = Arc::clone(&self.hub.events);
+        self.hub
+            .exports
+            .start(export.path.clone(), move |progress| {
+                let read = |e: &dyn std::fmt::Display| ExportError::Read(e.to_string());
+                let first = slot_of(&recorded, "");
+                let channels = first
+                    .iter()
+                    .flat_map(|r| r.summary().channels.iter())
+                    .map(|listed| Arc::clone(&listed.channel))
+                    .collect();
+                let mut records = Vec::new();
+                for recording in &first {
+                    records.extend(recording.metadata().map_err(|e| read(&e))?);
+                }
+                let held = Held {
+                    source: &recorded.files,
+                    channels,
+                    records,
+                    kept: events.kept(&key).map_err(|e| read(&e))?,
+                    originals: first.iter().map(|r| r.path().to_owned()).collect(),
+                };
+                crate::export::write(&held, &export, progress)
+            })
+            .map_err(|error| LiveError::Refused(error.to_string()))
+    }
+
+    /// How the export under way, or the last one, stands.
+    pub fn export_state(&self) -> ExportState {
+        self.hub.exports.state()
+    }
+
+    /// Cancels the export under way, if one is, and waits until it has stopped and left
+    /// nothing at its destination. Blocks.
+    pub fn cancel_export(&self) -> ExportState {
+        self.hub.exports.cancel()
     }
 
     /// Moves playback of the files open: plays, pauses, seeks, changes speed, loops.
@@ -1054,6 +1103,65 @@ mod tests {
             theirs[0]
                 .as_ref()
                 .is_err_and(|why| why.contains("another window"))
+        );
+    }
+
+    #[tokio::test]
+    async fn export_should_write_the_first_recordings_topics_and_events_and_not_one_compared() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let first = folder.path().join("a.mcap");
+        let second = folder.path().join("b.mcap");
+        crate::testing::write_mcap(&first, "/a", (0..10).map(|i| (i * 100, i as f64)));
+        crate::testing::write_mcap(&second, "/b", (0..10).map(|i| (i * 100, i as f64)));
+        let sources = Sources::keeping(
+            Arc::new(Engine::new(100)),
+            Arc::new(BridgeChecks::off()),
+            Arc::new(EventBook::at(&folder.path().join("events"))),
+        )
+        .expect("starts");
+        sources
+            .compare_files(
+                vec![first.display().to_string()],
+                vec![Compare {
+                    paths: vec![second.display().to_string()],
+                    offset_ns: 0,
+                }],
+            )
+            .await
+            .expect("opens");
+        let name = BTreeMap::from([("name".to_owned(), "slip".to_owned())]);
+        sources.save_event(None, 300, 400, name).expect("made");
+        let to = folder.path().join("copy.mcap");
+
+        sources
+            .export(Export {
+                path: to.clone(),
+                range: 200..=500,
+                topics: None,
+                replace: false,
+            })
+            .expect("started");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let state = loop {
+            let state = sources.export_state();
+            if !matches!(state, ExportState::Writing { .. }) || Instant::now() > deadline {
+                break state;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+
+        let copy = disrupt_files::Source::open([&to]).expect("the copy opens");
+        let records = copy.metadata().expect("records");
+        assert_eq!(
+            (
+                matches!(state, ExportState::Done(ref done) if done.messages == 4 && done.events == 1),
+                copy.summary().topics(),
+                events::in_metadata(&records)
+                    .into_iter()
+                    .map(|e| (e.start_ns, e.end_ns))
+                    .collect::<Vec<_>>(),
+            ),
+            (true, BTreeSet::from(["/a"]), vec![(300, 400)])
         );
     }
 

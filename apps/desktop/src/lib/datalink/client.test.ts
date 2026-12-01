@@ -2777,3 +2777,73 @@ describe("DataLink.sourceLaunch", () => {
     await expect(stopping).resolves.toMatchObject({ state: "idle" });
   });
 });
+
+describe("DataLink.exportRange", () => {
+  it("sends the range's ends as strings, digit for digit, and reads how the export stands", async () => {
+    const { link, socket } = await connected();
+    const started = link.exportRange({
+      path: "/data/run-1.000-2.000.mcap",
+      rangeNs: [1763400000123456789n, 1763400002000000001n],
+      topics: null,
+      replace: false,
+    });
+    const sent = socket.sent[0];
+    socket.reply(
+      JSON.stringify({
+        type: "source_export",
+        id: sent.id,
+        export: {
+          state: "writing",
+          path: "/data/run-1.000-2.000.mcap",
+          done: 0,
+          messages: 0,
+          bytes: 0,
+        },
+      }),
+    );
+
+    expect(sent).toMatchObject({
+      type: "source_export",
+      path: "/data/run-1.000-2.000.mcap",
+      range_ns: ["1763400000123456789", "1763400002000000001"],
+      topics: null,
+      replace: false,
+    });
+    expect(await started).toEqual({
+      state: "writing",
+      path: "/data/run-1.000-2.000.mcap",
+      done: 0,
+      messages: 0,
+      bytes: 0,
+    });
+  });
+
+  it("asks how it stands and cancels it", async () => {
+    const { link, socket } = await connected();
+    const asked = link.exportState();
+    socket.reply(
+      JSON.stringify({
+        type: "source_export",
+        id: socket.sent[0].id,
+        export: { state: "idle" },
+      }),
+    );
+    const cancelled = link.cancelExport();
+    socket.reply(
+      JSON.stringify({
+        type: "source_export",
+        id: socket.sent[1].id,
+        export: { state: "cancelled", path: "/c.mcap" },
+      }),
+    );
+
+    expect(socket.sent.map((s) => s.type)).toEqual([
+      "source_export_state",
+      "source_export_cancel",
+    ]);
+    expect([await asked, await cancelled]).toEqual([
+      { state: "idle" },
+      { state: "cancelled", path: "/c.mcap" },
+    ]);
+  });
+});

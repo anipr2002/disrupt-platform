@@ -81,3 +81,16 @@ export function isEventKey(press: KeyPress, mac: boolean): boolean {
     ? press.metaKey && !press.ctrlKey
     : press.ctrlKey && !press.metaKey;
 }
+
+/**
+ * Whether a key press exports the range to a new MCAP file: Shift-Command-E (Shift-Control
+ * off a Mac), beside Command-E for an event over it, as editors put Export on Shift and a
+ * letter; Foxglove gives it no meaning.
+ */
+export function isExportKey(press: KeyPress, mac: boolean): boolean {
+  if (press.key.toLowerCase() !== "e") return false;
+  if (press.altKey || !press.shiftKey) return false;
+  return mac
+    ? press.metaKey && !press.ctrlKey
+    : press.ctrlKey && !press.metaKey;
+}

@@ -59,6 +59,7 @@ export type LiveCommand =
   | { kind: "toggle-topics" }
   | { kind: "toggle-problems" }
   | { kind: "play-pause" }
+  | { kind: "export-range" }
   | { kind: "stop" }
   | { kind: "close" };
 
@@ -78,6 +79,8 @@ export interface LiveShown {
   problemsShown: boolean | null;
   /** For a recording: whether it plays. */
   playing: boolean | null;
+  /** For a recording: whether a range is chosen on it, to export. */
+  hasRange?: boolean;
 }
 
 /** A source opened before, for the palette. */
@@ -273,6 +276,18 @@ function liveActions(state: PaletteState): PaletteItem[] {
         live.playing ? "Pause" : "Play",
         does({ kind: "play-pause" }),
         { shortcut: "Space", keywords: "playback recording" },
+      ),
+    );
+  if (live.files && live.hasRange)
+    items.push(
+      action(
+        "live-export-range",
+        "Export the range",
+        does({ kind: "export-range" }),
+        {
+          shortcut: mac ? "⇧⌘E" : "Ctrl+Shift+E",
+          keywords: "trim save copy mcap file download topics",
+        },
       ),
     );
   items.push(

@@ -88,6 +88,10 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
           keys: [cmd, "E"],
           does: "Mark an event over the range, or at the playhead",
         },
+        {
+          keys: [shift, cmd, "E"],
+          does: "Export the range to a new MCAP file",
+        },
       ],
     },
     {

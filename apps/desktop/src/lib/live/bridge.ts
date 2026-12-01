@@ -272,6 +272,7 @@ const BRIDGE_REPLIES = new Set([
   "source_event",
   "source_event_deleted",
   "source_launch",
+  "source_export",
 ]);
 
 /** Whether a reply's `type` is one about the source. */

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { KeyPress } from "../workbench/signal-list-toggle";
 import {
   isEventKey,
+  isExportKey,
   isTimelineKey,
   rangeEndKey,
   rangeKey,
@@ -84,6 +85,30 @@ describe("isEventKey", () => {
     expect(isEventKey(press({ key: "e", ctrlKey: true }), true)).toBe(false);
     expect(
       isEventKey(press({ key: "e", metaKey: true, shiftKey: true }), true),
+    ).toBe(false);
+  });
+});
+
+describe("isExportKey", () => {
+  it("should be Shift-Command-E on a Mac and Shift-Control-E elsewhere, whichever case E reads in", () => {
+    expect(
+      isExportKey(press({ key: "E", metaKey: true, shiftKey: true }), true),
+    ).toBe(true);
+    expect(
+      isExportKey(press({ key: "e", ctrlKey: true, shiftKey: true }), false),
+    ).toBe(true);
+  });
+
+  it("should leave Command-E to events and other keys to others", () => {
+    expect(isExportKey(press({ key: "e", metaKey: true }), true)).toBe(false);
+    expect(
+      isExportKey(press({ key: "E", ctrlKey: true, shiftKey: true }), true),
+    ).toBe(false);
+    expect(
+      isExportKey(
+        press({ key: "E", metaKey: true, shiftKey: true, altKey: true }),
+        true,
+      ),
     ).toBe(false);
   });
 });

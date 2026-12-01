@@ -30,14 +30,14 @@ thiserror.workspace = true
 # Starting a ROS bridge on this computer (`launch`).
 tokio = { workspace = true, features = ["io-util", "process"] }
 tracing.workspace = true
+# Exporting a range of a recording to a new MCAP file, written as the recorder writes.
+mcap = "0.26"
 # Files a URDF names over HTTP, which the window's security policy keeps from the UI.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 # A real server to test against: Foxglove's own SDK, which foxglove_bridge builds on.
 foxglove = { version = "0.31", default-features = false, features = ["websocket"] }
-# Recordings written for tests, by MCAP's own writer.
-mcap = "0.26"
 tempfile = "3"
 # A camera's pictures, as PNGs, in the timeline's benchmark recording.
 image = { version = "0.25", default-features = false, features = ["png"] }
