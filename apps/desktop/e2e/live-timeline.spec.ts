@@ -927,17 +927,15 @@ test("a second recording opened to compare shows its tracks beside the first's, 
     .evaluate((names) => names.scrollTo(0, names.scrollHeight));
   await expect(row(page, "//B/steady")).toBeVisible();
   const order = async () => {
-    const topics = await page
-      .getByTestId("timeline-row")
-      .evaluateAll((all) =>
-        all
-          .map((r) => ({
-            topic: r.getAttribute("data-topic"),
-            top: Number.parseFloat((r as HTMLElement).style.top),
-          }))
-          .sort((a, b) => a.top - b.top)
-          .map((r) => r.topic),
-      );
+    const topics = await page.getByTestId("timeline-row").evaluateAll((all) =>
+      all
+        .map((r) => ({
+          topic: r.getAttribute("data-topic"),
+          top: Number.parseFloat((r as HTMLElement).style.top),
+        }))
+        .sort((a, b) => a.top - b.top)
+        .map((r) => r.topic),
+    );
     return topics[topics.indexOf("/steady") + 1];
   };
   await expect.poll(order).toBe("//B/steady");
