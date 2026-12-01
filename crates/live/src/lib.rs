@@ -43,6 +43,11 @@
 //! velocity on each topic it advertised as one, then every topic unadvertised; it says
 //! what it did and what it could not do, and that it cannot stop anything else.
 //!
+//! # Exporting
+//!
+//! [`Sources::export`] writes a stretch of the recordings open to a new MCAP file, with
+//! every topic or those chosen, on a thread of its own ([`export`]).
+//!
 //! # Problems
 //!
 //! What the app knows is wrong is in [`Sources::problems`] ([`problems`]): a live
@@ -59,6 +64,7 @@ mod act;
 pub mod checks;
 mod encode;
 pub mod events;
+pub mod export;
 mod files;
 pub mod graph;
 pub mod launch;
@@ -80,6 +86,7 @@ mod testing;
 pub use act::{Called, Parameter, Published, Stopped};
 pub use checks::{BridgeChecks, Checked};
 pub use events::{Event, EventBook, EventError, EventFrom};
+pub use export::{Export, ExportError, ExportState, Exported};
 pub use files::{Compare, Playback, PlaybackChange, PlayerStats, SPEEDS};
 pub use graph::{Graph, GraphState};
 pub use live::{Protocol, normalise_url, port_of};
