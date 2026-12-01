@@ -5110,3 +5110,41 @@ hours took two cores.
   scroll sideways; the live page clips it, but other pages with a right floating panel
   likely have the same overflow (fix it in `side-panel.tsx`).
 - A JSON-encoded topic's schema needs `properties` for a message path into it to plot.
+
+## 2026-12-01: user scripts
+
+- The window's policy (`script-src 'self'`, `worker-src 'self' blob:`, no WebAssembly)
+  lets a worker made from a `blob:` URL run, while `eval`, `new Function` and
+  `importScripts` stay blocked inside it (checked in WebKit, not yet in a production
+  build). So scripts are compiled in the page by TypeScript's own compiler and each runs
+  in its own `blob:` worker, with `fetch`, `WebSocket` and the like removed.
+- TypeScript's compiler, not a stripper: only its type checker gives Foxglove's type
+  errors and the output's schema from the return type, which Plot needs to check paths
+  and the Image and 3D panels need to choose what to draw. The chunk is 3.6 MB (993 KB
+  gzipped), loaded only when a dashboard has a script; ES2022's declarations stripped of
+  comments are 132 KB. A compile takes 135 ms the first time and 5–51 ms after (Node); a
+  message costs about 0.2 µs in the script and 0.6 µs through the worker's runtime.
+- ROS 2 topics name types `std_msgs/msg/Float64` while the decoder names them
+  `std_msgs/Float64`: the types given to the compiler carry both names.
+- Opening the same recording again left a script's played samples in the engine
+  (`Engine::clear` now clears them on a seek); paused, the files player can stop one
+  message short of the moment it shows.
+
+## 2026-12-01: the reliability pass
+
+- A bridge sends each publisher's stored history as it finds that publisher, in clusters
+  up to about 680 ms after subscribing, past the rate's 300 ms settle window; a few
+  messages microseconds apart read as up to 1.27 million Hz. In a subscription's first
+  5 s, a short burst after 250 ms of silence is not counted (`crates/live/src/rate.rs`);
+  a real 1 kHz topic still reads 1 kHz.
+- A live plot page takes in about 2.3 MB/s of frames that WebKit copies to Playwright,
+  so a spec's round trips queue behind them: `reading-values.spec.ts`'s sweep went from
+  38 s to 15 s under load by reading once a step instead of three times.
+- Viam's frame system reads empty until a machine's parts are built: the offered
+  Overview dashboard now waits up to 15 s for frames instead of 3 s.
+- Subscribing to every topic of a bridge (the topic list does it for rates) starved video
+  on the same bridge: the publisher sent 30 fps, the panel got about 20, and the decoder
+  failed mid-GOP in 4 of 98 connects. Not fixed: rates for light topics only, or no
+  subscribe-everything, is a design choice still to make.
+- Build mode's keys typed together lost the second while the engine was slow to read the
+  configuration; keys now wait for build mode to come on.

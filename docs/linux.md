@@ -368,3 +368,7 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
   import and export, video, map tiles, glTF textures (fixed by `blob:` in `connect-src`),
   plots, a camera and Configure's diffs. On WebKitGTK, check the save dialog with
   `writeTextFile`, and whether its user agent also leads three.js to fetch `blob:` URLs.
+- A shut floating side panel is clipped with `overflow-x: clip` so pages do not scroll
+  sideways; check it in WebKitGTK.
+- User scripts' `blob:` workers, with `eval` and `importScripts` blocked inside them, were
+  checked in macOS WebKit only; check them on WebKitGTK and in a production build.
