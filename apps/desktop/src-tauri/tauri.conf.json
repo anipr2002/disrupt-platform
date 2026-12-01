@@ -39,6 +39,18 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg", "deb", "appimage"],
-    "icon": ["icons/icon.png"]
+    "icon": ["icons/icon.png"],
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "signingIdentity": "-"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk4MTRGQ0I1MERGMUQyOUIKUldTYjB2RU50ZndVbUloWklDRkxHRHBmTFVYNm42NzBoQitZTVk4dlR1cVZlbENlMzFqZ1dFMVoK",
+      "endpoints": [
+        "https://github.com/anipr2002/disrupt-platform/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

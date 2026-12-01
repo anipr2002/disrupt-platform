@@ -48,7 +48,9 @@ export type Command =
   /** Something done on the live page. */
   | { kind: "live"; does: LiveCommand }
   /** Shows every keyboard shortcut. */
-  | { kind: "shortcuts" };
+  | { kind: "shortcuts" }
+  /** Installs the downloaded release of the app and restarts into it. */
+  | { kind: "update" };
 
 /** What the palette does on the live page of a ROS source or recording. */
 export type LiveCommand =
@@ -204,6 +206,11 @@ export interface PaletteState {
   live?: LiveShown | null;
   /** ROS sources and recordings opened before, newest first. */
   sources?: readonly RecentSource[];
+  /**
+   * The release of the app downloaded and installable now; null when there is none, or
+   * while restarting must wait (`restartHeld`).
+   */
+  update?: string | null;
   mac: boolean;
 }
 
@@ -516,6 +523,16 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       ),
     );
   }
+  if (state.update) {
+    items.push(
+      action(
+        "update",
+        `Restart to update to ${state.update}`,
+        { kind: "update" },
+        { keywords: "upgrade new version release install" },
+      ),
+    );
+  }
   items.push(
     action(
       "toggle-sidebar",
@@ -754,6 +771,8 @@ export interface Handlers {
   live?: (does: LiveCommand) => void;
   /** Shows the keyboard shortcuts. */
   shortcuts?: () => void;
+  /** Installs the downloaded release and restarts. */
+  update?: () => void;
 }
 
 export function runCommand(command: Command, on: Handlers): void {
@@ -827,6 +846,9 @@ export function runCommand(command: Command, on: Handlers): void {
       break;
     case "shortcuts":
       on.shortcuts?.();
+      break;
+    case "update":
+      on.update?.();
       break;
   }
 }

@@ -61,6 +61,17 @@ added here when it is written.
   may cost more or less per byte, which decides whether ten clouds a second at a
   point for every 2 × 2 pixels still holds the frame rate.
 
+## Updates (`releasing.md`)
+
+- **The AppImage updates itself.** Install a released AppImage, publish a newer one,
+  and check that the sidebar offers it and that Restart to update starts the new
+  version. Check that the AppImage can replace itself where people keep it (`~/Applications`,
+  a folder only root can write to).
+- **A `.deb` does not update itself.** Decide whether to offer only the AppImage, or to
+  host an apt repository.
+- **The release workflow's Linux build** runs on Ubuntu 22.04 with the libraries Tauri
+  lists, plus `libdbus-1-dev`. It has not run yet.
+
 ## Keyboard
 
 The end-to-end tests say they are a Mac, so they press ⌘. The Ctrl versions are unit

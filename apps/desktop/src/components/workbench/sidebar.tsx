@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { type ComponentType, useEffect, useRef } from "react";
+import { type ComponentType, type ReactNode, useEffect, useRef } from "react";
 import type { RecordingStatus } from "@/lib/datalink/client";
 import { connectedWords } from "@/lib/workbench/agents";
 import { elapsedText } from "@/lib/workbench/recordings";
@@ -80,6 +80,8 @@ interface Props {
   motion?: PanelMotion;
   /** Collapses or expands it. */
   onToggle?: (motion: PanelMotion) => void;
+  /** Shown at the foot, below the places: the app's update, when one is ready. */
+  footer?: ReactNode;
 }
 
 /** Whether a section is the open machine's, whose name may carry `failing`. */
@@ -108,6 +110,7 @@ export function Sidebar({
   size = "names",
   motion = "instant",
   onToggle,
+  footer = null,
 }: Props) {
   const collapsed = size === "icons";
   const toggleLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
@@ -178,6 +181,7 @@ export function Sidebar({
             </section>
           ))}
         </div>
+        {footer && <div className="mt-auto w-full">{footer}</div>}
       </nav>
     </TooltipProvider>
   );

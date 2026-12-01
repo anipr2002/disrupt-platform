@@ -98,12 +98,14 @@ import {
   parseListShown,
   serializeListShown,
 } from "@/lib/workbench/signal-list-toggle";
+import { restartHeld } from "@/lib/workbench/updates";
 import { useAgents } from "@/lib/workbench/use-agents";
 import { useEngine } from "@/lib/workbench/use-engine";
 import { useMachine } from "@/lib/workbench/use-machine";
 import { useMadeMachines } from "@/lib/workbench/use-made-machines";
 import { usePlayback, useRecordings } from "@/lib/workbench/use-recordings";
 import { useRoute } from "@/lib/workbench/use-route";
+import { useUpdates } from "@/lib/workbench/use-updates";
 import { AskSparkleIcon } from "../icons/ask-sparkle";
 import { SquareListIcon } from "../icons/bulk/square-list";
 import { FileDrop } from "../live/file-drop";
@@ -131,6 +133,7 @@ import { Sidebar } from "./sidebar";
 import { SIGNAL_LIST_ID, SignalList } from "./signal-list";
 import { StopButton } from "./stop-button";
 import { TuningPanel } from "./tuning-panel";
+import { UpdateLine } from "./update-line";
 
 /**
  * The machine's pages drawn beside its plots, which they share; the rest, the Scene
@@ -181,6 +184,9 @@ export function Workbench() {
   const recordings = useRecordings(live?.link ?? null, fail);
   const made = useMadeMachines(live?.link ?? null);
   const bridge = useBridge(live?.link ?? null, fail);
+  // A new release of the app, downloaded; it installs only on the person's word, and
+  // never while Stop is on screen for something that can move.
+  const updates = useUpdates();
   const [route, go] = useRoute();
   // Recordings dropped anywhere on the window open as the source, as in Foxglove.
   useDroppedFiles((paths) => {
@@ -216,6 +222,11 @@ export function Workbench() {
   const replay = playback?.state === "open" ? playback : null;
 
   const status = machine.status;
+  const updateHeld = restartHeld(status, bridge.status);
+  const updateReady =
+    updates.state.kind === "ready" && !updateHeld
+      ? updates.state.version
+      : null;
   // Kept the same list while the arms it names are, so the Scene is not told anew.
   const readOnlyKey = readOnlyArms(status?.resources ?? []).join("\n");
   const readOnly = useMemo(
@@ -703,6 +714,7 @@ export function Workbench() {
       dashboards: page === "dashboards" ? dashboardsShown : null,
       live: route === "live" ? liveShown : null,
       sources: recentSources,
+      update: updateReady,
       mac,
     }),
     [
@@ -727,6 +739,7 @@ export function Workbench() {
       route,
       liveShown,
       recentSources,
+      updateReady,
       mac,
     ],
   );
@@ -789,6 +802,7 @@ export function Workbench() {
       },
       live: (does) => liveCommands.current?.(does),
       shortcuts: () => setShortcutsOpen(true),
+      update: () => updates.restart(updateHeld),
     });
 
   const effectiveListMotion =
@@ -808,6 +822,13 @@ export function Workbench() {
         size={shownSidebar}
         motion={sidebarMotion}
         onToggle={toggleSidebar}
+        footer={
+          <UpdateLine
+            state={updates.state}
+            held={updateHeld}
+            onRestart={() => updates.restart(updateHeld)}
+          />
+        }
       />
       <main className="relative flex min-w-0 flex-1 flex-col">
         {/* On the live page, a bar holding only the search pill would cost the data
