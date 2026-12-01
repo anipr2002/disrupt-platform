@@ -29,6 +29,7 @@ import type { PanelProps, PanelScripts } from "../context";
 import type { UserScriptsConfig } from ".";
 import { type EditorHandle, ScriptEditor } from "./editor";
 import {
+  costText,
   deleted,
   logText,
   newScript,
@@ -297,7 +298,7 @@ function ScriptView({
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <div className="flex h-10 shrink-0 items-center gap-3 px-3 shadow-[0_1px_0_rgba(0,0,0,0.06)]">
-        <span className="truncate text-[13px] font-medium tracking-tight text-zinc-900">
+        <span className="max-w-[40%] shrink-0 truncate text-[13px] font-medium tracking-tight text-zinc-900">
           {saved.name || "Untitled"}
         </span>
         <Status state={state} dirty={dirty} />
@@ -387,13 +388,16 @@ function Status({
       )}
       <span
         data-testid="script-status"
-        className={state.running ? "text-indigo-600" : ""}
+        className={clsx(
+          "shrink-0 whitespace-nowrap",
+          state.running && "text-indigo-600",
+        )}
       >
         {state.running ? "Running" : "Not running"}
       </span>
       {state.running && state.msPerMessage !== null && (
-        <span className={NUMBER}>
-          {state.msPerMessage.toFixed(3)} ms/message
+        <span className={clsx(NUMBER, "whitespace-nowrap")}>
+          {costText(state.msPerMessage)}
         </span>
       )}
       {dirty && <span className="text-zinc-400">Unsaved</span>}

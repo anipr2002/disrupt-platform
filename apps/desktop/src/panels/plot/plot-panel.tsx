@@ -329,7 +329,9 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
         return;
       }
       const key = `${column.t0Ns}|${column.t1Ns}|${ids}`;
-      if (!run.readPacer.shouldRequest(key, false)) return;
+      // A path read as a recording plays may gain its sample at the moment after it
+      // was asked, so it is asked again while it shows one.
+      if (!run.readPacer.shouldRequest(key, draw.played)) return;
       data
         .ask<{ readings: WireReading[] }>("signals", {
           read: {

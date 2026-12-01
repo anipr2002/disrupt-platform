@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  costText,
   deleted,
   isScriptSaveKey,
   logText,
@@ -95,6 +96,11 @@ describe("the User Scripts panel's rules", () => {
     expect(placeOf({ severity: 8, message: "", source: "Runtime" })).toBeNull();
     expect(logText("hi")).toBe("hi");
     expect(logText({ a: [1] })).toBe('{"a":[1]}');
+  });
+
+  it("says what a script costs a message in a unit that shows its figures", () => {
+    expect(costText(0.00064)).toBe("0.6 µs/message");
+    expect(costText(0.25)).toBe("0.25 ms/message");
   });
 
   it("starts a script from a skeleton that compiles as Foxglove's does", () => {

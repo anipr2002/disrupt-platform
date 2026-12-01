@@ -373,6 +373,14 @@ impl Plot {
                 // leaves a gap there rather than drawing a line across it. Files are read
                 // whole, so they have no such stretch.
                 let whole = recording.is_some() && !topic.scripted;
+                // Read as a recording plays, it starts empty: what the signal held came
+                // from playing it before, and would make what plays now look late.
+                if recording.is_some() && !whole {
+                    if let Err(error) = self.engine.clear(signal) {
+                        tracing::warn!(path = %text, %error, "the engine refused to clear a plotted path");
+                    }
+                    since = None;
+                }
                 if recording.is_none()
                     && !unbroken
                     && let Some(last) = since
@@ -1018,6 +1026,10 @@ mod tests {
             data: Bytes::from(format!(r#"{{"data":{x}}}"#)),
         };
 
+        // Played before, when the same recording was open: what it left is forgotten.
+        let before = engine.signal("v.mcap", "/doubled.data", "", PLOT_CAPACITY);
+        engine.append(before, &[900], &[9.0]).expect("appends");
+
         let answer = ask(&*plot, "a", json!({"paths": ["/doubled.data"]}));
         let signal = SignalId(
             u32::try_from(answer["plots"][0]["signal"].as_u64().expect("plotted")).expect("fits"),
@@ -1034,6 +1046,7 @@ mod tests {
 
         assert_eq!(answer["plots"][0]["loading"], false, "{answer}");
         assert_eq!(answer["plots"][0]["played"], true, "{answer}");
+        assert_eq!(signal, before);
         assert_eq!(played, [2.0, 4.0]);
         assert!(cleared.is_empty(), "{cleared:?}");
         assert_eq!(samples(&engine, signal), [6.0]);

@@ -126,3 +126,10 @@ export function logText(value: unknown): string {
     return String(value);
   }
 }
+
+/** What a script costs a message, in a unit that shows its figures: µs below 0.1 ms. */
+export function costText(msPerMessage: number): string {
+  return msPerMessage < 0.1
+    ? `${(msPerMessage * 1000).toFixed(1)} µs/message`
+    : `${msPerMessage.toFixed(2)} ms/message`;
+}
