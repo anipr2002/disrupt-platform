@@ -33,6 +33,7 @@ import {
   topicOfPath,
 } from "@/lib/live/panel-data";
 import {
+  plottedPaths,
   problemsByPath,
   shownTopics,
   showTopic,
@@ -44,6 +45,7 @@ import { browserIo } from "@/lib/user-scripts/browser-io";
 import { ScriptRuntime } from "@/lib/user-scripts/scripts-runtime";
 import { ScriptsStore, type UserNodes } from "@/lib/user-scripts/scripts-store";
 import type { SourceKind as PanelSourceKind } from "@/panels/context";
+import type { Dropped } from "@/panels/describe";
 import { PANELS } from "@/panels/list";
 import { findDefinition, titleOf } from "@/panels/registry";
 import { PlusIcon, XIcon } from "../icons/bulk.generated";
@@ -84,6 +86,8 @@ export interface SourceDashboardHandle {
    * or a new one of the registry's beside the panel last selected.
    */
   showTopic(topic: string): void;
+  /** A new panel suited to `dropped`, as a topic dropped on empty space makes. */
+  openDropped(dropped: Dropped): void;
 }
 
 /**
@@ -108,6 +112,8 @@ export const SourceDashboard = forwardRef<
     controls: HTMLElement | null;
     /** Told which topics a panel shows, for the topic list to mark. */
     onShownTopics: (topics: ReadonlySet<string>) => void;
+    /** Told every path a Plot draws, in its colour, for the timeline's envelopes. */
+    onPlotted?: (plotted: readonly { path: string; color: string }[]) => void;
     onError: (message: string) => void;
     viewRef: React.RefObject<View>;
     pointerRef: React.RefObject<bigint | null>;
@@ -123,6 +129,7 @@ export const SourceDashboard = forwardRef<
     mac,
     controls,
     onShownTopics,
+    onPlotted,
     onError,
     viewRef,
     pointerRef,
@@ -326,12 +333,17 @@ export const SourceDashboard = forwardRef<
         const next = showTopic(now, topic, spot.near, randomId, spot.zone);
         panelDashboard.current?.change(next.layout, next.id);
       },
+      openDropped(dropped: Dropped) {
+        panelDashboard.current?.openDropped(dropped);
+      },
     }),
     [],
   );
 
   const marked = useMemo(() => shownTopics(layout), [layout]);
   useEffect(() => onShownTopics(marked), [marked, onShownTopics]);
+  const drawnPaths = useMemo(() => plottedPaths(layout), [layout]);
+  useEffect(() => onPlotted?.(drawnPaths), [drawnPaths, onPlotted]);
 
   // ── Choosing panels ─────────────────────────────────────────────────────────────
   // "Add panel" opens the dashboard's own menu. The bridge's own Plot and Raw Messages,

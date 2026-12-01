@@ -21,7 +21,7 @@ import { expect, type Page, test } from "@playwright/test";
  * test has touched.
  */
 
-export const PAGE = "/?port=4810&token=live";
+export const PAGE = `/?port=${process.env.DISRUPT_LIVE_ENGINE_PORT ?? 4810}&token=live`;
 export const BRIDGE_PORT = 18765;
 
 /** Whether something answers at a TCP port on this computer. */

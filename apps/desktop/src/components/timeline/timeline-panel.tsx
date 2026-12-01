@@ -1,9 +1,14 @@
 "use client";
 
+import { Popover } from "@base-ui/react/popover";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { panelForDropped } from "@/lib/dashboard/dropped";
+import type { DataLink } from "@/lib/datalink/client";
+import type { Frame } from "@/lib/datalink/frame";
 import type { SourcePanelData, SourceSession } from "@/lib/live/panel-data";
+import { topicOfPath } from "@/lib/live/panel-data";
 import {
   clockText,
   elapsedShape,
@@ -11,8 +16,29 @@ import {
   isClockTime,
 } from "@/lib/live/playback-time";
 import { readDensity } from "@/lib/timeline/density";
+import { type Plotted, valueFor } from "@/lib/timeline/envelope";
+import { Pacer, readFilm, slotsFor } from "@/lib/timeline/film";
 import { zoomKey } from "@/lib/timeline/keys";
-import { type Listing, readListing, sameRows } from "@/lib/timeline/listing";
+import { kindOfTrack, type TrackKind } from "@/lib/timeline/kinds";
+import {
+  type Listing,
+  readListing,
+  sameRows,
+  type TrackInfo,
+} from "@/lib/timeline/listing";
+import {
+  type Arrangement,
+  arrange,
+  hiddenCount,
+  hide,
+  moveSelection,
+  ROWS_KEY,
+  readArrangement,
+  setValue,
+  showAll,
+  togglePin,
+  writeArrangement,
+} from "@/lib/timeline/rows";
 import { elapsedLabel, rulerTicks, tickLabel } from "@/lib/timeline/ruler";
 import { askFor, msOf, nsOf, stillGood } from "@/lib/timeline/tracks";
 import {
@@ -27,9 +53,36 @@ import {
   wheelGesture,
   zoomAround,
 } from "@/lib/timeline/view";
+import type { SourceKind } from "@/panels/context";
+import type { Dropped } from "@/panels/describe";
+import { levelLook, levelWords } from "@/panels/ros-out/rows";
+import { MoreIcon } from "../icons/bulk.generated";
+import { askThroughPanel, PathField } from "../live/path-field";
+import { LEVEL_LOOK } from "../trace-panel/log-look";
 import type { View as PlotView } from "../trace-panel/view";
-import { FOCUS, NUMBER, PILL_BUTTON } from "../ui/styles";
-import { type DrawnTrack, draw, type Held, hold } from "./draw";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu";
+import {
+  FLOATING,
+  FOCUS,
+  ICON_BUTTON,
+  NUMBER,
+  PILL_BUTTON,
+} from "../ui/styles";
+import {
+  type DrawnTrack,
+  draw,
+  type FilmRow,
+  type Held,
+  hold,
+  ROW_PAD,
+} from "./draw";
+import { imageOf } from "./film-pictures";
 
 /** One track's row. */
 export const ROW_HEIGHT = 28;
@@ -43,6 +96,39 @@ const LIVE_EVERY_MS = 200;
 const LIVE_LIST_EVERY_MS = 1000;
 /** A live view's first span, until the person zooms. */
 const LIVE_SPAN_MS = 60_000;
+
+/** How often Plot's processor is asked how each value shown stands. */
+const VALUES_EVERY_MS = 1000;
+/** The most buckets the engine gives a frame (`MAX_BUCKETS`). */
+const MOST_BUCKETS = 16_384;
+
+/** How often a filmstrip may be asked for: ten times a second at most, never back to back. */
+const FILM_EVERY_MS = 100;
+/** The pixel between two pictures of a filmstrip. */
+const FILM_GAP_PX = 1;
+/** The most pictures one filmstrip holds; the oldest go first. */
+const FILM_MOST_HELD = 400;
+/** The most pictures held that a question says it has. */
+const FILM_MOST_HAVE = 256;
+
+/** How far either side of the pointer a log message is looked for, in pixels. */
+const SAID_REACH_PX = 3;
+
+/** A log message shown under the pointer. */
+interface SaidShown {
+  topic: string;
+  /** Where it is shown, in pixels from the tracks' left and top. */
+  x: number;
+  y: number;
+  /** Whether the pointer is past the middle, so the card goes to its left. */
+  flip: boolean;
+  logNs: bigint;
+  level: number;
+  name: string;
+  msg: string;
+  /** How many messages the pointer is over. */
+  count: number;
+}
 
 /** The stretch of a recording the timeline shows, as shares of its length. */
 export interface Shown {
@@ -60,6 +146,11 @@ export interface Shown {
  * and End or "Back to live" returns. Cmd or Ctrl and scroll, or a pinch, zooms around
  * the pointer; a sideways swipe pans; = and - zoom around the playhead, 0 shows it all.
  *
+ * Pressing a track's name selects it, outlined in indigo across the tracks; the arrows
+ * move the selection, and Enter, a right click or the row's button opens what can be
+ * done with it: open it in the panel its schema suits, pin it to the top, hide it.
+ * Pinned and hidden rows are kept per source in this browser.
+ *
  * Drawn on one canvas outside React, every frame; the names are page elements over a
  * virtual list, and only the tracks in view are asked for, at one column a pixel.
  */
@@ -73,6 +164,10 @@ export function TimelinePanel({
   height,
   onHeight,
   onError,
+  panelSource,
+  onOpen,
+  link,
+  plotted,
 }: {
   session: SourceSession;
   /** Changes when another source is opened, so its tracks are asked for afresh. */
@@ -87,6 +182,14 @@ export function TimelinePanel({
   height: number;
   onHeight: (height: number) => void;
   onError: (message: string) => void;
+  /** The kind of source, as panels know it: which panel a topic opens in. */
+  panelSource: SourceKind;
+  /** Opens a new panel showing a topic, as one dropped on the dashboard would. */
+  onOpen: (dropped: Dropped) => void;
+  /** Where the engine's frames of values shown as envelopes are asked for. */
+  link: DataLink;
+  /** Every path a Plot on the dashboard draws, in its colour. */
+  plotted: readonly Plotted[];
 }) {
   const data = useMemo<SourcePanelData>(
     () => session.panel("timeline"),
@@ -130,9 +233,27 @@ export function TimelinePanel({
     };
   }, [data, sourceKey, live, onError]);
 
-  // ── Rows ──────────────────────────────────────────────────────────────────────
+  // ── Rows: pinned, hidden, selected ────────────────────────────────────────────
+  const [arrangement, setArrangement] = useState<Arrangement>(() =>
+    readKept(sourceKey),
+  );
+  useEffect(() => setArrangement(readKept(sourceKey)), [sourceKey]);
+  const arrangeRows = (change: (was: Arrangement) => Arrangement) =>
+    setArrangement((was) => {
+      const next = change(was);
+      keep(sourceKey, next);
+      return next;
+    });
+  const [selected, setSelected] = useState<string | null>(null);
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selected;
+  const [menuFor, setMenuFor] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const tracks = listing?.tracks ?? [];
+  const tracks = useMemo(
+    () => arrange(listing?.tracks ?? [], arrangement),
+    [listing, arrangement],
+  );
+  const hiddenRows = hiddenCount(listing?.tracks ?? [], arrangement);
   const rows = useVirtualizer({
     count: tracks.length,
     getScrollElement: () => scroller.current,
@@ -145,6 +266,61 @@ export function TimelinePanel({
     .map((row) => tracks[row.index]?.topic)
     .filter((t): t is string => t !== undefined);
 
+  // ── Values shown as envelopes ────────────────────────────────────────────────
+  const [choosingFor, setValueFor] = useState<string | null>(null);
+  const values = useMemo(() => {
+    const shown = new Map<string, Plotted>();
+    for (const t of listing?.tracks ?? []) {
+      const value = valueFor(t.topic, arrangement.values[t.topic], plotted);
+      if (value) shown.set(t.topic, value);
+    }
+    return shown;
+  }, [listing, arrangement, plotted]);
+  const valuesKey = JSON.stringify([...values]);
+  /** Each value's engine signal by topic, as Plot's processor last said. */
+  const signalsRef = useRef({
+    key: "",
+    byTopic: new Map<string, number>(),
+    loading: false,
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when the values changed
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const paths = [...new Set([...values.values()].map((v) => v.path))];
+    data.want([...new Set(paths.map(topicOfPath))]);
+    const ask = () =>
+      data
+        .ask<{
+          plots: { path: string; signal: number | null; loading?: boolean }[];
+        }>("plot", { paths })
+        .then((answer) => {
+          if (stopped || answer instanceof ArrayBuffer) return;
+          const byPath = new Map(answer.plots.map((p) => [p.path, p]));
+          const byTopic = new Map<string, number>();
+          let loading = false;
+          for (const [topic, value] of values) {
+            const plot = byPath.get(value.path);
+            if (plot?.signal === null || plot?.signal === undefined) continue;
+            byTopic.set(topic, plot.signal);
+            loading ||= plot.loading === true;
+          }
+          const key = JSON.stringify([...byTopic, loading]);
+          if (key !== signalsRef.current.key)
+            signalsRef.current = { key, byTopic, loading };
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!stopped && paths.length > 0)
+            timer = setTimeout(ask, VALUES_EVERY_MS);
+        });
+    ask();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [data, valuesKey]);
+
   // ── Where the timeline looks, and the moment ─────────────────────────────────
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewMs = useRef<View | null>(null);
@@ -156,6 +332,8 @@ export function TimelinePanel({
   const listedAt = useRef({ toNs: null as bigint | null, at: 0 });
   const hoverRef = useRef<number | null>(null);
   const answersRef = useRef(0);
+  /** Each camera's filmstrip, by topic. */
+  const filmRef = useRef(new Map<string, FilmRow>());
 
   // Another source starts from nothing.
   useEffect(() => {
@@ -270,25 +448,58 @@ export function TimelinePanel({
         shifted &&
         held.topics.join("\n") === key &&
         stillGood(shifted, view, width) &&
-        !(live && performance.now() - askedAtRef.current > LIVE_EVERY_MS);
+        !(live && performance.now() - askedAtRef.current > LIVE_EVERY_MS) &&
+        // A log still being read is asked again until its levels come.
+        !(
+          (held.density.tracks.some((t) => t.readingLevels) ||
+            held.loadingValues) &&
+          performance.now() - askedAtRef.current > LIVE_EVERY_MS
+        ) &&
+        // A value shown or put away is asked for at once.
+        held.signalsKey === signalsRef.current.key;
       if (fresh) return;
       const asked = askFor(view, width);
       askingRef.current = true;
       askedAtRef.current = performance.now();
-      data
-        .ask("timeline", {
+      const values = signalsRef.current;
+      const signals = new Map(
+        topics.flatMap((t) => {
+          const signal = values.byTopic.get(t);
+          return signal === undefined ? [] : [[t, signal] as const];
+        }),
+      );
+      const frame: Promise<Frame | null> =
+        signals.size === 0
+          ? Promise.resolve(null)
+          : link
+              .frame({
+                signals: [...new Set(signals.values())],
+                spanNs: Math.round((asked.endMs - asked.startMs) * 1e6),
+                buckets: Math.min(MOST_BUCKETS, asked.columns),
+                t1Ns: nsOf(asked.endMs, origin),
+              })
+              .catch(() => null);
+      Promise.all([
+        data.ask("timeline", {
           what: "density",
           from_ns: nsOf(asked.startMs, origin).toString(),
           to_ns: nsOf(asked.endMs, origin).toString(),
           columns: asked.columns,
           topics,
-        })
-        .then((body) => {
+        }),
+        frame,
+      ])
+        .then(([body, frame]) => {
           if (!(body instanceof ArrayBuffer)) return;
           if (originRef.current !== origin) return;
-          heldRef.current = hold(asked, origin, topics, readDensity(body));
+          heldRef.current = hold(asked, origin, topics, readDensity(body), {
+            frame,
+            signals,
+            key: values.key,
+            loading: values.loading,
+          });
           answersRef.current += 1;
-          markGaps(scroller.current, heldRef.current);
+          markGaps(scroller.current, heldRef.current, filmRef.current);
         })
         .catch((error: unknown) =>
           onError(error instanceof Error ? error.message : String(error)),
@@ -297,14 +508,119 @@ export function TimelinePanel({
           askingRef.current = false;
         });
     },
-    [data, live, onError],
+    [data, link, live, onError],
+  );
+
+  // ── Filmstrips ────────────────────────────────────────────────────────────────
+  const pacerRef = useRef(new Pacer(FILM_EVERY_MS));
+  useEffect(() => {
+    void sourceKey;
+    filmRef.current = new Map();
+  }, [sourceKey]);
+  const kindsRef = useRef(new Map<string, TrackKind>());
+  kindsRef.current = useMemo(
+    () =>
+      new Map(
+        (listing?.tracks ?? []).map((t) => [t.topic, kindOfTrack(t.schema)]),
+      ),
+    [listing],
+  );
+  /**
+   * Asks for one camera's pictures across `view`, if any row in sight lacks them and
+   * the pacer lets a question go: a recording's only, since a live source keeps none.
+   */
+  const askFilm = useCallback(
+    (view: View, width: number, dpr: number) => {
+      const origin = originRef.current;
+      const pacer = pacerRef.current;
+      const now = performance.now();
+      if (live || origin === null || !pacer.ready(now)) return;
+      const inner = ROW_HEIGHT - 2 * ROW_PAD;
+      for (const topic of visibleRef.current) {
+        const kind = kindsRef.current.get(topic);
+        if (kind !== "picture" && kind !== "video") continue;
+        let row = filmRef.current.get(topic);
+        if (!row) {
+          row = {
+            key: "",
+            ms: [],
+            origin,
+            logs: [],
+            pictures: new Map(),
+            pending: new Set(),
+            aspect: 16 / 9,
+            settled: false,
+            againAt: 0,
+          };
+          filmRef.current.set(topic, row);
+        }
+        const film = row;
+        const slots = slotsFor(
+          view,
+          width,
+          Math.round(inner * film.aspect) + FILM_GAP_PX,
+        );
+        const key = `${origin}|${slots.stepMs}|${slots.ms[0]}|${slots.ms.length}`;
+        const missing = film.logs.some(
+          (log) =>
+            log !== 0n && !film.pictures.has(log) && !film.pending.has(log),
+        );
+        const again = film.againAt > 0 && now >= film.againAt;
+        if (key === film.key && !again && (film.settled || !missing)) continue;
+        pacer.start(now);
+        const height = Math.max(1, Math.round(inner * dpr));
+        data
+          .ask("timeline", {
+            what: "film",
+            topic,
+            times_ns: slots.ms.map((ms) => nsOf(ms, origin).toString()),
+            height,
+            have: [...film.pictures.keys()].slice(-FILM_MOST_HAVE).map(String),
+          })
+          .then((body) => {
+            if (!(body instanceof ArrayBuffer)) return;
+            if (originRef.current !== origin) return;
+            const answer = readFilm(body);
+            const fresh = answer.pictures.filter(
+              (p) => !film.pictures.has(p.logNs) && !film.pending.has(p.logNs),
+            );
+            film.settled = key === film.key && fresh.length === 0;
+            film.key = key;
+            film.ms = slots.ms;
+            film.origin = origin;
+            film.logs = answer.slots;
+            film.againAt = answer.finding ? performance.now() + 250 : 0;
+            for (const picture of fresh) {
+              film.pending.add(picture.logNs);
+              void imageOf(picture, height).then((image) => {
+                film.pending.delete(picture.logNs);
+                if (!image) return;
+                film.pictures.set(picture.logNs, image.canvas);
+                film.aspect = image.aspect;
+                for (const old of film.pictures.keys()) {
+                  if (film.pictures.size <= FILM_MOST_HELD) break;
+                  film.pictures.delete(old);
+                }
+                markFilm(scroller.current, topic, film.pictures.size);
+              });
+            }
+          })
+          .catch(() => {
+            film.settled = true;
+            film.key = key;
+          })
+          .finally(() => pacer.done());
+        return;
+      }
+    },
+    [data, live],
   );
 
   // ── Drawing, every frame ──────────────────────────────────────────────────────
   const tracksRef = useRef<DrawnTrack[]>([]);
   useEffect(() => {
     const origin = listing?.fromNs ?? null;
-    tracksRef.current = (listing?.tracks ?? []).map((t, i) => ({
+    tracksRef.current = tracks.map((t, i) => ({
       topic: t.topic,
       top: i * ROW_HEIGHT,
       height: ROW_HEIGHT,
@@ -318,8 +634,10 @@ export function TimelinePanel({
           ? Number.NaN
           : msOf(t.lastNs, originRef.current ?? origin),
       taken: t.taken,
+      selected: t.topic === selected,
+      valueColor: values.get(t.topic)?.color ?? null,
     }));
-  }, [listing]);
+  }, [listing, tracks, selected, values]);
 
   const shape = useMemo(() => {
     if (!listing || listing.fromNs === null || listing.toNs === null)
@@ -378,6 +696,7 @@ export function TimelinePanel({
         held: heldRef.current,
         origin,
         playheadMs: head,
+        film: filmRef.current,
         hover:
           hover === null
             ? null
@@ -387,6 +706,7 @@ export function TimelinePanel({
               },
       });
       askCounts(shown, width);
+      askFilm(shown, width, dpr);
       // For tests and measurements: what is shown, without asking React.
       const from = shown.startMs.toFixed(3);
       if (canvas.dataset.fromMs !== from) canvas.dataset.fromMs = from;
@@ -414,6 +734,7 @@ export function TimelinePanel({
     };
   }, [
     askCounts,
+    askFilm,
     currentView,
     playheadMs,
     live,
@@ -425,6 +746,92 @@ export function TimelinePanel({
     shownRef,
     viewRef,
   ]);
+
+  // ── The log message under the pointer ─────────────────────────────────────────
+  const [said, setSaid] = useState<SaidShown | null>(null);
+  const saidAsk = useRef({
+    key: "",
+    busy: false,
+    next: null as null | (() => void),
+  });
+  /** Asks what the log under the pointer said, one question at a time, the latest last. */
+  const askSaid = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    const view = viewMs.current;
+    const origin = originRef.current;
+    if (!canvas || !view || origin === null) return;
+    const box = canvas.getBoundingClientRect();
+    const y =
+      clientY - box.top - RULER_HEIGHT + (scroller.current?.scrollTop ?? 0);
+    const track = y < 0 ? undefined : tracks[Math.floor(y / ROW_HEIGHT)];
+    if (!track || kindOfTrack(track.schema) !== "log") {
+      saidAsk.current.key = "";
+      saidAsk.current.next = null;
+      setSaid(null);
+      return;
+    }
+    const x = Math.round(clientX - box.left);
+    const key = `${track.topic}\n${x}\n${view.startMs}\n${view.spanMs}`;
+    if (key === saidAsk.current.key) return;
+    const ask = () => {
+      saidAsk.current.key = key;
+      saidAsk.current.busy = true;
+      const reach = (SAID_REACH_PX / box.width) * view.spanMs;
+      const at = timeAt(view, box.width, x);
+      const rowTop =
+        RULER_HEIGHT +
+        tracks.indexOf(track) * ROW_HEIGHT -
+        (scroller.current?.scrollTop ?? 0);
+      data
+        .ask("timeline", {
+          what: "log_at",
+          topic: track.topic,
+          from_ns: nsOf(at - reach, origin).toString(),
+          to_ns: nsOf(at + reach, origin).toString(),
+        })
+        .then((body) => {
+          if (saidAsk.current.key !== key) return;
+          const answer = body as {
+            count: number;
+            said: null | {
+              log_ns: string;
+              level: number;
+              name: string;
+              msg: string;
+            };
+          };
+          setSaid(
+            answer.said
+              ? {
+                  topic: track.topic,
+                  x,
+                  y: rowTop + ROW_HEIGHT,
+                  flip: x > box.width / 2,
+                  logNs: BigInt(answer.said.log_ns),
+                  level: answer.said.level,
+                  name: answer.said.name,
+                  msg: answer.said.msg,
+                  count: answer.count,
+                }
+              : null,
+          );
+        })
+        .catch(() => setSaid(null))
+        .finally(() => {
+          saidAsk.current.busy = false;
+          const next = saidAsk.current.next;
+          saidAsk.current.next = null;
+          next?.();
+        });
+    };
+    if (saidAsk.current.busy) saidAsk.current.next = ask;
+    else ask();
+  };
+  const leaveSaid = () => {
+    saidAsk.current.key = "";
+    saidAsk.current.next = null;
+    setSaid(null);
+  };
 
   // ── Pointer: seek, scrub, zoom, pan ───────────────────────────────────────────
   const pressRef = useRef<{ x: number; moved: boolean } | null>(null);
@@ -510,6 +917,30 @@ export function TimelinePanel({
   const resizeFrom = useRef<{ y: number; height: number } | null>(null);
 
   const shownCount = listing?.tracks.length ?? 0;
+  const select = (topic: string) => {
+    setSelected(topic);
+    const index = tracks.findIndex((t) => t.topic === topic);
+    if (index >= 0) rows.scrollToIndex(index);
+  };
+  const onNamesKey = (event: React.KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "Enter" || (event.key === "F10" && event.shiftKey)) {
+      if (selected === null) return;
+      setMenuFor(selected);
+    } else if (event.key === "Escape" && selected !== null) {
+      setSelected(null);
+    } else {
+      const next = moveSelection(
+        tracks.map((t) => t.topic),
+        selected,
+        event.key,
+      );
+      if (next === null) return;
+      select(next);
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
   return (
     <section
       aria-label="Timeline"
@@ -571,44 +1002,134 @@ export function TimelinePanel({
                 Back to live
               </button>
             )}
+            {hiddenRows > 0 && (
+              <button
+                type="button"
+                data-testid="timeline-show-hidden"
+                title="Show the hidden tracks again"
+                onClick={() => arrangeRows(showAll)}
+                className={`${live && behind ? "" : "ml-auto"} ${PILL_BUTTON} h-6 px-2 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900`}
+              >
+                <span className={`${NUMBER} text-zinc-900`}>{hiddenRows}</span>{" "}
+                hidden
+              </button>
+            )}
             {listing === null && <span className="ml-auto">Reading…</span>}
           </div>
           <div
             ref={scroller}
             data-testid="timeline-names"
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none]"
+            role="listbox"
+            aria-label="Tracks by topic: the arrows select one, Enter says what can be done with it"
+            aria-activedescendant={
+              selected === null ? undefined : rowId(selected)
+            }
+            tabIndex={0}
+            onKeyDown={onNamesKey}
+            className={`min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] ${FOCUS}`}
           >
             <div className="relative" style={{ height: rows.getTotalSize() }}>
               {visible.map((row) => {
                 const track = tracks[row.index];
                 if (!track) return null;
+                const isSelected = track.topic === selected;
                 return (
                   <div
                     key={track.topic}
+                    id={rowId(track.topic)}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={isSelected}
                     data-testid="timeline-row"
                     data-topic={track.topic}
                     data-count={track.count}
                     data-taken={track.taken}
+                    data-pinned={arrangement.pinned.includes(track.topic)}
                     title={`${track.topic}${track.schema ? `\n${track.schema}` : ""}`}
-                    className="absolute inset-x-0 flex items-center gap-2 px-4 text-[13px]"
+                    onMouseDown={(event) => {
+                      if (event.button !== 0) return;
+                      setSelected(track.topic);
+                      if ((event.target as Element).closest("button")) return;
+                      // The list, not the row, takes the keys that move the selection.
+                      event.preventDefault();
+                      scroller.current?.focus({ preventScroll: true });
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setSelected(track.topic);
+                      setMenuFor(track.topic);
+                    }}
+                    className={clsx(
+                      "group absolute inset-x-0 flex cursor-default items-center gap-2 pr-1 pl-4 text-[13px]",
+                      isSelected ? "bg-indigo-50/70" : "hover:bg-zinc-50",
+                    )}
                     style={{ height: ROW_HEIGHT, top: row.start }}
                   >
                     <span
                       className={clsx(
                         "min-w-0 shrink truncate",
-                        track.taken ? "text-zinc-900" : "text-zinc-400",
+                        isSelected
+                          ? "text-indigo-700"
+                          : track.taken
+                            ? "text-zinc-900"
+                            : "text-zinc-400",
                       )}
                     >
                       {track.topic}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-xs text-zinc-400">
-                      {track.schema}
-                    </span>
+                    {values.has(track.topic) ? (
+                      <span
+                        data-testid="timeline-row-value-path"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs text-zinc-500"
+                      >
+                        <span
+                          aria-hidden
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{
+                            background: values.get(track.topic)?.color,
+                          }}
+                        />
+                        <span className="truncate">
+                          {values
+                            .get(track.topic)
+                            ?.path.slice(track.topic.length)}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="min-w-0 flex-1 truncate text-xs text-zinc-400">
+                        {track.schema}
+                      </span>
+                    )}
                     <span
                       className={`shrink-0 text-xs text-zinc-500 ${NUMBER}`}
                     >
                       {track.count.toLocaleString("en-US")}
                     </span>
+                    <RowMenu
+                      track={track}
+                      open={menuFor === track.topic}
+                      onOpenChange={(open) =>
+                        setMenuFor(open ? track.topic : null)
+                      }
+                      shown={isSelected}
+                      pinned={arrangement.pinned.includes(track.topic)}
+                      panelSource={panelSource}
+                      onOpen={() =>
+                        onOpen({ topic: track.topic, schema: track.schema })
+                      }
+                      onPin={() =>
+                        arrangeRows((was) => togglePin(was, track.topic))
+                      }
+                      onHide={() => {
+                        arrangeRows((was) => hide(was, track.topic));
+                        if (isSelected) setSelected(null);
+                      }}
+                      chosenValue={arrangement.values[track.topic] ?? null}
+                      onValue={() => setValueFor(track.topic)}
+                      onNoValue={() =>
+                        arrangeRows((was) => setValue(was, track.topic, null))
+                      }
+                    />
                   </div>
                 );
               })}
@@ -629,6 +1150,7 @@ export function TimelinePanel({
           }}
           onPointerMove={(event) => {
             hoverRef.current = timeAtX(event.clientX);
+            if (event.buttons === 0) askSaid(event.clientX, event.clientY);
             const press = pressRef.current;
             if (!press || event.buttons !== 1) return;
             if (Math.abs(event.clientX - press.x) >= DRAG_THRESHOLD_PX)
@@ -642,12 +1164,271 @@ export function TimelinePanel({
           }}
           onPointerLeave={() => {
             hoverRef.current = null;
+            leaveSaid();
           }}
           className={`min-w-0 flex-1 cursor-text touch-none ${FOCUS}`}
         />
+        <ValuePopover
+          topic={choosingFor}
+          anchor={
+            choosingFor === null
+              ? null
+              : () => document.getElementById(rowId(choosingFor))
+          }
+          chosen={
+            choosingFor ? (arrangement.values[choosingFor] ?? null) : null
+          }
+          ask={askThroughPanel(data)}
+          onChoose={(path) => {
+            const topic = choosingFor;
+            if (topic && path.startsWith(topic))
+              arrangeRows((was) => setValue(was, topic, path));
+            setValueFor(null);
+          }}
+          onClose={() => setValueFor(null)}
+        />
+        {said && originRef.current !== null && (
+          <SaidCard
+            said={said}
+            left={NAMES_WIDTH}
+            time={timeText(
+              msOf(said.logNs, originRef.current),
+              originRef.current,
+              live,
+              shape,
+              clocked,
+            )}
+          />
+        )}
       </div>
     </section>
   );
+}
+
+/**
+ * Where a track's value is chosen: one message path to a number in its topic, through
+ * the one field every path is typed in, beside the track's row.
+ */
+function ValuePopover({
+  topic,
+  anchor,
+  chosen,
+  ask,
+  onChoose,
+  onClose,
+}: {
+  topic: string | null;
+  anchor: (() => Element | null) | null;
+  chosen: string | null;
+  ask: ReturnType<typeof askThroughPanel>;
+  onChoose: (path: string) => void;
+  onClose: () => void;
+}) {
+  // Focused without scrolling: focused as it mounts, before it is placed, or by the
+  // popup in the usual way, the field scrolls the page sideways when the page is wider
+  // than the window, as it is while the Problems panel is put away to the right.
+  const input = useRef<HTMLInputElement | null>(null);
+  return (
+    <Popover.Root
+      open={topic !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <Popover.Portal>
+        <Popover.Positioner
+          anchor={anchor ?? undefined}
+          side="top"
+          align="start"
+          sideOffset={4}
+          className="z-50"
+        >
+          <Popover.Popup
+            initialFocus={() => {
+              input.current?.focus({ preventScroll: true });
+              return false;
+            }}
+            data-testid="timeline-value"
+            className={`w-96 origin-(--transform-origin) rounded-2xl bg-white p-2 text-[13px] tracking-tight text-zinc-900 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none ${FLOATING}`}
+          >
+            <Popover.Title className="px-1 pb-2 text-xs text-zinc-500">
+              A number in {topic} to draw along its track
+            </Popover.Title>
+            {topic !== null && (
+              <PathField
+                value={chosen ?? `${topic}.`}
+                wants="number"
+                ask={ask}
+                inline
+                inputRef={(node) => {
+                  input.current = node;
+                }}
+                testId="timeline-value-path"
+                label={`A number in ${topic}`}
+                onCommit={(path) => {
+                  if (path !== "" && path !== `${topic}.`) onChoose(path);
+                }}
+              />
+            )}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/**
+ * The log message under the pointer: its level's badge, who said it and when, and what
+ * it said, under the track, beside the pointer.
+ */
+function SaidCard({
+  said,
+  left,
+  time,
+}: {
+  said: SaidShown;
+  /** Where the tracks start, in pixels from the timeline's left. */
+  left: number;
+  time: string;
+}) {
+  const look = LEVEL_LOOK[levelLook(said.level)];
+  return (
+    <div
+      data-testid="timeline-said"
+      data-level={said.level}
+      className={`pointer-events-none absolute z-20 w-max max-w-96 rounded-xl bg-white px-3 py-2 text-xs ${FLOATING}`}
+      style={
+        said.flip
+          ? { left: left + said.x - 8, top: said.y + 4, translate: "-100% 0" }
+          : { left: left + said.x + 8, top: said.y + 4 }
+      }
+    >
+      <div className="flex items-center gap-2">
+        <span
+          className={clsx(
+            "inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 text-[11px] font-medium ring-1 ring-inset",
+            look.badge,
+          )}
+        >
+          {levelWords(said.level)}
+        </span>
+        <span className="min-w-0 truncate text-zinc-500">{said.name}</span>
+        <span className={`ml-auto shrink-0 pl-2 text-zinc-400 ${NUMBER}`}>
+          {time}
+        </span>
+      </div>
+      <p className={clsx("mt-1 line-clamp-3 break-words", look.message)}>
+        {said.msg}
+      </p>
+      {said.count > 1 && (
+        <p className="mt-1 text-zinc-400">
+          <span className={NUMBER}>{said.count - 1}</span> more here
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What can be done with a track: the button at its row's end, and its menu. */
+function RowMenu({
+  track,
+  open,
+  onOpenChange,
+  shown,
+  pinned,
+  panelSource,
+  onOpen,
+  onPin,
+  onHide,
+  chosenValue,
+  onValue,
+  onNoValue,
+}: {
+  track: TrackInfo;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Whether the button shows when the row is not hovered: its row is selected. */
+  shown: boolean;
+  pinned: boolean;
+  panelSource: SourceKind;
+  onOpen: () => void;
+  onPin: () => void;
+  onHide: () => void;
+  /** The value chosen for its envelope, or null. */
+  chosenValue: string | null;
+  onValue: () => void;
+  onNoValue: () => void;
+}) {
+  const panel = panelForDropped(
+    { topic: track.topic, schema: track.schema },
+    panelSource,
+  );
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger
+        data-testid="timeline-row-menu"
+        aria-label={`What to do with ${track.topic}`}
+        className={clsx(
+          ICON_BUTTON,
+          "size-6 shrink-0",
+          shown || open
+            ? "opacity-100"
+            : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+        )}
+      >
+        <MoreIcon className="size-4" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" data-testid="timeline-menu">
+        <DropdownMenuItem data-testid="timeline-row-open" onClick={onOpen}>
+          Open in {panel.title}
+        </DropdownMenuItem>
+        <DropdownMenuItem data-testid="timeline-row-value" onClick={onValue}>
+          {chosenValue ? "Show another value…" : "Show a value…"}
+        </DropdownMenuItem>
+        {chosenValue && (
+          <DropdownMenuItem
+            data-testid="timeline-row-no-value"
+            onClick={onNoValue}
+          >
+            Stop showing {chosenValue.slice(track.topic.length)}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem data-testid="timeline-row-pin" onClick={onPin}>
+          {pinned ? "Unpin" : "Pin to top"}
+        </DropdownMenuItem>
+        <DropdownMenuItem data-testid="timeline-row-hide" onClick={onHide}>
+          Hide
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** The page id of a track's row, for the list to say which is selected. */
+function rowId(topic: string): string {
+  return `timeline-row-${encodeURIComponent(topic)}`;
+}
+
+/** The arrangement kept for `source`, or none where the browser keeps nothing. */
+function readKept(source: string): Arrangement {
+  try {
+    return readArrangement(localStorage.getItem(ROWS_KEY), source);
+  } catch {
+    return readArrangement(null, source);
+  }
+}
+
+/** Keeps `arrangement` for `source`; a browser that keeps nothing forgets it. */
+function keep(source: string, arrangement: Arrangement) {
+  try {
+    localStorage.setItem(
+      ROWS_KEY,
+      writeArrangement(localStorage.getItem(ROWS_KEY), source, arrangement),
+    );
+  } catch {
+    // Nothing kept: the rows go back to the source's order next time.
+  }
 }
 
 /** The time of day at `ns`, in milliseconds since local midnight. */
@@ -673,16 +1454,40 @@ function timeText(
   return clocked ? `${into} · ${clockText(ns)}` : into;
 }
 
-/** Writes each row's gaps, as the latest answer has them, for tests to read. */
-function markGaps(names: HTMLElement | null, held: Held | null) {
+/** Writes how many pictures a row's filmstrip holds, for tests and measurements. */
+function markFilm(names: HTMLElement | null, topic: string, count: number) {
+  const row = names?.querySelector<HTMLElement>(
+    `[data-topic="${CSS.escape(topic)}"]`,
+  );
+  if (row) row.dataset.film = String(count);
+}
+
+/** Writes each row's gaps and what it draws, as the latest answer has them, for tests to read. */
+function markGaps(
+  names: HTMLElement | null,
+  held: Held | null,
+  film: ReadonlyMap<string, FilmRow>,
+) {
   if (!names || !held) return;
   held.topics.forEach((topic, i) => {
     const row = names.querySelector<HTMLElement>(
       `[data-topic="${CSS.escape(topic)}"]`,
     );
     if (!row) return;
+    // Rows come and go as the list scrolls: what their filmstrips hold is said again.
+    const pictures = film.get(topic)?.pictures.size;
+    if (pictures) row.dataset.film = String(pictures);
     row.dataset.gaps = held.gaps[i]
       .map((g) => `${g.startMs.toFixed(3)}-${g.endMs.toFixed(3)}`)
       .join(" ");
+    const track = held.density.tracks[i];
+    row.dataset.envelope = held.frame && held.signals.has(topic) ? topic : "";
+    row.dataset.drawn = held.signals.has(topic)
+      ? "envelope"
+      : track?.levels
+        ? "logs"
+        : track?.readingLevels
+          ? "reading-logs"
+          : "messages";
   });
 }

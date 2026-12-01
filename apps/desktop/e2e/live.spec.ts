@@ -11,7 +11,7 @@ import { SERIES_COLORS } from "../src/lib/workbench/palette";
  * `DISRUPT_SKIP_ROS=1` skips these tests on a computer that cannot run them.
  */
 
-const PAGE = "/?port=4810&token=live";
+const PAGE = `/?port=${process.env.DISRUPT_LIVE_ENGINE_PORT ?? 4810}&token=live`;
 const BRIDGE = "ws://127.0.0.1:18765";
 const PATH = "/fixture/pose.pose.position.x";
 

@@ -4,7 +4,10 @@
  * `lib/timeline/`, which is tested.
  */
 
+import type { LogLevel } from "@/lib/datalink/client";
+import type { Frame } from "@/lib/datalink/frame";
 import type { Density } from "@/lib/timeline/density";
+import { envelopeOf, extentOfEnvelope } from "@/lib/timeline/envelope";
 import type { Tick } from "@/lib/timeline/ruler";
 import {
   type Asked,
@@ -12,6 +15,7 @@ import {
   drawAs,
   type GapMs,
   heightOf,
+  levelsPerPixel,
   msOf,
   onlyInside,
   perPixel,
@@ -21,6 +25,8 @@ import {
   usualRate,
 } from "@/lib/timeline/tracks";
 import { type Range, type View, xAt } from "@/lib/timeline/view";
+import { levelLook } from "@/panels/ros-out/rows";
+import { LEVEL_TICK } from "../trace-panel/log-look";
 
 const SANS = '"Inter Variable", ui-sans-serif, system-ui, sans-serif';
 const MONO = '"Geist Mono Variable", ui-monospace, monospace';
@@ -35,7 +41,7 @@ const ZINC_500 = "#71717a";
 const INDIGO = "#6366f1";
 
 /** Room above and below what a track draws inside its row. */
-const ROW_PAD = 3;
+export const ROW_PAD = 3;
 const RADIUS = 3;
 
 /** A track as the canvas needs it. */
@@ -49,6 +55,10 @@ export interface DrawnTrack {
   lastMs: number;
   /** Whether its messages are taken from the source; a live topic no panel shows is not. */
   taken: boolean;
+  /** Whether it is the track selected, outlined in indigo. */
+  selected: boolean;
+  /** The colour of the value it shows as an envelope, or null when it shows none. */
+  valueColor: string | null;
 }
 
 /** What one answer of counts covered, kept to draw from while the view moves. */
@@ -60,6 +70,35 @@ export interface Held {
   /** Each track's running totals, worked out once per answer. */
   sums: Float64Array[];
   gaps: GapMs[][];
+  /** The engine's frame of the values shown, over the same stretch, if any. */
+  frame: Frame | null;
+  /** The engine signal of each track's value, by topic. */
+  signals: ReadonlyMap<string, number>;
+  /** Says which signals were asked for, so a change asks again. */
+  signalsKey: string;
+  /** Whether some value was still being read from a recording. */
+  loadingValues: boolean;
+}
+
+/** A track's filmstrip as last answered: its slots and the pictures held. */
+export interface FilmRow {
+  /** The slots asked about, as `slotsFor` placed them. */
+  key: string;
+  /** Each slot's time, in ms from `origin`. */
+  ms: number[];
+  origin: bigint;
+  /** The picture each slot shows, by its log time; 0 for none. */
+  logs: bigint[];
+  /** Pictures held, by log time, oldest first. */
+  pictures: Map<bigint, HTMLCanvasElement>;
+  /** Pictures being decoded. */
+  pending: Set<bigint>;
+  /** Width over height of its pictures; 16:9 until one is seen. */
+  aspect: number;
+  /** Asked again with nothing new: what is missing cannot be made. */
+  settled: boolean;
+  /** When to ask again while a video's keyframes are being found, or 0. */
+  againAt: number;
 }
 
 /** Everything one frame draws. */
@@ -78,6 +117,8 @@ export interface Scene {
   playheadMs: number | null;
   /** The time under the pointer, and its words, or null when it is elsewhere. */
   hover: { ms: number; text: string } | null;
+  /** Each camera's filmstrip, by topic. */
+  film: ReadonlyMap<string, FilmRow>;
 }
 
 /** Keeps what an answer said, ready to draw. */
@@ -86,12 +127,22 @@ export function hold(
   origin: bigint,
   topics: string[],
   density: Density,
+  values: {
+    frame: Frame | null;
+    signals: ReadonlyMap<string, number>;
+    key: string;
+    loading: boolean;
+  } = { frame: null, signals: new Map(), key: "", loading: false },
 ): Held {
   return {
     asked,
     origin,
     topics,
     density,
+    frame: values.frame,
+    signals: values.signals,
+    signalsKey: values.key,
+    loadingValues: values.loading,
     sums: density.tracks.map((t) => runningTotals(t.counts)),
     gaps: density.tracks.map((t) =>
       t.gaps.map((g) => ({
@@ -133,6 +184,11 @@ export function draw(ctx: CanvasRenderingContext2D, s: Scene): void {
     const y = rulerHeight + track.top - s.scrollTop;
     if (y + track.height < rulerHeight || y > height) continue;
     drawTrack(ctx, s, track, y, index.get(track.topic));
+    if (track.selected) {
+      ctx.strokeStyle = INDIGO;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, y + 0.5, width - 1, track.height - 1);
+    }
   }
   ctx.restore();
 
@@ -201,9 +257,135 @@ function drawTrack(
     ctx.fillStyle = CLIP;
     ctx.fill();
   }
-  if (held && answered !== undefined)
+  const levels =
+    held && answered !== undefined
+      ? held.density.tracks[answered]?.levels
+      : null;
+  const signal = held?.signals.get(track.topic);
+  const series =
+    held && track.valueColor && signal !== undefined
+      ? held.frame?.series.find((f) => f.signalId === signal)
+      : undefined;
+  const film = s.film.get(track.topic);
+  if (film && film.pictures.size > 0) drawFilm(ctx, s, film, clips, top, inner);
+  else if (held && series && track.valueColor)
+    drawEnvelope(ctx, s, held, series, track.valueColor, clips, top, inner);
+  else if (held && levels) drawLevels(ctx, s, held, levels, top, inner);
+  else if (held && answered !== undefined)
     drawCounts(ctx, s, track, held, answered, gaps, clips, top, inner);
   drawGapLengths(ctx, s, gaps, top, inner);
+}
+
+/** What an answer asked for, in the view's times: the view's origin may have moved on. */
+function askedNow(s: Scene, held: Held): Asked {
+  const shift = msOf(held.origin, s.origin);
+  return {
+    startMs: held.asked.startMs + shift,
+    endMs: held.asked.endMs + shift,
+    columns: held.asked.columns,
+  };
+}
+
+/**
+ * A value's envelope: in each pixel, a bar from the least to the greatest it was there,
+ * scaled to what is in view, so the signal's shape reads across any zoom. Drawn only
+ * where the topic has messages, so a gap stays white.
+ */
+function drawEnvelope(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  held: Held,
+  series: Frame["series"][number],
+  color: string,
+  clips: Range[],
+  top: number,
+  inner: number,
+) {
+  const envelope = envelopeOf(series, askedNow(s, held), s.view, s.width);
+  const extent = extentOfEnvelope(envelope);
+  if (!extent) return;
+  const room = inner - 6;
+  const flat = extent.hi === extent.lo;
+  const yOf = (v: number) =>
+    flat
+      ? top + inner / 2
+      : top + 3 + room * (1 - (v - extent.lo) / (extent.hi - extent.lo));
+  const inside = new Uint8Array(envelope.min.length);
+  for (const clip of clips) {
+    const from = Math.max(0, Math.floor(xAt(s.view, s.width, clip.startMs)));
+    const to = Math.min(
+      inside.length,
+      Math.ceil(xAt(s.view, s.width, clip.endMs)) + 1,
+    );
+    inside.fill(1, from, to);
+  }
+  ctx.fillStyle = color;
+  for (let x = 0; x < envelope.min.length; x++) {
+    const lo = envelope.min[x];
+    if (Number.isNaN(lo) || !inside[x]) continue;
+    const y0 = yOf(envelope.max[x]);
+    const y1 = yOf(lo);
+    ctx.fillRect(x, y0 - 0.5, 1, Math.max(1, y1 - y0 + 1));
+  }
+}
+
+/**
+ * A filmstrip: in each slot, the picture it shows, a pixel apart, only where the topic
+ * has messages, so a camera's dropout stays a gap rather than its last picture repeated.
+ */
+function drawFilm(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  film: FilmRow,
+  clips: Range[],
+  top: number,
+  inner: number,
+) {
+  const shift = msOf(film.origin, s.origin);
+  const slotPx = inner * film.aspect;
+  const inside = (ms: number) =>
+    clips.some((c) => ms >= c.startMs && ms <= c.endMs);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, top, s.width, inner);
+  ctx.clip();
+  for (let i = 0; i < film.ms.length; i++) {
+    const picture = film.pictures.get(film.logs[i]);
+    const ms = film.ms[i] + shift;
+    if (!picture || !inside(ms)) continue;
+    const x = xAt(s.view, s.width, ms);
+    if (x > s.width || x + slotPx < 0) continue;
+    ctx.drawImage(picture, Math.round(x), top, Math.round(slotPx), inner);
+  }
+  ctx.restore();
+}
+
+/** The order levels are drawn in, so the most severe is drawn last, over the rest. */
+const LOOKS: LogLevel[] = ["debug", "info", "warn", "error"];
+
+/**
+ * A log: a tick at every pixel where it said something, in the colour of the most
+ * severe level said there; warnings and errors the track's full height, info and debug
+ * shorter, so what asks to be read stands out at any zoom.
+ */
+function drawLevels(
+  ctx: CanvasRenderingContext2D,
+  s: Scene,
+  held: Held,
+  levels: Uint8Array,
+  top: number,
+  inner: number,
+) {
+  const pixels = levelsPerPixel(levels, askedNow(s, held), s.view, s.width);
+  const full = inner - 4;
+  for (const look of LOOKS) {
+    ctx.fillStyle = LEVEL_TICK[look];
+    const h = look === "warn" || look === "error" ? full : full * 0.5;
+    const y = top + (inner - h) / 2;
+    for (let x = 0; x < pixels.length; x++)
+      if (pixels[x] > 0 && levelLook(pixels[x]) === look)
+        ctx.fillRect(x, y, 1, h);
+  }
 }
 
 /** Where the track's messages are: each as a tick, or its rate over time. */
@@ -219,13 +401,7 @@ function drawCounts(
   inner: number,
 ) {
   const width = Math.ceil(s.width);
-  // The answer's times are from its own origin; the view's may have moved on.
-  const shift = msOf(held.origin, s.origin);
-  const asked = {
-    startMs: held.asked.startMs + shift,
-    endMs: held.asked.endMs + shift,
-    columns: held.asked.columns,
-  };
+  const asked = askedNow(s, held);
   const pixels = onlyInside(
     perPixel(held.sums[answered], asked, s.view, width),
     clips,

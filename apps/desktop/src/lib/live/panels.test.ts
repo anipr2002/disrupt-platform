@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { findPanel, type Node, panelsOf } from "@/lib/dashboard/layout";
 import {
+  plottedPaths,
   problemsByPath,
   shownTopics,
   showTopic,
@@ -73,5 +74,36 @@ describe("shownTopics", () => {
 
     expect(shownTopics(layout)).toEqual(new Set(["/a"]));
     expect(shownTopics(null)).toEqual(new Set());
+  });
+});
+
+describe("plottedPaths", () => {
+  it("should list each path a Plot draws once, in its colour, and nothing else", () => {
+    const plot = (id: string, paths: unknown[]): Node => ({
+      kind: "tabs",
+      active: 0,
+      panels: [{ kind: "panel", id, type: "Plot", config: { paths } }],
+    });
+    const layout: Node = {
+      kind: "split",
+      direction: "row",
+      children: [
+        plot("Plot!a", [
+          { value: "/odom.twist.linear.x", enabled: true, color: "#9b59d0" },
+          { value: "/imu.z", enabled: false },
+        ]),
+        plot("Plot!b", [{ value: "/odom.twist.linear.x" }, { value: "/b.y" }]),
+      ],
+      sizes: [0.5, 0.5],
+    };
+
+    expect(plottedPaths(layout)).toEqual([
+      { path: "/odom.twist.linear.x", color: "#9b59d0" },
+      // The second of its Plot's rows, in the palette's second colour.
+      { path: "/b.y", color: "#e2701f" },
+    ]);
+    expect(plottedPaths(showTopic(null, "/a", null, random).layout)).toEqual(
+      [],
+    );
   });
 });

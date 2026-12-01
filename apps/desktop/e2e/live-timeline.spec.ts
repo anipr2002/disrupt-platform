@@ -3,7 +3,9 @@ import { copyFileSync, existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { SERIES_COLORS } from "../src/lib/workbench/palette";
 import {
+  addPanel,
   BridgeProxy,
   connectBridge,
   needsRos,
@@ -14,7 +16,9 @@ import {
  * The timeline, through the engine of `playwright.live.config.ts`: on a recording made
  * fresh for the run by `e2e/fixtures/make_timeline_recording.py` (twenty seconds; a
  * `/steady` topic at 100 Hz with a dropout made on purpose from 7.250 s to 9.750 s,
- * `/slow` at 2 Hz and thirty `/lane/<n>` topics at 10 Hz), and on foxglove_bridge.
+ * `/slow` at 2 Hz, thirty `/lane/<n>` topics at 10 Hz, a `/rosout` with an error at
+ * 12.500 s, a camera of PNGs changing colour every five seconds and real H.264), and
+ * on foxglove_bridge.
  * Each test opens a copy of its own.
  */
 
@@ -103,7 +107,7 @@ test("the timeline shows a track for every topic, with its schema and exact coun
 }) => {
   await openTimeline(page, "rows");
 
-  await expect(page.getByTestId("timeline")).toContainText("32 topics");
+  await expect(page.getByTestId("timeline")).toContainText("35 topics");
   const first = page.getByTestId("timeline-row").first();
   await expect(first).toHaveAttribute("data-topic", "/lane/0");
   await expect(first).toContainText("demo.Lane");
@@ -214,6 +218,294 @@ test("zooming keeps the playhead where it is, and the playback bar shows the str
     .toBeCloseTo(whole.spanMs, 3);
   await expect(page.getByTestId("playback-shown")).toBeHidden();
 });
+
+/** The row of `topic` on the timeline. */
+function row(page: Page, topic: string): Locator {
+  return page.locator(`[data-testid="timeline-row"][data-topic="${topic}"]`);
+}
+
+test("a track is selected by its name and the arrows, and its menu pins, hides and opens it", async ({
+  page,
+}) => {
+  await openTimeline(page, "rows-menu");
+  const names = page.getByTestId("timeline-names");
+
+  await row(page, "/lane/1").click();
+  await expect(row(page, "/lane/1")).toHaveAttribute("aria-selected", "true");
+  await expect(names).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(row(page, "/lane/10")).toHaveAttribute("aria-selected", "true");
+  await expect(row(page, "/lane/1")).toHaveAttribute("aria-selected", "false");
+  await page.screenshot({ path: "test-results/timeline-selected.png" });
+
+  // Enter opens what can be done with it; pinned, it goes to the top.
+  await page.keyboard.press("Enter");
+  const menu = page.getByTestId("timeline-menu");
+  await expect(menu).toBeVisible();
+  await expect(page.getByTestId("timeline-row-open")).toHaveText(
+    "Open in Raw Messages",
+  );
+  await page.screenshot({ path: "test-results/timeline-row-menu.png" });
+  await page.getByTestId("timeline-row-pin").click();
+  await expect(page.getByTestId("timeline-row").first()).toHaveAttribute(
+    "data-topic",
+    "/lane/10",
+  );
+  await expect(row(page, "/lane/10")).toHaveAttribute("data-pinned", "true");
+
+  // Hidden, it leaves the list, and the header offers it back.
+  await row(page, "/lane/0").click({ button: "right" });
+  await page.getByTestId("timeline-row-hide").click();
+  await expect(row(page, "/lane/0")).toHaveCount(0);
+  const hidden = page.getByTestId("timeline-show-hidden");
+  await expect(hidden).toHaveText("1 hidden");
+
+  // Kept for this recording, opened again.
+  await page.reload();
+  await openTimeline(page, "rows-menu");
+  await expect(page.getByTestId("timeline-row").first()).toHaveAttribute(
+    "data-topic",
+    "/lane/10",
+  );
+  await expect(row(page, "/lane/0")).toHaveCount(0);
+  await page.getByTestId("timeline-show-hidden").click();
+  await expect(row(page, "/lane/0")).toHaveCount(1);
+  await expect(page.getByTestId("timeline-show-hidden")).toHaveCount(0);
+
+  // Opened in the panel its schema suits, showing it: the row out of view is reached
+  // by the keyboard, which scrolls it in.
+  await names.focus();
+  await page.keyboard.press("End");
+  await expect(row(page, "/video/h264")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect(row(page, "/steady")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowUp");
+  await expect(row(page, "/slow")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("timeline-row-open").click();
+  const raw = page.getByTestId("raw-messages");
+  await expect(raw).toHaveCount(1);
+  await expect(raw).toContainText("at_ms");
+});
+
+test("a log is drawn as ticks in its levels' colours, and the pointer shows what it said", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "log");
+  await pause(page);
+  const rosout = row(page, "/rosout");
+  await page.getByTestId("timeline-names").focus();
+  await page.keyboard.press("End");
+  await expect(rosout).toHaveAttribute("data-drawn", "logs", {
+    timeout: 10_000,
+  });
+  await expect(rosout).toHaveAttribute("data-count", "24");
+
+  const rowBox = await rosout.boundingBox();
+  if (!rowBox) throw new Error("the log's row is not on screen");
+  const y = rowBox.y + rowBox.height / 2;
+  await page.mouse.move(await xOf(canvas, 12_500), y);
+  const card = page.getByTestId("timeline-said");
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-level", "4");
+  await expect(card).toContainText("Error");
+  await expect(card).toContainText("/arm");
+  await expect(card).toContainText("joint 3 over its limit");
+  await expect(card).toContainText("12.500");
+  await page.screenshot({ path: "test-results/timeline-log.png" });
+
+  // The warning, and nothing where nothing was said.
+  await page.mouse.move(await xOf(canvas, 5_001), y);
+  await expect(card).toHaveAttribute("data-level", "3");
+  await expect(card).toContainText("late frame");
+  await page.mouse.move(await xOf(canvas, 8_500), y);
+  await expect(card).toHaveCount(0);
+  // Off the log's row, nothing either.
+  await page.mouse.move(await xOf(canvas, 12_500), y - rowBox.height);
+  await expect(card).toHaveCount(0);
+});
+
+/**
+ * How many pixels of `box` on screen are close to `hex`, per pixel of its width: about 1
+ * for a line across it, more for a band.
+ */
+async function colourShare(
+  page: Page,
+  box: { x: number; y: number; width: number; height: number },
+  hex: string,
+): Promise<number> {
+  const png = await page.screenshot({ clip: box });
+  return page.evaluate(
+    async ({ base64, hex }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("no 2D context");
+      context.drawImage(image, 0, 0);
+      const wanted = [1, 3, 5].map((at) =>
+        Number.parseInt(hex.slice(at, at + 2), 16),
+      );
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      let close = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const distance =
+          Math.abs(data[i] - wanted[0]) +
+          Math.abs(data[i + 1] - wanted[1]) +
+          Math.abs(data[i + 2] - wanted[2]);
+        if (distance < 48) close++;
+      }
+      return close / image.width;
+    },
+    { base64: png.toString("base64"), hex },
+  );
+}
+
+/** The part of the tracks beside `topic`'s row, on screen. */
+async function trackBox(page: Page, topic: string) {
+  const canvas = await page.getByTestId("timeline-canvas").boundingBox();
+  const named = await row(page, topic).boundingBox();
+  if (!canvas || !named) throw new Error(`${topic}'s track is not on screen`);
+  return { x: canvas.x, y: named.y, width: canvas.width, height: named.height };
+}
+
+test("a value's envelope is drawn along its track, chosen from its menu or as a Plot draws it", async ({
+  page,
+}) => {
+  await openTimeline(page, "envelope");
+  const lane = row(page, "/lane/1");
+  const colour = SERIES_COLORS[0];
+  // Nothing in that colour yet but the playhead, whose indigo is close to it.
+  expect(
+    await colourShare(page, await trackBox(page, "/lane/1"), colour),
+  ).toBeLessThan(0.3);
+
+  // Chosen from its menu, through the one field paths are typed in.
+  await lane.click({ button: "right" });
+  await page.getByTestId("timeline-row-value").click();
+  const field = page.getByTestId("timeline-value-path");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("/lane/1.");
+  // Opening it moved nothing on the page.
+  expect(await page.evaluate(() => document.documentElement.scrollLeft)).toBe(
+    0,
+  );
+  await field.fill("/lane/1.at_ms");
+  await field.press("Enter");
+  await expect(page.getByTestId("timeline-value")).toHaveCount(0);
+  await expect(lane).toHaveAttribute("data-drawn", "envelope", {
+    timeout: 15_000,
+  });
+  await expect(lane.getByTestId("timeline-row-value-path")).toHaveText(
+    ".at_ms",
+  );
+  // Drawn right across the track, in the first series colour.
+  await expect
+    .poll(async () =>
+      colourShare(page, await trackBox(page, "/lane/1"), colour),
+    )
+    .toBeGreaterThan(0.9);
+  await page.screenshot({ path: "test-results/timeline-envelope.png" });
+
+  // A path a Plot draws shows on its topic's track without being chosen.
+  await addPanel(page, "Plot");
+  const start = page.getByTestId("path-start").getByTestId("path-field");
+  await start.fill("/lane/0.at_ms");
+  await start.press("Enter");
+  await expect(row(page, "/lane/0")).toHaveAttribute("data-drawn", "envelope", {
+    timeout: 15_000,
+  });
+
+  // Put away from the same menu.
+  await lane.click({ button: "right" });
+  await page.getByTestId("timeline-row-no-value").click();
+  await expect(lane).toHaveAttribute("data-drawn", "messages");
+  await expect(lane.getByTestId("timeline-row-value-path")).toHaveCount(0);
+});
+
+test("a camera's pictures and a video's keyframes are drawn along their tracks", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "film");
+  await pause(page);
+  await page.getByTestId("timeline-names").focus();
+  await page.keyboard.press("End");
+  const camera = row(page, "/video/camera");
+  await expect(camera).toHaveAttribute("data-film", /^[1-9]/, {
+    timeout: 15_000,
+  });
+
+  // Each picture where it was taken: red in the first five seconds, blue from ten.
+  const track = await trackBox(page, "/video/camera");
+  const around = async (ms: number) => ({
+    ...track,
+    x: (await xOf(canvas, ms)) - 15,
+    width: 30,
+  });
+  await expect
+    .poll(async () => colourShare(page, await around(2_000), "#ef4444"))
+    .toBeGreaterThan(10);
+  await expect
+    .poll(async () => colourShare(page, await around(12_000), "#3b82f6"))
+    .toBeGreaterThan(10);
+  expect(await colourShare(page, await around(2_000), "#3b82f6")).toBe(0);
+
+  // The video's keyframes, decoded by WebCodecs as the Image panel's are.
+  await expect(row(page, "/video/h264")).toHaveAttribute(
+    "data-film",
+    /^[1-9]/,
+    {
+      timeout: 15_000,
+    },
+  );
+  // Zoomed in on its second, the test pattern's colours fill its track.
+  const video = await trackBox(page, "/video/h264");
+  await page.mouse.move(await xOf(canvas, 2_500), video.y + video.height / 2);
+  await page.keyboard.down(MOD);
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -300);
+  await page.keyboard.up(MOD);
+  await expect
+    .poll(async () => (await shown(canvas)).spanMs)
+    .toBeLessThan(4_000);
+  await expect
+    .poll(async () => saturatedShare(page, await trackBox(page, "/video/h264")))
+    .toBeGreaterThan(5);
+  await page.screenshot({ path: "test-results/timeline-film.png" });
+});
+
+/** How many strongly coloured pixels of `box` there are, per pixel of its width. */
+async function saturatedShare(
+  page: Page,
+  box: { x: number; y: number; width: number; height: number },
+): Promise<number> {
+  const png = await page.screenshot({ clip: box });
+  return page.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("no 2D context");
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    let strong = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const top = Math.max(data[i], data[i + 1], data[i + 2]);
+      const bottom = Math.min(data[i], data[i + 1], data[i + 2]);
+      if (top - bottom > 80) strong++;
+    }
+    return strong / image.width;
+  }, png.toString("base64"));
+}
 
 test("the timeline is summoned and put away with Cmd J, and keeps its height", async ({
   page,

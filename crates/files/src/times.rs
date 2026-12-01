@@ -23,10 +23,15 @@ pub type Times = BTreeMap<String, Vec<u64>>;
 impl Reader {
     /// The log times of every message, by topic, in order. Blocks.
     pub(crate) fn times(&self) -> Result<Times, FileError> {
-        let found: Vec<Vec<(Key, u64)>> = self
-            .index
-            .blocks
+        self.times_of(&(0..self.index.blocks.len()).collect::<Vec<_>>())
+    }
+
+    /// The log times of every message in the blocks at `blocks` (places in the index),
+    /// by topic, in order. Blocks.
+    pub(crate) fn times_of(&self, blocks: &[usize]) -> Result<Times, FileError> {
+        let found: Vec<Vec<(Key, u64)>> = blocks
             .par_iter()
+            .filter_map(|&i| self.index.blocks.get(i))
             .map(|block| self.block_times(block))
             .collect::<Result<_, _>>()?;
         let mut by_key: BTreeMap<Key, Vec<u64>> = BTreeMap::new();

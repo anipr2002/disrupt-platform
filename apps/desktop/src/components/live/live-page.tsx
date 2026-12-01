@@ -8,6 +8,7 @@ import { connectionOf } from "@/lib/live/connection";
 import { canAct, stopSource } from "@/lib/live/panel-act";
 import { SourceSession } from "@/lib/live/panel-data";
 import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
+import type { Plotted } from "@/lib/timeline/envelope";
 import { isTimelineKey } from "@/lib/timeline/keys";
 import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
@@ -192,6 +193,14 @@ export function LivePage({
   const dashboard = useRef<SourceDashboardHandle>(null);
   const [controls, setControls] = useState<HTMLElement | null>(null);
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
+  const [plotted, setPlotted] = useState<readonly Plotted[]>([]);
+  const keepPlotted = useCallback(
+    (next: readonly Plotted[]) =>
+      setPlotted((was) =>
+        JSON.stringify(was) === JSON.stringify(next) ? was : next,
+      ),
+    [],
+  );
   const viewRef = useRef<View>({ spanNs: DEFAULT_SPAN_NS, endNs: null });
   const pointerRef = useRef<bigint | null>(null);
 
@@ -413,7 +422,9 @@ export function LivePage({
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      {/* Clipped sideways: a floating side panel put away waits just past the right
+          edge, which would otherwise make the page wider than the window. */}
+      <div className="flex min-h-0 flex-1 overflow-x-clip">
         <SidePanel
           name="topics"
           open={topicsOpen}
@@ -466,6 +477,7 @@ export function LivePage({
               mac={mac}
               controls={controls}
               onShownTopics={setMarked}
+              onPlotted={keepPlotted}
               onError={onError}
               viewRef={viewRef}
               pointerRef={pointerRef}
@@ -487,6 +499,16 @@ export function LivePage({
                   }))
                 }
                 onError={onError}
+                panelSource={
+                  files
+                    ? "file"
+                    : status.kind === "rosbridge"
+                      ? "rosbridge"
+                      : "bridge"
+                }
+                onOpen={(dropped) => dashboard.current?.openDropped(dropped)}
+                link={link}
+                plotted={plotted}
               />
             )}
             {files && status.playback && (

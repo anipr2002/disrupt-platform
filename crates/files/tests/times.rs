@@ -212,3 +212,94 @@ fn times_of_several_files_should_be_merged_in_order_by_topic() {
         ])
     );
 }
+
+/// Every part `times_in_order` hands over, read `batch` blocks at a time.
+fn parts_in_order(source: &Source, batch: usize) -> Vec<Times> {
+    let mut parts = Vec::new();
+    source
+        .times_in_order(batch, |part| {
+            parts.push(part);
+            true
+        })
+        .expect("times");
+    parts
+}
+
+/// Messages whose first blocks hold times later than the blocks after them, as a
+/// recorder that writes a slow topic late does.
+const OVERLAPPING: &[(&str, u64)] = &[
+    ("/a", 10),
+    ("/b", 100),
+    ("/b", 110),
+    ("/a", 20),
+    ("/a", 30),
+    ("/a", 40),
+    ("/a", 50),
+    ("/b", 60),
+    ("/a", 70),
+];
+
+#[test]
+fn times_in_order_should_hand_over_every_time_in_order_a_part_at_a_time() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("indexed.mcap");
+    mcap_file(&path, OVERLAPPING, 64, true);
+    let source = Source::open([&path]).expect("opened");
+
+    // One block at a time, from blocks written out of order.
+    let parts = parts_in_order(&source, 1);
+
+    assert!(parts.len() > 1, "{parts:?}");
+    let mut joined = Times::new();
+    for part in parts {
+        for (topic, list) in part {
+            let kept = joined.entry(topic).or_default();
+            // Never before what was handed over already.
+            assert!(
+                kept.last().is_none_or(|&last| list[0] >= last),
+                "{kept:?} then {list:?}"
+            );
+            assert!(list.is_sorted());
+            kept.extend(list);
+        }
+    }
+    assert_eq!(
+        joined,
+        Times::from([
+            ("/a".to_owned(), vec![10, 20, 30, 40, 50, 70]),
+            ("/b".to_owned(), vec![60, 100, 110]),
+        ])
+    );
+}
+
+#[test]
+fn times_in_order_should_stop_when_told() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("indexed.mcap");
+    mcap_file(&path, WRITTEN, 64, true);
+    let source = Source::open([&path]).expect("opened");
+    let mut parts = 0;
+
+    source
+        .times_in_order(1, |_| {
+            parts += 1;
+            false
+        })
+        .expect("times");
+
+    assert_eq!(parts, 1);
+}
+
+#[test]
+fn times_between_should_list_only_the_times_asked_about_of_the_topics_asked() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("indexed.mcap");
+    mcap_file(&path, WRITTEN, 64, true);
+    let source = Source::open([&path]).expect("opened");
+
+    let times = source
+        .times_between(&Topics::only(["/a"]), 20..50)
+        .expect("times");
+
+    assert_eq!(times, Times::from([("/a".to_owned(), vec![20, 30, 40])]));
+}

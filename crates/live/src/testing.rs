@@ -286,3 +286,26 @@ pub(crate) fn fixture(name: &str, bytes: &[u8]) {
         path.display()
     );
 }
+
+/// `rosgraph_msgs/Log` as ROS 1 defines it.
+pub(crate) const ROS1_LOG: &str = "byte DEBUG=1\nbyte INFO=2\nbyte WARN=4\nbyte ERROR=8\nbyte FATAL=16\n\
+    Header header\nbyte level\nstring name\nstring msg\nstring file\nstring function\n\
+    uint32 line\nstring[] topics\n\
+    ================================================================================\n\
+    MSG: std_msgs/Header\nuint32 seq\ntime stamp\nstring frame_id\n";
+
+/// A ROS 1 log message stamped `stamp_ns`, at ROS 1's `level` (1, 2, 4, 8, 16).
+pub(crate) fn ros1_log(stamp_ns: u64, level: i8, name: &str, msg: &str) -> Vec<u8> {
+    Ros1::default()
+        .u32(0)
+        .time(stamp_ns)
+        .string("")
+        .i8(level)
+        .string(name)
+        .string(msg)
+        .string("arm.py")
+        .string("move")
+        .u32(42)
+        .len(0)
+        .done()
+}

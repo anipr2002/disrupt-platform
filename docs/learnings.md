@@ -5095,3 +5095,18 @@ hours took two cores.
 - The Audio panel's settings keys (`topic`, `color`, `volume`, `mute`, `preservePitch`,
   `windowSize`) were taken from Foxglove's documentation, not a real layout: check them
   against one.
+
+## 2026-12-01: the timeline's second slice
+
+- Bounding memory: above 10 M messages, times are read in order a batch at a time and
+  kept as counts in 65,536 buckets a topic (exact gaps kept; the smallest topics keep
+  exact times within an 8 M budget); zoomed finer than a bucket, that stretch's exact
+  times are read from the index. A generated 49.9 M-message recording (949 MB) peaked at
+  235 MB and drew its first tracks in 1.75 s, against 1.34 GB and 2.30 s before.
+- With an envelope, log ticks and a filmstrip all in view on the 1.3 M recording, zooming
+  held 16/22/25 ms frame gaps (median/p95/worst); a filmstrip of 39 PNGs at 44 px took
+  44 ms to make and 0.1 ms cached (about 1 ms a 320 × 180 PNG in a debug build).
+- A closed floating `SidePanel` sits 16 px past the right edge and made the live page
+  scroll sideways; the live page clips it, but other pages with a right floating panel
+  likely have the same overflow (fix it in `side-panel.tsx`).
+- A JSON-encoded topic's schema needs `properties` for a message path into it to plot.
