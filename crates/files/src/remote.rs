@@ -14,8 +14,8 @@
 //! The first request asks for the first page or the first [`HEAD`] bytes, whichever is
 //! less, which also says how long the file is, and they are kept for reading the start of
 //! the file. A server must serve parts of files (range requests, answering `206 Partial
-//! Content`); a file no longer than a page may come whole. Each answer says how long the whole file
-//! is, and a file whose length changes while it is read is refused.
+//! Content`); a file no longer than a page may come whole. Each answer says how long the
+//! whole file is, and a file whose length changes while it is read is refused.
 //!
 //! Many small, scattered parts of a file, such as the message indexes after each of an
 //! MCAP file's chunks, are read exactly instead ([`Remote::read_ranges`]): parts close
