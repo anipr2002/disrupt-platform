@@ -283,3 +283,71 @@ fn unchunk(mut raw: &[u8]) -> Vec<u8> {
         raw = &raw[end + 2 + size + 2..];
     }
 }
+
+/// A TCP proxy on loopback to a server, counting what passes through it: the requests
+/// sent (the ends of their headers, since none sent through it has a body) and the bytes
+/// sent back. It runs until the test process ends.
+pub struct Proxy {
+    pub address: SocketAddr,
+    requests: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Proxy {
+    pub fn to(target: SocketAddr) -> Self {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("an address");
+        let (requests, bytes) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (asked, sent) = (Arc::clone(&requests), Arc::clone(&bytes));
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let upstream = TcpStream::connect(target).expect("the server");
+                let (mut from_client, mut to_server) = (
+                    client.try_clone().expect("a handle"),
+                    upstream.try_clone().expect("a handle"),
+                );
+                let asked = Arc::clone(&asked);
+                std::thread::spawn(move || {
+                    let mut buffer = vec![0u8; 1 << 16];
+                    let mut tail: Vec<u8> = Vec::new();
+                    while let Ok(n) = from_client.read(&mut buffer) {
+                        if n == 0 || to_server.write_all(&buffer[..n]).is_err() {
+                            break;
+                        }
+                        tail.extend_from_slice(&buffer[..n]);
+                        let ends = tail.windows(4).filter(|w| w == b"\r\n\r\n").count();
+                        asked.fetch_add(ends as u64, Ordering::Relaxed);
+                        tail.drain(..tail.len().saturating_sub(3));
+                    }
+                });
+                let (mut from_server, mut to_client) = (upstream, client);
+                let sent = Arc::clone(&sent);
+                std::thread::spawn(move || {
+                    let mut buffer = vec![0u8; 1 << 16];
+                    while let Ok(n) = from_server.read(&mut buffer) {
+                        if n == 0 || to_client.write_all(&buffer[..n]).is_err() {
+                            break;
+                        }
+                        sent.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        Self {
+            address,
+            requests,
+            bytes,
+        }
+    }
+
+    /// The requests sent through it so far, and the bytes sent back.
+    pub fn counts(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering;
+        (
+            self.requests.load(Ordering::Relaxed),
+            self.bytes.load(Ordering::Relaxed),
+        )
+    }
+}

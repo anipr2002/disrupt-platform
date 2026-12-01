@@ -107,6 +107,39 @@ impl Disk {
         }
     }
 
+    /// Reads each of `wanted`, `len` bytes at `offset`, answering in the order asked.
+    /// Over HTTP, reads exactly those bytes, many in one request where the server allows
+    /// ([`Remote::read_ranges`]), rather than the pages that hold them; on this computer,
+    /// reads each in turn. Blocks.
+    pub(crate) fn read_many(&self, wanted: &[(u64, u64)]) -> Result<Vec<Vec<u8>>, FileError> {
+        for &(offset, len) in wanted {
+            if !offset.checked_add(len).is_some_and(|end| end <= self.len) {
+                return Err(self.damaged(
+                    offset,
+                    format!("{len} bytes are said to be here, past the end of the file"),
+                ));
+            }
+        }
+        match &self.source {
+            Source::File(_) => wanted
+                .iter()
+                .map(|&(offset, len)| self.read(offset, len))
+                .collect(),
+            Source::Remote(remote) => remote.read_ranges(wanted),
+        }
+    }
+
+    /// Reads `len` bytes at `offset`, as [`Disk::read_many`] reads each of several: over
+    /// HTTP, exactly those bytes, not the pages that hold them. For what is read once,
+    /// such as an index at the end of a file. Blocks.
+    pub(crate) fn read_exactly(&self, offset: u64, len: u64) -> Result<Vec<u8>, FileError> {
+        Ok(self
+            .read_many(&[(offset, len)])?
+            .into_iter()
+            .next()
+            .unwrap_or_default())
+    }
+
     /// Fills `buf` with the bytes at `offset`, which the caller has checked are in the
     /// file. Blocks.
     fn read_into(&self, offset: u64, buf: &mut [u8]) -> Result<(), FileError> {

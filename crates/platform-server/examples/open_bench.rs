@@ -1,7 +1,10 @@
 //! How long a recording takes to show its first tracks when opened from a platform
 //! server, against the same file opened from disk: what the timeline needs first (the
-//! summary, then every message's time) and the first second of one topic, each the median
-//! of five runs, with the bytes the server sent for it counted by a proxy in between.
+//! summary, then every message's time), then the first second of one topic and of every
+//! topic, each the median of five runs, with the bytes the server sent and the requests
+//! it was sent counted by a proxy in between. Then the same from the server through a
+//! link of 20 Mbps in all, each request 20 ms late, as `disrupt-files`' `remote` example
+//! makes one: `BENCH_SLOW_RUNS` runs (1 unless set; 0 leaves it out).
 //!
 //! ```text
 //! cargo run -p disrupt-platform-server --example open_bench -- <folder> [gigabytes]
@@ -18,8 +21,8 @@ use std::collections::BTreeMap;
 use std::io::{BufWriter, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use disrupt_files::{Http, Recording, Topics};
@@ -28,6 +31,9 @@ use disrupt_platform_server::{Config, start};
 
 const T0: u64 = 1_764_000_000_000_000_000;
 const RUNS: usize = 5;
+/// The slow link: 20 Mbps, and how late each request reaches the server.
+const BYTES_PER_SECOND: f64 = 20e6 / 8.0;
+const LATENCY: Duration = Duration::from_millis(20);
 
 fn write(path: &Path, gigabytes: f64) {
     let file = BufWriter::with_capacity(8 << 20, std::fs::File::create(path).expect("file"));
@@ -95,63 +101,147 @@ fn write(path: &Path, gigabytes: f64) {
     writer.finish().expect("finished");
 }
 
-/// A TCP proxy on loopback to `target` that counts the bytes sent back through it.
-fn counting_proxy(target: SocketAddr) -> (SocketAddr, Arc<AtomicU64>) {
+/// A link's bandwidth, shared by every connection: when it is next free.
+struct Link {
+    free_at: Mutex<Instant>,
+}
+
+impl Link {
+    /// Waits until `bytes` have had their turn on the link.
+    fn send(&self, bytes: usize) {
+        let done = {
+            let mut free_at = self.free_at.lock().unwrap_or_else(|e| e.into_inner());
+            let start = (*free_at).max(Instant::now());
+            *free_at = start + Duration::from_secs_f64(bytes as f64 / BYTES_PER_SECOND);
+            *free_at
+        };
+        std::thread::sleep(done.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// What went through a proxy.
+#[derive(Default)]
+struct Counts {
+    /// Bytes sent back to the client.
+    bytes: AtomicU64,
+    /// Requests the client sent: the ends of their headers, since none has a body.
+    requests: AtomicU64,
+}
+
+impl Counts {
+    fn now(&self) -> (u64, u64) {
+        (
+            self.bytes.load(Ordering::Relaxed),
+            self.requests.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// A TCP proxy on loopback to `target` that counts the requests sent through it and the
+/// bytes sent back, through `link` when given, each request [`LATENCY`] late.
+fn proxy(target: SocketAddr, link: Option<Arc<Link>>) -> (SocketAddr, Arc<Counts>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("proxy");
     let address = listener.local_addr().expect("address");
-    let count = Arc::new(AtomicU64::new(0));
-    let counted = Arc::clone(&count);
+    let counts = Arc::new(Counts::default());
+    let counted = Arc::clone(&counts);
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
             let Ok(upstream) = TcpStream::connect(target) else {
                 continue;
             };
+            let _ = client.set_nodelay(true);
+            let _ = upstream.set_nodelay(true);
             let (mut c_read, mut u_write) = (
                 client.try_clone().expect("clone"),
                 upstream.try_clone().expect("clone"),
             );
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut c_read, &mut u_write);
-            });
-            let (mut u_read, mut c_write) = (upstream, client);
-            let counted = Arc::clone(&counted);
+            let (asked, slow) = (Arc::clone(&counted), link.is_some());
             std::thread::spawn(move || {
                 let mut buffer = vec![0u8; 1 << 16];
-                while let Ok(n) = u_read.read(&mut buffer) {
-                    if n == 0 || c_write.write_all(&buffer[..n]).is_err() {
+                // The last three bytes of the read before, for headers' ends split
+                // across two reads.
+                let mut tail: Vec<u8> = Vec::new();
+                while let Ok(n) = c_read.read(&mut buffer) {
+                    if n == 0 {
                         break;
                     }
-                    counted.fetch_add(n as u64, Ordering::Relaxed);
+                    if slow {
+                        std::thread::sleep(LATENCY);
+                    }
+                    tail.extend_from_slice(&buffer[..n]);
+                    let ends = tail.windows(4).filter(|w| w == b"\r\n\r\n").count();
+                    asked.requests.fetch_add(ends as u64, Ordering::Relaxed);
+                    let keep = tail.len().saturating_sub(3);
+                    tail.drain(..keep);
+                    if u_write.write_all(&buffer[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+            let (mut u_read, mut c_write) = (upstream, client);
+            let (sent, link) = (Arc::clone(&counted), link.clone());
+            std::thread::spawn(move || {
+                let mut buffer = vec![0u8; 16 << 10];
+                while let Ok(n) = u_read.read(&mut buffer) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Some(link) = &link {
+                        link.send(n);
+                    }
+                    if c_write.write_all(&buffer[..n]).is_err() {
+                        break;
+                    }
+                    sent.bytes.fetch_add(n as u64, Ordering::Relaxed);
                 }
             });
         }
     });
-    (address, count)
+    (address, counts)
 }
 
 struct Measured {
     open: Duration,
     times: Duration,
     first: Duration,
+    every: Duration,
+    /// What the server sent and was sent for the first tracks, and for the reads after.
+    tracks: (u64, u64),
+    reads: (u64, u64),
 }
 
-fn measure(open: impl Fn() -> Recording) -> Measured {
+fn measure(open: impl Fn() -> Recording, counts: Option<&Counts>) -> Measured {
+    let now = || counts.map_or((0, 0), Counts::now);
+    let before = now();
     let started = Instant::now();
     let recording = open();
     let opened = started.elapsed();
     let times = recording.times().expect("times");
     let tracked = started.elapsed();
     assert!(times.values().map(Vec::len).sum::<usize>() > 0);
+    let middle = now();
     let begin = Instant::now();
     let second: Vec<_> = recording
         .messages(&Topics::only(["/imu"]), T0..T0 + 1_000_000_000)
         .collect::<Result<_, _>>()
         .expect("messages");
     assert!(!second.is_empty());
+    let first = begin.elapsed();
+    let begin = Instant::now();
+    let every = recording
+        .messages(&Topics::All, T0 + 10_000_000_000..T0 + 11_000_000_000)
+        .collect::<Result<Vec<_>, _>>()
+        .expect("messages");
+    assert!(every.len() > second.len());
+    let every_took = begin.elapsed();
+    let after = now();
     Measured {
         open: opened,
         times: tracked,
-        first: begin.elapsed(),
+        first,
+        every: every_took,
+        tracks: (middle.0 - before.0, middle.1 - before.1),
+        reads: (after.0 - middle.0, after.1 - middle.1),
     }
 }
 
@@ -160,14 +250,31 @@ fn median(mut values: Vec<Duration>) -> Duration {
     values[values.len() / 2]
 }
 
-fn report(what: &str, runs: &[Measured]) {
+fn report(what: &str, runs: &[Measured], size: u64) {
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     println!(
-        "{what:<12} open {:>8.1} ms   first tracks (open + every time) {:>8.1} ms   first second of /imu {:>7.1} ms",
+        "{what:<16} open {:>8.1} ms   first tracks (open + every time) {:>9.1} ms   first second of /imu {:>7.1} ms   a second of every topic {:>7.1} ms",
         ms(median(runs.iter().map(|m| m.open).collect())),
         ms(median(runs.iter().map(|m| m.times).collect())),
         ms(median(runs.iter().map(|m| m.first).collect())),
+        ms(median(runs.iter().map(|m| m.every).collect())),
     );
+    let middle = |mut values: Vec<u64>| {
+        values.sort_unstable();
+        values[values.len() / 2]
+    };
+    let tracks = middle(runs.iter().map(|m| m.tracks.0).collect());
+    if tracks > 0 {
+        println!(
+            "{:<16} first tracks: the server sent {:.2} MB ({:.2}% of the file) for {} requests; the reads after: {:.2} MB for {} requests",
+            "",
+            tracks as f64 / 1e6,
+            tracks as f64 / size as f64 * 100.0,
+            middle(runs.iter().map(|m| m.tracks.1).collect()),
+            middle(runs.iter().map(|m| m.reads.0).collect()) as f64 / 1e6,
+            middle(runs.iter().map(|m| m.reads.1).collect()),
+        );
+    }
 }
 
 fn main() {
@@ -218,29 +325,42 @@ fn main() {
         indexed.elapsed().as_secs_f64() * 1e3
     );
     let link = client.stream_link(&recording.id).expect("a link");
-    let (proxy, served) = counting_proxy(running.address());
-    let through_proxy = link.replace(&running.address().to_string(), &proxy.to_string());
+    let (fast, fast_counts) = proxy(running.address(), None);
+    let through =
+        |proxy: SocketAddr| link.replace(&running.address().to_string(), &proxy.to_string());
 
     let disk: Vec<Measured> = (0..RUNS)
-        .map(|_| measure(|| Recording::open(&file).expect("opened")))
+        .map(|_| measure(|| Recording::open(&file).expect("opened"), None))
         .collect();
-    report("from disk", &disk);
-    let mut bytes = Vec::new();
+    report("from disk", &disk, size);
+    let url = through(fast);
     let server: Vec<Measured> = (0..RUNS)
         .map(|_| {
-            let before = served.load(Ordering::Relaxed);
-            let measured =
-                measure(|| Recording::open_url(&through_proxy, &Http::default()).expect("opened"));
-            bytes.push(served.load(Ordering::Relaxed) - before);
-            measured
+            measure(
+                || Recording::open_url(&url, &Http::default()).expect("opened"),
+                Some(&fast_counts),
+            )
         })
         .collect();
-    report("from server", &server);
-    bytes.sort_unstable();
-    println!(
-        "the server sent {:.1} MB for each run ({:.1}% of the file)",
-        bytes[bytes.len() / 2] as f64 / 1e6,
-        bytes[bytes.len() / 2] as f64 / size as f64 * 100.0
-    );
+    report("from server", &server, size);
+    let slow_runs: usize = std::env::var("BENCH_SLOW_RUNS")
+        .ok()
+        .map_or(1, |runs| runs.parse().expect("a number of runs"));
+    if slow_runs > 0 {
+        let link = Arc::new(Link {
+            free_at: Mutex::new(Instant::now()),
+        });
+        let (slow, slow_counts) = proxy(running.address(), Some(link));
+        let url = through(slow);
+        let server: Vec<Measured> = (0..slow_runs)
+            .map(|_| {
+                measure(
+                    || Recording::open_url(&url, &Http::default()).expect("opened"),
+                    Some(&slow_counts),
+                )
+            })
+            .collect();
+        report("at 20 Mbps", &server, size);
+    }
     runtime.block_on(running.stop());
 }

@@ -51,7 +51,8 @@ pub(crate) fn open(disk: &Disk) -> Result<Opened, FileError> {
 }
 
 /// The file's summary, or why there is none to use. Reads the footer, then the summary
-/// section in one read. Blocks.
+/// section in one read, each exactly, so a file over HTTP fetches no page for them.
+/// Blocks.
 fn summary(disk: &Disk) -> Result<Result<::mcap::Summary, Unindexed>, FileError> {
     let len = disk.len();
     let Some(footer_at) = len
@@ -60,7 +61,7 @@ fn summary(disk: &Disk) -> Result<Result<::mcap::Summary, Unindexed>, FileError>
     else {
         return Ok(Err(Unindexed::CutOff));
     };
-    let footer = disk.read(footer_at, FOOTER_AND_MAGIC)?;
+    let footer = disk.read_exactly(footer_at, FOOTER_AND_MAGIC)?;
     let (head, magic) = footer.split_at(footer.len() - MAGIC.len());
     if magic != MAGIC {
         return Ok(Err(Unindexed::CutOff));
@@ -79,7 +80,7 @@ fn summary(disk: &Disk) -> Result<Result<::mcap::Summary, Unindexed>, FileError>
             "the footer puts the summary at byte {summary_start}, outside the file"
         ))));
     }
-    let tail = disk.read(summary_start, len - summary_start)?;
+    let tail = disk.read_exactly(summary_start, len - summary_start)?;
     let mut reader =
         SummaryReader::new_with_options(SummaryReaderOptions::default().with_file_size(len));
     let mut pos = 0;

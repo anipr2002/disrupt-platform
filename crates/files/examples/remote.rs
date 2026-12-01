@@ -10,8 +10,11 @@
 //! this computer's loopback at 20 Mbps in all, shared by every connection, each answer
 //! 20 ms late as over a real link, and times: opening it; ten seconds of every topic
 //! through one reader; the same ten seconds of each topic through a reader of its own,
-//! all at once, as a player with a reader per topic does; and the latest message on
-//! every topic halfway through. Delete the folder afterwards.
+//! all at once, as a player with a reader per topic does; the latest message on every
+//! topic halfway through; and every message's time, as a timeline's first tracks need,
+//! from this server, which answers several ranges in one request as nginx does, and
+//! from one that sends the whole file when asked for several, as S3 does. Delete the
+//! folder afterwards.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -97,24 +100,25 @@ impl Link {
     }
 }
 
-/// How many bytes the server has sent.
-type Sent = Arc<Mutex<u64>>;
+/// How many bytes the server has sent, and for how many requests.
+type Sent = Arc<Mutex<(u64, u64)>>;
 
-/// Serves `bytes` with `Range` over the link, each answer late by [`LATENCY`]; returns
-/// its URL and a count of the bytes sent.
-fn serve(bytes: Arc<Vec<u8>>) -> Result<(String, Sent), Box<dyn Error>> {
+/// Serves `bytes` with `Range` over the link, each answer late by [`LATENCY`], several
+/// ranges in one request as `multipart/byteranges` when `multi`, and otherwise by
+/// sending the whole file; returns its URL and a count of what it sent.
+fn serve(bytes: Arc<Vec<u8>>, multi: bool) -> Result<(String, Sent), Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/remote.mcap", listener.local_addr()?);
     let link = Arc::new(Link {
         free_at: Mutex::new(Instant::now()),
     });
-    let sent = Arc::new(Mutex::new(0u64));
+    let sent = Arc::new(Mutex::new((0u64, 0u64)));
     let counted = sent.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (bytes, link, sent) = (bytes.clone(), link.clone(), counted.clone());
             std::thread::spawn(move || {
-                let _ = connection(stream, &bytes, &link, &sent);
+                let _ = connection(stream, &bytes, &link, &sent, multi);
             });
         }
     });
@@ -125,12 +129,14 @@ fn connection(
     stream: TcpStream,
     bytes: &[u8],
     link: &Link,
-    sent: &Mutex<u64>,
+    sent: &Mutex<(u64, u64)>,
+    multi: bool,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
+    let len = bytes.len();
     loop {
-        let mut range = None;
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line)? == 0 {
@@ -140,27 +146,57 @@ fn connection(
                 break;
             }
             if let Some(value) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
-                range = value
+                ranges = value
                     .trim()
-                    .split_once('-')
-                    .and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)));
+                    .split(',')
+                    .filter_map(|one| {
+                        let (a, b) = one.split_once('-')?;
+                        Some((a.parse().ok()?, b.parse::<usize>().ok()?.min(len - 1)))
+                    })
+                    .collect();
             }
         }
         std::thread::sleep(LATENCY);
-        let (first, last) = range.unwrap_or((0, bytes.len() - 1));
-        let last = last.min(bytes.len() - 1);
+        let mut body = Vec::new();
+        let head = match ranges[..] {
+            [(first, last)] => {
+                body.extend_from_slice(&bytes[first..=last]);
+                format!("206 Partial Content\r\nContent-Range: bytes {first}-{last}/{len}")
+            }
+            [_, _, ..] if multi => {
+                for &(first, last) in &ranges {
+                    body.extend(
+                        format!(
+                            "\r\n--B0UNDARY\r\nContent-Range: bytes {first}-{last}/{len}\r\n\r\n"
+                        )
+                        .into_bytes(),
+                    );
+                    body.extend_from_slice(&bytes[first..=last]);
+                }
+                body.extend(b"\r\n--B0UNDARY--\r\n");
+                "206 Partial Content\r\nContent-Type: multipart/byteranges; boundary=B0UNDARY"
+                    .into()
+            }
+            _ => {
+                body.extend_from_slice(bytes);
+                "200 OK".into()
+            }
+        };
         write!(
             writer,
-            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}\r\nContent-Length: {}\r\n\r\n",
-            bytes.len(),
-            last - first + 1
+            "HTTP/1.1 {head}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
         )?;
-        for piece in bytes[first..=last].chunks(16 << 10) {
+        {
+            let mut sent = sent.lock().unwrap_or_else(|e| e.into_inner());
+            sent.1 += 1;
+        }
+        for piece in body.chunks(16 << 10) {
             link.send(piece.len());
             writer.write_all(piece)?;
+            sent.lock().unwrap_or_else(|e| e.into_inner()).0 += piece.len() as u64;
         }
         writer.flush()?;
-        *sent.lock().unwrap_or_else(|e| e.into_inner()) += (last - first + 1) as u64;
     }
 }
 
@@ -179,9 +215,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         per_second * 8.0 / 1e6,
         LATENCY.as_millis()
     );
-    let (url, sent) = serve(bytes)?;
-    let reset = || *sent.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-    let sent_mb = || *sent.lock().unwrap_or_else(|e| e.into_inner()) as f64 / 1e6;
+    let (url, sent) = serve(bytes.clone(), true)?;
+    let reset = || *sent.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
+    let sent_mb = || sent.lock().unwrap_or_else(|e| e.into_inner()).0 as f64 / 1e6;
 
     let started = Instant::now();
     let recording = Arc::new(Recording::open_url(&url, &Http::default())?);
@@ -241,5 +277,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         started.elapsed().as_secs_f64() * 1e3,
         sent_mb()
     );
+
+    let (s3, s3_sent) = serve(bytes, false)?;
+    for (what, url, sent) in [
+        ("a server that answers several ranges at once", &url, &sent),
+        (
+            "a server that sends the whole file for several",
+            &s3,
+            &s3_sent,
+        ),
+    ] {
+        let recording = Recording::open_url(url, &Http::default())?;
+        *sent.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
+        let started = Instant::now();
+        let times = recording.times()?;
+        let took = started.elapsed();
+        let (bytes, requests) = *sent.lock().unwrap_or_else(|e| e.into_inner());
+        println!(
+            "every message's time from {what}: {} times in {:.0} ms, {:.2} MB sent for {requests} requests",
+            times.values().map(Vec::len).sum::<usize>(),
+            took.as_secs_f64() * 1e3,
+            bytes as f64 / 1e6
+        );
+    }
     Ok(())
 }

@@ -58,6 +58,8 @@ const MOST_JSON: usize = 1 << 20;
 const ONE_READ: u64 = 8 << 20;
 /// What a long range is streamed in.
 const PIECE: u64 = 4 << 20;
+/// How many ranges of an answer of several are read from the bucket at once.
+const PARTS_AT_ONCE: usize = 16;
 
 /// What every request reaches.
 pub(crate) struct Shared {
@@ -699,9 +701,19 @@ async fn bytes(shared: &Arc<Shared>, request: &Request<Incoming>, id: String) ->
         .ok_or_else(|| not_found("recording", &asked))?;
     let len = row.size;
     let range = request.headers().get(RANGE).and_then(|h| h.to_str().ok());
+    let object = Path::from(row.object.as_str());
     let (status, first, last) = match wanted(range, len) {
         Wanted::Whole => (StatusCode::OK, 0, len.checked_sub(1)),
         Wanted::Part { first, last } => (StatusCode::PARTIAL_CONTENT, first, Some(last)),
+        Wanted::Parts(parts) => {
+            return several(
+                shared,
+                object,
+                len,
+                &parts,
+                request.method() == Method::HEAD,
+            );
+        }
         Wanted::Outside => {
             let mut response = Response::new(empty());
             *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
@@ -714,7 +726,6 @@ async fn bytes(shared: &Arc<Shared>, request: &Request<Incoming>, id: String) ->
         }
     };
     let count = last.map_or(0, |last| last - first + 1);
-    let object = Path::from(row.object.as_str());
     let body = if request.method() == Method::HEAD || count == 0 {
         empty()
     } else if count <= ONE_READ {
@@ -762,6 +773,79 @@ async fn bytes(shared: &Arc<Shared>, request: &Request<Incoming>, id: String) ->
         );
     }
     Ok(response)
+}
+
+/// Several ranges of a recording's file, first and last byte each, in order and apart,
+/// as one `multipart/byteranges` answer (RFC 9110, §14.6): each part's headers, then its
+/// bytes, read from the bucket a few ranges at once and in pieces of at most [`PIECE`],
+/// so the answer is streamed, whatever was asked for.
+fn several(
+    shared: &Arc<Shared>,
+    object: Path,
+    len: u64,
+    parts: &[(u64, u64)],
+    head: bool,
+) -> Answer {
+    let boundary = fresh_id("parts")?;
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (i, &(first, last)) in parts.iter().enumerate() {
+        let lead = if i == 0 { "" } else { "\r\n" };
+        pieces.push(Piece::Text(Bytes::from(format!(
+            "{lead}--{boundary}\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {first}-{last}/{len}\r\n\r\n"
+        ))));
+        let mut at = first;
+        while at <= last {
+            let to = (at + PIECE).min(last + 1);
+            pieces.push(Piece::File(at..to));
+            at = to;
+        }
+    }
+    pieces.push(Piece::Text(Bytes::from(format!("\r\n--{boundary}--\r\n"))));
+    let count: u64 = pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => text.len() as u64,
+            Piece::File(range) => range.end - range.start,
+        })
+        .sum();
+    let body = if head {
+        empty()
+    } else {
+        let bucket = Arc::clone(&shared.bucket);
+        let frames = futures_util::stream::iter(pieces)
+            .map(move |piece| {
+                let (bucket, object) = (Arc::clone(&bucket), object.clone());
+                async move {
+                    match piece {
+                        Piece::Text(text) => Ok(Frame::data(text)),
+                        Piece::File(range) => bucket
+                            .get_range(&object, range)
+                            .await
+                            .map(Frame::data)
+                            .map_err(std::io::Error::other),
+                    }
+                }
+            })
+            .buffered(PARTS_AT_ONCE);
+        BodyExt::boxed_unsync(StreamBody::new(StreamExt::boxed(frames)))
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    let headers = response.headers_mut();
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_str(&format!("multipart/byteranges; boundary={boundary}"))
+            .map_err(|e| Failure::bad(e.to_string()))?,
+    );
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(count));
+    Ok(response)
+}
+
+/// A piece of an answer of several ranges: text of its own, or a range of the file.
+enum Piece {
+    Text(Bytes),
+    File(std::ops::Range<u64>),
 }
 
 fn now_ns() -> u64 {

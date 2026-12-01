@@ -167,6 +167,31 @@ fn opening_a_remote_mcap_should_fetch_only_its_first_page_and_its_summary() {
 }
 
 #[test]
+fn opening_a_remote_mcap_should_fetch_its_first_bytes_footer_and_summary_exactly() {
+    let bytes = mcap(40, 64 << 10);
+    let len = bytes.len() as u64;
+    // The footer, 37 bytes from the end, says where the summary starts.
+    let at = bytes.len() - 37 + 9;
+    let summary_start = u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+    let server = Server::start(bytes, Behaviour::default());
+
+    Recording::open_url(&server.url, &Http::default()).expect("opens");
+
+    assert_eq!(
+        server
+            .served()
+            .iter()
+            .map(|s| s.range.expect("one range"))
+            .collect::<Vec<_>>(),
+        [
+            (0, (64 << 10) - 1),
+            (len - 37, len - 1),
+            (summary_start, len - 1)
+        ]
+    );
+}
+
+#[test]
 fn a_remote_topic_should_fetch_only_the_pages_its_range_needs() {
     let bytes = mcap(40, 64 << 10);
     let len = bytes.len() as u64;
@@ -211,6 +236,7 @@ fn topics_read_at_once_should_fetch_each_page_once() {
     let page = 4 << 10;
     let server = Server::start(mcap(20, 64 << 10), Behaviour::default());
     let remote = Arc::new(Recording::open_url(&server.url, &options(page)).expect("opens"));
+    let opened = server.served().len();
 
     let readers: Vec<_> = ["/imu", "/log", "/imu", "/log"]
         .into_iter()
@@ -224,7 +250,11 @@ fn topics_read_at_once_should_fetch_each_page_once() {
         .map(|reader| reader.join().expect("read"))
         .collect();
 
-    let mut fetched: Vec<u64> = pages(&server, page).into_iter().flatten().collect();
+    let mut fetched: Vec<u64> = pages(&server, page)[opened..]
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
     let all = fetched.len();
     fetched.sort_unstable();
     fetched.dedup();
@@ -501,4 +531,192 @@ fn a_read_waiting_on_a_fetch_that_fails_should_fetch_the_pages_itself() {
         matches!(&results, [Err(FileError::Http { .. }), Ok(T0)]),
         "{results:?}"
     );
+}
+
+/// Where each chunk's message indexes are in an MCAP file, as its summary says, but
+/// those wholly within the first 64 KiB, which opening the file fetched.
+fn indexes(file: &[u8]) -> Vec<(u64, u64)> {
+    summary(file)
+        .chunk_indexes
+        .iter()
+        .filter_map(|c| {
+            let offset = *c.message_index_offsets.values().min()?;
+            (offset + c.message_index_length > 64 << 10).then_some((offset, c.message_index_length))
+        })
+        .collect()
+}
+
+/// How many chunks of an MCAP file have message indexes to fetch.
+fn chunks(file: &[u8]) -> usize {
+    indexes(file).len()
+}
+
+/// How many bytes of message indexes an MCAP file has to fetch.
+fn index_bytes(file: &[u8]) -> u64 {
+    indexes(file).iter().map(|(_, len)| len).sum()
+}
+
+/// How many bytes of message indexes the first chunk with some to fetch has.
+fn first_index(file: &[u8]) -> u64 {
+    indexes(file)[0].1
+}
+
+fn summary(file: &[u8]) -> mcap::Summary {
+    mcap::Summary::read(file)
+        .expect("a summary")
+        .expect("one is there")
+}
+
+/// What `times` asked a server for after the file was opened: the requests, and how many
+/// bytes they asked for in all.
+fn times_asked(server: &Server, file: &[u8]) -> (Vec<support::server::Served>, u64) {
+    let (_folder, local) = on_disk(file);
+    let remote = Recording::open_url(&server.url, &Http::default()).expect("opens");
+    let opened = server.served().len();
+
+    assert_eq!(
+        remote.times().expect("times"),
+        local.times().expect("times")
+    );
+
+    let asked: Vec<_> = server.served()[opened..].to_vec();
+    let bytes = asked.iter().map(support::server::Served::asked).sum();
+    (asked, bytes)
+}
+
+#[test]
+fn every_time_should_be_read_in_one_request_of_only_the_message_indexes_when_the_server_answers_several_ranges()
+ {
+    let file = mcap(40, 64 << 10);
+    let server = Server::start(
+        file.clone(),
+        Behaviour {
+            multi: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let (asked, bytes) = times_asked(&server, &file);
+
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].ranges.len(), chunks(&file));
+    assert_eq!(bytes, index_bytes(&file));
+}
+
+#[test]
+fn every_time_should_be_read_in_as_many_requests_as_the_ranges_need_when_there_are_many() {
+    let file = mcap(250, 16 << 10);
+    let server = Server::start(
+        file.clone(),
+        Behaviour {
+            multi: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let (asked, _) = times_asked(&server, &file);
+
+    // Asked for at once, so in either order.
+    let mut ranges: Vec<usize> = asked.iter().map(|a| a.ranges.len()).collect();
+    ranges.sort_unstable();
+    assert_eq!(ranges.len(), 2, "{ranges:?}");
+    assert_eq!(ranges[1], 200);
+    assert_eq!(ranges.iter().sum::<usize>(), chunks(&file));
+}
+
+#[test]
+fn every_time_should_be_read_a_range_a_request_when_the_server_sends_whole_files_for_several() {
+    let file = mcap(20, 64 << 10);
+    let server = Server::start(file.clone(), Behaviour::default());
+
+    let (asked, bytes) = times_asked(&server, &file);
+
+    // One request for several ranges, answered with the whole file and left unread, then
+    // each range alone.
+    assert!(asked[0].ranges.len() >= 20, "{:?}", asked[0]);
+    assert!(asked[1..].iter().all(|a| a.range.is_some()), "{asked:?}");
+    assert_eq!(asked.len() - 1, asked[0].ranges.len());
+    assert_eq!(bytes - asked[0].asked(), index_bytes(&file));
+}
+
+/// What a second `times` asks a server behaving as `behaviour` says for.
+fn asked_again(behaviour: Behaviour) -> Vec<support::server::Served> {
+    let server = Server::start(mcap(20, 64 << 10), behaviour);
+    let remote = Recording::open_url(&server.url, &Http::default()).expect("opens");
+    remote.times().expect("times");
+    let before = server.served().len();
+
+    remote.times().expect("times");
+
+    server.served()[before..].to_vec()
+}
+
+#[test]
+fn a_server_that_sends_whole_files_for_several_ranges_should_be_asked_for_one_at_a_time_after() {
+    let asked = asked_again(Behaviour::default());
+
+    assert!(asked.iter().all(|a| a.range.is_some()), "{asked:?}");
+}
+
+#[test]
+fn a_server_that_sends_only_the_first_of_several_ranges_should_be_asked_for_one_at_a_time_after() {
+    let asked = asked_again(Behaviour {
+        first: true,
+        ..Behaviour::default()
+    });
+
+    assert!(asked.iter().all(|a| a.range.is_some()), "{asked:?}");
+}
+
+#[test]
+fn a_server_that_answers_several_ranges_should_be_asked_for_them_together_again() {
+    let asked = asked_again(Behaviour {
+        multi: true,
+        ..Behaviour::default()
+    });
+
+    assert_eq!(asked.len(), 1, "{asked:?}");
+}
+
+#[test]
+fn every_time_should_be_read_when_the_server_sends_only_the_first_of_several_ranges() {
+    let file = mcap(20, 64 << 10);
+    let server = Server::start(
+        file.clone(),
+        Behaviour {
+            first: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let (asked, bytes) = times_asked(&server, &file);
+
+    // The first range came with the request for all of them; the rest come alone.
+    assert_eq!(asked.len(), chunks(&file), "{asked:?}");
+    assert_eq!(
+        bytes - asked[0].asked(),
+        index_bytes(&file) - first_index(&file)
+    );
+}
+
+#[test]
+fn a_file_longer_than_the_first_request_but_no_longer_than_a_page_may_come_whole() {
+    let bytes = mcap(3, 64 << 10);
+    assert!(bytes.len() > 64 << 10 && bytes.len() < 1 << 20);
+    let (_folder, local) = on_disk(&bytes);
+    let server = Server::start(
+        bytes,
+        Behaviour {
+            whole: true,
+            ..Behaviour::default()
+        },
+    );
+
+    let remote = Recording::open_url(&server.url, &options(1 << 20)).expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        seen(local.messages(&Topics::All, ..))
+    );
+    assert_eq!(server.served().len(), 1, "{:?}", server.served());
 }
