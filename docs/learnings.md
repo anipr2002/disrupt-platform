@@ -5372,3 +5372,25 @@ hours took two cores.
   is the one place a copy does not keep a message's log time.
 - `crates/files` does not hand back MCAP sequence numbers or attachments, so a copy
   numbers each channel from 0 and carries no attachments.
+
+## 2026-12-02: merging range export and the platform's slice 2, and a busy laptop
+
+- The full end-to-end suites failed six timing-bound tests (humanoid jog pacing, legend
+  readings holding still, a live track growing again, user scripts, a bridge's first
+  plot) with the load average at 25 to 40. Every one passed alone once the cause was
+  stopped: four Python publishers (H.264, H.265 and VP9 video from `/tmp/video/`, and
+  `/tmp/pictures.py`) left running for 25 hours inside `disrupt-ros-jazzy-1`, about
+  three cores between them, apparently started by hand for the topic-rates benchmark
+  (`bench/topic-rates.bench.ts` reads `/tmp/video/h264.log`). Nothing in the repository
+  starts or stops them. Before a full suite, check `docker stats` and stop anything a
+  benchmark left in the containers.
+- The Noetic foxglove_bridge (`disrupt-ros-noetic-1`, port 8765 in the container) stopped
+  answering twice in a day, its health check refused, which fails every test that starts
+  the containers with `--wait`. Restarting it drops what the rosbridge container
+  registered with its master (`/rosapi/topics_and_raw_types does not exist`), so restart
+  `disrupt-ros-noetic-1`, wait for it to be healthy, then `disrupt-ros-noetic-rosbridge-1`.
+  The bridge stopping is not yet understood.
+- The load tests' accounting (`received + missing + lost at the ends = sent`) counted a
+  duplicate arrival twice, since the ledger's `received` includes duplicates: one
+  duplicate under rosbridge's "Write queue full" made 3,001 of 3,000. They now count
+  each arrival once.

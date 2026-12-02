@@ -88,8 +88,10 @@ struct Run {
 }
 
 impl Run {
+    /// Messages that arrived, each once: the ledger counts a duplicate as received too,
+    /// and its sequence number was already counted when it first came.
     fn received(&self) -> u64 {
-        self.tally.received
+        self.tally.received.saturating_sub(self.tally.duplicates)
     }
 
     /// Lost before the first message that arrived and after the last: the ledger cannot see
