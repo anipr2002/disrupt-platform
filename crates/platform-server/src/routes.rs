@@ -10,7 +10,7 @@
 //! | `GET /v1/data/topics` | Topics of a recording, or of a device's recordings over a time |
 //! | `POST /v1/data/upload` | A link to send a file to |
 //! | `PUT /v1/data/upload/{token}` | The file, whole; answered once it is a recording |
-//! | `POST /v1/data/stream` | Where a recording is read from, by range |
+//! | `POST /v1/data/stream` | Where a recording is read from, by range: a presigned link straight to the store when the bucket is S3, with where its message indexes are as `#disrupt-index=` |
 //!
 //! Until sign-in exists, the server answers only programs on its own computer: a
 //! request must name a loopback host (so a web page cannot reach it under another name)
@@ -44,6 +44,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
 
+use crate::extract::Walker;
 use crate::index::{self, IndexError, MAGIC};
 use crate::range::{Wanted, wanted};
 use crate::time;
@@ -65,6 +66,8 @@ const PARTS_AT_ONCE: usize = 16;
 pub(crate) struct Shared {
     pub(crate) catalogue: Mutex<Catalogue>,
     pub(crate) bucket: Arc<dyn ObjectStore>,
+    /// Links straight to the bucket's objects, where it gives them.
+    pub(crate) links: crate::bucket::Opened,
     /// Where the server listens, for links when a request names no host.
     pub(crate) address: String,
 }
@@ -425,8 +428,10 @@ async fn delete_recording(shared: &Arc<Shared>, key_or_id: String) -> Answer {
     let row = with_catalogue(shared, move |c| c.delete_recording(&key_or_id)).await?;
     // Out of the catalogue first, so it is never listed without its file; a file left
     // behind by a failure here is only space.
-    if let Err(error) = shared.bucket.delete(&Path::from(row.object.as_str())).await {
-        tracing::warn!(object = %row.object, %error, "a deleted recording's file was left in the bucket");
+    for object in std::iter::once(&row.object).chain(&row.indexes) {
+        if let Err(error) = shared.bucket.delete(&Path::from(object.as_str())).await {
+            tracing::warn!(%object, %error, "a deleted recording's object was left in the bucket");
+        }
     }
     ok(&serde_json::json!({}))
 }
@@ -552,6 +557,7 @@ async fn receive_upload(shared: &Arc<Shared>, request: Request<Incoming>, token:
     let mut writer = BufWriter::new(Arc::clone(&shared.bucket), object.clone());
     let mut body = request.into_body();
     let mut head: Vec<u8> = Vec::with_capacity(MAGIC.len());
+    let mut walker = Walker::default();
     let mut size = 0u64;
     let refused = |status: StatusCode, message: String| Failure::new(status, message);
     let mut failure: Option<Failure> = None;
@@ -581,6 +587,7 @@ async fn receive_upload(shared: &Arc<Shared>, request: Request<Incoming>, token:
             }
         }
         size += data.len() as u64;
+        walker.feed(&data);
         if let Err(error) = writer.put(data).await {
             failure = Some(refused(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -621,10 +628,23 @@ async fn receive_upload(shared: &Arc<Shared>, request: Request<Incoming>, token:
             ));
         }
     };
+    // Its message indexes as one object beside it. A recording without them is read
+    // by range as any other, so failing to keep them refuses nothing.
+    let mut indexes = None;
+    if let Some(extract) = walker.finish(size) {
+        let at = Path::from(format!("recordings/{id}.indexes"));
+        match shared.bucket.put(&at, extract.into()).await {
+            Ok(_) => indexes = Some(at),
+            Err(error) => {
+                tracing::warn!(%id, %error, "a recording's message indexes were not kept beside it");
+            }
+        }
+    }
     let new = NewRecording {
         id,
         path: upload.filename.clone(),
         object: object.to_string(),
+        indexes: indexes.as_ref().map(ToString::to_string),
         size,
         device_id: upload.device_id.clone(),
         key: upload.key.clone(),
@@ -636,6 +656,9 @@ async fn receive_upload(shared: &Arc<Shared>, request: Request<Incoming>, token:
         Ok(row) => ok(&recording_of(row)),
         Err(failure) => {
             let _ = shared.bucket.delete(&object).await;
+            if let Some(indexes) = &indexes {
+                let _ = shared.bucket.delete(indexes).await;
+            }
             Err(failure)
         }
     }
@@ -663,14 +686,41 @@ async fn stream(shared: &Arc<Shared>, request: Request<Incoming>) -> Answer {
     let row = with_catalogue(shared, move |c| c.recording(&key_or_id))
         .await?
         .ok_or_else(|| not_found("recording", &asked_for))?;
+    let signed = |link: Option<Result<String, String>>| {
+        link.transpose().map_err(|why| {
+            Failure::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("a link to the recording could not be signed: {why}"),
+            )
+        })
+    };
+    let object = Path::from(row.object.as_str());
+    let Some(link) = signed(shared.links.link(&object).await)? else {
+        return ok(&Link {
+            link: format!(
+                "http://{host}/v1/recordings/{}/bytes/{}",
+                row.id,
+                encode(file_name(&row.path))
+            ),
+        });
+    };
+    // Where its message indexes are rides in the fragment, which no client sends to the
+    // store and `disrupt-files` reads.
+    let indexes = match &row.indexes {
+        Some(indexes) => signed(shared.links.link(&Path::from(indexes.as_str())).await)?,
+        None => None,
+    };
     ok(&Link {
-        link: format!(
-            "http://{host}/v1/recordings/{}/bytes/{}",
-            row.id,
-            encode(file_name(&row.path))
-        ),
+        link: match indexes {
+            Some(indexes) => format!("{link}#{INDEX_FRAGMENT}{}", encode(&indexes)),
+            None => link,
+        },
     })
 }
+
+/// What a stream link's fragment starts with when it says where the recording's message
+/// indexes are kept: `disrupt-files` reads it.
+pub(crate) const INDEX_FRAGMENT: &str = "disrupt-index=";
 
 /// The last part of a file's path, or a name for it when it has none.
 fn file_name(path: &str) -> &str {

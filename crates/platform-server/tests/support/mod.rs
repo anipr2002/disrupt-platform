@@ -11,7 +11,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 
 use disrupt_platform_api::Client;
-use disrupt_platform_server::{Config, Running, start};
+use disrupt_platform_server::{Bucket, Config, Running, start};
+
+pub mod minio;
 
 /// 2025-11-24T16:00:00Z, in nanoseconds.
 pub const T0: u64 = 1_764_000_000_000_000_000;
@@ -28,6 +30,11 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Self {
+        Self::start_with(Bucket::Folder)
+    }
+
+    /// A server keeping recordings in `bucket`.
+    pub fn start_with(bucket: Bucket) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -38,6 +45,7 @@ impl Server {
             .block_on(start(Config {
                 listen: "127.0.0.1:0".parse().expect("address"),
                 data: folder.path().to_owned(),
+                bucket,
             }))
             .expect("started");
         let address = running.address();

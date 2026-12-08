@@ -11,15 +11,21 @@
 //!   served by range requests (`/v1/recordings/{id}/bytes/{name}`), so the app reads it
 //!   as it reads any MCAP file over HTTP (`disrupt-files`): its summary, then only the
 //!   chunks wanted. `POST /v1/data/stream` says where.
-//! - **The bucket** is a folder (`<data>/bucket`) through `object_store`, which also
-//!   speaks S3, GCS and Azure Blob, so a bucket elsewhere takes the same code.
+//! - **The bucket** is a folder (`<data>/bucket`), or a bucket in any S3-compatible
+//!   store ([`Bucket`]), both through `object_store`. From an S3 bucket a recording is
+//!   read straight from the store by a presigned link, so its bytes never pass through
+//!   the server, and its message indexes are kept as one object beside it at upload
+//!   (`src/extract.rs`), so a timeline's first tracks take one request where a store
+//!   answers one range a request.
 //! - **The catalogue** is SQLite, in `<data>/catalogue.sqlite3`.
 //!
 //! There is no sign-in yet, so the server listens only on a loopback address and answers
 //! only programs on its own computer ([`ServerError::NotLoopback`]). Nothing it does
 //! reaches beyond the folder it is given.
 
+mod bucket;
 pub mod cli;
+mod extract;
 mod index;
 mod range;
 mod routes;
@@ -34,11 +40,11 @@ use disrupt_platform_catalogue::{Catalogue, CatalogueError};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use object_store::local::LocalFileSystem;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+pub use crate::bucket::{Bucket, BucketError, DEFAULT_LINK_LIFETIME, MOST_LINK_LIFETIME, S3};
 use crate::routes::Shared;
 
 /// How long a client may take to send a request's headers.
@@ -50,8 +56,11 @@ pub struct Config {
     /// Where it listens: a loopback address until sign-in exists. Port 0 takes any free
     /// port; [`Running::address`] says which.
     pub listen: SocketAddr,
-    /// The folder it keeps everything in: the catalogue and the bucket. Made if missing.
+    /// The folder it keeps everything in: the catalogue, and the bucket when it is a
+    /// folder. Made if missing.
     pub data: PathBuf,
+    /// Where recordings are kept.
+    pub bucket: Bucket,
 }
 
 /// Why the server could not start.
@@ -73,6 +82,9 @@ pub enum ServerError {
     /// The catalogue could not be opened.
     #[error(transparent)]
     Catalogue(#[from] CatalogueError),
+    /// The bucket could not be opened.
+    #[error(transparent)]
+    Bucket(#[from] BucketError),
     /// It could not listen.
     #[error("cannot listen on {address}: {why}")]
     Listen {
@@ -125,8 +137,8 @@ pub async fn start(config: Config) -> Result<Running, ServerError> {
         path: config.data.clone(),
         why: why.to_string(),
     };
-    let bucket_folder = config.data.join("bucket");
-    std::fs::create_dir_all(&bucket_folder).map_err(folder)?;
+    std::fs::create_dir_all(&config.data).map_err(folder)?;
+    let bucket = bucket::open(&config.bucket, &config.data.join("bucket"))?;
     let catalogue_file = config.data.join("catalogue.sqlite3");
     let catalogue = tokio::task::spawn_blocking(move || Catalogue::open(&catalogue_file))
         .await
@@ -134,11 +146,6 @@ pub async fn start(config: Config) -> Result<Running, ServerError> {
             path: config.data.clone(),
             why: e.to_string(),
         })??;
-    let bucket =
-        LocalFileSystem::new_with_prefix(&bucket_folder).map_err(|e| ServerError::Folder {
-            path: bucket_folder.clone(),
-            why: e.to_string(),
-        })?;
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|e| ServerError::Listen {
@@ -151,7 +158,8 @@ pub async fn start(config: Config) -> Result<Running, ServerError> {
     })?;
     let shared = Arc::new(Shared {
         catalogue: Mutex::new(catalogue),
-        bucket: Arc::new(bucket),
+        bucket: Arc::clone(&bucket.store),
+        links: bucket,
         address: address.to_string(),
     });
     let (stop, stopped) = oneshot::channel();

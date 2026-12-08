@@ -135,6 +135,8 @@ pub struct NewRecording {
     pub path: String,
     /// Where the file is in the bucket.
     pub object: String,
+    /// Where its message indexes are kept as one object in the bucket, if they are.
+    pub indexes: Option<String>,
     /// The file's length.
     pub size: u64,
     /// The device it came from.
@@ -158,6 +160,8 @@ pub struct RecordingRow {
     pub path: String,
     /// Where the file is in the bucket.
     pub object: String,
+    /// Where its message indexes are kept as one object in the bucket, if they are.
+    pub indexes: Option<String>,
     /// The file's length.
     pub size: u64,
     /// The device it came from: its ID and name.
@@ -352,7 +356,7 @@ fn unpack(bytes: &[u8]) -> BTreeMap<u16, u64> {
 }
 
 const RECORDING_COLUMNS: &str = "r.id, r.key, r.path, r.object, r.size, r.device_id, d.name, \
-     r.created_at, r.imported_at, r.start_time, r.end_time, r.message_count";
+     r.created_at, r.imported_at, r.start_time, r.end_time, r.message_count, r.indexes";
 
 fn recording_of(row: &Row<'_>) -> rusqlite::Result<RecordingRow> {
     let device_id: Option<String> = row.get(5)?;
@@ -369,6 +373,7 @@ fn recording_of(row: &Row<'_>) -> rusqlite::Result<RecordingRow> {
         start: unstored(row.get(9)?),
         end: unstored(row.get(10)?),
         message_count: unstored(row.get(11)?),
+        indexes: row.get(12)?,
     })
 }
 
@@ -490,8 +495,8 @@ impl Catalogue {
         }
         tx.execute(
             "INSERT INTO recordings (id, key, path, object, size, device_id, created_at, \
-             imported_at, start_time, end_time, message_count) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             imported_at, start_time, end_time, message_count, indexes) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 recording.id,
                 recording.key,
@@ -504,6 +509,7 @@ impl Catalogue {
                 stored(index.start)?,
                 stored(index.end)?,
                 stored_len(index.message_count)?,
+                recording.indexes,
             ],
         )?;
         let mut schema_rows = BTreeMap::new();
@@ -866,6 +872,7 @@ mod tests {
             .add_recording(
                 &NewRecording {
                     object: format!("recordings/{id}.mcap"),
+                    indexes: None,
                     id,
                     path: path.into(),
                     size: 10_000,
@@ -1116,6 +1123,7 @@ mod tests {
             .add_recording(
                 &NewRecording {
                     object: format!("recordings/{id}.mcap"),
+                    indexes: None,
                     id,
                     path: "b.mcap".into(),
                     size: 1,
@@ -1222,6 +1230,7 @@ mod tests {
             .add_recording(
                 &NewRecording {
                     object: format!("recordings/{id}.mcap"),
+                    indexes: None,
                     id,
                     path: upload.filename.clone(),
                     size: 1,
@@ -1249,6 +1258,7 @@ mod tests {
             .add_recording(
                 &NewRecording {
                     object: format!("recordings/{id}.mcap"),
+                    indexes: None,
                     id,
                     path: "a.mcap".into(),
                     size: 1,
@@ -1264,6 +1274,33 @@ mod tests {
         let again = catalogue.add_upload("a.mcap", None, Some("drive-1"));
 
         assert!(matches!(again, Err(CatalogueError::Conflict(_))));
+    }
+
+    #[test]
+    fn where_a_recordings_message_indexes_are_kept_should_come_back_with_it() {
+        let mut catalogue = Catalogue::in_memory().unwrap();
+        let id = fresh_id("rec").unwrap();
+
+        let added = catalogue
+            .add_recording(
+                &NewRecording {
+                    object: format!("recordings/{id}.mcap"),
+                    indexes: Some(format!("recordings/{id}.indexes")),
+                    id: id.clone(),
+                    path: "a.mcap".into(),
+                    size: 10_000,
+                    device_id: None,
+                    key: None,
+                    created_at: now_ns(),
+                    index: index(T0, 1, &["/pose"]),
+                },
+                None,
+            )
+            .unwrap();
+
+        let found = catalogue.recording(&id).unwrap().unwrap();
+        assert_eq!(added.indexes, Some(format!("recordings/{id}.indexes")));
+        assert_eq!(found.indexes, added.indexes);
     }
 
     #[test]

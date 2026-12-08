@@ -24,10 +24,15 @@ async fn main() -> anyhow::Result<()> {
             print!("{}", cli::USAGE);
             Ok(())
         }
-        Command::Serve { listen, data } => {
+        Command::Serve {
+            listen,
+            data,
+            bucket,
+        } => {
             let running = start(Config {
                 listen,
                 data: data.clone(),
+                bucket,
             })
             .await?;
             // Tests and scripts wait for this line, and read the port from it.

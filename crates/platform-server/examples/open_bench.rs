@@ -10,6 +10,12 @@
 //! cargo run -p disrupt-platform-server --example open_bench -- <folder> [gigabytes]
 //! ```
 //!
+//! With `BENCH_S3_ENDPOINT` (such as `http://127.0.0.1:9000`), `BENCH_S3_BUCKET` and
+//! `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the server keeps the recording in that
+//! S3-compatible bucket instead, and the reads are made straight from the store by the
+//! presigned link the server gives, through the 20 Mbps link: once with the message index
+//! object the link names, and once without it, one range a request, as before it was kept.
+//!
 //! Writes an MCAP file of `gigabytes` (1 unless given) into `<folder>`: a camera of
 //! 100 kB pictures that do not compress at 30 Hz and an IMU at 200 Hz, in the `mcap`
 //! crate's default chunks, then uploads it to a server it starts on loopback with its
@@ -27,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use disrupt_files::{Http, Recording, Topics};
 use disrupt_platform_api::{Client, UploadRequest};
-use disrupt_platform_server::{Config, start};
+use disrupt_platform_server::{Bucket, Config, DEFAULT_LINK_LIFETIME, S3, start};
 
 const T0: u64 = 1_764_000_000_000_000_000;
 const RUNS: usize = 5;
@@ -293,11 +299,16 @@ fn main() {
         started.elapsed().as_secs_f64()
     );
 
+    if let Ok(endpoint) = std::env::var("BENCH_S3_ENDPOINT") {
+        s3(&file, size, &endpoint);
+        return;
+    }
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let running = runtime
         .block_on(start(Config {
             listen: "127.0.0.1:0".parse().expect("address"),
             data: folder.join("server"),
+            bucket: Default::default(),
         }))
         .expect("server");
     let client = Client::new(&running.url()).expect("client");
@@ -363,4 +374,83 @@ fn main() {
         report("at 20 Mbps", &server, size);
     }
     runtime.block_on(running.stop());
+}
+
+/// The reads straight from an S3-compatible store at `endpoint`, through the 20 Mbps
+/// link, with and without the message index object.
+fn s3(file: &Path, size: u64, endpoint: &str) {
+    let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is needed"));
+    let store: SocketAddr = endpoint
+        .trim_start_matches("http://")
+        .parse()
+        .expect("BENCH_S3_ENDPOINT as http://ADDRESS:PORT");
+    let link = Arc::new(Link {
+        free_at: Mutex::new(Instant::now()),
+    });
+    let (slow, slow_counts) = proxy(store, Some(link));
+    let data = tempfile_folder(file);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let running = runtime
+        .block_on(start(Config {
+            listen: "127.0.0.1:0".parse().expect("address"),
+            data: data.clone(),
+            bucket: Bucket::S3(S3 {
+                bucket: env("BENCH_S3_BUCKET"),
+                region: "us-east-1".into(),
+                endpoint: Some(endpoint.to_owned()),
+                // Links signed for the slow link, which the reads go through.
+                public_endpoint: Some(format!("http://{slow}")),
+                access_key_id: env("AWS_ACCESS_KEY_ID"),
+                secret_access_key: env("AWS_SECRET_ACCESS_KEY"),
+                link_lifetime: DEFAULT_LINK_LIFETIME,
+            }),
+        }))
+        .expect("server");
+    let client = Client::new(&running.url()).expect("client");
+    let started = Instant::now();
+    let recording = client
+        .upload(
+            file,
+            &UploadRequest {
+                filename: "bench.mcap".into(),
+                device_name: Some("bench".into()),
+                ..UploadRequest::default()
+            },
+        )
+        .expect("uploaded");
+    let took = started.elapsed().as_secs_f64();
+    println!(
+        "uploaded to the bucket and indexed in {took:.2} s ({:.0} MB/s)",
+        size as f64 / 1e6 / took
+    );
+    let link = client.stream_link(&recording.id).expect("a link");
+    let without = link.split('#').next().unwrap_or(&link).to_owned();
+    assert_ne!(link, without, "the link names the message index object");
+    let runs: usize = std::env::var("BENCH_SLOW_RUNS")
+        .ok()
+        .map_or(1, |runs| runs.parse().expect("a number of runs"));
+    for (what, url) in [
+        ("S3, one range a request", &without),
+        ("S3, index object", &link),
+    ] {
+        let measured: Vec<Measured> = (0..runs.max(1))
+            .map(|_| {
+                measure(
+                    || Recording::open_url(url, &Http::default()).expect("opened"),
+                    Some(&slow_counts),
+                )
+            })
+            .collect();
+        println!("{what}:");
+        report("at 20 Mbps", &measured, size);
+    }
+    runtime.block_on(running.stop());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// A folder for the server's catalogue beside `file`.
+fn tempfile_folder(file: &Path) -> std::path::PathBuf {
+    let folder = file.with_extension("server-s3");
+    std::fs::create_dir_all(&folder).expect("folder");
+    folder
 }

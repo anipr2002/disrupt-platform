@@ -24,10 +24,16 @@
 //! that sends one range or the whole file instead, as S3 and Google Cloud Storage do, is
 //! asked for each range on its own from then on, several requests at once. Pages would
 //! fetch nearly the whole file for them, since such parts sit less than a page apart.
+//!
+//! A URL whose fragment is `disrupt-index=` and a second URL, percent-encoded, as the
+//! data platform's stream links to an S3 bucket are, names an extract of the file kept
+//! beside it: its message indexes, as one object ([`Extract`]). The first read of exact
+//! ranges fetches it whole, in one request, and every range it holds is served from it
+//! from then on; one that fails to arrive or does not match the file is left unused.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use rayon::prelude::*;
@@ -76,10 +82,98 @@ impl Default for Http {
     }
 }
 
+/// What a URL's fragment starts with when it names an extract of the file.
+pub(crate) const INDEX_FRAGMENT: &str = "disrupt-index=";
+/// What an extract starts with.
+const EXTRACT_MAGIC: &[u8; 4] = b"DIX1";
+/// The longest extract fetched: the message indexes of about 6 TB of recording.
+const MOST_EXTRACT: u64 = 1 << 30;
+
+/// Runs of a file kept as one object elsewhere, each where it is in the file, so the
+/// ranges within them need not be asked of the file. Its layout, all little-endian:
+/// `DIX1`, the file's length (u64), the count of runs (u32), each run's offset and
+/// length (u64 each), then the runs' bytes one after another. The data platform's server
+/// writes it (`crates/platform-server/src/extract.rs`).
+#[derive(Debug)]
+struct Extract {
+    url: String,
+    /// The runs, in order, once fetched; none when it could not be used.
+    runs: OnceLock<Vec<Part>>,
+}
+
+/// The runs `bytes` holds, as an extract of a file `len` bytes long; `None` when it is
+/// not one, or is of another file.
+fn parse_extract(bytes: &[u8], len: u64) -> Option<Vec<Part>> {
+    let u64_at = |at: usize| -> Option<u64> {
+        Some(u64::from_le_bytes(
+            bytes.get(at..at.checked_add(8)?)?.try_into().ok()?,
+        ))
+    };
+    if bytes.get(..4)? != EXTRACT_MAGIC || u64_at(4)? != len {
+        return None;
+    }
+    let count = usize::try_from(u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?)).ok()?;
+    let mut body = count.checked_mul(16)?.checked_add(16)?;
+    let mut runs: Vec<Part> = Vec::with_capacity(count);
+    for i in 0..count {
+        let first = u64_at(16 + i * 16)?;
+        let n = usize::try_from(u64_at(24 + i * 16)?).ok()?;
+        let end = body.checked_add(n)?;
+        if first.checked_add(n as u64)? > len {
+            return None;
+        }
+        runs.push(Part {
+            first,
+            bytes: Arc::from(bytes.get(body..end)?),
+        });
+        body = end;
+    }
+    runs.sort_by_key(|part| part.first);
+    (body == bytes.len()).then_some(runs)
+}
+
+/// `url` without its fragment, and the URL of the extract the fragment names, if any.
+fn split_fragment(url: &str) -> (&str, Option<String>) {
+    let Some((url, fragment)) = url.split_once('#') else {
+        return (url, None);
+    };
+    let extract = fragment
+        .strip_prefix(INDEX_FRAGMENT)
+        .and_then(percent_decoded)
+        .filter(|extract| extract.starts_with("http://") || extract.starts_with("https://"));
+    (url, extract)
+}
+
+/// `text`, percent-decoded; `None` when that is not UTF-8.
+fn percent_decoded(text: &str) -> Option<String> {
+    let raw = text.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    while at < raw.len() {
+        let hex = raw
+            .get(at + 1..at + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (raw[at], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// A file over HTTP.
 #[derive(Debug)]
 pub(crate) struct Remote {
     url: String,
+    /// An extract of the file kept elsewhere, if its URL named one.
+    extract: Option<Extract>,
     agent: ureq::Agent,
     page: u64,
     cache: u64,
@@ -155,8 +249,13 @@ impl Remote {
             .build()
             .into();
         let page = options.page.max(1);
+        let (url, extract) = split_fragment(url);
         let mut remote = Self {
             url: url.to_owned(),
+            extract: extract.map(|url| Extract {
+                url,
+                runs: OnceLock::new(),
+            }),
             agent,
             page,
             cache: options.cache,
@@ -415,28 +514,66 @@ impl Remote {
     /// in the file) exactly, not by pages, and keeps none of it: parts closer than [`GAP`]
     /// as one range, and up to [`MOST_RANGES`] ranges in one request while the server
     /// answers them so, those requests made at once. Answers in the order asked. Blocks.
-    pub(crate) fn read_ranges(&self, wanted: &[(u64, u64)]) -> Result<Vec<Vec<u8>>, FileError> {
+    /// The file's extract, if its URL names one, serves what it holds when `extract`.
+    pub(crate) fn read_ranges(
+        &self,
+        wanted: &[(u64, u64)],
+        extract: bool,
+    ) -> Result<Vec<Vec<u8>>, FileError> {
         // What the first request brought, which is all of a file that came whole, is not
         // asked for again.
         let head = Part {
             first: 0,
             bytes: Arc::clone(&self.head),
         };
+        let runs = if extract { self.extract_runs() } else { &[] };
+        let kept = |offset: u64, len: u64| {
+            head.cut(offset, len).or_else(|| {
+                let i = runs
+                    .partition_point(|run| run.first <= offset)
+                    .checked_sub(1)?;
+                runs[i].cut(offset, len)
+            })
+        };
         let fetch: Vec<(u64, u64)> = wanted
             .iter()
-            .filter(|&&(offset, len)| head.cut(offset, len).is_none())
+            .filter(|&&(offset, len)| kept(offset, len).is_none())
             .copied()
             .collect();
         let mut fetched = self.fetch_ranges(&fetch)?.into_iter();
         wanted
             .iter()
-            .map(|&(offset, len)| match head.cut(offset, len) {
+            .map(|&(offset, len)| match kept(offset, len) {
                 Some(bytes) => Ok(bytes),
                 None => fetched.next().ok_or_else(|| {
                     self.error("the server sent less of the file than it says it holds")
                 }),
             })
             .collect()
+    }
+
+    /// The runs of the file's extract, fetched whole the first time they are wanted; none
+    /// when it has none, or it could not be fetched or does not match the file. Blocks.
+    fn extract_runs(&self) -> &[Part] {
+        let Some(extract) = &self.extract else {
+            return &[];
+        };
+        extract.runs.get_or_init(|| {
+            let fetched = (|| {
+                let mut response = self.agent.get(&extract.url).call().ok()?;
+                if response.status().as_u16() != 200 {
+                    return None;
+                }
+                let bytes = response
+                    .body_mut()
+                    .with_config()
+                    .limit(MOST_EXTRACT)
+                    .read_to_vec()
+                    .ok()?;
+                parse_extract(&bytes, self.len)
+            })();
+            fetched.unwrap_or_default()
+        })
     }
 
     /// Reads each of `wanted` from the server, as [`Remote::read_ranges`] says. Blocks.
@@ -726,6 +863,86 @@ mod tests {
 
     fn page(byte: u8, len: usize) -> Arc<[u8]> {
         Arc::from(vec![byte; len])
+    }
+
+    /// An extract of a file `len` bytes long holding `runs`.
+    fn extract(len: u64, runs: &[(u64, &[u8])]) -> Vec<u8> {
+        let mut out = EXTRACT_MAGIC.to_vec();
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
+        for (at, bytes) in runs {
+            out.extend_from_slice(&at.to_le_bytes());
+            out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        }
+        for (_, bytes) in runs {
+            out.extend_from_slice(bytes);
+        }
+        out
+    }
+
+    #[test]
+    fn an_extract_should_give_each_run_where_it_is_in_the_file() {
+        let bytes = extract(100, &[(10, b"abc"), (50, b"defg")]);
+
+        let runs = parse_extract(&bytes, 100);
+
+        assert_eq!(
+            runs,
+            Some(vec![
+                Part {
+                    first: 10,
+                    bytes: Arc::from(&b"abc"[..]),
+                },
+                Part {
+                    first: 50,
+                    bytes: Arc::from(&b"defg"[..]),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn an_extract_of_another_file_or_damaged_should_be_left_unused() {
+        let good = extract(100, &[(10, b"abc")]);
+        let mut wrong_magic = good.clone();
+        wrong_magic[0] = b'X';
+
+        assert_eq!(parse_extract(&good, 99), None, "another length");
+        assert_eq!(parse_extract(&wrong_magic, 100), None, "not an extract");
+        assert_eq!(
+            parse_extract(&good[..good.len() - 1], 100),
+            None,
+            "cut short"
+        );
+        assert_eq!(
+            parse_extract(&extract(100, &[(98, b"abc")]), 100),
+            None,
+            "a run past the file's end"
+        );
+        assert_eq!(parse_extract(&[], 100), None, "empty");
+    }
+
+    #[test]
+    fn a_urls_fragment_should_name_its_extract_only_when_it_says_so() {
+        assert_eq!(
+            split_fragment(
+                "http://s/a.mcap?sig=1#disrupt-index=http%3A%2F%2Fs%2Fa.indexes%3Fsig%3D2"
+            ),
+            (
+                "http://s/a.mcap?sig=1",
+                Some("http://s/a.indexes?sig=2".to_owned())
+            )
+        );
+        assert_eq!(split_fragment("http://s/a.mcap"), ("http://s/a.mcap", None));
+        assert_eq!(
+            split_fragment("http://s/a.mcap#t=3"),
+            ("http://s/a.mcap", None)
+        );
+        assert_eq!(
+            split_fragment("http://s/a.mcap#disrupt-index=file%3A%2F%2F%2Fetc%2Fpasswd"),
+            ("http://s/a.mcap", None),
+            "only another URL over HTTP"
+        );
     }
 
     #[test]

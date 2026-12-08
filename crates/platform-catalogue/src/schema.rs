@@ -111,6 +111,10 @@ const VERSIONS: &[&str] = &[
         PRIMARY KEY (recording_id, record_offset)
     ) WITHOUT ROWID;
     ",
+    // 2: each recording's message indexes, kept as one object beside it.
+    r"
+    ALTER TABLE recordings ADD COLUMN indexes TEXT;
+    ",
 ];
 
 /// Runs the statements of every version the catalogue has not run yet. Blocks.
