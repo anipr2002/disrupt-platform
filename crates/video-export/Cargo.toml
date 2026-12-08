@@ -1,0 +1,29 @@
+[package]
+name = "disrupt-video-export"
+description = "Frames of a dashboard, as RGBA pixels, encoded to H.264 in MP4 through Cisco's own OpenH264 library (fetched once and checked against its published hash) or to GIF. Writes through a hidden partial file renamed once whole; cancellable. No async."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+# OpenH264's bindings, loading Cisco's prebuilt library at run time and never building
+# OpenH264 from source: Cisco's patent licence covers only the binary Cisco ships
+# (`plan/decisions.md`, 2026-12-08). `from_blob_path` loads a library only if its SHA-256
+# is one Cisco published. Its own `unsafe` holds the calls into C; ours has none.
+openh264 = { version = "0.9", default-features = false, features = ["libloading"] }
+# Cisco's library is served compressed with bzip2; the Rust port, as `crates/files` uses.
+bzip2 = "0.6"
+# The library's hash, checked before it is written and again when it is loaded.
+sha2 = "0.10"
+# Cisco's library is fetched with the blocking client the workspace already uses.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+# GIF: its encoder, with LZW, and NeuQuant to choose each palette.
+gif = { version = "0.14", default-features = false, features = ["std"] }
+color_quant = "1.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
