@@ -8,8 +8,8 @@ import { addPanel, openRecording } from "./live-helpers";
 /**
  * The Audio panel, through the engine of `playwright.live.config.ts`, on a recording
  * made fresh for the run by `e2e/fixtures/make_audio_recording.py` (ten seconds of a
- * 440 Hz tone at 16 kHz in 20 ms messages, silent from 4 s to 6 s). Each test opens a
- * copy of its own.
+ * 440 Hz tone at 16 kHz in 20 ms messages, silent from 4 s to 6 s; and `/voice`, Opus
+ * packets in `foxglove.CompressedAudio`). Each test opens a copy of its own.
  */
 
 function recording(name: string): string {
@@ -64,8 +64,8 @@ const drawn = (page: Page) =>
     return count;
   });
 
-/** Opens a copy of the recording paused at its start, with an Audio panel on `/audio`. */
-async function openAudio(page: Page, name: string) {
+/** Opens a copy of the recording paused at its start, with an Audio panel on `topic`. */
+async function openAudio(page: Page, name: string, topic = "/audio") {
   await openRecording(page, recording(name));
   const play = page.getByTestId("play");
   if ((await play.getAttribute("aria-label")) === "Pause") await play.click();
@@ -77,7 +77,7 @@ async function openAudio(page: Page, name: string) {
     .or(page.getByTestId("path-start"))
     .getByTestId("path-field")
     .first();
-  await field.fill("/audio");
+  await field.fill(topic);
   await field.press("Enter");
   await expect(page.getByTestId("audio-panel")).toBeVisible();
 }
@@ -147,4 +147,17 @@ test("an Audio panel draws the waveform before sound is turned on", async ({
   await page.getByTestId("play").click();
   await expect.poll(() => drawn(page), { timeout: 10_000 }).toBeGreaterThan(0);
   await expect(page.getByTestId("audio-start")).toBeVisible();
+});
+
+test("an Audio panel decodes Opus in CompressedAudio and draws it", async ({
+  page,
+}) => {
+  await openAudio(page, "opus", "/voice");
+  await page.getByTestId("play").click();
+  await expect.poll(() => drawn(page), { timeout: 10_000 }).toBeGreaterThan(0);
+  const panel = page.getByTestId("audio-panel");
+  await expect(panel).toContainText("48,000 Hz");
+  await expect(panel).toContainText("2 channels");
+  await expect(panel).not.toContainText("could not be played");
+  await page.screenshot({ path: "test-results/audio-compressed.png" });
 });

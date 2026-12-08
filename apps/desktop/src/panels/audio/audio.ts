@@ -15,7 +15,7 @@
 
 /** The panel's settings: Foxglove's, as its Audio panel's settings list them. */
 export interface AudioConfig {
-  /** The topic of `foxglove.RawAudio` messages. */
+  /** The topic of `foxglove.RawAudio` or `foxglove.CompressedAudio` messages. */
   topic?: string;
   /** The waveform's colour. */
   color?: string;
@@ -42,6 +42,10 @@ export const AUDIO_SCHEMAS = [
   "foxglove::RawAudio",
   "foxglove_msgs/RawAudio",
   "foxglove_msgs/msg/RawAudio",
+  "foxglove.CompressedAudio",
+  "foxglove::CompressedAudio",
+  "foxglove_msgs/CompressedAudio",
+  "foxglove_msgs/msg/CompressedAudio",
 ];
 
 /** The volume the settings give, kept from 0 to 1. */

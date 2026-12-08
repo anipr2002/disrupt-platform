@@ -1,14 +1,17 @@
-//! The Audio panel: a topic's `foxglove.RawAudio` (or `foxglove_msgs/RawAudio`) as 16-bit
-//! samples, handed on for the panel to play as they come, and its waveform over the
-//! panel's window, thinned to one smallest and largest sample per pixel.
+//! The Audio panel: a topic's `foxglove.RawAudio` or `foxglove.CompressedAudio` (or
+//! their `foxglove_msgs` forms) as 16-bit samples, handed on for the panel to play as they
+//! come, and its waveform over the panel's window, thinned to one smallest and largest
+//! sample per pixel.
 //!
 //! **Kept from messages.** Each message's samples, decoded from the formats Foxglove's
-//! panel reads in `RawAudio`: `pcm-s16` (little-endian, interleaved), `g711-alaw` and
-//! `g711-ulaw` (ITU-T G.711, expanded to 16 bits). Each topic keeps its newest
-//! [`KEEP_NS`] of audio, timed by each message's log time. A message in another format,
-//! or one whose bytes do not fill whole frames, is counted and its reason kept.
-//! `foxglove.CompressedAudio` (Opus, AAC, G.726) is not read yet. A restart forgets
-//! everything and starts the counting over, so a seek never plays audio from before it.
+//! panel reads: in `RawAudio`, `pcm-s16` (little-endian, interleaved), `g711-alaw` and
+//! `g711-ulaw` (ITU-T G.711, expanded to 16 bits); in `CompressedAudio`, `opus`,
+//! `mp4a.40.2` (AAC in ADTS frames) and G.726 at each rate and packing, through
+//! `disrupt-audio`, one stream a topic, whose rate and channels the bitstream gives.
+//! Each topic keeps its newest [`KEEP_NS`] of audio, timed by each message's log time. A
+//! message in another format, or one whose bytes do not fill whole frames, is counted
+//! and its reason kept. A restart forgets everything, decoders' state too, and starts the
+//! counting over, so a seek never plays audio from before it.
 //!
 //! **Asked** `{"topic":"/mic","after":"41","width":600,"windowSeconds":5}`, it waits up
 //! to [`CHANGE_WAIT`] for audio newer than `after`, then answers with the chunks that
@@ -32,10 +35,12 @@
 //! of the newest chunk (null before any), `messages`, `windowEndNs` (a string, the end
 //! of the newest chunk) and `problems`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use disrupt_audio::{Format, Stream};
 use disrupt_decode::Value;
 use serde::Deserialize;
 use serde_json::json;
@@ -65,6 +70,17 @@ pub(crate) fn is_raw_audio(schema: &str) -> bool {
             | "foxglove::RawAudio"
             | "foxglove_msgs/RawAudio"
             | "foxglove_msgs/msg/RawAudio"
+    )
+}
+
+/// Whether a schema is compressed audio.
+pub(crate) fn is_compressed_audio(schema: &str) -> bool {
+    matches!(
+        schema,
+        "foxglove.CompressedAudio"
+            | "foxglove::CompressedAudio"
+            | "foxglove_msgs/CompressedAudio"
+            | "foxglove_msgs/msg/CompressedAudio"
     )
 }
 
@@ -116,12 +132,56 @@ impl Chunk {
     }
 }
 
-/// A message's samples, or why it has none.
-fn decode(message: &Value) -> Result<(u32, u32, Vec<i16>), String> {
-    let text = |name: &str| match message.get(name) {
+/// A message's text field.
+fn text<'a>(message: &'a Value, name: &str) -> Result<&'a str, String> {
+    match message.get(name) {
         Some(Value::String(s)) => Ok(s.as_str()),
         _ => Err(format!("`{name}` is missing")),
+    }
+}
+
+/// A message's `data`: bytes, or in JSON with no schema to say so, an array of numbers.
+fn data_of(message: &Value) -> Result<Cow<'_, [u8]>, String> {
+    match message.get("data") {
+        Some(Value::Bytes(b)) => Ok(Cow::Borrowed(b)),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_f64()
+                    .filter(|n| (0.0..=255.0).contains(n))
+                    .map(|n| n as u8)
+            })
+            .collect::<Option<Vec<u8>>>()
+            .map(Cow::Owned)
+            .ok_or_else(|| "`data` holds something that is not a byte".into()),
+        _ => Err("`data` is not bytes".into()),
+    }
+}
+
+/// A compressed message's samples, through the topic's stream, made anew when the
+/// format changes; or why it has none.
+fn decode_compressed(
+    message: &Value,
+    stream: &mut Option<(String, Stream)>,
+) -> Result<(u32, u32, Vec<i16>), String> {
+    let format = text(message, "format")?;
+    let data = data_of(message)?;
+    if stream.as_ref().is_none_or(|(had, _)| had != format) {
+        let made = Format::parse(format)
+            .and_then(Stream::new)
+            .ok_or_else(|| format!("the format \"{format}\" is not played"))?;
+        *stream = Some((format.to_string(), made));
+    }
+    let Some((_, stream)) = stream.as_mut() else {
+        return Err("no decoder".into());
     };
+    let decoded = stream.decode(&data).map_err(|e| e.to_string())?;
+    Ok((decoded.sample_rate, decoded.channels, decoded.samples))
+}
+
+/// A raw message's samples, or why it has none.
+fn decode(message: &Value) -> Result<(u32, u32, Vec<i16>), String> {
+    let text = |name: &str| text(message, name);
     let whole = |name: &str| -> Result<u32, String> {
         message
             .get(name)
@@ -138,24 +198,7 @@ fn decode(message: &Value) -> Result<(u32, u32, Vec<i16>), String> {
             "{sample_rate} Hz and {channels} channels cannot be played"
         ));
     }
-    let owned: Vec<u8>;
-    let data: &[u8] = match message.get("data") {
-        Some(Value::Bytes(b)) => b,
-        // JSON with no schema to say the field is bytes: an array of numbers.
-        Some(Value::Array(items)) => {
-            owned = items
-                .iter()
-                .map(|v| {
-                    v.as_f64()
-                        .filter(|n| (0.0..=255.0).contains(n))
-                        .map(|n| n as u8)
-                })
-                .collect::<Option<Vec<u8>>>()
-                .ok_or("`data` holds something that is not a byte")?;
-            &owned
-        }
-        _ => return Err("`data` is not bytes".into()),
-    };
+    let data = data_of(message)?;
     let samples: Vec<i16> = match format {
         "pcm-s16" => {
             if !data.len().is_multiple_of(2) {
@@ -183,6 +226,8 @@ fn decode(message: &Value) -> Result<(u32, u32, Vec<i16>), String> {
 #[derive(Default)]
 struct TopicAudio {
     chunks: VecDeque<Chunk>,
+    /// The decoder of a topic of compressed audio, with the format it reads.
+    stream: Option<(String, Stream)>,
     messages: u64,
     failures: u64,
     last_failure: Option<String>,
@@ -284,23 +329,30 @@ impl Processor for Audio {
         let mut state = lock(&self.state);
         let mut any = false;
         for message in messages {
-            if !is_raw_audio(&message.topic.schema) {
+            let compressed = is_compressed_audio(&message.topic.schema);
+            if !compressed && !is_raw_audio(&message.topic.schema) {
                 continue;
             }
             any = true;
             state.seq += 1;
             let seq = state.seq;
+            let topic = state
+                .topics
+                .entry(Arc::clone(&message.topic.name))
+                .or_default();
             let read = message
                 .topic
                 .decoder
                 .as_ref()
                 .map_err(Clone::clone)
                 .and_then(|d| d.decode(&message.data).map_err(|e| e.to_string()))
-                .and_then(|v| decode(&v));
-            let topic = state
-                .topics
-                .entry(Arc::clone(&message.topic.name))
-                .or_default();
+                .and_then(|v| {
+                    if compressed {
+                        decode_compressed(&v, &mut topic.stream)
+                    } else {
+                        decode(&v)
+                    }
+                });
             topic.messages += 1;
             match read {
                 Ok((sample_rate, channels, samples)) => {
@@ -645,6 +697,123 @@ mod tests {
             json!(["1 message could not be played: the format \"opus\" is not played yet"])
         );
         assert_eq!(audio_processor.problems().len(), 1);
+    }
+
+    fn compressed_topic() -> Arc<crate::topic::Topic> {
+        testing::json_topic("/voice", "foxglove.CompressedAudio")
+    }
+
+    /// A `foxglove.CompressedAudio` message, with no rate or channels: its bitstream says.
+    fn compressed(log_time: u64, format: &str, data: &[u8]) -> Message {
+        let message = json!({
+            "timestamp": {"sec": 0, "nsec": 0},
+            "data": data,
+            "format": format,
+        });
+        testing::message(
+            &compressed_topic(),
+            log_time,
+            message.to_string().into_bytes(),
+        )
+    }
+
+    /// The chunks sent for `messages` of `/voice`, after an answer that started the panel.
+    fn chunks_of(messages: &[Message]) -> Read {
+        let audio_processor = make(&testing::context(&testing::feed()));
+        let first = read(&testing::ask_binary(
+            &*audio_processor,
+            json!({"topic": "/voice"}),
+        ));
+        audio_processor.take(messages);
+        read(&testing::ask_binary(
+            &*audio_processor,
+            json!({"topic": "/voice", "after": first.head["seq"]}),
+        ))
+    }
+
+    /// The first `count` packets of one of `disrupt-audio`'s Opus fixtures.
+    fn opus_packets(name: &str, count: usize) -> Vec<Vec<u8>> {
+        let path = format!(
+            "{}/../audio/fixtures/opus-{name}.packets",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = std::fs::read(&path).expect("the fixture");
+        let mut out = Vec::new();
+        let mut at = 0;
+        while out.len() < count {
+            let len = u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4")) as usize;
+            out.push(bytes[at + 4..at + 4 + len].to_vec());
+            at += 4 + len;
+        }
+        out
+    }
+
+    #[test]
+    fn opus_messages_should_be_sent_as_48_khz_samples_in_the_packets_channels() {
+        let packets = opus_packets("stereo", 3);
+        let messages: Vec<Message> = packets
+            .iter()
+            .enumerate()
+            .map(|(i, p)| compressed(1_000_000_000 + i as u64 * 20_000_000, "opus", p))
+            .collect();
+
+        let answer = chunks_of(&messages);
+
+        assert_eq!(answer.chunks.len(), 3);
+        for (_, rate, channels, samples) in &answer.chunks {
+            assert_eq!((*rate, *channels), (48_000, 2));
+            // 20 ms a packet.
+            assert_eq!(samples.len(), 960 * 2);
+        }
+        assert_eq!(answer.head["sampleRate"], 48_000);
+        assert_eq!(answer.head["problems"], json!([]));
+    }
+
+    #[test]
+    fn g726_messages_should_carry_the_decoders_state_from_one_to_the_next() {
+        // The same codewords decoded in one message and in two: the same samples.
+        let codes: Vec<u8> = (0..16).map(|i| (i * 37 % 256) as u8).collect();
+        let whole = chunks_of(&[compressed(1, "g726-32", &codes)]);
+        let split = chunks_of(&[
+            compressed(1, "g726-32", &codes[..8]),
+            compressed(2, "g726-32", &codes[8..]),
+        ]);
+
+        let joined: Vec<i16> = split.chunks.iter().flat_map(|c| c.3.clone()).collect();
+        assert_eq!(whole.chunks[0].3, joined);
+        assert_eq!(whole.chunks[0].3.len(), 32);
+        assert_eq!((whole.chunks[0].1, whole.chunks[0].2), (8_000, 1));
+    }
+
+    #[test]
+    fn compressed_format_not_named_by_foxglove_should_be_a_problem_with_its_name() {
+        let answer = chunks_of(&[compressed(1, "mp3", &[1, 2, 3])]);
+
+        assert!(answer.chunks.is_empty());
+        assert_eq!(
+            answer.head["problems"],
+            json!(["1 message could not be played: the format \"mp3\" is not played"])
+        );
+    }
+
+    #[test]
+    fn compressed_bytes_the_decoder_refuses_should_be_a_problem_and_the_rest_played() {
+        let packets = opus_packets("mono", 1);
+        let answer = chunks_of(&[
+            compressed(1, "mp4a.40.2", &[1, 2, 3, 4, 5, 6, 7, 8]),
+            compressed(2, "opus", &packets[0]),
+        ]);
+
+        assert_eq!(answer.chunks.len(), 1);
+        assert_eq!(answer.chunks[0].2, 1);
+        let problems = answer.head["problems"].as_array().expect("problems");
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0]
+                .as_str()
+                .is_some_and(|p| p.starts_with("1 message could not be played: the AAC frame")),
+            "{problems:?}"
+        );
     }
 
     #[test]
