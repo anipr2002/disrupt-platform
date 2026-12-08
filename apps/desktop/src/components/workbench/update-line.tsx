@@ -27,7 +27,7 @@ export function UpdateLine({ state, held, onRestart }: Props) {
   const title = words.action ? `${words.text}. ${words.action}` : words.text;
   return (
     <div data-testid="update" data-update={state.kind} className="text-xs">
-      <div className="flex flex-col items-start gap-1.5 px-[8.5px] text-zinc-500 collapsed:hidden">
+      <div className="flex flex-col items-start gap-1.5 px-[8.5px] text-zinc-400 collapsed:hidden">
         <p className="flex items-start gap-1.5">
           <BrandMark className="mt-px h-3.5" />
           {words.text}
@@ -39,7 +39,7 @@ export function UpdateLine({ state, held, onRestart }: Props) {
             onClick={onRestart}
             className={clsx(
               PILL_BUTTON,
-              "h-6 bg-zinc-100 px-2.5 text-xs font-medium text-zinc-900 hover:bg-zinc-200",
+              "h-6 bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/15",
             )}
           >
             {words.action}
@@ -56,7 +56,7 @@ export function UpdateLine({ state, held, onRestart }: Props) {
                 onClick={onRestart}
                 aria-label={title}
                 className={clsx(
-                  "flex size-[34px] items-center justify-center rounded-[10px] text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900",
+                  "flex size-[34px] items-center justify-center rounded-[10px] text-zinc-400 hover:bg-white/5 hover:text-white",
                   PRESS,
                   FOCUS,
                 )}
@@ -67,7 +67,7 @@ export function UpdateLine({ state, held, onRestart }: Props) {
               <span
                 role="img"
                 aria-label={title}
-                className="flex size-[34px] items-center justify-center text-zinc-400"
+                className="flex size-[34px] items-center justify-center text-zinc-500"
               >
                 <DownloadIcon className="size-4" />
               </span>

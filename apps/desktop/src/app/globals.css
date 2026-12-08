@@ -202,3 +202,34 @@ p {
     animation: none;
   }
 }
+
+/*
+ * The brand's indigo as a surface, the owner's ask (2026-12-08): a soft wash behind the
+ * top of the pages of words (`washed` in `src/lib/workbench/route.ts`), and behind the
+ * live page's two bars. Never behind a panel or a plot, so the data keeps the only
+ * strong colour; nothing drawn on these changes.
+ */
+.brand-wash {
+  background: radial-gradient(
+    900px 300px at 70% -40px,
+    var(--color-indigo-100) 0%,
+    color-mix(in oklab, var(--color-indigo-100) 50%, transparent) 40%,
+    transparent 75%
+  );
+}
+
+.brand-bar {
+  background: linear-gradient(
+    90deg,
+    var(--color-indigo-50),
+    var(--color-white) 60%
+  );
+}
+
+.brand-bar-quiet {
+  background: color-mix(
+    in oklab,
+    var(--color-indigo-50) 45%,
+    var(--color-white)
+  );
+}

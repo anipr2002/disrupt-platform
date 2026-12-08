@@ -661,7 +661,7 @@ export function LivePage({
         Problems, leaving their icons; nothing is drawn over anything. */}
       <div
         data-testid="source-bar"
-        className="@container/bar flex h-11 shrink-0 items-center gap-2 border-b border-zinc-100 px-4"
+        className="brand-bar @container/bar flex h-11 shrink-0 items-center gap-2 border-b border-zinc-100 px-4"
       >
         <button
           tabIndex={0}

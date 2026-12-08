@@ -356,7 +356,7 @@ export function PlaybackBar({
     <div
       data-testid="playback-bar"
       data-playing={playback.playing}
-      className="@container flex h-11 shrink-0 items-center gap-3 border-t border-zinc-100 px-4"
+      className="brand-bar-quiet @container flex h-11 shrink-0 items-center gap-3 border-t border-zinc-100 px-4"
     >
       <div className="-ml-1.5 flex shrink-0 items-center gap-0.5 [&_button:not([data-testid=play])]:text-zinc-600 [&_button:not([data-testid=play])_path]:opacity-100">
         <button

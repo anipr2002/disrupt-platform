@@ -62,6 +62,20 @@ export type SourcePage = (typeof SOURCE_PAGES)[number];
 
 export type Route = MachinePage | AppArea | SourcePage;
 
+/**
+ * The places that are a page of words (`Page`), which open under the brand's indigo
+ * wash; the rest are the data's, drawn to their edges with nothing behind them.
+ */
+const WASHED: ReadonlySet<Route> = new Set<Route>([
+  "machines",
+  "agents",
+  "recordings",
+  "connect",
+]);
+
+/** Whether `route` opens under the brand's wash. */
+export const washed = (route: Route): boolean => WASHED.has(route);
+
 /** Where the app opens: the list of machines. */
 export const HOME: Route = "machines";
 

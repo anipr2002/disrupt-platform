@@ -78,6 +78,7 @@ import {
   ROUTE_TITLES,
   type Route,
   viamPagesShown,
+  washed,
 } from "@/lib/workbench/route";
 import { addShellProblem, isShellKey } from "@/lib/workbench/shell";
 import {
@@ -853,7 +854,14 @@ export function Workbench() {
           )
         }
       />
-      <main className="relative flex min-w-0 flex-1 flex-col">
+      <main className="relative isolate flex min-w-0 flex-1 flex-col">
+        {washed(here) && (
+          <div
+            aria-hidden
+            data-testid="brand-wash"
+            className="brand-wash pointer-events-none absolute inset-x-0 top-0 -z-10 h-[300px]"
+          />
+        )}
         {/* On the live page, a bar holding only the search pill would cost the data
           a row: the pill goes into the page's own bar instead. */}
         {headerless && paletteSlot ? (

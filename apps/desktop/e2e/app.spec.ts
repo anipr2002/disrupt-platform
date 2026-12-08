@@ -166,6 +166,104 @@ test("opens the demo from the list, with its pages under its name", async ({
   await page.screenshot({ path: "test-results/demo-timeline.png" });
 });
 
+/**
+ * The contrast between `fore` and the colours under it, `under` bottom first, as WCAG
+ * reckons it: each colour is painted on a canvas so any CSS colour, translucent or in
+ * any space, comes back as the sRGB the screen shows.
+ */
+async function contrastOn(page: Page, fore: string, under: string[]) {
+  return page.evaluate(
+    ({ fore, under }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("no canvas");
+      const shown = (layers: string[]) => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, 1, 1);
+        for (const layer of layers) {
+          ctx.fillStyle = layer;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+        const lin = (c: number) => {
+          const v = c / 255;
+          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+      };
+      const a = shown([...under, fore]);
+      const b = shown(under);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    },
+    { fore, under },
+  );
+}
+
+const css = (locator: ReturnType<Page["locator"]>, property: string) =>
+  locator.evaluate(
+    (element, property) => getComputedStyle(element).getPropertyValue(property),
+    property,
+  );
+
+test("frames every page with a dark sidebar whose words and icons can be read", async ({
+  page,
+}) => {
+  await machines(page)
+    .getByRole("button", { name: /^Demo signals/ })
+    .click();
+  await expect(page.getByTestId("sidebar-machine")).toHaveText("Demo signals");
+  const rail = sidebar(page);
+  const railColour = await css(rail, "background-color");
+
+  // Dark: white words on it stand out more than black ones would.
+  expect(await contrastOn(page, "#fff", [railColour])).toBeGreaterThan(15);
+  const links = rail.getByRole("link");
+  expect(await links.count()).toBeGreaterThan(2);
+  for (const link of await links.all()) {
+    const under = [railColour, await css(link, "background-color")];
+    const name = await link.textContent();
+    expect(
+      await contrastOn(page, await css(link, "color"), under),
+      `${name}'s words`,
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      await contrastOn(
+        page,
+        await css(link.locator("svg").first(), "color"),
+        under,
+      ),
+      `${name}'s icon`,
+    ).toBeGreaterThanOrEqual(3);
+  }
+  const heading = page.getByTestId("sidebar-machine");
+  expect(
+    await contrastOn(page, await css(heading, "color"), [railColour]),
+  ).toBeGreaterThanOrEqual(4.5);
+  await page.screenshot({ path: "test-results/brand-sidebar.png" });
+});
+
+test("opens the pages of words under the brand's wash, and the data's with none", async ({
+  page,
+}) => {
+  const wash = page.getByTestId("brand-wash");
+  await expect(wash).toBeVisible();
+  expect(await css(wash, "background-image")).toContain("radial-gradient");
+  // Behind the page, never over it: the machines list still takes the pointer.
+  await expect(
+    machines(page).getByRole("button", { name: /^Demo signals/ }),
+  ).toBeEnabled();
+  await page.screenshot({ path: "test-results/brand-wash.png" });
+
+  await machines(page)
+    .getByRole("button", { name: /^Demo signals/ })
+    .click();
+
+  await expect(page).toHaveURL(/#\/timeline$/);
+  await expect(wash).toHaveCount(0);
+});
+
 test("leaves nothing open on going home with no machine connected", async ({
   page,
 }) => {

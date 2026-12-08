@@ -76,6 +76,30 @@ test("an empty dashboard offers panels made from the recording's topics", async 
   await page.screenshot({ path: "test-results/live-suggestions.png" });
 });
 
+test("the source's bar and the playback bar carry the brand's indigo, the panels none", async ({
+  page,
+}) => {
+  await openRecording(page, recording("brand-bars"));
+  await expect(page.getByText("Nothing here yet")).toBeVisible();
+  const look = (testId: string) =>
+    page.getByTestId(testId).evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { image: style.backgroundImage, colour: style.backgroundColor };
+    });
+
+  const bar = await look("source-bar");
+  const playback = await look("playback-bar");
+
+  expect(bar.image).toContain("linear-gradient");
+  // A tint, not white and not left clear.
+  expect(playback.colour).not.toMatch(
+    /^rgba?\(255, 255, 255|rgba\(0, 0, 0, 0\)|transparent/,
+  );
+  expect(playback.image).toBe("none");
+  await expect(page.getByTestId("brand-wash")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/live-brand-bars.png" });
+});
+
 test("a suggestion puts its one panel on the dashboard, showing its data", async ({
   page,
 }) => {
