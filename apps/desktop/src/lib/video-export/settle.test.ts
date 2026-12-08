@@ -5,6 +5,7 @@ const TIMES: SettleTimes = {
   graceMs: 40,
   quietMs: 20,
   activeMs: 600,
+  timerMs: 250,
   mostMs: 1500,
 };
 const MARK = 1000;
@@ -72,6 +73,16 @@ describe("AskLedger.waitingFor", () => {
     expect(waiting()).toEqual([]);
   });
 
+  it("should let a panel on a slow timer go once it has been waited for its while", () => {
+    const { book, at, waiting } = ledger();
+    at(MARK - 100);
+    book.begin("plot")();
+    at(MARK + 249);
+    expect(waiting()).toEqual(["plot"]);
+    at(MARK + 250);
+    expect(waiting()).toEqual([]);
+  });
+
   it("should let a panel that asked long before the step go at once", () => {
     const { book, at, waiting } = ledger();
     at(100);
@@ -81,12 +92,21 @@ describe("AskLedger.waitingFor", () => {
   });
 
   it("should let every panel go after the longest wait", () => {
-    const { book, at, waiting } = ledger();
-    at(MARK - 10);
+    const { book, at } = ledger();
+    // On a timer waited for longer than the longest wait.
+    const waiting = () =>
+      book.waitingFor(MARK, now(), { ...TIMES, timerMs: 5000 });
+    let at_ = 0;
+    const now = () => at_;
+    const moveTo = (ms: number) => {
+      at_ = ms;
+      at(ms);
+    };
+    moveTo(MARK - 10);
     book.begin("slow")();
-    at(MARK + 1499);
+    moveTo(MARK + 1499);
     expect(waiting()).toEqual(["slow"]);
-    at(MARK + 1500);
+    moveTo(MARK + 1500);
     expect(waiting()).toEqual([]);
   });
 

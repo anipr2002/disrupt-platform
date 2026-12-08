@@ -37,7 +37,7 @@ export interface Window {
   /** Takes in where playback was stepped, so the panels draw that moment. */
   stepped(playback: Playback, epoch: number): void;
   /** Resolves once every panel has drawn what it was answered since `markMs`. */
-  settle(markMs: number): Promise<void>;
+  settle(markMs: number): Promise<readonly string[] | undefined>;
   /** The dashboard's pixels, `width × height` RGBA. */
   paint(): Promise<Uint8ClampedArray>;
   now(): number;
@@ -61,6 +61,8 @@ export interface FrameCost {
   settleMs: number;
   paintMs: number;
   sendMs: number;
+  /** The panels waited for last before the frame was taken, if any. */
+  heldBy?: readonly string[];
 }
 
 /**
@@ -111,7 +113,7 @@ export async function runVideoExport(
       );
       window.stepped(stepped.playback, stepped.epoch);
       const mark = window.now();
-      await window.settle(mark);
+      const heldBy = await window.settle(mark);
       const settled = window.now();
       if (signal.aborted) return await cancelled();
       const pixels = await window.paint();
@@ -121,6 +123,7 @@ export async function runVideoExport(
       progress(state, {
         stepMs: mark - began,
         settleMs: settled - mark,
+        ...(heldBy && heldBy.length > 0 ? { heldBy } : {}),
         paintMs: painted - settled,
         sendMs: sent - painted,
       });
@@ -144,17 +147,24 @@ export async function runVideoExport(
 /**
  * Resolves once no panel in `asks` is still waiting for or drawing an answer since
  * `markMs`, checking once a frame; then `after` frames more, so what was answered last
- * is on the canvas.
+ * is on the canvas. Only the panels `shown` are waited for: others asking through the
+ * same session (the timeline) are not in the video. Gives the panels waited for last,
+ * for measuring.
  */
 export async function settleAsks(
   asks: AskLedger,
   markMs: number,
   nextFrame: () => Promise<number>,
   after = 2,
-): Promise<void> {
+  shown: (panel: string) => boolean = () => true,
+): Promise<readonly string[]> {
+  let last: readonly string[] = [];
   for (;;) {
     const now = await nextFrame();
-    if (asks.waitingFor(markMs, now).length === 0) break;
+    const waiting = asks.waitingFor(markMs, now).filter(shown);
+    if (waiting.length === 0) break;
+    last = waiting;
   }
   for (let n = 0; n < after; n++) await nextFrame();
+  return last;
 }

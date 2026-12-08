@@ -17,7 +17,11 @@
  *   by another ask;
  * - **it asks on a timer and has not asked since**: it began an ask within `activeMs`
  *   before the mark and had none open then, and no ask begun after the mark has been
- *   answered or held open for `graceMs`.
+ *   answered or held open for `graceMs`; for at most `timerMs`. So a panel polling
+ *   faster than that (State Transitions, ten times a second) draws the moment exactly,
+ *   and one polling slower shows what it last drew, no older than its own period:
+ *   Plot's second-long poll of how its paths stand held every frame for a second
+ *   (measured, 2026-12-08) though Plot draws a recording's playhead without asking.
  *
  * Every panel is let go `mostMs` after the mark, so a panel on a slow timer of its own
  * shows what it last drew rather than holding the export up. No DOM here: the times are
@@ -32,6 +36,8 @@ export interface SettleTimes {
   quietMs: number;
   /** A panel that began an ask this soon before the mark is asking on a timer. */
   activeMs: number;
+  /** The longest a panel on a timer is waited for. */
+  timerMs: number;
   /** The longest any panel is waited for. */
   mostMs: number;
 }
@@ -39,7 +45,8 @@ export interface SettleTimes {
 export const SETTLE_TIMES: SettleTimes = {
   graceMs: 40,
   quietMs: 20,
-  activeMs: 600,
+  activeMs: 250,
+  timerMs: 250,
   mostMs: 1500,
 };
 
@@ -118,7 +125,7 @@ function drawn(
   now: number,
   times: SettleTimes,
 ): boolean {
-  const { graceMs, quietMs, activeMs } = times;
+  const { graceMs, quietMs, activeMs, timerMs } = times;
   // Open and young: it may be about to answer with what the step brought.
   for (const begun of asks.open) {
     const since = begun >= mark ? begun : mark;
@@ -143,7 +150,7 @@ function drawn(
     const askedSince =
       (answered !== null && answered[0] >= mark) ||
       asks.open.some((begun) => begun >= mark && now - begun >= graceMs);
-    if (!askedSince) return false;
+    if (!askedSince && now - mark < timerMs) return false;
   }
   return true;
 }

@@ -29,7 +29,17 @@ export function browserWindow(
       session.noteEpoch(epoch);
       session.notePlayback(playback);
     },
-    settle: (markMs) => settleAsks(session.asks, markMs, nextFrame),
+    settle(markMs) {
+      // The panels in the video: those the dashboard's grid shows.
+      const ids = new Set(
+        [...(root()?.querySelectorAll("[data-panel-id]") ?? [])].map(
+          (element) => element.getAttribute("data-panel-id") ?? "",
+        ),
+      );
+      return settleAsks(session.asks, markMs, nextFrame, 2, (panel) =>
+        ids.has(panel),
+      );
+    },
     async paint() {
       const element = root();
       if (!element) throw new Error("the dashboard is no longer shown");

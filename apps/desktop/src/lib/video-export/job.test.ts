@@ -51,7 +51,7 @@ function gatedLink() {
 
 const window: Window = {
   stepped: () => {},
-  settle: async () => {},
+  settle: async () => undefined,
   paint: async () => new Uint8ClampedArray(4),
   now: () => 0,
   pause: async () => {},

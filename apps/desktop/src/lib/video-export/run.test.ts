@@ -77,6 +77,7 @@ function fakeWindow(said: string[], onPaint?: () => void): Window {
     stepped: (p) => said.push(`stepped ${p.atNs}`),
     settle: async () => {
       said.push("settle");
+      return undefined;
     },
     paint: async () => {
       said.push("paint");
@@ -245,9 +246,34 @@ describe("settleAsks", () => {
       return now;
     };
 
-    await settleAsks(asks, 1000, nextFrame);
+    const heldBy = await settleAsks(asks, 1000, nextFrame);
 
     // Answered on the third frame, drawn once quiet for 20 ms (the fifth), then two.
     expect(frames).toBe(7);
+    expect(heldBy).toEqual(["plot"]);
+  });
+});
+
+describe("settleAsks shown", () => {
+  it("should not wait for a panel outside the video, such as the timeline", async () => {
+    let now = 1000;
+    const asks = new AskLedger(() => now);
+    asks.begin("timeline");
+    let frames = 0;
+    const nextFrame = async () => {
+      frames += 1;
+      now += 16;
+      return now;
+    };
+
+    const heldBy = await settleAsks(
+      asks,
+      1000,
+      nextFrame,
+      2,
+      (panel) => panel !== "timeline",
+    );
+
+    expect([frames, heldBy]).toEqual([3, []]);
   });
 });
