@@ -111,6 +111,7 @@ import { AskSparkleIcon } from "../icons/ask-sparkle";
 import { SquareListIcon } from "../icons/bulk/square-list";
 import { FileDrop } from "../live/file-drop";
 import { ScenePage } from "../scene/scene-page";
+import { BrandMark } from "../ui/brand-mark";
 import {
   LEAST_BESIDE_BAR_PX,
   type PanelMotion,
@@ -125,6 +126,7 @@ import { ConfigPanel } from "./config-panel";
 import { ConnectPage } from "./connect-page";
 import { ControlPanel } from "./control-panel";
 import { EpisodeStatus } from "./episode-status";
+import { LaunchScreen } from "./launch-screen";
 import { LogsPage } from "./logs-page";
 import { MachineMenu } from "./machine-menu";
 import { MachinesPage } from "./machines-page";
@@ -885,25 +887,8 @@ export function Workbench() {
                 <SquareListIcon className="size-4" />
               </button>
             )}
-            {!live ? (
-              <p
-                data-testid="status"
-                data-status={engine.status}
-                className="flex items-center gap-2 text-[13px] font-medium tracking-tighter text-zinc-900"
-              >
-                <span
-                  aria-hidden
-                  className={
-                    engine.status === "error"
-                      ? "size-1.5 rounded-full bg-red-500"
-                      : "size-1.5 rounded-full bg-zinc-300"
-                  }
-                />
-                {engine.status === "connecting" && "Connecting…"}
-                {engine.status === "error" &&
-                  `Engine unavailable: ${engine.message}`}
-              </p>
-            ) : page && played ? (
+            {/* Until the engine answers, the launch screen covers the window. */}
+            {!live ? null : page && played ? (
               <PlaybackBar
                 file={played}
                 problem={
@@ -1361,6 +1346,7 @@ export function Workbench() {
           />
         </SidePanel>
       )}
+      <LaunchScreen engine={engine} />
     </div>
   );
 }
@@ -1423,9 +1409,12 @@ function Waiting({
 }) {
   return (
     <div className="grid flex-1 place-items-center">
-      <p className="text-[13px] text-zinc-500">
-        {verb} <span className="text-zinc-900">{title}</span>…
-      </p>
+      <div data-testid="waiting" className="flex flex-col items-center gap-4">
+        <BrandMark className="h-10" working />
+        <p className="text-[13px] text-zinc-500">
+          {verb} <span className="text-zinc-900">{title}</span>…
+        </p>
+      </div>
     </div>
   );
 }

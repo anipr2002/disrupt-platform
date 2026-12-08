@@ -51,6 +51,7 @@ import { InlineCode } from "../ui/inline-code";
 import { FOCUS, ICON_BUTTON, NUMBER, PRESS } from "../ui/styles";
 import { MarkdownView } from "./assistant/markdown-view";
 import { ModelPicker } from "./assistant/model-picker";
+import { Orb } from "./assistant/orb";
 import { ToolCard } from "./assistant/tool-card";
 
 /** The id of the panel, for the buttons that show and hide it. */
@@ -58,10 +59,10 @@ export const ASSISTANT_PANEL_ID = "assistant-panel";
 
 /** What can be asked first, when nothing has been. */
 const STARTERS = [
-  "What is failing on the machine?",
+  "Which topics are slow, quiet or failing to decode?",
+  "What is the source publishing, and how fast?",
   "Which signals moved the most in the last 10 s?",
-  "Summarise the last minute of the log",
-  "What does each camera see?",
+  "What is failing on the machine?",
 ];
 
 const NOTHING: Transcript = { exchanges: [], ended: null, answering: false };
@@ -313,7 +314,7 @@ export function AssistantPanel({
       id={ASSISTANT_PANEL_ID}
       data-testid="assistant"
       aria-label="Assistant"
-      className="flex h-full w-full flex-col"
+      className="flex h-full w-full flex-col text-[13px] leading-[1.55]"
       onKeyDown={(event) => {
         if (event.key === "Escape" && answering) {
           event.preventDefault();
@@ -347,7 +348,7 @@ export function AssistantPanel({
                 ? "Working"
                 : "Assistant"}
           </h2>
-          <p className="truncate text-[12px] text-zinc-400">
+          <p className="truncate text-[11.5px] text-zinc-400">
             {model ? `${name} · ${model.name}` : name}
           </p>
         </div>
@@ -388,9 +389,9 @@ export function AssistantPanel({
         {!talking ? (
           <div className="flex flex-col gap-3">
             <p className="text-pretty text-zinc-500">
-              Ask {name} about the machine. It runs on this computer with the
-              sign-in it already has, and works only through Disrupt’s tools,
-              under the rules on Agents.
+              Ask {name} about the source and the machine. It runs on this
+              computer with the sign-in it already has, and works only through
+              Disrupt’s tools, under the rules on Agents.
             </p>
             <ul className="flex flex-col items-start gap-1">
               {STARTERS.map((starter) => (
@@ -401,7 +402,7 @@ export function AssistantPanel({
                     disabled={!link || sending}
                     onClick={() => void send(starter)}
                     className={clsx(
-                      "rounded-full px-3 py-1 text-left text-[13px] text-zinc-600 shadow-[0_0_0_1px_rgba(0,0,0,0.07)] hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40",
+                      "rounded-full px-3 py-1 text-left text-[12.5px] text-zinc-600 shadow-[0_0_0_1px_rgba(0,0,0,0.07)] hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40",
                       PRESS,
                       FOCUS,
                     )}
@@ -486,7 +487,7 @@ export function AssistantPanel({
                   ? `Ask ${name} about ${slices.length === 1 ? "this slice" : "these slices"}`
                   : talking
                     ? "Ask more"
-                    : `Ask ${name} about the machine`
+                    : `Ask ${name} about the robot`
               }
               rows={2}
               value={draft}
@@ -672,7 +673,7 @@ const ExchangeView = memo(function ExchangeView({
       {live &&
         (last === undefined ||
           (last.kind === "tool" && last.done !== null)) && (
-          <ThinkingDots label={`${name} is thinking`} />
+          <ThinkingLine label={`${name} is thinking`} />
         )}
       {exchange.state === "stopped" && (
         <p className="text-zinc-400">Stopped.</p>
@@ -736,17 +737,18 @@ function Thoughts({ part }: { part: ThinkingPart }) {
   const [open, setOpen] = useState(false);
   const lines = part.text.trim();
   return (
-    <div data-testid="assistant-thinking-part" className="text-[13px]">
+    <div data-testid="assistant-thinking-part" className="text-[12.5px]">
       <button
         type="button"
         tabIndex={0}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
         className={clsx(
-          "group flex items-center gap-1.5 rounded-lg text-zinc-400 hover:text-zinc-600",
+          "group flex h-5 items-center gap-1.5 rounded-lg text-zinc-400 hover:text-zinc-600",
           FOCUS,
         )}
       >
+        {!part.over && <Orb state="breathing" />}
         <span className={clsx(!part.over && "thinking-shimmer")}>
           {part.over ? "Thought" : "Thinking"}
         </span>
@@ -808,21 +810,19 @@ function Caret() {
   );
 }
 
-/** Three dots while the assistant reads and has written nothing new yet. */
-function ThinkingDots({ label }: { label: string }) {
+/**
+ * An orb and a shimmering word while the assistant reads and has written nothing new
+ * yet: before its first word, and after a tool answered.
+ */
+function ThinkingLine({ label }: { label: string }) {
   return (
     <output
       aria-label={label}
       data-testid="assistant-thinking"
-      className="flex h-[21px] items-center gap-1"
+      className="flex h-5 items-center gap-1.5 text-[12.5px]"
     >
-      {[0, 1, 2].map((i) => (
-        <span
-          key={i}
-          className="ask-dot size-[5px] rounded-full bg-zinc-400"
-          style={{ animationDelay: `${i * 0.16}s` }}
-        />
-      ))}
+      <Orb state="breathing" />
+      <span className="thinking-shimmer">Thinking</span>
     </output>
   );
 }

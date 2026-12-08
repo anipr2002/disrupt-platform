@@ -575,6 +575,7 @@ mod scene;
 mod segments;
 mod shells;
 mod source;
+mod source_look;
 mod video;
 mod video_export;
 mod vision;
@@ -757,7 +758,9 @@ async fn handle_connection(
 
     // Every shell this connection opens is closed when it ends, however it ends, and
     // the cameras it has on screen are forgotten.
-    let live = protocol::Live::new(&link.connector);
+    let mut live = protocol::Live::new(&link.connector);
+    // The assistant's tools look at the source this connection's panels show.
+    live.assistants = assistants::Assistants::looking_at(Arc::clone(&sources));
     let _closing = shells::CloseOnDrop(live.shells.clone());
     let _ending = assistants::CloseOnDrop(live.assistants.clone());
     // What this renderer's panels want of the source, taken back when it goes.

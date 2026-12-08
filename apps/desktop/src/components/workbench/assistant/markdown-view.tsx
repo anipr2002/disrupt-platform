@@ -84,7 +84,7 @@ function BlockView({ block, tail }: { block: Block; tail?: ReactNode }) {
     case "table":
       return (
         <div className="-mx-1 overflow-x-auto px-1">
-          <table className="w-full border-collapse text-[13px]">
+          <table className="w-full border-collapse text-[12.5px]">
             <thead>
               <tr>
                 {block.head.map((cell, column) => (
@@ -159,7 +159,7 @@ function CodeBlock({
   const [copied, setCopied] = useState(false);
   return (
     <div className="group relative rounded-xl bg-zinc-50 shadow-[0_0_0_1px_rgba(0,0,0,0.05)]">
-      <div className="flex h-7 items-center pr-1 pl-3 text-[12px] text-zinc-400">
+      <div className="flex h-7 items-center pr-1 pl-3 text-[11.5px] text-zinc-400">
         <span className="flex-1">{lang}</span>
         <button
           type="button"
@@ -182,7 +182,7 @@ function CodeBlock({
         </button>
       </div>
       <pre
-        className={`overflow-x-auto px-3 pb-2.5 text-[12px] leading-[1.6] text-zinc-800 ${NUMBER}`}
+        className={`overflow-x-auto px-3 pb-2.5 text-[11.5px] leading-[1.6] text-zinc-800 ${NUMBER}`}
       >
         <code>{text}</code>
         {tail}

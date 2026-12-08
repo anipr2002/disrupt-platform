@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { frameCount } from "./helpers";
 
@@ -41,6 +43,90 @@ test("opens on the machines, ready to type a ROS bridge's address", async ({
   // No plots until a machine is opened.
   await expect(page.getByTestId("trace-view")).toHaveCount(0);
   await page.screenshot({ path: "test-results/home.png" });
+});
+
+test("opens with the app's name until something is set up", async ({
+  page,
+}) => {
+  const welcome = page.getByTestId("welcome");
+  await expect(welcome.getByRole("img", { name: "Disrupt" })).toBeVisible();
+  await expect(title(page, "Machines")).toBeVisible();
+
+  // Once a bridge has been opened, the home screen is the person's own.
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "disrupt.bridges.v1",
+      JSON.stringify([{ kind: "foxglove", url: "ws://127.0.0.1:9" }]),
+    ),
+  );
+  await page.reload();
+
+  await expect(title(page, "Machines")).toBeVisible();
+  await expect(welcome).toHaveCount(0);
+});
+
+test("lifts the launch screen once the engine answers", async ({ page }) => {
+  await expect(title(page, "Machines")).toBeVisible();
+  await expect(page.getByTestId("launch")).toHaveCount(0);
+});
+
+test("covers the window with the logo at work while the engine starts", async ({
+  page,
+}) => {
+  // The suite asks for less motion; this test is about the motion itself.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  // The engine is reached but never answers what it holds.
+  await page.routeWebSocket(/127\.0\.0\.1/, () => {});
+  await page.reload();
+
+  const launch = page.getByTestId("launch");
+  await expect(launch).toHaveAttribute("data-shown", "true");
+  await expect(launch.getByTestId("status")).toHaveText("Starting the engine");
+  await expect(launch.getByRole("img", { name: "Disrupt" })).toBeVisible();
+  // The arms close and open for as long as it waits.
+  const arm = launch.getByTestId("brand-mark").locator('[data-arm="upper"]');
+  await expect
+    .poll(() => arm.evaluate((g) => g.getAnimations().length))
+    .toBeGreaterThan(0);
+  await page.screenshot({ path: "test-results/launch.png" });
+  await page.unrouteAll();
+});
+
+test("says on the launch screen why the engine cannot be reached", async ({
+  page,
+}) => {
+  await page.goto("/?port=1&token=nothing");
+
+  const launch = page.getByTestId("launch");
+  await expect(launch.getByTestId("status")).toHaveText(
+    /^Engine unavailable: could not connect to the engine/,
+  );
+  await expect(launch).toHaveAttribute("data-shown", "true");
+  // Nothing is under way, so the logo is still.
+  await expect(launch.getByTestId("brand-mark")).not.toHaveAttribute(
+    "data-working",
+  );
+  await page.screenshot({ path: "test-results/launch-failed.png" });
+});
+
+test("names the app and its version in the shortcuts sheet", async ({
+  page,
+}) => {
+  const release = JSON.parse(
+    readFileSync(
+      path.resolve(__dirname, "../src-tauri/tauri.conf.json"),
+      "utf8",
+    ),
+  ) as { version: string };
+  await expect(title(page, "Machines")).toBeVisible();
+  await page.locator("body").click({ position: { x: 1, y: 1 } });
+
+  await page.keyboard.press("?");
+
+  await expect(page.getByTestId("about")).toHaveText(
+    `Disrupt${release.version}`,
+  );
+  await page.screenshot({ path: "test-results/shortcuts-about.png" });
 });
 
 test("opens on the way chosen last, after a reload", async ({ page }) => {
@@ -202,6 +288,68 @@ test("changes the sidebar at once for someone who asks for less motion", async (
 
   expect(between(widths)).toEqual([]);
   expect(widths.at(-1)).toBe(68);
+});
+
+/** Where an arm of the mark has slid to, as the browser has it now. */
+const armTranslate = (page: Page, arm: "upper" | "lower") =>
+  page
+    .getByTestId("brand")
+    .getByTestId("brand-mark")
+    .locator(`[data-arm="${arm}"]`)
+    .evaluate((g) => getComputedStyle(g).translate);
+
+test("closes the mark's arms while the pointer is over it, and opens them after", async ({
+  page,
+}) => {
+  // The suite asks for less motion; this test is about the motion itself.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const brand = page.getByTestId("brand");
+  await expect(brand.getByRole("img", { name: "Disrupt" })).toBeVisible();
+  expect(await armTranslate(page, "upper")).toBe("none");
+
+  await brand.hover();
+
+  // Each arm slides along its own axis toward the bowl's tip.
+  await expect.poll(() => armTranslate(page, "upper")).toBe("21px 19px");
+  await expect.poll(() => armTranslate(page, "lower")).toBe("22px -17px");
+  // Each arm's outline goes with it, so the sticker's edge never shows a gap.
+  await expect
+    .poll(() =>
+      page
+        .getByTestId("brand")
+        .getByTestId("brand-mark")
+        .locator('[data-outline="upper"]')
+        .evaluate((g) => getComputedStyle(g).translate),
+    )
+    .toBe("21px 19px");
+  await page.screenshot({ path: "test-results/brand-closed.png" });
+
+  await page.mouse.move(600, 400);
+
+  await expect.poll(() => armTranslate(page, "upper")).toBe("none");
+  await expect.poll(() => armTranslate(page, "lower")).toBe("none");
+});
+
+test("keeps the mark still for someone who asks for less motion", async ({
+  page,
+}) => {
+  await page.getByTestId("brand").hover();
+
+  expect(await armTranslate(page, "upper")).toBe("none");
+  expect(await armTranslate(page, "lower")).toBe("none");
+});
+
+test("hides the mark with the sidebar's words when it collapses", async ({
+  page,
+}) => {
+  await expect(page.getByTestId("brand")).toBeVisible();
+
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+
+  await expect(page.getByTestId("brand")).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Expand sidebar" }),
+  ).toBeVisible();
 });
 
 test("collapses and expands the sidebar with [, but not while typing", async ({

@@ -81,7 +81,7 @@ p {
 
 /*
  * The assistant at work, from the owner's replyten (Serena): a highlight swept through
- * the label while an answer is coming, three dots before its first word, and a caret
+ * the label while an answer is coming (beside a thinking orb), and a caret
  * at the end of words still being written. Loops that report something still going;
  * for someone who asks for less motion they stand still and say the same.
  */
@@ -133,23 +133,6 @@ p {
   animation: ask-caret-blink 1.05s steps(1, end) infinite;
 }
 
-@keyframes ask-dot-pulse {
-  0%,
-  70%,
-  100% {
-    opacity: 0.32;
-    transform: translateY(0);
-  }
-  35% {
-    opacity: 1;
-    transform: translateY(-2px);
-  }
-}
-
-.ask-dot {
-  animation: ask-dot-pulse 1.1s var(--ease-out-strong) infinite;
-}
-
 /* A tool call under way: its dot breathes until the tool answers. */
 @keyframes ask-live-breathe {
   0%,
@@ -165,14 +148,57 @@ p {
   animation: ask-live-breathe 1.2s ease-in-out infinite;
 }
 
+/*
+ * The app at work (`BrandMark working`): the mark's arms close on the bowl's tip, hold,
+ * and open again, the hover's gripper on a loop. A loop says something is under way
+ * for as long as it is, so it outlasts the 200 ms the rest of the motion keeps to.
+ */
+@keyframes brand-grip-upper {
+  0%,
+  12% {
+    translate: 0 0;
+  }
+  42%,
+  62% {
+    translate: 21px 19px;
+  }
+  92%,
+  100% {
+    translate: 0 0;
+  }
+}
+
+@keyframes brand-grip-lower {
+  0%,
+  12% {
+    translate: 0 0;
+  }
+  42%,
+  62% {
+    translate: 22px -17px;
+  }
+  92%,
+  100% {
+    translate: 0 0;
+  }
+}
+
+.brand-working [data-motion="upper"] {
+  animation: brand-grip-upper 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+.brand-working [data-motion="lower"] {
+  animation: brand-grip-lower 1.6s cubic-bezier(0.65, 0, 0.35, 1) 60ms infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .thinking-shimmer {
     animation: none;
     background-position: 50% 0;
   }
   .ask-caret,
-  .ask-dot,
-  .ask-live {
+  .ask-live,
+  .brand-working [data-motion] {
     animation: none;
   }
 }

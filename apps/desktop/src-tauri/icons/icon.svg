@@ -1,0 +1,45 @@
+<!-- Disrupt's app icon: the mark of src/components/ui/brand-mark.tsx, white inside
+     the brand's indigo, on macOS's icon grid, an 824 px rounded square in a 1024 px
+     canvas. icon.png is this at 512 px:
+       rsvg-convert -w 512 -h 512 icon.svg -o icon.png
+     src/app/favicon.ico is the mark alone (this file without the two squares, the
+     mark's group at translate(199.3 67.4) scale(3.0659)) at 48, 32 and 16 px. -->
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="face" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#f1f1f2"/>
+    </linearGradient>
+    <filter id="lift" x="60" y="80" width="904" height="904" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#face)" filter="url(#lift)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" stroke="#000" stroke-opacity="0.06"/>
+  <g transform="translate(341.0 268.9) scale(1.6766)">
+    <rect x="159.241" y="111.537" width="42" height="170.874" transform="rotate(51.2899 159.241 111.537)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect x="172.374" y="127.924" width="21" height="170.874" transform="rotate(51.2899 172.374 127.924)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect width="30.1668" height="30.1668" transform="matrix(0.994569 0.104077 -0.115038 0.993361 159.073 111.672)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect width="30.1668" height="30.1668" transform="matrix(0.994569 0.104077 -0.115038 0.993361 25.7366 218.533)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect x="64" y="28.8044" width="42" height="231.806" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect x="85" y="28.8044" width="21" height="231.806" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect width="36.0087" height="36.0087" transform="matrix(0.589114 -0.80805 0.589114 0.80805 64 29.0968)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect width="36.0087" height="36.0087" transform="matrix(0.589114 -0.80805 0.589114 0.80805 64 260.903)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect x="182.889" y="152.464" width="42" height="185.721" transform="rotate(132.532 182.889 152.464)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect x="168.693" y="167.939" width="21" height="185.721" transform="rotate(132.532 168.693 167.939)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect width="31.519" height="31.519" transform="matrix(0.0900575 0.995937 -0.999992 -0.00402519 182.717 152.306)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect width="31.519" height="31.519" transform="matrix(0.0900575 0.995937 -0.999992 -0.00402519 45.8589 26.7589)" fill="#6366f1" stroke="#6366f1" stroke-width="44" stroke-linejoin="round"/>
+    <rect x="159.241" y="111.537" width="42" height="170.874" transform="rotate(51.2899 159.241 111.537)" fill="#ffffff"/>
+    <rect x="172.374" y="127.924" width="21" height="170.874" transform="rotate(51.2899 172.374 127.924)" fill="#c7d2fe"/>
+    <rect width="30.1668" height="30.1668" transform="matrix(0.994569 0.104077 -0.115038 0.993361 159.073 111.672)" fill="#4338ca"/>
+    <rect width="30.1668" height="30.1668" transform="matrix(0.994569 0.104077 -0.115038 0.993361 25.7366 218.533)" fill="#4338ca"/>
+    <rect x="64" y="28.8044" width="42" height="231.806" fill="#ffffff"/>
+    <rect x="85" y="28.8044" width="21" height="231.806" fill="#c7d2fe"/>
+    <rect width="36.0087" height="36.0087" transform="matrix(0.589114 -0.80805 0.589114 0.80805 64 29.0968)" fill="#4338ca"/>
+    <rect width="36.0087" height="36.0087" transform="matrix(0.589114 -0.80805 0.589114 0.80805 64 260.903)" fill="#4338ca"/>
+    <rect x="182.889" y="152.464" width="42" height="185.721" transform="rotate(132.532 182.889 152.464)" fill="#ffffff"/>
+    <rect x="168.693" y="167.939" width="21" height="185.721" transform="rotate(132.532 168.693 167.939)" fill="#c7d2fe"/>
+    <rect width="31.519" height="31.519" transform="matrix(0.0900575 0.995937 -0.999992 -0.00402519 182.717 152.306)" fill="#4338ca"/>
+    <rect width="31.519" height="31.519" transform="matrix(0.0900575 0.995937 -0.999992 -0.00402519 45.8589 26.7589)" fill="#4338ca"/>
+  </g>
+</svg>

@@ -19,6 +19,7 @@ mod desk;
 mod episodes;
 mod moves;
 pub mod socket;
+mod source;
 pub mod tools;
 
 pub use desk::{
@@ -31,4 +32,5 @@ pub use socket::{
     AgentError, bridge, default_socket, launch_command, listen, open, run_bridge, serve,
     socket_from_args,
 };
+pub use source::{Latest, MESSAGE_PATIENCE_S, MOST_MESSAGE_PATIENCE_S, SourceLook};
 pub use tools::{INSTRUCTIONS, Tools};

@@ -13,9 +13,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use disrupt_agent::{EpisodeBook, Tools};
 use disrupt_assistant::{Agent, AssistantError, Conversation, Toolbox};
+use disrupt_live::Sources;
 use serde_json::{Map, Value};
 
 use crate::protocol::Link;
+use crate::source_look::LookAtSource;
 
 /// The most conversations one connection may have going at once.
 pub(crate) const MOST_CONVERSATIONS: usize = 4;
@@ -49,8 +51,9 @@ impl Toolbox for AgentTools {
     }
 }
 
-/// The tools of `link`, for the assistant.
-fn toolbox(link: &Link) -> Arc<dyn Toolbox> {
+/// The tools of `link`, and of the source open in the app when there is one to look at,
+/// for the assistant.
+fn toolbox(link: &Link, source: Option<&Arc<Sources>>) -> Arc<dyn Toolbox> {
     let tools = Tools::new(
         Arc::clone(&link.engine),
         Arc::clone(&link.connector),
@@ -58,6 +61,10 @@ fn toolbox(link: &Link) -> Arc<dyn Toolbox> {
     )
     .with_episodes(Arc::clone(&link.recordings) as Arc<dyn EpisodeBook>)
     .with_dashboards(Arc::clone(&link.dashboards));
+    let tools = match source {
+        Some(sources) => tools.with_source(Arc::new(LookAtSource(Arc::clone(sources)))),
+        None => tools,
+    };
     Arc::new(AgentTools(tools))
 }
 
@@ -67,12 +74,23 @@ pub(crate) struct Assistants(Arc<Mutex<Going>>);
 
 #[derive(Default)]
 struct Going {
+    /// The source the app has open, which the assistant's tools look at.
+    source: Option<Arc<Sources>>,
     /// The number the next conversation is given; never reused.
     next: u32,
     conversations: HashMap<u32, Arc<Conversation>>,
 }
 
 impl Assistants {
+    /// A connection's conversations, whose tools look at `sources` as well as the
+    /// machine.
+    pub(crate) fn looking_at(sources: Arc<Sources>) -> Self {
+        Self(Arc::new(Mutex::new(Going {
+            source: Some(sources),
+            ..Going::default()
+        })))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Going> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -96,7 +114,8 @@ impl Assistants {
                 "at most {MOST_CONVERSATIONS} conversations can be going at once"
             ));
         }
-        let conversation = Conversation::start(agent, model, toolbox(link))
+        let source = self.lock().source.clone();
+        let conversation = Conversation::start(agent, model, toolbox(link, source.as_ref()))
             .map_err(|e: AssistantError| e.to_string())?;
         // Counted as an agent connected for as long as its program runs.
         let desk = Arc::clone(&link.agents.desk);

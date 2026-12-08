@@ -27,6 +27,7 @@ import { Home2Icon } from "../icons/bulk/home-2";
 import { Link1Icon } from "../icons/bulk/link-1";
 import { RecordIcon } from "../icons/bulk/record";
 import { SidebarCollapseIcon } from "../icons/sidebar-collapse";
+import { BrandMark, Wordmark } from "../ui/brand-mark";
 import type { PanelMotion } from "../ui/side-panel";
 import { FOCUS, NUMBER } from "../ui/styles";
 import { Tooltip, TooltipProvider } from "../ui/tooltip";
@@ -123,9 +124,20 @@ export function Sidebar({
         className="flex w-[213px] shrink-0 flex-col gap-[17px] overflow-hidden px-[17px] pt-3.5 pb-4 text-[13px] shadow-[1px_0_0_rgba(0,0,0,0.06)] collapsed:w-[68px] morphing:transition-[width] morphing:duration-300 morphing:ease-out-strong"
       >
         {/* At the top, where nothing else in the window sits; the bottom-left corner is
-          where Next's own badge is drawn while developing. */}
-        {onToggle && (
-          <div className="flex h-6 w-full shrink-0 items-center justify-end">
+          where Next's own badge is drawn while developing. The mark goes with the
+          words when the rail collapses, leaving the toggle its room. */}
+        <div className="flex h-6 w-full shrink-0 items-center justify-between">
+          <div
+            data-testid="brand"
+            className={clsx(
+              "group/brand flex shrink-0 items-center gap-1.5 overflow-hidden pl-[6.5px] collapsed:pl-0",
+              WORDS,
+            )}
+          >
+            <BrandMark />
+            <Wordmark />
+          </div>
+          {onToggle && (
             <button
               type="button"
               tabIndex={0}
@@ -147,8 +159,8 @@ export function Sidebar({
                 className="collapsed:rotate-180 morphing:transition-transform morphing:duration-300 morphing:ease-out-strong"
               />
             </button>
-          </div>
-        )}
+          )}
+        </div>
         <div className="flex min-h-0 w-full flex-col gap-[19px] overflow-x-hidden overflow-y-auto [scrollbar-width:none]">
           {sections.map((section) => (
             <section

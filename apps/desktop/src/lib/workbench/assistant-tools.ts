@@ -6,12 +6,15 @@
  * it does not know is shown as data.
  */
 
+import type { OrbState } from "thinking-orbs";
 import type { LogLevel } from "@/lib/datalink/client";
 
 /** What a call to each tool says while it runs, and once it has. */
 const WORDS: Record<string, [running: string, done: string]> = {
   machine: ["Looking at the machine", "Looked at the machine"],
   signals: ["Listing signals", "Listed signals"],
+  source: ["Looking at the source", "Looked at the source"],
+  message: ["Reading a message", "Read a message"],
   read: ["Reading signals", "Read signals"],
   log: ["Reading the log", "Read the log"],
   image: ["Looking through a camera", "Looked through a camera"],
@@ -33,6 +36,32 @@ export const MOVING_TOOLS: ReadonlySet<string> = new Set([
   "run_plan",
   "do_command",
 ]);
+
+/**
+ * The orb a call under way shows, for the kind of work it is: looking something up,
+ * arranging a dashboard, planning a move, or anything else.
+ */
+export function toolOrb(name: string): OrbState {
+  switch (name) {
+    case "machine":
+    case "signals":
+    case "read":
+    case "log":
+    case "image":
+    case "source":
+    case "message":
+    case "episodes":
+    case "dashboards":
+    case "read_dashboard":
+      return "searching";
+    case "write_dashboard":
+      return "shaping";
+    case "plan":
+      return "weaving";
+    default:
+      return "working";
+  }
+}
 
 /** What a call says: under way, done, or failed. */
 export function toolWords(

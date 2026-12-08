@@ -8,9 +8,12 @@ export function Page({
   title,
   description,
   action,
+  lead,
   children,
 }: {
   title: string;
+  /** Above the title, for the one page that opens with the app's name. */
+  lead?: ReactNode;
   /** A line under the title; given its own test id by whoever passes it. */
   description?: ReactNode;
   /** The area's main action, level with the title on its right. */
@@ -20,6 +23,7 @@ export function Page({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-2xl px-6 pt-6 pb-16 text-[13px] text-zinc-900">
+        {lead}
         <div className="flex items-center justify-between gap-4">
           <h1 className="text-balance text-xl font-semibold tracking-tighter">
             {title}

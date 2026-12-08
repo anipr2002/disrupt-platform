@@ -61,7 +61,7 @@ whose machines remain one of its sources.
 | `crates/platform-server` | `disrupt-platform`, the self-hosted platform's server (F6): uploads, recordings listed by device and time, and byte ranges `crates/files` reads as it reads any remote MCAP, several in one request as `multipart/byteranges`, with a folder or any S3-compatible bucket through `object_store` (each read of a bucket's recording answered with a 307 to a presigned link made for it, the link the app keeps staying the server's own; each upload's message indexes kept as one object, `DIX1`). Without `--auth` it listens on loopback only and refuses requests with an `Origin` or a non-loopback `Host`; with it, it may listen anywhere and checks the sign-in service's tokens against its published keys (audience `disrupt-platform`), with roles per route: viewers read, members add devices and upload, admins delete and read the audit log. An `Origin` is refused either way. `scripts/platform/` runs it in Docker Compose with MinIO, PostgreSQL and the sign-in service (ports 4890 server, 4891 MinIO, 4892 its console, 4893 PostgreSQL, 4894 sign-in; the defaults are for one computer only). The app reaches it through the engine (`crates/datalink`'s `platform`), never from the window |
 | `apps/platform-auth` | The platform's sign-in service: Better Auth (TypeScript) with organisations, roles, the device page and API keys, sharing the server's PostgreSQL and handing out the tokens the server checks. One organisation per server (`DISRUPT_PLATFORM_ORGANIZATION`), sign-up closed, the first admin made from the environment. Bundled with rolldown into one file for its image (`scripts/platform/Dockerfile.auth`). Its tests need Docker |
 | `crates/usage-limits` | How much of their plans Claude Code and Codex have left, for the Agents page: each agent's own program asked with the sign-in it already has (`claude -p` over its stream-json control protocol, `get_usage`, with hooks, settings and MCP servers off; `codex app-server`, `account/rateLimits/read`), as T3 Code does. Reads no token or credentials file and spends nothing. Found on the `PATH` and where installers put them, or named by `DISRUPT_CLAUDE` and `DISRUPT_CODEX`; one read kept 30 s. Tested on stand-in programs over real pipes |
-| `crates/assistant` | The assistant built into the app: the person's own Claude Code or Codex, started with the sign-in it already has and talked to from a panel beside any page. This app's agent tools reach the program over the same pipe as the conversation, so nothing is set up: Claude Code gets them as an in-process MCP server through its stream-json control protocol (`mcp_message`), Codex's app server as dynamic tools (`item/tool/call`). Neither gets its own tools (no shell, no files), so it works only through Disrupt's, under the operator's rules and on the record. A conversation is a list of events read from any point: the answer's words and thinking as they stream, and each tool call with its structured answer and pictures, for the panel to draw. It runs on a model the person chooses from those the program itself lists (Claude Code's `initialize`, Codex's `model/list`; `models`), changed between answers without starting again. Reached through the data link's `assistant_*` requests; tested on stand-in programs over real pipes |
+| `crates/assistant` | The assistant built into the app: the person's own Claude Code or Codex, started with the sign-in it already has and talked to from a panel beside any page. This app's agent tools reach the program over the same pipe as the conversation, so nothing is set up: Claude Code gets them as an in-process MCP server through its stream-json control protocol (`mcp_message`), Codex's app server as dynamic tools (`item/tool/call`). Neither gets its own tools (no shell, no files), so it works only through Disrupt's, under the operator's rules and on the record. A conversation is a list of events read from any point: the answer's words and thinking as they stream, and each tool call with its structured answer and pictures, for the panel to draw. It runs on a model the person chooses from those the program itself lists (Claude Code's `initialize`, Codex's `model/list`; `models`), changed between answers without starting again. Its tools look at the source the app has open too (`source`, `message`, through `crates/datalink/src/source_look.rs`), which agents outside the app cannot yet. Reached through the data link's `assistant_*` requests; tested on stand-in programs over real pipes |
 | `crates/ledger` | Where each topic of a source went quiet against its usual rate (the timeline's gaps), and what is missing where messages carry sequence numbers (late arrivals taken back, restarts and shared topics recognised). The app does not promise exact counts of loss (`docs/plan.md`, rule 13). No I/O, no async |
 | `crates/machine` | The connection to a stock viam-server: sessions, reading components into the engine, commands to components, plans of an arm's move made by viam-server's motion service and run exactly as shown, following what world state stores hold as it changes, where a rover has driven by its movement sensors or SLAM and which of them places which base, running viam-server from a configuration file and reading its log, earlier versions of that file, the folder of machines the app makes to run here, stop. The only code that touches Viam's Rust library and its old gRPC stack |
 | `apps/desktop` | The Next.js UI (`src/`) and the Tauri shell (`src-tauri/`). Dashboard panels are in `src/panels/<type>/`, one folder and one line in `list.ts` each (`registry.ts` says how); every message path, topic or frame a panel asks for goes through one field, `PathField` (and `PathStart`, an empty panel's first step), in `src/components/live/path-field.tsx`, with its rules in `src/lib/live/path-leads.ts`; what a panel shows in its title (`describe`) and what it does with a dragged topic or path (`acceptDrop`) are in `src/panels/hooks.ts`, and topics and paths are dragged through the dashboard's own pointer drag (`src/lib/dashboard/topic-drag.ts`), never HTML5 drag; a panel's Rust side is a processor in `crates/live/src/processor/`, one module and one line in `PROCESSORS` |
@@ -250,14 +250,16 @@ What follows from that. The owner's brief is "extremely minimal and very intenti
   shown: the app opens on a home screen of machines and one sidebar reaches every
   area, as `docs/plan.md` describes under "Shape of the interface".
 - **Colour means something.** Indigo marks what is live or selected. Red is for
-  stopping and danger, with three exceptions the owner asked for: a change badge is
+  stopping and danger, with exceptions the owner asked for: a change badge is
   tinted green when a value rose and red when it fell, always with an arrow saying
   the same; a log entry's level is a badge in its own colour, the same wherever
   it shows (`src/components/trace-panel/log-look.ts`): red for an error, amber for a
   warning, a quiet blue for info, grey for debug, always with the level's name; and
   a frame's axes in the Scene are red, green and blue for x, y and z, as in every
   robotics tool, a little muted (`AXIS_COLOURS` in
-  `src/components/scene/renderer.ts`). A
+  `src/components/scene/renderer.ts`). The logo atop the sidebar, mark and word, is white
+  in an indigo outline, the brand's indigo, which there means neither live nor
+  selected (`src/components/ui/brand-mark.tsx`); so is the app's icon. A
   part or module viam-server says has failed is danger too, so it is red, always with
   viam-server's reason beside it. Signal colours appear only on data, never on text.
   The shell's prompt is the one place colour is decoration: the owner asked for the
@@ -294,7 +296,14 @@ The references and house style:
   controls, hairline borders, colour kept for the data. The other images in `inspo/`
   are references for specific views (agent timelines, flame graphs).
 - The font is Inter, bundled with the app. Titles use `tracking-tighter`; everything
-  else uses `tracking-tight`.
+  else uses `tracking-tight`. The one exception is the wordmark, Disrupt's name in
+  Allo (OFL), shipped as outlines made by `apps/desktop/scripts/wordmark/make.py`, not
+  as a font; the mark beside it closes its arms on hover over 500 ms, longer than the
+  200 ms rule, as the owner asked. The same mark is the app's sign that it is working,
+  its arms closing and opening in a loop (`BrandMark working`): on the launch screen
+  while the engine starts (`launch-screen.tsx`) and while a recording opens or a
+  machine has given nothing yet. The home screen opens with the logo until something
+  is set up, and the "?" sheet ends with it and the app's version.
 - Numbers people read off the screen (readings, measurements, the time under the
   pointer) are set in Geist Mono, also bundled, through `NUMBER` in
   `src/components/ui/styles.ts`, which also undoes the tight tracking. Units and words
@@ -320,7 +329,7 @@ The references and house style:
   machine popover's edge while connected, the one sign there that the app is live, and
   a beam round the assistant's prompt box while an answer comes (the owner's ask,
   2026-12-01). Keep it to those two places. `bot-avatars` (also Libraries.dev, MIT) is
-  the assistant's face in its panel's header, at work while it answers; nowhere else. Diffs are drawn by `@pierre/diffs` (diffs.com, Apache-2.0;
+  the assistant's face in its panel's header, at work while it answers; nowhere else. `thinking-orbs` (also Libraries.dev, MIT) is the assistant's orb, a line high, beside the shimmering word while it thinks and before each tool call under way; nowhere else. Diffs are drawn by `@pierre/diffs` (diffs.com, Apache-2.0;
   the owner's choice), which colours them with Shiki: load it with `next/dynamic` so
   it stays off the main screen, and ask for the `shiki-js` highlighter, since the
   window's security policy allows no WebAssembly. The shell's terminal is xterm.js

@@ -14,6 +14,7 @@ import {
   type ReadRow,
   readingWords,
   type ToolView,
+  toolOrb,
   toolView,
   toolWords,
 } from "@/lib/workbench/assistant-tools";
@@ -22,6 +23,7 @@ import { ArrowRight2Icon } from "../../icons/bulk/arrow-right-2";
 import { LEVEL_LOOK } from "../../trace-panel/log-look";
 import { InlineCode } from "../../ui/inline-code";
 import { FOCUS, NUMBER, PILL_BUTTON } from "../../ui/styles";
+import { Orb } from "./orb";
 
 interface Props {
   part: ToolPart;
@@ -66,7 +68,7 @@ export const ToolCard = memo(function ToolCard({
       data-testid="assistant-tool"
       data-tool={part.name}
       data-state={asking ? "asking" : state}
-      className="text-[13px]"
+      className="text-[12.5px]"
     >
       <button
         type="button"
@@ -75,11 +77,15 @@ export const ToolCard = memo(function ToolCard({
         disabled={!hasBody}
         onClick={() => setOpen(!shown)}
         className={clsx(
-          "group flex w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left disabled:cursor-default",
+          "group flex h-5 w-full min-w-0 items-center gap-1.5 rounded-lg text-left disabled:cursor-default",
           FOCUS,
         )}
       >
-        <Mark state={asking ? "asking" : state} stop={stop} />
+        {state === "running" && !asking && !stop ? (
+          <Orb state={toolOrb(part.name)} />
+        ) : (
+          <Mark state={asking ? "asking" : state} stop={stop} />
+        )}
         <span
           className={clsx(
             "shrink-0",
@@ -103,7 +109,7 @@ export const ToolCard = memo(function ToolCard({
       {asking && (
         <div
           data-testid="assistant-asking"
-          className="mt-1.5 ml-[18px] flex flex-col gap-2 rounded-xl bg-zinc-50 p-2.5 shadow-[0_0_0_1px_rgba(0,0,0,0.05)]"
+          className="mt-1.5 ml-[22px] flex flex-col gap-2 rounded-xl bg-zinc-50 p-2.5 shadow-[0_0_0_1px_rgba(0,0,0,0.05)]"
         >
           <p className="text-pretty text-zinc-900">
             <InlineCode>{asking.words}</InlineCode>
@@ -136,7 +142,7 @@ export const ToolCard = memo(function ToolCard({
       )}
 
       {shown && hasBody && (
-        <div className="mt-1.5 ml-[18px] flex flex-col gap-2">
+        <div className="mt-1.5 ml-[22px] flex flex-col gap-2">
           {state === "failed" && part.done && (
             <p className="text-pretty text-zinc-500">
               <InlineCode>{part.done.text}</InlineCode>
@@ -165,7 +171,10 @@ export const ToolCard = memo(function ToolCard({
   );
 });
 
-/** The dot before a call: running, waiting on the operator, done, or failed. */
+/**
+ * The dot before a call: waiting on the operator, done, or failed; and a stop under
+ * way, which is red rather than an orb. A call under way shows the orb instead.
+ */
 function Mark({
   state,
   stop,
@@ -174,7 +183,7 @@ function Mark({
   stop: boolean;
 }) {
   return (
-    <span aria-hidden className="grid size-2.5 shrink-0 place-items-center">
+    <span aria-hidden className="grid size-4 shrink-0 place-items-center">
       <span
         className={clsx(
           "size-1.5 rounded-full",
@@ -237,7 +246,7 @@ function ViewBody({ view }: { view: ToolView }) {
                 <li
                   key={`${part.kind}/${part.name}`}
                   title={part.model ?? undefined}
-                  className="rounded-full bg-zinc-100 px-2 py-0.5 text-[12px]"
+                  className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11.5px]"
                 >
                   <span className={`${NUMBER} text-zinc-800`}>{part.name}</span>
                   <span className="ml-1 text-zinc-400">{part.kind}</span>

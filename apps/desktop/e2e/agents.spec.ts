@@ -242,6 +242,8 @@ test("ask the assistant, which thinks, uses the app's tools on the record and an
   await expect(page.getByTestId("agents-connected")).toHaveText(
     "2 agents connected",
   );
+  // Answers are set at 13 px, a size for a side panel rather than a page.
+  await expect(answer.locator("p").first()).toHaveCSS("font-size", "13px");
   await assistant.screenshot({ path: "test-results/assistant.png" });
 
   // An answer under way is stopped from the same button, while the bot works and
@@ -259,6 +261,15 @@ test("ask the assistant, which thinks, uses the app's tools on the record and an
     "working",
   );
   await expect(assistant.getByTestId("assistant-title")).toHaveText("Working");
+  // Before its first word, an orb and a shimmering word say it is thinking.
+  const thinking = assistant.getByTestId("assistant-thinking");
+  await expect(thinking).toHaveText("Thinking");
+  await expect(thinking.getByTestId("assistant-orb")).toHaveAttribute(
+    "data-orb",
+    "breathing",
+  );
+  await expect(thinking.locator(".thinking-shimmer")).toBeVisible();
+  await assistant.screenshot({ path: "test-results/assistant-thinking.png" });
   await button.click();
   await expect(assistant.getByText("Stopped.")).toBeVisible();
   await expect(button).toHaveAccessibleName("Send");
@@ -276,6 +287,25 @@ test("ask the assistant, which thinks, uses the app's tools on the record and an
   await expect(assistant).toBeHidden();
   await page.keyboard.press("Meta+I");
   await expect(assistant.getByTestId("assistant-said")).toHaveCount(2);
+});
+
+test("the assistant looks at the source the app has open through its tools", async ({
+  page,
+}) => {
+  await page.getByTestId("agents").click();
+  await page.getByTestId("open-assistant").click();
+  const assistant = page.getByTestId("assistant");
+  const input = assistant.getByTestId("assistant-input");
+  await input.fill("Topics?");
+  await input.press("Enter");
+
+  const source = assistant.locator('[data-tool="source"]');
+  await expect(source).toHaveAttribute("data-state", "done");
+  await expect(source).toContainText("Looked at the source");
+  // The stand-in says what the tool told it: this engine has no source open.
+  await expect(assistant.getByTestId("assistant-answer")).toHaveText(
+    "No source is open.",
+  );
 });
 
 test("choose the model in the prompt box from those each agent's own program offers", async ({

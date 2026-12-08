@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { type UpdateState, updateWords } from "@/lib/workbench/updates";
 import { DownloadIcon } from "../icons/bulk/download";
+import { BrandMark } from "../ui/brand-mark";
 import { FOCUS, PILL_BUTTON, PRESS } from "../ui/styles";
 import { Tooltip } from "../ui/tooltip";
 
@@ -27,7 +28,10 @@ export function UpdateLine({ state, held, onRestart }: Props) {
   return (
     <div data-testid="update" data-update={state.kind} className="text-xs">
       <div className="flex flex-col items-start gap-1.5 px-[8.5px] text-zinc-500 collapsed:hidden">
-        <p>{words.text}</p>
+        <p className="flex items-start gap-1.5">
+          <BrandMark className="mt-px h-3.5" />
+          {words.text}
+        </p>
         {words.action && (
           <button
             type="button"

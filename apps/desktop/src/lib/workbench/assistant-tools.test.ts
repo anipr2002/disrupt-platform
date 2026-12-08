@@ -3,6 +3,7 @@ import {
   ageWords,
   bandPath,
   readingWords,
+  toolOrb,
   toolView,
   toolWords,
 } from "./assistant-tools";
@@ -12,10 +13,30 @@ describe("toolWords", () => {
     expect(toolWords("read", "running")).toBe("Reading signals");
     expect(toolWords("read", "done")).toBe("Read signals");
     expect(toolWords("control", "failed")).toBe("Moving failed");
+    expect(toolWords("message", "running")).toBe("Reading a message");
+    expect(toolWords("source", "done")).toBe("Looked at the source");
   });
 
   it("names a tool it does not know by its name", () => {
     expect(toolWords("new_tool", "done")).toBe("new_tool");
+  });
+});
+
+describe("toolOrb", () => {
+  it("a tool that looks something up searches", () => {
+    expect(toolOrb("message")).toBe("searching");
+    expect(toolOrb("source")).toBe("searching");
+    expect(toolOrb("read")).toBe("searching");
+  });
+
+  it("arranging a dashboard shapes and planning weaves", () => {
+    expect(toolOrb("write_dashboard")).toBe("shaping");
+    expect(toolOrb("plan")).toBe("weaving");
+  });
+
+  it("anything else works", () => {
+    expect(toolOrb("control")).toBe("working");
+    expect(toolOrb("new_tool")).toBe("working");
   });
 });
 

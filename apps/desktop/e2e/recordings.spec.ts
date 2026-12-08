@@ -216,6 +216,27 @@ test("plays a recording back in place of the live view, and goes back", async ({
   );
 });
 
+test("shows the logo at work while a recording opens", async ({ page }) => {
+  await connect(page);
+  await recordFor(page, "opening run");
+  // The recording's own link is reached but never answers, so it stays opening.
+  await page.routeWebSocket(/recording=/, () => {});
+
+  await page
+    .getByRole("button", { name: "Play back opening run" })
+    .first()
+    .click();
+
+  const waiting = page.getByTestId("waiting");
+  await expect(waiting).toContainText("Opening opening run");
+  await expect(waiting.getByTestId("brand-mark")).toHaveAttribute(
+    "data-working",
+    "true",
+  );
+  await page.screenshot({ path: "test-results/recording-opening.png" });
+  await page.unrouteAll();
+});
+
 test("keeps the recording being made, and carries on recording", async ({
   page,
 }) => {

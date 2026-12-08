@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use disrupt_engine::{Engine, GAP, Query, SeriesData, SignalMeta, Window};
@@ -30,6 +31,7 @@ use disrupt_dashboards::{Dashboard, Dashboards, Node, Panel};
 use crate::desk::{Desk, Group, now_ns};
 use crate::episodes::{BookedEpisode, EpisodeBook, EpisodeMark};
 use crate::moves::{Move, millimetres, pose_words, words};
+use crate::source::{MESSAGE_PATIENCE_S, MOST_MESSAGE_PATIENCE_S, SourceLook, described_words};
 
 /// The most signals one `read` may ask for.
 pub const MAX_SIGNALS_PER_READ: usize = 16;
@@ -47,6 +49,8 @@ pub const MAX_EPISODE_SECONDS: f64 = 30.0 * 86_400.0;
 pub const INSTRUCTIONS: &str = "Disrupt is a workbench beside a real robot running viam-server. \
 These tools look at the machine Disrupt is connected to and tell its components what to do. \
 Call `machine` first to see what is on it and what is failing, and `signals` to see what Disrupt records from it. \
+When the app has a ROS bridge, rosbridge or recordings open, `source` says how it stands, every topic with its \
+schema and rate, and the problems the app knows of; `message` gives a topic's latest message, decoded. \
 `read` gives the recent values of signals, already reduced; it never returns every sample. \
 `image` shows you what a camera sees now, and with `vision`, what a vision service found in that very picture. \
 `mark_episode` marks a stretch of time, such as one attempt at a task, with a name and a note, \
@@ -74,6 +78,8 @@ pub struct Tools {
     episodes: Option<Arc<dyn EpisodeBook>>,
     /// Where each machine's dashboards are kept, or none.
     dashboards: Option<Arc<Dashboards>>,
+    /// The source the app has open, or none when these tools cannot see it.
+    source: Option<Arc<dyn SourceLook>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -236,6 +242,16 @@ struct WriteDashboardArguments {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct MessageArguments {
+    /// The topic, as `source` lists it, such as `/scan`.
+    topic: String,
+    /// How long to wait for a message, in seconds, when none has come yet. 3 if left
+    /// out; at most 10.
+    seconds: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ImageArguments {
     /// The camera's name, as `machine` lists it, such as `cam1`.
     camera: String,
@@ -322,6 +338,27 @@ pub fn list() -> Vec<Tool> {
             "The numbers Disrupt records, by name and unit. A component's readings are named \
              `<component>/<reading>`, such as `motor1/position`. Signals whose source is \
              `demo` are made up by Disrupt and are not the robot's. Use the names with `read`.",
+        )
+        .annotate(reading.clone()),
+        tool::<NoArguments>(
+            "source",
+            "Source",
+            "The source the app has open besides the machine: a ROS bridge (foxglove_bridge or \
+             any Foxglove WebSocket server), rosbridge, or recordings played back. Its kind, \
+             address or files, whether it is connected, where playback is for recordings, \
+             every topic it offers with its schema, messages a second and messages seen, and \
+             the problems the app knows of (topics it cannot read, messages that would not \
+             decode, stretches without a connection). `state` is `idle` when none is open.",
+        )
+        .annotate(reading.clone()),
+        tool::<MessageArguments>(
+            "message",
+            "Latest message",
+            "The latest message on a topic of the source, decoded into JSON as Foxglove's \
+             Raw Messages shows it, with when it was logged and its size in bytes. Long \
+             arrays, such as a picture's bytes or a cloud's points, are cut down and say how \
+             long they were. A live topic is listened to only for as long as this takes; for \
+             recordings it is the latest message before where playback is.",
         )
         .annotate(reading.clone()),
         tool::<ReadArguments>(
@@ -768,7 +805,16 @@ impl Tools {
             desk,
             episodes: None,
             dashboards: None,
+            source: None,
         }
+    }
+
+    /// The same tools, looking at the source the app has open through `source`. Without
+    /// it, `source` and `message` say that these tools cannot see it.
+    #[must_use]
+    pub fn with_source(mut self, source: Arc<dyn SourceLook>) -> Self {
+        self.source = Some(source);
+        self
     }
 
     /// The same tools, reading and writing each machine's dashboards in `dashboards`.
@@ -815,6 +861,30 @@ impl Tools {
                     work,
                 )
                 .await
+            }
+            "source" => {
+                let work = async {
+                    parse::<NoArguments>(&arguments)?;
+                    self.source_described()
+                };
+                self.record(
+                    agent,
+                    name,
+                    "Look at the source".into(),
+                    shown,
+                    Some(Group::Read),
+                    work,
+                )
+                .await
+            }
+            "message" => {
+                let words = match parse::<MessageArguments>(&arguments) {
+                    Ok(a) => format!("Read the latest message on {}", a.topic),
+                    Err(_) => "Read a message".to_owned(),
+                };
+                let work = async { self.message(parse(&arguments)?).await };
+                self.record(agent, name, words, shown, Some(Group::Read), work)
+                    .await
             }
             "read" => {
                 let words = match parse::<ReadArguments>(&arguments) {
@@ -1549,6 +1619,40 @@ impl Tools {
             .map_err(|_| "marking the episode failed".to_owned())??;
         let summary = format!("Marked {}", booked.name);
         Ok((episode_value(&booked), summary))
+    }
+
+    fn looked_at_source(&self) -> Result<Arc<dyn SourceLook>, Failure> {
+        self.source.clone().ok_or_else(|| {
+            "Disrupt does not show its source to agents connected this way; the assistant \
+             built into the app can see it"
+                .to_owned()
+        })
+    }
+
+    fn source_described(&self) -> Result<Done, Failure> {
+        let described = self.looked_at_source()?.describe();
+        let words = described_words(&described);
+        Ok((described, words))
+    }
+
+    async fn message(&self, arguments: MessageArguments) -> Result<Done, Failure> {
+        let source = self.looked_at_source()?;
+        let topic = arguments.topic.trim().to_owned();
+        if topic.is_empty() {
+            return Err("topic must name a topic, as `source` lists it".to_owned());
+        }
+        let seconds = arguments.seconds.unwrap_or(MESSAGE_PATIENCE_S);
+        if !(seconds >= 0.0 && seconds.is_finite()) {
+            return Err("seconds must be 0 or more".to_owned());
+        }
+        let patience = Duration::from_secs_f64(seconds.min(MOST_MESSAGE_PATIENCE_S));
+        let message = source.latest(topic.clone(), patience).await?;
+        let bytes = message.get("bytes").and_then(Value::as_u64);
+        let words = match bytes {
+            Some(bytes) => format!("Latest on {topic}, {bytes} bytes"),
+            None => format!("Latest on {topic}"),
+        };
+        Ok((message, words))
     }
 
     async fn episodes(&self, arguments: EpisodesArguments) -> Result<Done, Failure> {
@@ -2309,5 +2413,116 @@ mod tests {
 
         let now = kept.of("m").expect("read");
         assert!(now.dashboards[0].global_variables.is_empty());
+    }
+
+    /// A source with one topic, which says what it was asked for.
+    struct OneTopic;
+
+    impl SourceLook for OneTopic {
+        fn describe(&self) -> Value {
+            json!({"state": "connected", "topics": [{"topic": "/scan"}], "problems": []})
+        }
+
+        fn latest(&self, topic: String, patience: Duration) -> crate::source::Latest {
+            Box::pin(async move {
+                if topic != "/scan" {
+                    return Err(format!("The source offers no topic `{topic}` now"));
+                }
+                Ok(json!({"topic": topic, "bytes": 12, "waited_ms": patience.as_millis()}))
+            })
+        }
+    }
+
+    fn object(value: Value) -> JsonObject {
+        let Value::Object(object) = value else {
+            unreachable!()
+        };
+        object
+    }
+
+    #[tokio::test]
+    async fn the_source_tools_should_say_when_they_cannot_see_the_source() {
+        let tools = unconnected();
+
+        for (tool, arguments) in [
+            ("source", json!({})),
+            ("message", json!({"topic": "/scan"})),
+        ] {
+            let result = tools.call("agent", tool, object(arguments)).await;
+
+            assert_eq!(result.is_error, Some(true), "{tool}");
+            assert!(said(&result).contains("does not show its source"), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn source_should_give_what_the_source_describes_and_record_it_in_words() {
+        let tools = unconnected().with_source(Arc::new(OneTopic));
+
+        let result = tools.call("agent", "source", object(json!({}))).await;
+
+        assert_eq!(
+            result.structured_content,
+            Some(json!({"state": "connected", "topics": [{"topic": "/scan"}], "problems": []}))
+        );
+        let (calls, _) = tools.desk.calls(0, i64::MAX, 10);
+        assert_eq!(
+            calls.last().map(|c| c.outcome.as_str()),
+            Some("connected, 1 topic")
+        );
+    }
+
+    #[tokio::test]
+    async fn message_should_wait_three_seconds_unless_told() {
+        let tools = unconnected().with_source(Arc::new(OneTopic));
+
+        let result = tools
+            .call("agent", "message", object(json!({"topic": "/scan"})))
+            .await;
+
+        let given = result.structured_content.expect("a message");
+        assert_eq!(given["waited_ms"], 3000);
+    }
+
+    #[tokio::test]
+    async fn message_should_wait_no_longer_than_ten_seconds() {
+        let tools = unconnected().with_source(Arc::new(OneTopic));
+
+        let result = tools
+            .call(
+                "agent",
+                "message",
+                object(json!({"topic": "/scan", "seconds": 600})),
+            )
+            .await;
+
+        let given = result.structured_content.expect("a message");
+        assert_eq!(given["waited_ms"], 10_000);
+    }
+
+    #[tokio::test]
+    async fn message_should_pass_on_why_the_source_has_no_such_topic() {
+        let tools = unconnected().with_source(Arc::new(OneTopic));
+
+        let result = tools
+            .call("agent", "message", object(json!({"topic": "/odom"})))
+            .await;
+
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(said(&result), "The source offers no topic `/odom` now");
+    }
+
+    #[tokio::test]
+    async fn message_should_refuse_an_empty_topic_and_a_negative_wait() {
+        let tools = unconnected().with_source(Arc::new(OneTopic));
+
+        for arguments in [
+            json!({"topic": "  "}),
+            json!({"topic": "/scan", "seconds": -1}),
+        ] {
+            let result = tools.call("agent", "message", object(arguments)).await;
+
+            assert_eq!(result.is_error, Some(true));
+        }
     }
 }

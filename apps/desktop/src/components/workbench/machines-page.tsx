@@ -57,6 +57,7 @@ import {
   useQuietFocus,
   WayPicker,
 } from "../live/bridge-home";
+import { BrandMark, Wordmark } from "../ui/brand-mark";
 import { FOCUS, PILL_BUTTON, PRESS } from "../ui/styles";
 import {
   AddressForm,
@@ -291,10 +292,11 @@ export function MachinesPage({
   }, [targets, onProbe]);
 
   const madeMachines = made.made?.machines ?? [];
-  const rows = matchRows(
-    machineRows(recent, status, now, answered, madeMachines),
-    adding || way !== "viam" ? "" : address,
-  );
+  const known = machineRows(recent, status, now, answered, madeMachines);
+  const rows = matchRows(known, adding || way !== "viam" ? "" : address);
+  // Nothing set up yet: no machine but the demo, and no bridge or recording opened.
+  const firstRun =
+    known.every((row) => row.reach === "demo") && bridges.recent.length === 0;
 
   // Made, then run like any configuration file. Once made, the form's job is done:
   // trouble starting it is said on the page, where its row now is.
@@ -342,6 +344,7 @@ export function MachinesPage({
   return (
     <Page
       title="Machines"
+      lead={firstRun && <Welcome />}
       description="Robots on viam-server or ROS, and recordings of them."
       action={
         !adding &&
@@ -680,5 +683,24 @@ function Row({
       )}
       {children}
     </li>
+  );
+}
+
+/**
+ * The app's name over the home screen until something is set up: the one time the
+ * person has nothing of their own to look at. The mark's arms close under the pointer.
+ */
+function Welcome() {
+  return (
+    <div data-testid="welcome" className="mt-6 mb-10">
+      <div className="group/brand flex w-fit items-center gap-2.5">
+        <BrandMark className="h-10" />
+        <Wordmark className="h-10" />
+      </div>
+      <p className="mt-3 max-w-md text-[15px] text-pretty text-zinc-500">
+        What your robot is doing, live from ROS and viam-server or from a
+        recording, on this computer.
+      </p>
+    </div>
   );
 }

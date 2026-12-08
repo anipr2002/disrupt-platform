@@ -8,7 +8,8 @@
 # answers anything said by thinking a moment, calling `machine` and then `read` through
 # them, and answering in Markdown with a table; told to "Turn", it asks `control` to turn
 # `motor1` and says whether it could; told to "Wait", it answers nothing until it is
-# interrupted. Asked about a slice of a recording with `/steady` in it, it says back
+# interrupted; asked about "Topics", it looks at the source through `source` and says
+# whether one is open. Asked about a slice of a recording with `/steady` in it, it says back
 # that topic's line. Asked which models it offers, it lists Opus (its default) and Haiku, and
 # it writes each model it is told to change to into $DISRUPT_FAKE_CLAUDE_MODELS, if set.
 now=$(date +%s)
@@ -41,6 +42,14 @@ while IFS= read -r line; do
     *'"request_id":"tool-2"'*)
       text "I asked to turn \`motor1\`."
       echo '{"type":"result","subtype":"success","is_error":false,"result":"I asked to turn motor1."}' ;;
+    *'"type":"user"'*'"content":"Topics'*)
+      echo '{"type":"control_request","request_id":"tool-4","request":{"subtype":"mcp_message","server_name":"disrupt","message":{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"source","arguments":{}}}}}' ;;
+    *'"request_id":"tool-4"'*'"state":"idle"'*)
+      text "No source is open."
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"none"}' ;;
+    *'"request_id":"tool-4"'*)
+      text "The source could not be seen."
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"unseen"}' ;;
     *'"type":"user"'*)
       echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Look at the machine first, then read a signal."}}}'
       echo '{"type":"control_request","request_id":"tool-1","request":{"subtype":"mcp_message","server_name":"disrupt","message":{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"machine","arguments":{}}}}}' ;;

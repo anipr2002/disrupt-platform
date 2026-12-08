@@ -3,7 +3,9 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useMemo, useRef } from "react";
 import { isShortcutsKey, shortcutGroups } from "@/lib/workbench/shortcuts";
-import { FLOATING, FOCUS } from "../ui/styles";
+import { APP_VERSION } from "@/lib/workbench/version";
+import { BrandMark } from "../ui/brand-mark";
+import { FLOATING, FOCUS, NUMBER } from "../ui/styles";
 
 /**
  * Every keyboard shortcut on one sheet, opened with "?" from anywhere but a text
@@ -93,6 +95,14 @@ export function ShortcutsSheet({
                 </dl>
               </section>
             ))}
+          </div>
+          <div
+            data-testid="about"
+            className="flex h-10 shrink-0 items-center gap-2 border-t border-zinc-100 px-5 text-xs text-zinc-500"
+          >
+            <BrandMark className="h-4" />
+            <span className="font-medium text-zinc-900">Disrupt</span>
+            <span className={NUMBER}>{APP_VERSION}</span>
           </div>
         </Dialog.Popup>
       </Dialog.Portal>
