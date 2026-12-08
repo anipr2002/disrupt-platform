@@ -310,6 +310,7 @@ fn main() {
             data: folder.join("server"),
             bucket: Default::default(),
             auth: None,
+            upload_lifetime: disrupt_platform_server::UPLOAD_LIFETIME,
             database: None,
         }))
         .expect("server");
@@ -396,6 +397,7 @@ fn s3(file: &Path, size: u64, endpoint: &str) {
         .block_on(start(Config {
             listen: "127.0.0.1:0".parse().expect("address"),
             auth: None,
+            upload_lifetime: disrupt_platform_server::UPLOAD_LIFETIME,
             database: None,
             data: data.clone(),
             bucket: Bucket::S3(S3 {

@@ -11,7 +11,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 
 use disrupt_platform_api::Client;
-use disrupt_platform_server::{Auth, Bucket, Config, Database, Running, start};
+use disrupt_platform_server::{Auth, Bucket, Config, Database, Running, UPLOAD_LIFETIME, start};
 
 pub mod minio;
 pub mod postgres;
@@ -52,6 +52,19 @@ impl Server {
         auth: Option<Auth>,
         database: Option<Database>,
     ) -> Self {
+        Self::start_from(Config {
+            listen: listen.parse().expect("address"),
+            data: PathBuf::new(),
+            bucket,
+            auth,
+            database,
+            upload_lifetime: UPLOAD_LIFETIME,
+        })
+    }
+
+    /// A server as `config` says, its data in a folder of its own whatever `config.data`
+    /// says.
+    pub fn start_from(config: Config) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -60,11 +73,8 @@ impl Server {
         let folder = tempfile::tempdir().expect("folder");
         let running = runtime
             .block_on(start(Config {
-                listen: listen.parse().expect("address"),
                 data: folder.path().to_owned(),
-                bucket,
-                auth,
-                database,
+                ..config
             }))
             .expect("started");
         let address = running.address();

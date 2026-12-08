@@ -237,6 +237,7 @@ mod tests {
             data: folder.path().to_owned(),
             bucket: Default::default(),
             auth: None,
+            upload_lifetime: disrupt_platform_server::UPLOAD_LIFETIME,
             database: None,
         })
         .await

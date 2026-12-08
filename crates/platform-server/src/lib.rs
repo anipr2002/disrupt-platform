@@ -73,7 +73,13 @@ pub struct Config {
     /// carry a token from this sign-in service, and the server may listen beyond this
     /// computer. When not, it answers only programs on this computer, as anyone.
     pub auth: Option<Auth>,
+    /// How long an upload link may be used after it is given out ([`UPLOAD_LIFETIME`]
+    /// unless set otherwise). An upload started in time runs to its end.
+    pub upload_lifetime: Duration,
 }
+
+/// How long an upload link works unless told otherwise: as long as a sign-in token.
+pub const UPLOAD_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
 /// Where a PostgreSQL is, with the password to it, which is never printed.
 #[derive(Clone, PartialEq, Eq)]
@@ -206,6 +212,7 @@ pub async fn start(config: Config) -> Result<Running, ServerError> {
         links: bucket,
         address: address.to_string(),
         gate,
+        upload_lifetime: config.upload_lifetime,
     });
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(accept(listener, shared, stopped));
