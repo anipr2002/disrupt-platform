@@ -25,6 +25,7 @@
 //! | `DISRUPT_DASHBOARDS` | none | the folder to keep each machine's dashboards in (see `disrupt_dashboards`); left unset, none are kept |
 //! | `DISRUPT_EVENTS` | none | the folder to keep the events made for recordings in, one file per recording (see `disrupt_live::events`); left unset, none can be made |
 //! | `DISRUPT_BRIDGE_CHECKS` | none | the folder to remember in what each ROS 2 foxglove_bridge said about how many messages it keeps (see `disrupt_live::checks`), so each is asked once; left unset, a bridge is asked once while this engine runs |
+//! | `DISRUPT_CODECS` | none | the folder to keep Cisco's H.264 library in, fetched on the first MP4 export (see `disrupt_video_export`); left unset, MP4 export is refused and GIF still works |
 //! | `DISRUPT_ROS` | `/opt/ros` | the folders a ROS bridge started here looks for ROS installs in, separated as `PATH` is (see `disrupt_live::launch`) |
 //! | `DISRUPT_DOCKER` | found | Docker's client, for a bridge started here when no ROS has it; empty for none |
 //! | `DISRUPT_DRAW_PORT` | none | the port to take the draw calls of Viam's visualizer on, for the Scene (see `disrupt_draw`; the desktop app takes 3030); left unset, programs cannot draw here, so that several engines never contend for the visualizer's port |
@@ -223,8 +224,12 @@ async fn engine() -> Result<()> {
         Some(folder) => disrupt_datalink::EventBook::at(Path::new(&folder)),
         None => disrupt_datalink::EventBook::off(),
     });
+    let codecs = Arc::new(match std::env::var_os("DISRUPT_CODECS") {
+        Some(folder) => disrupt_datalink::Codecs::at(Path::new(&folder)),
+        None => disrupt_datalink::Codecs::off(),
+    });
     tokio::select! {
-        served = disrupt_datalink::serve_keeping(link, listener, token.into(), checks, events) => served?,
+        served = disrupt_datalink::serve_exporting(link, listener, token.into(), checks, events, codecs) => served?,
         () = ended() => tracing::info!("asked to stop"),
     }
     tokio::task::spawn_blocking(move || recordings.finish())

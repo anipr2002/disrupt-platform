@@ -143,6 +143,12 @@
 //! | `{"type":"source_launch_start","id":117,"kind":"foxglove"}` | text: a `source_launch` reply at once, `starting` or `building`; any bridge started here before is stopped first. Once it says it listens, the source is connected to it as `source_open` would. An `error` says why it cannot be started at all |
 //! | `{"type":"source_launch_stop","id":118}` | text: a `source_launch` reply, `idle`, once the bridge started here is told to stop |
 //! | `{"type":"source_stop","id":109}` | text: `{"type":"source_stopped","id":109,"zeroed":["/cmd_vel"],"unadvertised":["/cmd_vel"],"failed":[{"topic","why"}],"cannot":"…"}`, at once |
+//! | `{"type":"video_export","id":122,"path":"/clips/slip.mp4","format":"mp4","width":1280,"height":720,"fps":30,"frames":300,"replace":false,"palette":"global","dither":true}` | text: a `video_export` reply at once, `preparing` (with `fetching` true while Cisco's H.264 library is fetched, the first time), or an `error` saying why it cannot start; see "Video export" below |
+//! | `{"type":"video_export_step","id":123,"at_ns":"…"}` | text: `{"type":"video_export_stepped","id":123,"playback":{…},"epoch":n}` once playback of the files open is paused at `at_ns` and every panel's processor has taken each wanted message logged up to then |
+//! | binary: a frame, laid out as `video_export.rs` says | text: `{"type":"video_export_frame","id":…,"export":{…}}` once encoded |
+//! | `{"type":"video_export_finish","id":124}` | text: a `video_export` reply once every frame sent is encoded and the file is whole at `path`: `done` (with `frames`, `file_bytes`, `took_ms`) or `failed` |
+//! | `{"type":"video_export_state","id":125}` | text: `{"type":"video_export","id":125,"export":{"state","path",…}}`: `state` is `idle`, `preparing`, `writing` (with `frames` encoded of `total`), `done`, `failed` (with `problem`) or `cancelled` |
+//! | `{"type":"video_export_cancel","id":126}` | text: a `video_export` reply, `cancelled`, once nothing is left at its destination |
 //! | `{"type":"platform_recordings","id":113,"server":"http://127.0.0.1:4890","device_id":"dev_…","start":"…","end":"…"}` | text: `{"type":"platform_recordings","id":113,"server","recordings":[…],"devices":[…],"most":2000}`: a data platform server's recordings, newest first, at most `most`, and its devices, as its API gives them (`disrupt_platform_api`); `device_id`, `start` and `end` (RFC 3339) are optional. The engine reaches the server, not the window |
 //! | `{"type":"platform_link","id":114,"server":"…","recording":"rec_…"}` | text: `{"type":"platform_link","id":114,"link":"http://…"}`, where the recording is read from by range, to open as `files` |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
@@ -538,6 +544,21 @@
 //! All three read or write files and are answered out of order; a recording's
 //! connection refuses the two that change something.
 //!
+//! # Video export
+//!
+//! A range of the recording open, with the dashboard as laid out, to MP4 (H.264) or GIF
+//! (`disrupt_video_export`, whose top says how the frames are made). The window starts
+//! an export, waits while it is `preparing`, then for each frame steps playback to the
+//! frame's moment with `video_export_step`, draws the dashboard and sends its pixels as
+//! binary, waiting for each frame's reply before the next, and ends with
+//! `video_export_finish`. An export belongs to the connection that started it, one at
+//! a time, and is cancelled when that connection ends; it is written to a hidden file
+//! beside `path`, renamed into place once whole. MP4 needs Cisco's own OpenH264
+//! library, fetched by the engine (never the window) on the first MP4 export into a
+//! folder of the app's data and checked against the hash Cisco published; an engine
+//! with no such folder refuses MP4 and says so. A frame is at most 16 MiB, the
+//! WebSocket's largest frame: 2560 × 1600 pixels.
+//!
 //! Absolute timestamps cross the JSON boundary as decimal **strings**, because
 //! nanoseconds since 1970 do not fit in a JavaScript number without losing precision.
 
@@ -555,6 +576,7 @@ mod segments;
 mod shells;
 mod source;
 mod video;
+mod video_export;
 mod vision;
 
 use std::net::SocketAddr;
@@ -570,6 +592,7 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 pub use disrupt_live::{BridgeChecks, EventBook};
 pub use protocol::{Agents, Link};
 use protocol::{Reply, View};
+pub use video_export::Codecs;
 
 /// Accepts renderer connections on `listener` forever, answering from `link`: its
 /// engine, its machine connection and its agent desk.
@@ -600,6 +623,26 @@ pub async fn serve_keeping(
     checks: Arc<BridgeChecks>,
     events: Arc<EventBook>,
 ) -> std::io::Result<()> {
+    serve_exporting(
+        link,
+        listener,
+        token,
+        checks,
+        events,
+        Arc::new(Codecs::off()),
+    )
+    .await
+}
+
+/// As [`serve_keeping`], keeping Cisco's H.264 library for video export in `codecs`.
+pub async fn serve_exporting(
+    link: Arc<Link>,
+    listener: TcpListener,
+    token: Arc<str>,
+    checks: Arc<BridgeChecks>,
+    events: Arc<EventBook>,
+    codecs: Arc<Codecs>,
+) -> std::io::Result<()> {
     // The source, shared by every renderer and kept while serving.
     let sources = Arc::new(disrupt_live::Sources::keeping(
         Arc::clone(&link.engine),
@@ -617,8 +660,9 @@ pub async fn serve_keeping(
         let link = Arc::clone(&link);
         let sources = Arc::clone(&sources);
         let token = Arc::clone(&token);
+        let codecs = Arc::clone(&codecs);
         tokio::spawn(async move {
-            if let Err(error) = handle_connection(link, sources, stream, &token).await {
+            if let Err(error) = handle_connection(link, sources, codecs, stream, &token).await {
                 tracing::debug!(%peer, %error, "connection ended");
             }
         });
@@ -684,6 +728,7 @@ fn percent_decode(text: &str) -> Option<String> {
 async fn handle_connection(
     link: Arc<Link>,
     sources: Arc<disrupt_live::Sources>,
+    codecs: Arc<Codecs>,
     stream: TcpStream,
     token: &str,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
@@ -748,16 +793,44 @@ async fn handle_connection(
     // Replies to requests that run long, such as a motor turning ten revolutions, come
     // back through here when they finish, so they never hold up a frame or a stop.
     let (finished, mut later) = mpsc::unbounded_channel::<Reply>();
+    // The video this window exports, cancelled when it goes.
+    let exporting = Arc::new(video_export::Session::new(codecs, finished.clone()));
     loop {
         let reply = tokio::select! {
             message = socket.next() => {
                 let Some(message) = message else { break };
-                let Message::Text(text) = message? else {
-                    // Pings are answered by the library; binary input is not part of the
-                    // protocol.
-                    continue;
+                let text = match message? {
+                    Message::Text(text) => text,
+                    // A frame of a video being exported; nothing else comes as binary.
+                    Message::Binary(bytes) => {
+                        let exporting = Arc::clone(&exporting);
+                        let finished = finished.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Some(Some(reply)) = exporting.frame(&bytes) {
+                                let _ = finished.send(reply);
+                            }
+                        });
+                        continue;
+                    }
+                    // Pings are answered by the library.
+                    _ => continue,
                 };
-                if let Some(asked) = platform::parse(text.as_str()) {
+                if let Some(asked) = video_export::parse(text.as_str()) {
+                    match asked {
+                        Err(reply) => reply,
+                        Ok(request) => {
+                            let exporting = Arc::clone(&exporting);
+                            let sources = Arc::clone(&sources);
+                            let finished = finished.clone();
+                            tokio::task::spawn_blocking(move || {
+                                if let Some(reply) = exporting.answer(&sources, request) {
+                                    let _ = finished.send(reply);
+                                }
+                            });
+                            continue;
+                        }
+                    }
+                } else if let Some(asked) = platform::parse(text.as_str()) {
                     match asked {
                         Err(reply) => reply,
                         Ok(request) => {
@@ -812,5 +885,7 @@ async fn handle_connection(
         tracing::trace!(bytes = outgoing.len(), "reply sent");
         socket.send(outgoing).await?;
     }
+    // Cancelling an export waits for its thread, so it is let go of where that may block.
+    tokio::task::spawn_blocking(move || drop(exporting));
     Ok(())
 }

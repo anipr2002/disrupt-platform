@@ -24,6 +24,8 @@ disrupt-platform-api = { path = "../platform-api" }
 disrupt-recorder.workspace = true
 # How much of their plans the coding agents on this computer have left, for the Agents page.
 disrupt-usage-limits.workspace = true
+# Video export: frames drawn by the window encoded to MP4 or GIF.
+disrupt-video-export = { path = "../video-export" }
 futures-util.workspace = true
 # The version disrupt-calibration uses, to carry its poses.
 nalgebra = "0.35"

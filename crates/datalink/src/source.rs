@@ -335,7 +335,7 @@ fn range_of(value: &Value) -> Result<Option<(u64, u64)>, &'static str> {
     Ok(Some((ends[0], ends[1])))
 }
 
-fn playback_json(playback: &Playback) -> Value {
+pub(crate) fn playback_json(playback: &Playback) -> Value {
     json!({
         "start_ns": playback.start_ns.to_string(),
         "end_ns": playback.end_ns.to_string(),

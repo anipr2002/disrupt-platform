@@ -1784,6 +1784,7 @@ dependencies = [
  "disrupt-platform-server",
  "disrupt-recorder",
  "disrupt-usage-limits",
+ "disrupt-video-export",
  "foxglove",
  "futures-util",
  "mcap",

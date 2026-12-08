@@ -172,6 +172,12 @@ pub fn run() -> tauri::Result<()> {
                 Ok(data) => disrupt_datalink::BridgeChecks::at(&data.join("bridge-checks")),
                 Err(_) => disrupt_datalink::BridgeChecks::off(),
             });
+            // Cisco's H.264 library, fetched on the first MP4 export. Without a data
+            // folder, MP4 is refused and GIF still works.
+            let codecs = Arc::new(match app.path().app_data_dir() {
+                Ok(data) => disrupt_datalink::Codecs::at(&data.join("codecs")),
+                Err(_) => disrupt_datalink::Codecs::off(),
+            });
             // Held in app state so the files can be finished when the app ends.
             app.manage(Arc::clone(&recordings));
             // Programs written for Viam's visualizer draw in the Scene; the port moves
@@ -219,12 +225,13 @@ pub fn run() -> tauri::Result<()> {
                 });
                 let result = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => {
-                        disrupt_datalink::serve_keeping(
+                        disrupt_datalink::serve_exporting(
                             link,
                             listener,
                             token.into(),
                             checks,
                             events,
+                            codecs,
                         )
                         .await
                     }
