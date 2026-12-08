@@ -9,9 +9,11 @@ export type PanelMotion = "slide" | "instant";
 
 /**
  * The narrowest the page beside a side panel may become before the panel floats over
- * it instead of pushing it aside: about one plot or one camera, readable.
+ * it instead of pushing it aside: a plot or a camera readable, and a source's bar
+ * whole, whose controls need about 600 px once their words have given way
+ * (`live-page.tsx`).
  */
-export const LEAST_MAIN_PX = 480;
+export const LEAST_MAIN_PX = 640;
 
 interface Props {
   /** Names the panel in tests, as `data-panel`. */
@@ -32,6 +34,12 @@ interface Props {
    * stays open whatever else opens.
    */
   onDisplaced?: () => void;
+  /**
+   * Where it starts when floating, as a Tailwind class such as `top-11`: below the
+   * page's bar, for a panel that spans the window's height, so floating never covers
+   * the bar and the Stop in it. Left out, it starts at the top of its row.
+   */
+  floatBelow?: string;
   /**
    * How it opens with the pointer. "cover" (the default): the width and the contents
    * move together in 200 ms. "column": the assistant's, from the owner's Serena
@@ -73,6 +81,7 @@ export function SidePanel({
   side,
   width,
   onDisplaced,
+  floatBelow = "top-0",
   reveal = "cover",
   children,
 }: Props) {
@@ -151,7 +160,12 @@ export function SidePanel({
         {/* Shut, the panel sits a little past the window's edge to slide in from it;
           clipped there, so the page never grows wider than the window. The room on the
           left is for its shadow, and takes no presses. */}
-        <div className="pointer-events-none absolute inset-y-0 right-0 overflow-x-clip pl-12">
+        <div
+          className={clsx(
+            "pointer-events-none absolute right-0 bottom-0 overflow-x-clip pl-12",
+            floatBelow,
+          )}
+        >
           <div
             inert={!open}
             className={clsx(

@@ -1340,6 +1340,8 @@ export function Workbench() {
           motion={assistantMotion}
           side="right"
           width="w-95"
+          // Every page's bar is h-11, the live page's with Stop in it.
+          floatBelow="top-11"
           reveal="column"
         >
           <AssistantPanel

@@ -532,11 +532,12 @@ export const SourceDashboard = forwardRef<
         className={clsx(
           PILL_BUTTON,
           HAIRLINE,
-          "gap-1 pr-3 pl-2 text-zinc-700 hover:bg-zinc-50 disabled:opacity-40",
+          "gap-1 pr-3 pl-2 text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 @max-[60rem]/bar:px-2",
         )}
       >
         <PlusIcon className="size-3.5" />
-        Add panel
+        {/* Only the plus in a narrow source bar (`live-page.tsx`). */}
+        <span className="@max-[60rem]/bar:sr-only">Add panel</span>
       </button>
       {shown && (
         <VariablesPopover

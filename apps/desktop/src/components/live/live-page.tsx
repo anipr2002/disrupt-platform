@@ -636,7 +636,13 @@ export function LivePage({
       data-kind={status.kind ?? "none"}
       className="flex min-h-0 flex-1 flex-col"
     >
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-zinc-100 px-4">
+      {/* A container, so what is in it gives way as it narrows (a side panel open beside
+        it): the title is cut first, then words go from the search pill, Add panel and
+        Problems, leaving their icons; nothing is drawn over anything. */}
+      <div
+        data-testid="source-bar"
+        className="@container/bar flex h-11 shrink-0 items-center gap-2 border-b border-zinc-100 px-4"
+      >
         <button
           tabIndex={0}
           type="button"
@@ -654,7 +660,7 @@ export function LivePage({
         </button>
         <p
           data-testid="bridge-state"
-          className="flex min-w-0 shrink items-center gap-2 text-[13px]"
+          className="flex min-w-16 shrink items-center gap-2 text-[13px]"
           title={
             status.problem ?? (files ? status.paths.join("\n") : undefined)
           }
@@ -751,7 +757,7 @@ export function LivePage({
             )}
           >
             <AlertTriangleIcon className="size-3.5 text-zinc-400" />
-            Problems
+            <span className="@max-[60rem]/bar:sr-only">Problems</span>
             {status.problems > 0 && (
               <span
                 className={`text-xs text-zinc-900 ${NUMBER}`}

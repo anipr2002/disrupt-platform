@@ -108,7 +108,8 @@ export function CommandPalette({ state, onRun }: Props) {
         )}
       >
         <MagnifierIcon className="size-3.5" />
-        Search or run
+        {/* Only the icon and the keys in a narrow source bar (`live-page.tsx`). */}
+        <span className="@max-[72rem]/bar:sr-only">Search or run</span>
         <kbd className="rounded-full bg-zinc-100 px-1.5 py-0.5 font-sans text-[11px] text-zinc-500">
           {shortcut}
         </kbd>

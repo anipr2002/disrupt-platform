@@ -112,7 +112,8 @@ export function DashboardSwitcher({
         className={clsx(
           PILL_BUTTON,
           HAIRLINE,
-          "min-w-0 gap-1.5 pr-2 pl-3 font-medium text-zinc-900 hover:bg-zinc-50 data-popup-open:bg-zinc-50",
+          // Its name is cut before the bar's other controls are crowded (`live-page.tsx`).
+          "min-w-0 shrink! gap-1.5 pr-2 pl-3 font-medium text-zinc-900 hover:bg-zinc-50 data-popup-open:bg-zinc-50",
         )}
       >
         <span className="truncate">{shown?.name ?? "Dashboards"}</span>

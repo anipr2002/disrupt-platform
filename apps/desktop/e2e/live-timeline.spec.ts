@@ -724,6 +724,8 @@ test.describe("on a live source", () => {
         ((drawn.toMs - drawn.fromMs) / 1000).toFixed(3),
       );
       await expect(page.getByTestId("timeline-live")).toHaveCount(0);
+      // The assistant is offered at once, beside it, without opening the menu.
+      await expect(page.getByTestId("timeline-ask")).toBeVisible();
 
       // Its menu has no event or export, which need a recording.
       await range.getByTestId("timeline-range-menu").click();
@@ -753,7 +755,7 @@ test.describe("on a live source", () => {
   });
 });
 
-test("Shift-dragging on the tracks chooses the range, and the assistant is asked about it from the range's menu, with what each topic did over it", async ({
+test("Shift-dragging on the tracks chooses the range, and the assistant is offered at once and in the range's menu, and is asked about it with what each topic did over it", async ({
   page,
 }) => {
   const canvas = await openTimeline(page, "ask");
@@ -796,7 +798,10 @@ test("Shift-dragging on the tracks chooses the range, and the assistant is asked
     /Export it to a new file/,
     "Ask the assistant about it",
   ]);
-  await page.getByTestId("playback-range-ask").click();
+  // Offered on the tracks too, as soon as the range is chosen: asked from there.
+  await page.keyboard.press("Escape");
+  await expect(items).toHaveCount(0);
+  await page.getByTestId("timeline-ask").click();
   const assistant = page.getByTestId("assistant");
   await expect(assistant).toBeVisible();
   const chip = assistant
@@ -823,7 +828,88 @@ test("Shift-dragging on the tracks chooses the range, and the assistant is asked
   await canvas.focus();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("playback-range")).toHaveCount(0);
+  await expect(page.getByTestId("timeline-ask")).toHaveCount(0);
   expect(await rangeShown(canvas)).toBeNull();
+});
+
+test("the source's bar gives way as it narrows, and nothing in it is drawn over anything else", async ({
+  page,
+}) => {
+  await openTimeline(page, "bar");
+  const bar = page.getByTestId("source-bar");
+  // The assistant open beside the page takes the bar's room, as it did when the
+  // controls were first seen drawn over each other.
+  await page.keyboard.press(`${MOD}+I`);
+  await expect(page.getByTestId("assistant")).toBeVisible();
+  for (const width of [1600, 1440, 1280, 1200, 1160, 1100, 980]) {
+    await page.setViewportSize({ width, height: 900 });
+    // A side panel decides whether to float once it sees the new width, and the page
+    // is laid out again after: three frames covers both.
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+        ),
+    );
+    // Every control in the bar, and the source's name, where they are drawn.
+    const boxes = await bar.evaluate((element) => {
+      const bar = element.getBoundingClientRect();
+      const shown = [
+        ...element.querySelectorAll("button, [data-testid='bridge-state']"),
+      ]
+        .map((node) => ({
+          name: (node as HTMLElement).innerText.trim() || node.ariaLabel || "",
+          box: node.getBoundingClientRect(),
+        }))
+        .filter(({ box }) => box.width > 0 && box.height > 0);
+      const name = element.querySelector("[data-testid='bridge-state']");
+      return {
+        nameWidth: name ? name.getBoundingClientRect().width : 0,
+        bar: { left: bar.left, right: bar.right },
+        shown: shown.map(({ name, box }) => ({
+          name,
+          left: box.left,
+          right: box.right,
+        })),
+      };
+    });
+    // The source's name is cut short, never squeezed away.
+    expect(boxes.nameWidth, `the name at ${width} px`).toBeGreaterThanOrEqual(
+      60,
+    );
+    for (const one of boxes.shown) {
+      expect(one.left, `${one.name} at ${width} px`).toBeGreaterThanOrEqual(
+        boxes.bar.left - 0.5,
+      );
+      expect(one.right, `${one.name} at ${width} px`).toBeLessThanOrEqual(
+        boxes.bar.right + 0.5,
+      );
+    }
+    for (const [i, a] of boxes.shown.entries())
+      for (const b of boxes.shown.slice(i + 1)) {
+        // Nested elements (a button in the name) are not two things.
+        const overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const nested =
+          (a.left <= b.left && a.right >= b.right) ||
+          (b.left <= a.left && b.right >= a.right);
+        if (!nested)
+          expect(
+            overlap,
+            `${a.name} and ${b.name} at ${width} px`,
+          ).toBeLessThanOrEqual(0.5);
+      }
+  }
+  // Narrowest, the assistant floats, under the bar, so it covers none of it.
+  await expect(page.locator('[data-panel="assistant"]')).toHaveAttribute(
+    "data-floating",
+  );
+  await page.getByTestId("source-close").click({ trial: true });
+  await page.getByTestId("problems-toggle").click({ trial: true });
+  // The words have gone and the names stay for assistive technology.
+  await expect(bar.getByRole("button", { name: "Add panel" })).toBeVisible();
+  await page.screenshot({ path: "test-results/source-bar-narrow.png" });
 });
 
 /** The range the tracks draw, in ms from the start, or null for none. */

@@ -92,6 +92,7 @@ import {
 import type { SourceKind } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
 import { levelLook, levelWords } from "@/panels/ros-out/rows";
+import { AskSparkleIcon } from "../icons/ask-sparkle";
 import { MoreIcon } from "../icons/bulk/more";
 import { XIcon } from "../icons/bulk/x";
 import { SlotBadge } from "../live/compare-popover";
@@ -1435,6 +1436,20 @@ export function TimelinePanel({
                 <span className={`text-zinc-900 ${NUMBER}`}>{shownCount}</span>{" "}
                 {shownCount === 1 ? "topic" : "topics"}
               </span>
+            )}
+            {hasRange && rangeActions.some((action) => action.id === "ask") && (
+              // Shown as soon as a range is chosen, where the drag ends the eye on the
+              // tracks, so the assistant is found without opening the range's menu.
+              <button
+                type="button"
+                data-testid="timeline-ask"
+                title="Ask the assistant about the range, with what each topic did over it"
+                onClick={() => onRangeAction("ask")}
+                className={`${PILL_BUTTON} h-6 shrink-0 gap-1 px-2 text-xs text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900`}
+              >
+                <AskSparkleIcon className="size-3.5 text-zinc-400" />
+                Ask the assistant
+              </button>
             )}
             {live && behind && (
               <button
