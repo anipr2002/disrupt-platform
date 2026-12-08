@@ -109,7 +109,7 @@ export const ToolCard = memo(function ToolCard({
       {asking && (
         <div
           data-testid="assistant-asking"
-          className="mt-1.5 ml-[22px] flex flex-col gap-2 rounded-xl bg-zinc-50 p-2.5 shadow-[0_0_0_1px_rgba(0,0,0,0.05)]"
+          className="mt-1.5 ml-[22px] flex flex-col gap-2 rounded-xl bg-zinc-50 p-2.5 shadow-[0_0_0_1px_rgb(var(--ink,0_0_0)/0.05)]"
         >
           <p className="text-pretty text-zinc-900">
             <InlineCode>{asking.words}</InlineCode>
@@ -132,7 +132,7 @@ export const ToolCard = memo(function ToolCard({
               onClick={() => onDecide(asking.call, false)}
               className={clsx(
                 PILL_BUTTON,
-                "bg-white px-3 text-zinc-700 shadow-[0_0_0_1px_rgba(0,0,0,0.08)] hover:bg-zinc-100",
+                "bg-white px-3 text-zinc-700 shadow-[0_0_0_1px_rgb(var(--ink,0_0_0)/0.08)] hover:bg-zinc-100",
               )}
             >
               Refuse
@@ -326,7 +326,7 @@ function ReadView({ rows }: { rows: ReadRow[] }) {
         return (
           <li
             key={row.name}
-            className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 py-1 shadow-[inset_0_-1px_0_rgba(0,0,0,0.04)] last:shadow-none"
+            className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 py-1 shadow-[inset_0_-1px_0_rgb(var(--ink,0_0_0)/0.04)] last:shadow-none"
           >
             <span className="min-w-0">
               <code className={`block truncate text-zinc-700 ${NUMBER}`}>

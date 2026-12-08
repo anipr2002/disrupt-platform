@@ -254,3 +254,44 @@ export async function pickIn(input: Locator, name: string) {
   }).toPass({ timeout: 15_000 });
   await expect(input).toHaveValue(name);
 }
+
+/**
+ * The contrast between `fore` and the colours under it, `under` bottom first, as WCAG
+ * reckons it: each colour is painted on a canvas so any CSS colour, translucent or in
+ * any space, comes back as the sRGB the screen shows.
+ */
+export async function contrastOn(page: Page, fore: string, under: string[]) {
+  return page.evaluate(
+    ({ fore, under }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("no canvas");
+      const shown = (layers: string[]) => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, 1, 1);
+        for (const layer of layers) {
+          ctx.fillStyle = layer;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+        const lin = (c: number) => {
+          const v = c / 255;
+          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+      };
+      const a = shown([...under, fore]);
+      const b = shown(under);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    },
+    { fore, under },
+  );
+}
+
+export const css = (locator: Locator, property: string) =>
+  locator.evaluate(
+    (element, property) => getComputedStyle(element).getPropertyValue(property),
+    property,
+  );

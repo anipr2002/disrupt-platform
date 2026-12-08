@@ -17,7 +17,7 @@ export function Orb({ state }: { state: OrbState }) {
       <ThinkingOrb
         state={state}
         size={20}
-        theme="light"
+        theme="dark"
         aria-hidden
         data-testid="assistant-orb"
         data-orb={state}

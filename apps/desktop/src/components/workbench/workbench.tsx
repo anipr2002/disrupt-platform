@@ -831,7 +831,9 @@ export function Workbench() {
     listMotion.page === page ? listMotion.motion : "instant";
 
   return (
-    <div className="flex h-dvh bg-white tracking-tight text-zinc-900">
+    // The page is an inset: a white sheet on the dark frame the sidebar and the
+    // assistant stand on, so both sit outside it (the owner's ask, 2026-12-08).
+    <div className="flex h-dvh bg-zinc-950 tracking-tight text-zinc-900">
       <Sidebar
         sections={sections}
         here={here}
@@ -854,7 +856,10 @@ export function Workbench() {
           )
         }
       />
-      <main className="relative isolate flex min-w-0 flex-1 flex-col">
+      <main
+        data-testid="page-inset"
+        className="relative isolate my-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-white"
+      >
         {washed(here) && (
           <div
             aria-hidden
@@ -1337,9 +1342,9 @@ export function Workbench() {
           motion={assistantMotion}
           side="right"
           width="w-95"
-          // Every page's bar is h-11, the live page's with Stop in it; the bar keeps
-          // the room its controls need.
-          floatBelow="top-11"
+          // Every page's bar is h-11, the live page's with Stop in it, inside the
+          // inset's 8 px margin; the bar keeps the room its controls need.
+          floatBelow="top-13"
           leastMain={LEAST_BESIDE_BAR_PX}
           reveal="column"
         >

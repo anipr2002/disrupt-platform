@@ -314,7 +314,8 @@ export function AssistantPanel({
       id={ASSISTANT_PANEL_ID}
       data-testid="assistant"
       aria-label="Assistant"
-      className="flex h-full w-full flex-col text-[13px] leading-[1.55]"
+      data-theme="dark"
+      className="surface-dark flex h-full w-full flex-col text-[13px] leading-[1.55]"
       onKeyDown={(event) => {
         if (event.key === "Escape" && answering) {
           event.preventDefault();
@@ -328,6 +329,7 @@ export function AssistantPanel({
         <BotAvatar
           type="mech"
           size={28}
+          theme="dark"
           state={answering ? "working" : "default"}
           aria-hidden
           data-testid="assistant-avatar"
@@ -402,7 +404,7 @@ export function AssistantPanel({
                     disabled={!link || sending}
                     onClick={() => void send(starter)}
                     className={clsx(
-                      "rounded-full px-3 py-1 text-left text-[12.5px] text-zinc-600 shadow-[0_0_0_1px_rgba(0,0,0,0.07)] hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40",
+                      "rounded-full px-3 py-1 text-left text-[12.5px] text-zinc-600 shadow-[0_0_0_1px_rgb(var(--ink,0_0_0)/0.07)] hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40",
                       PRESS,
                       FOCUS,
                     )}
@@ -453,13 +455,13 @@ export function AssistantPanel({
         <BorderBeam
           size="md"
           colorVariant="ocean"
-          theme="light"
+          theme="dark"
           strength={0.85}
           active={answering && !reduced}
           data-testid="assistant-beam"
           data-live={answering}
         >
-          <div className="flex flex-col rounded-[22px] bg-white p-2 shadow-[0_0_0_1px_rgba(0,0,0,0.1),0_1px_2px_rgba(0,0,0,0.04)] has-focus-visible:shadow-[0_0_0_1px_rgba(0,0,0,0.16),0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="flex flex-col rounded-[22px] bg-white p-2 shadow-[0_0_0_1px_rgb(var(--ink,0_0_0)/0.1),0_1px_2px_rgb(var(--ink,0_0_0)/0.04)] has-focus-visible:shadow-[0_0_0_1px_rgb(var(--ink,0_0_0)/0.16),0_1px_2px_rgb(var(--ink,0_0_0)/0.04)]">
             {slices.length > 0 && (
               <ul
                 aria-label="Slices to ask about"

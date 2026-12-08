@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { frameCount } from "./helpers";
+import { contrastOn, css, frameCount } from "./helpers";
 
 /**
  * The app around the pages: it opens on its machines, a sidebar leads everywhere, and
@@ -166,47 +166,6 @@ test("opens the demo from the list, with its pages under its name", async ({
   await page.screenshot({ path: "test-results/demo-timeline.png" });
 });
 
-/**
- * The contrast between `fore` and the colours under it, `under` bottom first, as WCAG
- * reckons it: each colour is painted on a canvas so any CSS colour, translucent or in
- * any space, comes back as the sRGB the screen shows.
- */
-async function contrastOn(page: Page, fore: string, under: string[]) {
-  return page.evaluate(
-    ({ fore, under }) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 1;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("no canvas");
-      const shown = (layers: string[]) => {
-        ctx.clearRect(0, 0, 1, 1);
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, 1, 1);
-        for (const layer of layers) {
-          ctx.fillStyle = layer;
-          ctx.fillRect(0, 0, 1, 1);
-        }
-        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-        const lin = (c: number) => {
-          const v = c / 255;
-          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-        };
-        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-      };
-      const a = shown([...under, fore]);
-      const b = shown(under);
-      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-    },
-    { fore, under },
-  );
-}
-
-const css = (locator: ReturnType<Page["locator"]>, property: string) =>
-  locator.evaluate(
-    (element, property) => getComputedStyle(element).getPropertyValue(property),
-    property,
-  );
-
 test("frames every page with a dark sidebar whose words and icons can be read", async ({
   page,
 }) => {
@@ -236,6 +195,22 @@ test("frames every page with a dark sidebar whose words and icons can be read", 
       ),
       `${name}'s icon`,
     ).toBeGreaterThanOrEqual(3);
+  }
+  // The page is an inset: a rounded white sheet with the dark frame showing round
+  // it, and the sidebar outside it.
+  const inset = page.getByTestId("page-inset");
+  await expect(inset).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(inset).toHaveCSS("border-radius", "12px");
+  const sheet = await inset.boundingBox();
+  const frame = await rail.boundingBox();
+  const width = page.viewportSize()?.width ?? 0;
+  const height = page.viewportSize()?.height ?? 0;
+  expect(sheet && frame).toBeTruthy();
+  if (sheet && frame) {
+    expect(sheet.x).toBeGreaterThanOrEqual(frame.x + frame.width);
+    expect(sheet.y).toBe(8);
+    expect(width - (sheet.x + sheet.width)).toBe(8);
+    expect(height - (sheet.y + sheet.height)).toBe(8);
   }
   const heading = page.getByTestId("sidebar-machine");
   expect(
