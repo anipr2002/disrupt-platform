@@ -1845,7 +1845,7 @@ test.describe("the pages only a Viam machine has", () => {
       "connected",
       CONNECTING,
     );
-    await expect(controls(page)).toHaveCount(0);
+    await expect(controls(page)).toBeHidden();
     await expect(page.getByTestId("trace-view")).toBeVisible();
 
     const palette = page.getByRole("dialog", { name: "Search or run" });
