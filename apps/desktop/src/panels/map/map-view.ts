@@ -13,6 +13,7 @@
  * when it changed since the version the panel holds (`known`).
  */
 
+import { setBusy } from "@/lib/live/opening";
 import type { PanelData, PanelMoment } from "../context";
 import { type LatestFix, type MapAnswer, readAnswer } from "./answer";
 import {
@@ -135,7 +136,12 @@ function onScreen(element: HTMLElement): boolean {
     : element.getClientRects().length > 0;
 }
 
+/** Numbers each map, to name it to the ledger of panels reading a recording. */
+let maps = 0;
+
 export class MapView {
+  /** How this map is named to the ledger of panels reading a recording just opened. */
+  private readonly busyKey = `map:${++maps}`;
   private static layerCanvas(): {
     canvas: HTMLCanvasElement;
     context: CanvasRenderingContext2D | null;
@@ -320,6 +326,7 @@ export class MapView {
     if (this.momentTimer) clearInterval(this.momentTimer);
     for (const cleanup of this.cleanups) cleanup();
     this.tiles.dispose();
+    setBusy(this.busyKey, false);
   }
 
   // ── Moving the map ─────────────────────────────────────────────────────────────────
@@ -710,6 +717,11 @@ export class MapView {
       }
     }
     if (this.settings.follow) this.follow();
+    // A recording's fixes are read whole in the background; the loading screen waits.
+    setBusy(
+      this.busyKey,
+      this.settings.topics.some((t) => this.held.get(t)?.loading === true),
+    );
     this.callbacks.note(this.noteNow());
     this.requestDraw();
   }

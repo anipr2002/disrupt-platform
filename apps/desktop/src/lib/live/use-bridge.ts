@@ -9,6 +9,7 @@ import {
   type LaunchStatus,
   launching,
 } from "./launch";
+import { type Opening, openingName } from "./opening";
 import type { PlatformListing } from "./platform";
 import {
   forgetBridge,
@@ -42,6 +43,13 @@ export interface BridgeControls {
   ) => Promise<PlatformListing>;
   /** Opens a recording a data platform server keeps, read from it by range. */
   openFromServer: (server: string, recording: string) => Promise<void>;
+  /**
+   * The recording being opened, from the press until the loading screen says the page
+   * has read it (`doneOpening`); null otherwise, and at once if opening fails.
+   */
+  opening: Opening | null;
+  /** Says the page has read the recording just opened. */
+  doneOpening: () => void;
   /** Asks again at once, as after a playback change. */
   refresh: () => void;
   disconnect: () => Promise<void>;
@@ -65,6 +73,7 @@ export function useBridge(
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [recent, setRecent] = useState<RecentBridge[]>([]);
   const [launch, setLaunch] = useState<LaunchStatus | null>(null);
+  const [opening, setOpening] = useState<Opening | null>(null);
   const askRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -127,12 +136,30 @@ export function useBridge(
     [link],
   );
 
-  const openFiles = useCallback(
-    async (paths: string[]) => {
+  // Every recording opened goes through here, so the loading screen covers each the
+  // same way: shown from the press, lifted at once if the engine cannot open it.
+  const open = useCallback(
+    async (name: string, paths: () => Promise<string[]>) => {
       if (!link) return;
-      setStatus(await link.sourceOpen("files", { paths }));
+      const started = performance.now();
+      const mine = { name, startedMs: started, openedMs: null };
+      setOpening(mine);
+      try {
+        setStatus(await link.sourceOpen("files", { paths: await paths() }));
+        setOpening((current) =>
+          current === mine ? { ...mine, openedMs: performance.now() } : current,
+        );
+      } catch (error) {
+        setOpening((current) => (current === mine ? null : current));
+        throw error;
+      }
     },
     [link],
+  );
+
+  const openFiles = useCallback(
+    (paths: string[]) => open(openingName(paths), async () => paths),
+    [open],
   );
 
   const serverRecordings = useCallback(
@@ -144,13 +171,15 @@ export function useBridge(
   );
 
   const openFromServer = useCallback(
-    async (server: string, recording: string) => {
-      if (!link) return;
-      const at = await link.platformLink(server, recording);
-      setStatus(await link.sourceOpen("files", { paths: [at] }));
-    },
-    [link],
+    (server: string, recording: string) =>
+      open(recording, async () => {
+        if (!link) throw new Error("the data link is not open");
+        return [await link.platformLink(server, recording)];
+      }),
+    [open, link],
   );
+
+  const doneOpening = useCallback(() => setOpening(null), []);
 
   const disconnect = useCallback(async () => {
     if (!link) return;
@@ -215,6 +244,8 @@ export function useBridge(
     openFiles,
     serverRecordings,
     openFromServer,
+    opening,
+    doneOpening,
     refresh,
     disconnect,
     forget,

@@ -15,6 +15,7 @@ import type {
   SignalInfo,
 } from "@/lib/datalink/client";
 import { useDroppedFiles } from "@/lib/live/open-files";
+import type { Opening } from "@/lib/live/opening";
 import { keepRecordingFrom } from "@/lib/live/platform";
 import { keepHomeWay, sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { useBridge } from "@/lib/live/use-bridge";
@@ -111,6 +112,7 @@ import { useUpdates } from "@/lib/workbench/use-updates";
 import { AskSparkleIcon } from "../icons/ask-sparkle";
 import { SquareListIcon } from "../icons/bulk/square-list";
 import { FileDrop } from "../live/file-drop";
+import { RecordingLoader } from "../live/recording-loader";
 import { ScenePage } from "../scene/scene-page";
 import { BrandMark } from "../ui/brand-mark";
 import {
@@ -210,6 +212,29 @@ export function Workbench() {
   // stays connected, and Stop still reaches it.
   const [played, setPlayedFile] = useState<RecordingFile | null>(null);
   const playback = usePlayback(played);
+  // One of the app's own recordings being opened, for the loading screen as any other
+  // recording is: from the press until the engine has it open, or says why not.
+  const [playedOpening, setPlayedOpening] = useState<Opening | null>(null);
+  useEffect(() => {
+    setPlayedOpening(
+      played
+        ? {
+            name: recordingTitleOf(played),
+            startedMs: performance.now(),
+            openedMs: null,
+          }
+        : null,
+    );
+  }, [played]);
+  const playedOpen = playback !== null && playback.state !== "opening";
+  useEffect(() => {
+    if (!playedOpen) return;
+    setPlayedOpening((current) =>
+      current && current.openedMs === null
+        ? { ...current, openedMs: performance.now() }
+        : current,
+    );
+  }, [playedOpen]);
   // Why the recording stopped playing, such as its link closing.
   const [playProblem, setPlayProblem] = useState<string | null>(null);
   // The episode a recording was opened at, for the plots to go to.
@@ -860,6 +885,14 @@ export function Workbench() {
         data-testid="page-inset"
         className="relative isolate my-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-white"
       >
+        <RecordingLoader
+          opening={bridge.opening ?? playedOpening}
+          belowBar={stopOffered(status)}
+          onDone={() => {
+            bridge.doneOpening();
+            setPlayedOpening(null);
+          }}
+        />
         {washed(here) && (
           <div
             aria-hidden

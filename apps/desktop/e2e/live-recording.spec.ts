@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { addPanel, openRecording, recording } from "./live-helpers";
+import { addPanel, openRecording, PAGE, recording } from "./live-helpers";
 
 /**
  * A recording in the app, through the engine of `playwright.live.config.ts`: twenty
@@ -98,6 +100,150 @@ test("the source's bar and the playback bar carry the brand's indigo, the panels
   expect(playback.image).toBe("none");
   await expect(page.getByTestId("brand-wash")).toHaveCount(0);
   await page.screenshot({ path: "test-results/live-brand-bars.png" });
+});
+
+/**
+ * A copy of the recording served over HTTP, each part of it taking `slowMs()` to
+ * arrive, so an opening lasts long enough to see. It answers one range at a time, as S3
+ * does, which the engine reads by.
+ */
+async function serveSlowly(name: string, slowMs: () => number) {
+  const bytes = readFileSync(recording(name));
+  const server = createHttpServer((request, response) => {
+    setTimeout(() => {
+      const range = /bytes=(\d+)-(\d*)/.exec(request.headers.range ?? "");
+      const first = Number(range?.[1] ?? 0);
+      const last = Math.min(
+        Number(range?.[2] || bytes.length - 1),
+        bytes.length - 1,
+      );
+      response.writeHead(range ? 206 : 200, {
+        ...(range
+          ? { "Content-Range": `bytes ${first}-${last}/${bytes.length}` }
+          : {}),
+        "Content-Length": last - first + 1,
+        "Content-Type": "application/octet-stream",
+      });
+      response.end(
+        request.method === "HEAD" ? undefined : bytes.subarray(first, last + 1),
+      );
+    }, slowMs());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no port");
+  return {
+    url: `http://127.0.0.1:${address.port}/${name}.mcap`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+test("a recording opens behind the logo, grey filling with colour, until its plot has read it", async ({
+  page,
+}) => {
+  let slowMs = 0;
+  const served = await serveSlowly("loader", () => slowMs);
+  try {
+    // Opened once, quickly, to give its dashboard a Plot.
+    await openRecording(page, served.url);
+    await page
+      .locator('[data-testid="dashboard-suggestion"][data-type="Plot"]')
+      .click();
+    await expect(page.getByTestId("plot-readout")).toHaveCount(2);
+
+    // Opened again from the home screen, slowly, with the Plot on its dashboard.
+    await page.getByRole("link", { name: "Machines" }).click();
+    await page.getByTestId("source-kind-files").click();
+    await page.getByTestId("source-paths").fill(served.url);
+    // What the screen showed, and whether a plot still said it was reading at the
+    // moment it went: noted by the page itself, so no moment is missed.
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      let last = "gone";
+      const note = () => {
+        const loader = document.querySelector<HTMLElement>(
+          '[data-testid="recording-loader"]',
+        );
+        const now = loader
+          ? `${loader.dataset.phase}${loader.dataset.shown ? " shown" : ""}`
+          : "gone";
+        if (now === last) return;
+        last = now;
+        seen.push(
+          now === "gone" && document.body.innerText.includes("reading…")
+            ? "gone while a plot was reading"
+            : now,
+        );
+      };
+      Object.assign(window, { loaderSeen: seen });
+      new MutationObserver(note).observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+      });
+    });
+    slowMs = 300;
+    await page.getByTestId("bridge-connect").click();
+
+    const loader = page.getByTestId("recording-loader");
+    // The logo and the word, a grey copy under one in colour that fills from the left.
+    await expect(loader).toHaveAttribute("aria-label", "Opening loader.mcap");
+    await expect(page.getByTestId("loader-grey")).toHaveCSS(
+      "filter",
+      "grayscale(1)",
+    );
+    // The mark and the word in each copy; hidden from screen readers, which hear the
+    // screen's own name instead.
+    await expect(page.getByTestId("loader-grey").locator("svg")).toHaveCount(2);
+    await expect(page.getByTestId("loader-colour").locator("svg")).toHaveCount(
+      2,
+    );
+    await expect(loader).toHaveCount(0, { timeout: 30_000 });
+    const seen = await page.evaluate(
+      () => (window as unknown as { loaderSeen: string[] }).loaderSeen,
+    );
+    expect(seen).toContain("opening shown");
+    expect(seen).toContain("reading shown");
+    expect(seen.at(-1)).toBe("gone");
+    await expect(page.getByTestId("plot-readout")).toHaveCount(2);
+  } finally {
+    await served.close();
+  }
+});
+
+test("the logo fills with colour from the left while a slow recording opens", async ({
+  page,
+}) => {
+  const served = await serveSlowly("loader-picture", () => 1_000);
+  try {
+    // The suite asks for less motion; this test is about the motion itself.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(PAGE);
+    await page.getByTestId("source-kind-files").click();
+    await page.getByTestId("source-paths").fill(served.url);
+    await page.getByTestId("bridge-connect").click();
+    await expect(page.getByTestId("recording-loader")).toHaveAttribute(
+      "data-shown",
+      "true",
+    );
+    // Part of the way: neither grey nor whole.
+    const colour = page.getByTestId("loader-colour");
+    await expect
+      .poll(() =>
+        colour.evaluate((element) => getComputedStyle(element).clipPath),
+      )
+      .toMatch(/^inset\(0(px)? [1-9]\d?(\.\d+)?%/);
+    await expect(page.getByTestId("recording-loader")).toHaveCSS(
+      "opacity",
+      "1",
+    );
+    await page.screenshot({ path: "test-results/recording-loader.png" });
+    await expect(page.getByTestId("recording-loader")).toHaveCount(0, {
+      timeout: 30_000,
+    });
+  } finally {
+    await served.close();
+  }
 });
 
 test("a suggestion puts its one panel on the dashboard, showing its data", async ({

@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { PathStart } from "@/components/live/path-field";
 import { timeTicks } from "@/components/trace-panel/axis";
 import {
@@ -27,6 +27,7 @@ import { HAIRLINE, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
 import type { Reading } from "@/lib/datalink/client";
 import { decodeFrame, type Frame } from "@/lib/datalink/frame";
 import { inSlots } from "@/lib/live/compare";
+import { setBusy } from "@/lib/live/opening";
 import { topicOfPath } from "@/lib/live/panel-data";
 import { clockText } from "@/lib/live/playback-time";
 import { rgb } from "@/lib/workbench/palette";
@@ -189,6 +190,16 @@ export default function PlotPanel({ context }: PanelProps<PlotConfig>) {
       if (timer) clearTimeout(timer);
     };
   }, [data, pathsKey]);
+
+  // A recording's whole range is read in the background; until each path has said how
+  // it stands and none is still being read, the loading screen waits for this plot.
+  const busyKey = `plot:${useId()}`;
+  const reading =
+    series.length > 0 &&
+    (statuses.size === 0 ||
+      series.some((s) => statuses.get(s.path)?.loading === true));
+  useEffect(() => setBusy(busyKey, reading), [busyKey, reading]);
+  useEffect(() => () => setBusy(busyKey, false), [busyKey]);
 
   // ── What the loop reads ─────────────────────────────────────────────────────────
   const drawRef = useRef({
