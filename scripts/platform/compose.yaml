@@ -1,16 +1,23 @@
-# The self-hosted platform on one computer: the server and MinIO as its bucket.
+# The self-hosted platform on one computer: the server, MinIO as its bucket, PostgreSQL for
+# its catalogue and audit log, and the sign-in service (Better Auth) beside them.
 #
 #   docker compose -f scripts/platform/compose.yaml up -d --build --wait
 #
-# Until sign-in exists, the server answers only programs on its own computer, so every
-# service here uses the host's network and listens on its loopback alone: the server on
-# 127.0.0.1:4890, MinIO's S3 API on 127.0.0.1:4891 and its console on 127.0.0.1:4892.
-# The app reaches recordings straight from MinIO at the address the server reaches it
-# by, so links need no other public address. Ports are set in `.env` beside this file,
-# or the environment; keys too (the defaults are for trying it on one computer only).
+# Every service uses the host's network and listens on its loopback unless told otherwise:
+# the server on 127.0.0.1:4890, MinIO's S3 API on 127.0.0.1:4891 and its console on
+# 127.0.0.1:4892, PostgreSQL on 127.0.0.1:4893, sign-in on 127.0.0.1:4894. Every request
+# to the server but its upload links needs a token from sign-in, so it may also listen on
+# a robot network: set DISRUPT_PLATFORM_HOST (and DISRUPT_AUTH_PUBLIC_URL, where people
+# reach sign-in, with DISRUPT_AUTH_HOST to listen there). Recordings' bytes go through the
+# server, so MinIO stays on loopback. Ports, passwords and the first admin are set in
+# `.env` beside this file, or the environment; the defaults are for trying it on one
+# computer only.
 name: disrupt-platform
 
 x-minio: &minio-image pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+x-database: &database postgres://${DISRUPT_POSTGRES_USER:-disrupt}:${DISRUPT_POSTGRES_PASSWORD:-disrupt-change-me}@127.0.0.1:${DISRUPT_POSTGRES_PORT:-4893}/${DISRUPT_POSTGRES_DB:-disrupt}
+x-organization: &organization ${DISRUPT_PLATFORM_ORGANIZATION:-org_disrupt}
+x-auth-url: &auth-url ${DISRUPT_AUTH_PUBLIC_URL:-http://127.0.0.1:4894}
 
 services:
   minio:
@@ -63,6 +70,53 @@ services:
         mc admin policy attach local disrupt-platform --user "$$SERVER_KEY" || true
     restart: "no"
 
+  postgres:
+    image: postgres:16
+    network_mode: host
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-p", "${DISRUPT_POSTGRES_PORT:-4893}"]
+    environment:
+      POSTGRES_USER: ${DISRUPT_POSTGRES_USER:-disrupt}
+      POSTGRES_PASSWORD: ${DISRUPT_POSTGRES_PASSWORD:-disrupt-change-me}
+      POSTGRES_DB: ${DISRUPT_POSTGRES_DB:-disrupt}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    mem_limit: 256m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "${DISRUPT_POSTGRES_PORT:-4893}", "-U", "${DISRUPT_POSTGRES_USER:-disrupt}"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Sign-in: people, the organisation and its roles, API keys, the device page, and the
+  # keys the server checks tokens with. Makes the organisation and its first admin from
+  # the environment on its first start; nobody can sign up.
+  auth:
+    build:
+      context: ../..
+      dockerfile: scripts/platform/Dockerfile.auth
+    image: disrupt-platform-auth:dev
+    network_mode: host
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: *database
+      BETTER_AUTH_SECRET: ${DISRUPT_AUTH_SECRET:-disrupt-sign-in-secret-change-me-0123456789}
+      BETTER_AUTH_URL: *auth-url
+      DISRUPT_AUTH_LISTEN: ${DISRUPT_AUTH_HOST:-127.0.0.1}:${DISRUPT_AUTH_PORT:-4894}
+      DISRUPT_PLATFORM_ORGANIZATION: *organization
+      DISRUPT_AUTH_ORGANIZATION_NAME: ${DISRUPT_AUTH_ORGANIZATION_NAME:-Robots}
+      DISRUPT_AUTH_ADMIN_EMAIL: ${DISRUPT_AUTH_ADMIN_EMAIL:-admin@example.com}
+      DISRUPT_AUTH_ADMIN_PASSWORD: ${DISRUPT_AUTH_ADMIN_PASSWORD:-disrupt-change-me}
+    mem_limit: 256m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:${DISRUPT_AUTH_PORT:-4894}/api/auth/jwks').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   server:
     build:
       context: ../..
@@ -72,8 +126,15 @@ services:
     depends_on:
       bucket:
         condition: service_completed_successfully
+      auth:
+        condition: service_healthy
     environment:
-      DISRUPT_PLATFORM_LISTEN: 127.0.0.1:${DISRUPT_PLATFORM_PORT:-4890}
+      DISRUPT_PLATFORM_LISTEN: ${DISRUPT_PLATFORM_HOST:-127.0.0.1}:${DISRUPT_PLATFORM_PORT:-4890}
+      DISRUPT_PLATFORM_DATABASE: *database
+      # Where the server fetches sign-in's keys; people reach sign-in at its public address.
+      DISRUPT_PLATFORM_AUTH: http://127.0.0.1:${DISRUPT_AUTH_PORT:-4894}
+      DISRUPT_PLATFORM_AUTH_PUBLIC: *auth-url
+      DISRUPT_PLATFORM_ORGANIZATION: *organization
       DISRUPT_PLATFORM_DATA: /data
       DISRUPT_PLATFORM_BUCKET: s3://${DISRUPT_PLATFORM_BUCKET_NAME:-recordings}
       AWS_ACCESS_KEY_ID: ${DISRUPT_PLATFORM_S3_KEY:-disrupt-platform}
@@ -93,4 +154,5 @@ services:
 
 volumes:
   minio:
+  postgres:
   server:

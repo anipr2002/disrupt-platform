@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+# The platform's sign-in service (`apps/platform-auth`), bundled into one file so the image
+# carries only what it imports. Build context: the repository's root; only the workspace's
+# manifests and the service are sent (`Dockerfile.auth.dockerignore`).
+FROM node:24.16.0-slim AS build
+WORKDIR /src
+RUN corepack enable
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY apps/platform-auth/package.json apps/platform-auth/
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile --filter @disrupt/platform-auth
+COPY apps/platform-auth apps/platform-auth
+RUN pnpm --filter @disrupt/platform-auth bundle
+
+FROM node:24.16.0-slim
+COPY --from=build /src/apps/platform-auth/dist /app
+USER node
+ENV NODE_ENV=production
+CMD ["node", "/app/main.mjs"]
