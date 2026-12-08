@@ -951,6 +951,20 @@ describe("the live page's items", () => {
     ]).toEqual(["⇧⌘E", "Ctrl+Shift+E"]);
   });
 
+  it("offers to ask the assistant about the range of a recording or a live source while one is chosen", () => {
+    const asking = (change: Partial<LiveShown>) =>
+      items(change).find((item) => item.id === "action:live-ask-range");
+
+    expect(asking({ hasRange: false })).toBeUndefined();
+    expect(asking({ hasRange: true, connected: false })).toBeUndefined();
+    expect(
+      asking({ files: true, playing: false, hasRange: true })?.command,
+    ).toEqual({ kind: "live", does: { kind: "ask-range" } });
+    expect(liveLabels({ files: false, hasRange: true })).toContain(
+      "Ask the assistant about the range",
+    );
+  });
+
   it("offers to play or pause a recording, by Space, and to close it", () => {
     expect(liveLabels({ files: true, playing: false })).toContain("Play");
     expect(liveLabels({ files: true, playing: true })).toContain("Pause");

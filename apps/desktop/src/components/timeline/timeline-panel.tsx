@@ -21,6 +21,7 @@ import {
   elapsedText,
   isClockTime,
 } from "@/lib/live/playback-time";
+import { rangeLength } from "@/lib/timeline/ask-range";
 import { readDensity } from "@/lib/timeline/density";
 import { type Plotted, valueFor } from "@/lib/timeline/envelope";
 import {
@@ -48,6 +49,7 @@ import {
   rangeMs,
   viewOfRange,
 } from "@/lib/timeline/range";
+import type { RangeAction, RangeActionId } from "@/lib/timeline/range-actions";
 import {
   type Arrangement,
   arrange,
@@ -62,7 +64,6 @@ import {
   writeArrangement,
 } from "@/lib/timeline/rows";
 import { elapsedLabel, rulerTicks, tickLabel } from "@/lib/timeline/ruler";
-import { sliceBetween, sliceTracks } from "@/lib/timeline/slice";
 import { askFor, msOf, nsOf, stillGood } from "@/lib/timeline/tracks";
 import {
   clampView,
@@ -70,7 +71,6 @@ import {
   fitAll,
   type Limits,
   panBy,
-  type Range,
   reveal,
   timeAt,
   type View,
@@ -78,11 +78,9 @@ import {
   xAt,
   zoomAround,
 } from "@/lib/timeline/view";
-import { askAbout } from "@/lib/workbench/assistant-slice";
 import type { SourceKind } from "@/panels/context";
 import type { Dropped } from "@/panels/describe";
 import { levelLook, levelWords } from "@/panels/ros-out/rows";
-import { AskSparkleIcon } from "../icons/ask-sparkle";
 import { MoreIcon } from "../icons/bulk/more";
 import { XIcon } from "../icons/bulk/x";
 import { SlotBadge } from "../live/compare-popover";
@@ -113,6 +111,7 @@ import {
 } from "./draw";
 import { type Anchor, EventCard, EventsList } from "./event-card";
 import { imageOf } from "./film-pictures";
+import { RangeMenu } from "./range-menu";
 
 /** One track's row. */
 export const ROW_HEIGHT = 28;
@@ -180,10 +179,12 @@ export interface Shown {
  * and End or "Back to live" returns. Cmd or Ctrl and scroll, or a pinch, zooms around
  * the pointer; a sideways swipe pans; = and - zoom around the playhead, 0 shows it all.
  *
- * For recordings, dragging along the ruler chooses a range, drawn across every track,
- * and pressing near either of its ends takes hold of that end; pressing the ruler
- * without dragging seeks. With the tracks in focus, Z zooms to the range, Command-C
- * copies its times and Escape lets it go.
+ * Dragging along the ruler, or Shift-dragging anywhere on the tracks, chooses a range,
+ * drawn across every track, and pressing near either of its ends on the ruler takes
+ * hold of that end; pressing the ruler without dragging seeks. With the tracks in
+ * focus, Z zooms to the range, Command-C copies its times and Escape lets it go. A
+ * recording's range is said on the playback bar, a live source's above the names, each
+ * with the range's menu.
  *
  * Pressing a track's name selects it, outlined in indigo across the tracks; the arrows
  * move the selection, and Enter, a right click or the row's button opens what can be
@@ -207,10 +208,12 @@ export function TimelinePanel({
   onOpen,
   link,
   plotted,
-  sourceName,
   mac = true,
   rangeRef,
   onRange,
+  hasRange = false,
+  rangeActions = [],
+  onRangeAction = () => {},
   zoomToRangeRef,
   events,
   compared = NONE_COMPARED,
@@ -244,14 +247,17 @@ export function TimelinePanel({
   link: DataLink;
   /** Every path a Plot on the dashboard draws, in its colour. */
   plotted: readonly Plotted[];
-  /** What the source is called, as the assistant is told about a slice of it. */
-  sourceName?: string;
   /** Whether Command (else Control) is the key held with others. */
   mac?: boolean;
-  /** The range chosen, read every frame; a recording's only. */
+  /** The range chosen, read every frame. */
   rangeRef?: React.RefObject<RangeNs | null>;
   /** A range chosen or let go; `settled` once the drag that chose it ends. */
   onRange?: (range: RangeNs | null, settled: boolean) => void;
+  /** Whether there is a range, so a live source's says what it is above the names. */
+  hasRange?: boolean;
+  /** What the range's menu offers, and what each does, for a live source's range. */
+  rangeActions?: readonly RangeAction[];
+  onRangeAction?: (id: RangeActionId) => void;
   /** Set to ask the tracks to show the range; cleared once they do. */
   zoomToRangeRef?: React.RefObject<boolean>;
   /** The recording's events, drawn on a row above the tracks; none for a live source. */
@@ -433,6 +439,8 @@ export function TimelinePanel({
 
   // ── Where the timeline looks, and the moment ─────────────────────────────────
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  /** A live source's range length in words, written as it is dragged. */
+  const rangeLengthRef = useRef<HTMLSpanElement>(null);
   const viewMs = useRef<View | null>(null);
   const following = useRef(true);
   const originRef = useRef<bigint | null>(null);
@@ -836,7 +844,6 @@ export function TimelinePanel({
         origin,
         playheadMs: head,
         film: filmRef.current,
-        slice: markingRef.current ?? sliceRef.current,
         range: ranged,
         slideMs: slideRef.current,
         hover:
@@ -866,6 +873,10 @@ export function TimelinePanel({
         ? `${ranged.startMs.toFixed(3)}-${ranged.endMs.toFixed(3)}`
         : "";
       if (canvas.dataset.range !== rangeText) canvas.dataset.range = rangeText;
+      // A live source's range in words, as it is dragged.
+      const length = range ? rangeLength(range).slice(0, -2) : "";
+      const words = rangeLengthRef.current;
+      if (words && words.textContent !== length) words.textContent = length;
       const eventsText = drawnEvents
         .map(
           (e, i) =>
@@ -1002,7 +1013,7 @@ export function TimelinePanel({
      * On the tracks it scrubs; on the ruler it chooses a range, or moves one end; on
      * the events row it chooses the event under it.
      */
-    kind: "scrub" | "ruler" | "from" | "to" | "event" | "slide";
+    kind: "scrub" | "ruler" | "mark" | "from" | "to" | "event" | "slide";
     x: number;
     moved: boolean;
     /** Where a press on the ruler began, in ms from the origin. */
@@ -1015,7 +1026,7 @@ export function TimelinePanel({
   ): "scrub" | "ruler" | "from" | "to" | "event" | "slide" => {
     const canvas = canvasRef.current;
     const view = viewMs.current;
-    if (live || !onRange || !canvas || !view) return "scrub";
+    if (!onRange || !canvas || !view) return "scrub";
     const box = canvas.getBoundingClientRect();
     if (clientY - box.top >= tracksTop) {
       // The compared recording's tracks slide it, as Foxglove's source bars do.
@@ -1065,62 +1076,19 @@ export function TimelinePanel({
     const to = nsAtMs(draggedMs(view, box.width, clientX - box.left), origin);
     const range = rangeRef?.current;
     const from =
-      press.kind === "ruler" || !range
+      press.kind === "ruler" || press.kind === "mark" || !range
         ? nsAtMs(press.atMs, origin)
         : press.kind === "from"
           ? range.toNs
           : range.fromNs;
-    return rangeBetween(from, to, list.fromNs, list.toNs);
-  };
-  /** Where a Shift-drag began, and the slice it marks so far, drawn each frame. */
-  const markAnchor = useRef<number | null>(null);
-  const markingRef = useRef<Range | null>(null);
-  const [slice, setSlice] = useState<Range | null>(null);
-  const sliceRef = useRef<Range | null>(null);
-  sliceRef.current = slice;
-  const [sliceProblem, setSliceProblem] = useState<string | null>(null);
-  // Another source's slice is not this one's.
-  useEffect(() => {
-    void sourceKey;
-    setSlice(null);
-  }, [sourceKey]);
-  /**
-   * Hands the slice to the assistant with what each topic did over it, counted by the
-   * timeline processor as one column of exactly that stretch.
-   */
-  const askAboutSlice = () => {
-    const marked = sliceRef.current;
-    const origin = originRef.current;
-    const list = listingRef.current;
-    if (!marked || origin === null || !list || sourceName === undefined) return;
-    const fromNs = nsOf(marked.startMs, origin);
-    const toNs = nsOf(marked.endMs, origin);
-    const counted = list.tracks.slice(0, MOST_SLICE_TRACKS);
-    setSliceProblem(null);
-    data
-      .ask("timeline", {
-        what: "density",
-        from_ns: fromNs.toString(),
-        to_ns: toNs.toString(),
-        columns: 1,
-        topics: counted.map((t) => t.topic),
-      })
-      .then((body) => {
-        if (!(body instanceof ArrayBuffer)) return;
-        askAbout({
-          source: sourceName,
-          t0Ns: fromNs,
-          t1Ns: toNs,
-          from: timeText(marked.startMs, origin, live, shape, clocked),
-          to: timeText(marked.endMs, origin, live, shape, clocked),
-          duration: sliceLength(marked),
-          readings: [],
-          tracks: sliceTracks(counted, readDensity(body), fromNs, toNs),
-        });
-      })
-      .catch((error: unknown) =>
-        setSliceProblem(error instanceof Error ? error.message : String(error)),
-      );
+    // A live source's range may reach now, which its listing last said a moment ago.
+    const end = live ? nsAtMs(nowMs(), origin) : list.toNs;
+    return rangeBetween(
+      from,
+      to,
+      list.fromNs,
+      end > list.toNs ? end : list.toNs,
+    );
   };
   const timeAtX = (clientX: number): number | null => {
     const canvas = canvasRef.current;
@@ -1176,12 +1144,6 @@ export function TimelinePanel({
   }, [limits, setView]);
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === "Escape" && sliceRef.current) {
-      setSlice(null);
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
     const view = viewMs.current;
     const bounds = limits();
     if (!view || !bounds) return;
@@ -1330,16 +1292,38 @@ export function TimelinePanel({
             className="flex shrink-0 items-center gap-2 px-4 text-xs text-zinc-500"
             style={{ height: RULER_HEIGHT }}
           >
-            {slice && originRef.current !== null ? (
-              <SliceBar
-                slice={slice}
-                text={(ms) =>
-                  timeText(ms, originRef.current ?? 0n, live, shape, clocked)
-                }
-                problem={sliceProblem}
-                onAsk={sourceName === undefined ? undefined : askAboutSlice}
-                onClear={() => setSlice(null)}
-              />
+            {live && hasRange ? (
+              <div
+                data-testid="timeline-range"
+                className="-ml-1 flex min-w-0 flex-1 items-center gap-0.5"
+              >
+                <span className="mr-1 ml-1 shrink-0 whitespace-nowrap">
+                  Range{" "}
+                  <span
+                    ref={rangeLengthRef}
+                    data-testid="timeline-range-length"
+                    className={`text-zinc-900 ${NUMBER}`}
+                  />{" "}
+                  s
+                </span>
+                <RangeMenu
+                  actions={rangeActions}
+                  onAction={onRangeAction}
+                  testId="timeline-range"
+                  side="bottom"
+                />
+                <button
+                  type="button"
+                  data-testid="timeline-range-clear"
+                  aria-label="Let the range go"
+                  aria-keyshortcuts="Escape"
+                  title="Let the range go (Esc on the tracks)"
+                  onClick={() => onRange?.(null, true)}
+                  className={ICON_BUTTON}
+                >
+                  <XIcon className="size-3.5" />
+                </button>
+              </div>
             ) : (
               <span>
                 <span className={`text-zinc-900 ${NUMBER}`}>{shownCount}</span>{" "}
@@ -1516,19 +1500,17 @@ export function TimelinePanel({
           ref={canvasRef}
           data-testid="timeline-canvas"
           tabIndex={0}
-          aria-label="Tracks: press or drag to move the playhead, or drag along the ruler to choose a range; = and - zoom, 0 shows everything, Z shows the range"
+          aria-label="Tracks: press or drag to move the playhead, or drag along the ruler or Shift-drag to choose a range; = and - zoom, 0 shows everything, Z shows the range"
           onKeyDown={onKeyDown}
           onPointerDown={(event) => {
             event.currentTarget.setPointerCapture(event.pointerId);
             const ms = timeAtX(event.clientX);
-            // Shift-dragging marks a slice to ask about, and leaves the playhead be.
-            if (event.shiftKey && ms !== null) {
-              event.preventDefault();
-              markAnchor.current = ms;
-              markingRef.current = null;
-              return;
-            }
-            const kind = pressAt(event.clientX, event.clientY);
+            // Shift-dragging anywhere chooses a range, and leaves the playhead be.
+            const kind =
+              event.shiftKey && onRange
+                ? "mark"
+                : pressAt(event.clientX, event.clientY);
+            if (kind === "mark") event.preventDefault();
             pressRef.current = {
               kind,
               x: event.clientX,
@@ -1539,19 +1521,6 @@ export function TimelinePanel({
           }}
           onPointerMove={(event) => {
             hoverRef.current = timeAtX(event.clientX);
-            const anchor = markAnchor.current;
-            if (anchor !== null && event.buttons === 1) {
-              const ms = timeAtX(event.clientX);
-              const view = viewMs.current;
-              const box = event.currentTarget.getBoundingClientRect();
-              if (ms !== null && view)
-                markingRef.current = sliceBetween(
-                  anchor,
-                  ms,
-                  (view.spanMs / box.width) * DRAG_THRESHOLD_PX,
-                );
-              return;
-            }
             const press = pressRef.current;
             if (event.buttons === 0) {
               askSaid(event.clientX, event.clientY);
@@ -1589,24 +1558,6 @@ export function TimelinePanel({
           onPointerUp={() => {
             const press = pressRef.current;
             pressRef.current = null;
-            if (markAnchor.current !== null) {
-              markAnchor.current = null;
-              const marked = markingRef.current;
-              markingRef.current = null;
-              // A Shift-press with no drag lets go of the slice.
-              setSlice(marked);
-              setSliceProblem(null);
-              const canvas = canvasRef.current;
-              if (canvas) {
-                canvas.dataset.sliceFromMs = marked
-                  ? marked.startMs.toFixed(3)
-                  : "";
-                canvas.dataset.sliceToMs = marked
-                  ? marked.endMs.toFixed(3)
-                  : "";
-              }
-              return;
-            }
             if (!press || press.kind === "scrub") return;
             if (press.kind === "slide") {
               const other = compared[0];
@@ -1622,9 +1573,11 @@ export function TimelinePanel({
               if (chosen) onSelectEvent?.(chosen);
               return;
             }
-            // A press on the ruler that did not drag seeks, as one on the tracks does.
-            if (!press.moved) seekTo(press.atMs);
-            else onRange?.(rangeRef?.current ?? null, true);
+            // A press on the ruler that did not drag seeks, as one on the tracks does;
+            // a Shift-press that did not drag does nothing.
+            if (!press.moved) {
+              if (press.kind !== "mark") seekTo(press.atMs);
+            } else onRange?.(rangeRef?.current ?? null, true);
           }}
           onPointerLeave={() => {
             hoverRef.current = null;
@@ -1977,73 +1930,4 @@ function markGaps(
           ? "reading-logs"
           : "messages";
   });
-}
-
-/** The most topics a slice handed to the assistant says what they did. */
-const MOST_SLICE_TRACKS = 200;
-
-/** A slice's length, in seconds to the millisecond. */
-function sliceLength(slice: Range): string {
-  return `${((slice.endMs - slice.startMs) / 1000).toFixed(3)} s`;
-}
-
-/**
- * The slice Shift-dragged on the tracks, where the count of topics was: its length and
- * ends, asking the assistant about it, and letting it go (also Escape).
- */
-function SliceBar({
-  slice,
-  text,
-  problem,
-  onAsk,
-  onClear,
-}: {
-  slice: Range;
-  /** Writes a time as the ruler's pointer does. */
-  text: (ms: number) => string;
-  problem: string | null;
-  /** Absent where the source cannot be named to the assistant. */
-  onAsk?: () => void;
-  onClear: () => void;
-}) {
-  const length = sliceLength(slice);
-  return (
-    <div
-      data-testid="timeline-slice"
-      title={`${text(slice.startMs)} to ${text(slice.endMs)}${problem ? `. ${problem}` : ""}`}
-      className="-ml-1 flex min-w-0 flex-1 items-center gap-1.5"
-    >
-      <span className="shrink-0 text-zinc-500">
-        <span
-          data-testid="timeline-slice-length"
-          className={`text-zinc-900 ${NUMBER}`}
-        >
-          {length.slice(0, -2)}
-        </span>{" "}
-        s
-      </span>
-      {onAsk && (
-        <button
-          type="button"
-          data-testid="timeline-ask"
-          title="Ask the assistant about this slice, with what each topic did over it"
-          onClick={onAsk}
-          className={`${PILL_BUTTON} h-6 gap-1 px-2 text-xs text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900`}
-        >
-          <AskSparkleIcon className="size-3.5 text-zinc-400" />
-          Ask the assistant
-        </button>
-      )}
-      {problem && <span className="truncate text-red-600">{problem}</span>}
-      <button
-        type="button"
-        aria-label="Let go of the slice"
-        title="Let go of the slice (Esc)"
-        onClick={onClear}
-        className={`relative ml-auto grid size-6 shrink-0 place-items-center rounded-full text-zinc-400 after:absolute after:-inset-1 hover:bg-zinc-100 hover:text-zinc-700 ${FOCUS}`}
-      >
-        <XIcon className="size-3" />
-      </button>
-    </div>
-  );
 }

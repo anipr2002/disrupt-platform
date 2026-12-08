@@ -616,46 +616,124 @@ test.describe("on a live source", () => {
       await proxy.cut();
     }
   });
+
+  test("Shift-dragging on a live source's tracks chooses a range, said above the names, whose menu asks the assistant", async ({
+    page,
+  }) => {
+    const proxy = await BridgeProxy.start();
+    try {
+      await connectBridge(page, proxy.url);
+      const toggle = page.getByTestId("timeline-toggle");
+      if ((await toggle.getAttribute("aria-expanded")) !== "true")
+        await toggle.click();
+      await expect(page.getByTestId("timeline-row").first()).toBeVisible({
+        timeout: 10_000,
+      });
+      const canvas = page.getByTestId("timeline-canvas");
+      await expect(canvas).toHaveAttribute("data-answers", /^[1-9]/, {
+        timeout: 10_000,
+      });
+      // Some seconds of the bridge to choose from.
+      await page.waitForTimeout(3_000);
+      const box = await canvas.boundingBox();
+      if (!box) throw new Error("the tracks are not on screen");
+      const y = box.y + box.height / 2;
+      const at = Math.round(box.x + box.width * 0.6);
+      const to = Math.round(box.x + box.width * 0.9);
+      await page.mouse.move(at, y);
+      await page.keyboard.down("Shift");
+      await page.mouse.down();
+      await page.mouse.move(to, y, { steps: 8 });
+      await page.mouse.up();
+      await page.keyboard.up("Shift");
+
+      // Drawn on the tracks, and said above the names with its length, the plots left
+      // following now.
+      const range = page.getByTestId("timeline-range");
+      await expect(range).toBeVisible();
+      const drawn = await rangeShown(canvas);
+      if (!drawn) throw new Error("no range drawn");
+      await expect(range.getByTestId("timeline-range-length")).toHaveText(
+        ((drawn.toMs - drawn.fromMs) / 1000).toFixed(3),
+      );
+      await expect(page.getByTestId("timeline-live")).toHaveCount(0);
+
+      // Its menu has no event or export, which need a recording.
+      await range.getByTestId("timeline-range-menu").click();
+      await expect(
+        page.locator('[data-testid^="timeline-range-"][role="menuitem"]'),
+      ).toHaveText([
+        /Zoom the tracks to it/,
+        /Copy its start and end/,
+        "Ask the assistant about it",
+      ]);
+      await page.screenshot({ path: "test-results/timeline-live-range.png" });
+      await page.getByTestId("timeline-range-ask").click();
+      const assistant = page.getByTestId("assistant");
+      await expect(
+        assistant
+          .getByRole("list", { name: "Slices to ask about" })
+          .getByTestId("assistant-slice"),
+      ).toContainText("live ROS source");
+
+      // The close button lets it go.
+      await range.getByTestId("timeline-range-clear").click();
+      await expect(range).toHaveCount(0);
+      expect(await rangeShown(canvas)).toBeNull();
+    } finally {
+      await proxy.cut();
+    }
+  });
 });
 
-test("a slice Shift-dragged on the tracks is asked about, with what each topic did over it", async ({
+test("Shift-dragging on the tracks chooses the range, and the assistant is asked about it from the range's menu, with what each topic did over it", async ({
   page,
 }) => {
-  const canvas = await openTimeline(page, "slice");
-  await page
-    .getByTestId("playback-bar")
-    .waitFor()
-    .catch(() => {});
+  const canvas = await openTimeline(page, "ask");
+  await pause(page);
+  const before = await playbackMs(page);
 
   // Shift-dragged from 6 s to 11 s across the tracks, over the dropout of /steady.
   const box = await canvas.boundingBox();
   if (!box) throw new Error("the tracks are not on screen");
   const y = box.y + box.height / 2;
-  await page.mouse.move(await xOf(canvas, 6_000), y);
+  const at = Math.round(await xOf(canvas, 6_000));
+  const to = Math.round(await xOf(canvas, 11_000));
+  const fromMs = Math.round(await msAt(canvas, at));
+  const toMs = Math.round(await msAt(canvas, to));
+  await page.mouse.move(at, y);
   await page.keyboard.down("Shift");
   await page.mouse.down();
-  await page.mouse.move(await xOf(canvas, 11_000), y, { steps: 8 });
+  await page.mouse.move(to, y, { steps: 8 });
   await page.mouse.up();
   await page.keyboard.up("Shift");
 
-  // Drawn on the tracks and said above the names, to the millisecond.
-  const from = Number(await canvas.getAttribute("data-slice-from-ms"));
-  const to = Number(await canvas.getAttribute("data-slice-to-ms"));
-  expect(from).toBeCloseTo(6_000, -2);
-  expect(to).toBeCloseTo(11_000, -2);
-  const bar = page.getByTestId("timeline-slice");
-  await expect(bar.getByTestId("timeline-slice-length")).toHaveText(
-    ((to - from) / 1000).toFixed(3),
+  // The range, drawn on the tracks and said on the bar to the millisecond; the
+  // playhead stays where it was.
+  await expect.poll(() => rangeShown(canvas)).toEqual({ fromMs, toMs });
+  await expect(page.getByTestId("playback-range-length")).toHaveText(
+    ((toMs - fromMs) / 1000).toFixed(3),
   );
+  expect(await playbackMs(page)).toBe(before);
 
-  // Handed over, the assistant opens with it, and the question goes with its block.
-  await bar.getByTestId("timeline-ask").click();
+  // Handed over from the range's menu, next to Export, the assistant opens with it,
+  // and the question goes with its block.
+  await page.getByTestId("playback-range-menu").click();
+  const items = page.locator('[data-testid^="playback-range-"][role="menuitem"]');
+  await expect(items).toHaveText([
+    /Zoom the tracks to it/,
+    /Copy its start and end/,
+    /Mark it as an event/,
+    /Export it to a new file/,
+    "Ask the assistant about it",
+  ]);
+  await page.getByTestId("playback-range-ask").click();
   const assistant = page.getByTestId("assistant");
   await expect(assistant).toBeVisible();
   const chip = assistant
     .getByRole("list", { name: "Slices to ask about" })
     .getByTestId("assistant-slice");
-  await expect(chip).toContainText("slice.mcap");
+  await expect(chip).toContainText("ask.mcap");
   await assistant.getByTestId("assistant-input").fill("Why did /steady stop?");
   await assistant.getByTestId("assistant-input").press("Enter");
   await expect(assistant.getByTestId("assistant-said").last()).toHaveText(
@@ -665,17 +743,18 @@ test("a slice Shift-dragged on the tracks is asked about, with what each topic d
     assistant
       .getByRole("list", { name: "Slices asked about" })
       .getByTestId("assistant-slice"),
-  ).toContainText("slice.mcap");
+  ).toContainText("ask.mcap");
   // What it was told of /steady: half its 100 Hz over 5 s, and quiet through the dropout.
   await expect(assistant.getByTestId("assistant-answer").last()).toContainText(
     /Told: \/steady \(demo\.Steady\): 2\d\d messages, [\d.]+ Hz, quiet once, 2\.\d{3} s in all/,
   );
-  await page.screenshot({ path: "test-results/timeline-slice.png" });
+  await page.screenshot({ path: "test-results/timeline-range-ask.png" });
 
-  // Escape on the tracks lets the slice go.
+  // Escape on the tracks lets the range go.
   await canvas.focus();
   await page.keyboard.press("Escape");
-  await expect(bar).toHaveCount(0);
+  await expect(page.getByTestId("playback-range")).toHaveCount(0);
+  expect(await rangeShown(canvas)).toBeNull();
 });
 
 /** The range the tracks draw, in ms from the start, or null for none. */

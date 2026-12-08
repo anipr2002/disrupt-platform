@@ -17,26 +17,19 @@ import { rangeEndKey } from "@/lib/timeline/keys";
 import {
   endingAt,
   type RangeNs,
-  rangeCopy,
   rangeWords,
   startingAt,
 } from "@/lib/timeline/range";
+import type { RangeAction, RangeActionId } from "@/lib/timeline/range-actions";
 import { ArrowLeft2Icon } from "../icons/bulk/arrow-left-2";
 import { ArrowRight2Icon } from "../icons/bulk/arrow-right-2";
-import { MoreIcon } from "../icons/bulk/more";
 import { PauseIcon } from "../icons/bulk/pause";
 import { PlayIcon } from "../icons/bulk/play";
 import { RectangleRepeatIcon } from "../icons/bulk/rectangle-repeat";
 import { XIcon } from "../icons/bulk/x";
+import { RangeMenu } from "../timeline/range-menu";
 import type { Shown } from "../timeline/timeline-panel";
 import type { View } from "../trace-panel/view";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
-} from "../ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -89,8 +82,9 @@ function typing(target: EventTarget | null): boolean {
  * start and end a range at the playhead, as an editor's in and out points.
  *
  * A range is drawn on the track, with its exact start, end and length beside it, and
- * playback is held to it: Play plays it, and Loop loops it. Its menu zooms the tracks
- * to it, copies its times, marks it as an event and exports it to a new MCAP file.
+ * playback is held to it: Play plays it, and Loop loops it. Its menu is the range's
+ * (`lib/timeline/range-actions.ts`): zoom the tracks to it, copy its times, mark it as
+ * an event, export it to a new MCAP file, ask the assistant about it.
  *
  * The clock is run here between the engine's answers and drawn outside React, every
  * frame; only a change made by a person reaches React.
@@ -106,12 +100,10 @@ export function PlaybackBar({
   rangeRef,
   hasRange = false,
   onRange,
-  onZoomToRange,
-  mac = true,
+  rangeActions = [],
+  onRangeAction = () => {},
   events = [],
   eventColor,
-  onMarkEvent,
-  onExport,
   rangeElementRef,
 }: {
   link: DataLink;
@@ -131,17 +123,12 @@ export function PlaybackBar({
   hasRange?: boolean;
   /** A range set with I or O, or let go. */
   onRange?: (range: RangeNs | null, settled: boolean) => void;
-  /** Shows the range on the timeline's tracks, opening it if need be. */
-  onZoomToRange?: () => void;
-  /** Whether Command (else Control) is the key held with others. */
-  mac?: boolean;
+  /** What the range's menu offers, and what each does. */
+  rangeActions?: readonly RangeAction[];
+  onRangeAction?: (id: RangeActionId) => void;
   /** The recording's events, marked above the track as Foxglove marks them. */
   events?: readonly TimelineEvent[];
   eventColor?: (event: TimelineEvent) => string;
-  /** Marks an event over the range. */
-  onMarkEvent?: () => void;
-  /** Opens the export of the range to a new MCAP file. */
-  onExport?: () => void;
   /** Set to the range's words and buttons, which the export floats over. */
   rangeElementRef?: React.RefObject<HTMLDivElement | null>;
 }) {
@@ -562,59 +549,11 @@ export function PlaybackBar({
             />
             {shape === "s" && " s"}
           </span>
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              data-testid="playback-range-menu"
-              aria-label="What to do with the range"
-              className={ICON_BUTTON}
-            >
-              <MoreIcon className="size-4" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" side="top">
-              <DropdownMenuItem
-                data-testid="playback-range-zoom"
-                onClick={onZoomToRange}
-              >
-                Zoom the tracks to it
-                <DropdownMenuShortcut>Z</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                data-testid="playback-range-copy"
-                onClick={() => {
-                  const range = rangeRef?.current;
-                  if (range)
-                    void navigator.clipboard
-                      ?.writeText(rangeCopy(range))
-                      .catch(() => {});
-                }}
-              >
-                Copy its start and end
-                <DropdownMenuShortcut>
-                  {mac ? "⌘C" : "Ctrl+C"}
-                </DropdownMenuShortcut>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                data-testid="playback-range-event"
-                onClick={onMarkEvent}
-              >
-                Mark it as an event
-                <DropdownMenuShortcut>
-                  {mac ? "⌘E" : "Ctrl+E"}
-                </DropdownMenuShortcut>
-              </DropdownMenuItem>
-              {onExport && (
-                <DropdownMenuItem
-                  data-testid="playback-range-export"
-                  onClick={onExport}
-                >
-                  Export it to a new file
-                  <DropdownMenuShortcut>
-                    {mac ? "⇧⌘E" : "Ctrl+Shift+E"}
-                  </DropdownMenuShortcut>
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <RangeMenu
+            actions={rangeActions}
+            onAction={onRangeAction}
+            testId="playback-range"
+          />
           <button
             type="button"
             data-testid="playback-range-clear"

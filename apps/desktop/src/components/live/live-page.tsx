@@ -9,6 +9,7 @@ import { connectionOf } from "@/lib/live/connection";
 import { canAct, stopSource } from "@/lib/live/panel-act";
 import { SourceSession } from "@/lib/live/panel-data";
 import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
+import { sliceOfRange } from "@/lib/timeline/ask-range";
 import type { Plotted } from "@/lib/timeline/envelope";
 import {
   eventColors,
@@ -19,7 +20,9 @@ import {
 } from "@/lib/timeline/events";
 import { exportableTopics } from "@/lib/timeline/export";
 import { isEventKey, isExportKey, isTimelineKey } from "@/lib/timeline/keys";
-import type { RangeNs } from "@/lib/timeline/range";
+import { type RangeNs, rangeCopy } from "@/lib/timeline/range";
+import { type RangeActionId, rangeActions } from "@/lib/timeline/range-actions";
+import { askAbout } from "@/lib/workbench/assistant-slice";
 import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
 import {
@@ -207,11 +210,13 @@ export function LivePage({
   const rangeRef = useRef<RangeNs | null>(null);
   const [hasRange, setHasRange] = useState(false);
   const zoomToRangeRef = useRef(false);
+  const recordingKind = status.kind === "files";
   const putRange = useCallback(
     (next: RangeNs | null, settled: boolean) => {
       rangeRef.current = next;
       setHasRange(next !== null);
-      if (!settled) return;
+      // A live source's range is the page's alone: nothing plays.
+      if (!settled || !recordingKind) return;
       // Playback is held to it, in the engine, so it plays and loops just that.
       link
         .playback({ rangeNs: next ? [next.fromNs, next.toNs] : null })
@@ -224,8 +229,15 @@ export function LivePage({
           onError(error instanceof Error ? error.message : String(error)),
         );
     },
-    [link, session, onPlayback, onError],
+    [link, session, onPlayback, onError, recordingKind],
   );
+  // A live source starts with no range.
+  useEffect(() => {
+    void key;
+    if (recordingKind) return;
+    rangeRef.current = null;
+    setHasRange(false);
+  }, [key, recordingKind]);
   // Each source starts with the range its engine holds: none when just opened, the
   // one chosen before when the page was loaded again.
   const rangeOf = useRef<string | null>(null);
@@ -391,6 +403,68 @@ export function LivePage({
   );
   const eventColor = useMemo(() => eventColors(events), [events]);
 
+  // ── What the range's menu does ──────────────────────────────────────────────────
+  const title = sourceTitle(status.kind, key);
+  const sourceName = recordingKind
+    ? `${title}, a recording`
+    : `${title}, a live ROS source`;
+  const actions = useMemo(
+    () => rangeActions({ recording: recordingKind, assistant: true }, mac),
+    [recordingKind, mac],
+  );
+  const recordedEnds = status.playback
+    ? { startNs: status.playback.startNs, endNs: status.playback.endNs }
+    : null;
+  const recordedStart = recordedEnds?.startNs;
+  const recordedEnd = recordedEnds?.endNs;
+  /** Hands the range to the assistant, with what each topic did over it. */
+  const askAboutRange = useCallback(() => {
+    const range = rangeRef.current;
+    if (!range) return;
+    const data = session.panel("range-ask");
+    sliceOfRange(
+      (processor, body) => data.ask(processor, body),
+      range,
+      sourceName,
+      recordingKind && recordedStart !== undefined && recordedEnd !== undefined
+        ? { startNs: recordedStart, endNs: recordedEnd }
+        : null,
+    )
+      .then((slice) => {
+        askAbout(slice);
+      })
+      .catch(fail)
+      .finally(() => data.dispose());
+  }, [session, sourceName, recordingKind, recordedStart, recordedEnd, fail]);
+  const onRangeAction = useCallback(
+    (id: RangeActionId) => {
+      switch (id) {
+        case "zoom":
+          zoomToRangeRef.current = true;
+          keepTimeline((was) => ({ ...was, open: true }));
+          break;
+        case "copy": {
+          const range = rangeRef.current;
+          if (range)
+            void navigator.clipboard
+              ?.writeText(rangeCopy(range))
+              .catch(() => {});
+          break;
+        }
+        case "event":
+          markEvent();
+          break;
+        case "export":
+          openExport();
+          break;
+        case "ask":
+          askAboutRange();
+          break;
+      }
+    },
+    [keepTimeline, markEvent, openExport, askAboutRange],
+  );
+
   const dashboard = useRef<SourceDashboardHandle>(null);
   const [controls, setControls] = useState<HTMLElement | null>(null);
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
@@ -449,7 +523,6 @@ export function LivePage({
       clearInterval(timer);
     };
   }, [link, live]);
-  const title = sourceTitle(status.kind, key);
   const playing = status.playback ? status.playback.playing : null;
   useEffect(() => {
     onShown?.({
@@ -461,7 +534,7 @@ export function LivePage({
       topicsShown: topicsOpen,
       problemsShown: problemsOpen,
       playing,
-      hasRange: files && hasRange,
+      hasRange,
     });
   }, [
     hasRange,
@@ -510,6 +583,9 @@ export function LivePage({
           break;
         case "export-range":
           openExport();
+          break;
+        case "ask-range":
+          askAboutRange();
           break;
         case "stop":
           stopSource(link).catch(() => {});
@@ -744,14 +820,12 @@ export function LivePage({
                 onOpen={(dropped) => dashboard.current?.openDropped(dropped)}
                 link={link}
                 plotted={plotted}
-                sourceName={
-                  files
-                    ? `${title}, a recording`
-                    : `${title}, a live ROS source`
-                }
                 mac={mac}
-                rangeRef={files ? rangeRef : undefined}
-                onRange={files ? putRange : undefined}
+                rangeRef={rangeRef}
+                onRange={putRange}
+                hasRange={hasRange}
+                rangeActions={actions}
+                onRangeAction={onRangeAction}
                 zoomToRangeRef={zoomToRangeRef}
                 events={files ? events : undefined}
                 compared={compared}
@@ -775,18 +849,13 @@ export function LivePage({
                 pointerRef={pointerRef}
                 onChanged={onPlayback}
                 onError={onError}
-                mac={mac}
                 rangeRef={rangeRef}
                 hasRange={hasRange}
                 onRange={putRange}
-                onZoomToRange={() => {
-                  zoomToRangeRef.current = true;
-                  keepTimeline((was) => ({ ...was, open: true }));
-                }}
+                rangeActions={actions}
+                onRangeAction={onRangeAction}
                 events={events}
                 eventColor={eventColor}
-                onMarkEvent={markEvent}
-                onExport={openExport}
                 rangeElementRef={rangeElementRef}
               />
             )}

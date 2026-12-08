@@ -60,6 +60,7 @@ export type LiveCommand =
   | { kind: "toggle-problems" }
   | { kind: "play-pause" }
   | { kind: "export-range" }
+  | { kind: "ask-range" }
   | { kind: "stop" }
   | { kind: "close" };
 
@@ -79,7 +80,7 @@ export interface LiveShown {
   problemsShown: boolean | null;
   /** For a recording: whether it plays. */
   playing: boolean | null;
-  /** For a recording: whether a range is chosen on it, to export. */
+  /** Whether a range is chosen on it, to export (a recording's) or ask about. */
   hasRange?: boolean;
 }
 
@@ -288,6 +289,15 @@ function liveActions(state: PaletteState): PaletteItem[] {
           shortcut: mac ? "⇧⌘E" : "Ctrl+Shift+E",
           keywords: "trim save copy mcap file download topics",
         },
+      ),
+    );
+  if (live.connected && live.hasRange)
+    items.push(
+      action(
+        "live-ask-range",
+        "Ask the assistant about the range",
+        does({ kind: "ask-range" }),
+        { keywords: "slice question claude codex agent explain why" },
       ),
     );
   items.push(
