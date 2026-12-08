@@ -192,3 +192,95 @@ export function listingCount(listing: PlatformListing): string {
   if (n >= listing.most) return `The newest ${n} recordings`;
   return n === 1 ? "1 recording" : `${n} recordings`;
 }
+
+/**
+ * Where the app stands with a server's sign-in, as the engine says (`platform_account`).
+ * The engine holds whatever proves who is signed in; this window only hears who.
+ */
+export type PlatformStanding =
+  /** The server has no sign-in, so it answers only programs on its own computer. */
+  | { state: "open" }
+  | { state: "signed_out"; problem: string | null }
+  /** A code waits to be typed on the sign-in service's page. */
+  | { state: "waiting"; code: string; page: string; expiresIn: number }
+  | {
+      state: "signed_in";
+      role: string;
+      email: string | null;
+      name: string | null;
+      problem: string | null;
+    };
+
+/** What a server's sign-in is asked through, each answering where the app then stands. */
+export interface PlatformAccountCalls {
+  standing: (server: string) => Promise<PlatformStanding>;
+  /** Asks the server's sign-in for a code to type, or the one already waiting. */
+  signIn: (server: string) => Promise<PlatformStanding>;
+  /** Ends the session, or stops waiting for a code. */
+  signOut: (server: string) => Promise<PlatformStanding>;
+  /** Opens the waiting code's page in the system's browser. */
+  openPage: (server: string) => Promise<PlatformStanding>;
+}
+
+const textOrNull = (value: unknown): string | null =>
+  typeof value === "string" ? value : null;
+
+/** The standing the engine sent; signed out when it is not one this window knows. */
+export function readStanding(wire: unknown): PlatformStanding {
+  const standing = isRecord(wire) ? wire : {};
+  switch (standing.state) {
+    case "open":
+      return { state: "open" };
+    case "waiting":
+      if (
+        typeof standing.code === "string" &&
+        typeof standing.page === "string"
+      )
+        return {
+          state: "waiting",
+          code: standing.code,
+          page: standing.page,
+          expiresIn:
+            typeof standing.expires_in === "number" ? standing.expires_in : 0,
+        };
+      break;
+    case "signed_in":
+      if (typeof standing.role === "string")
+        return {
+          state: "signed_in",
+          role: standing.role,
+          email: textOrNull(standing.email),
+          name: textOrNull(standing.name),
+          problem: textOrNull(standing.problem),
+        };
+      break;
+    case "signed_out":
+      return { state: "signed_out", problem: textOrNull(standing.problem) };
+  }
+  return { state: "signed_out", problem: null };
+}
+
+/**
+ * A code as it is shown to be typed: in halves of four when it is eight long, as people
+ * read them; the sign-in page takes it with or without the hyphen.
+ */
+export function codeText(code: string): string {
+  return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+}
+
+/** A page's address as it is read out: without its scheme or what follows its path. */
+export function pageText(page: string): string {
+  try {
+    const url = new URL(page);
+    return `${url.host}${url.pathname === "/" ? "" : url.pathname}`;
+  } catch {
+    return page;
+  }
+}
+
+/** Who is signed in, as their account line says it: their email, else their name. */
+export function holderText(
+  standing: Extract<PlatformStanding, { state: "signed_in" }>,
+): string {
+  return standing.email ?? standing.name ?? "an API key";
+}

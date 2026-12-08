@@ -60,6 +60,9 @@ export default defineConfig({
         // The assistant asked about a slice of the timeline is a stand-in for Claude Code.
         DISRUPT_CLAUDE: "e2e/fixtures/fake-claude.sh",
         DISRUPT_EVENTS: process.env.DISRUPT_E2E_LIVE_EVENTS,
+        // Sessions with a platform's sign-in are kept in memory, never in the keychain
+        // of the computer the tests run on.
+        DISRUPT_PLATFORM_KEYCHAIN: "memory",
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

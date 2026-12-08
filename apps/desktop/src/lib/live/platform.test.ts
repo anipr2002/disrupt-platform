@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  codeText,
+  holderText,
   listingCount,
   normaliseServer,
   type PlatformListing,
+  pageText,
   parseRecordingFrom,
   readListing,
+  readStanding,
   rfc3339Ns,
   serverRows,
 } from "./platform";
@@ -162,5 +166,109 @@ describe("parseRecordingFrom", () => {
     expect(parseRecordingFrom(null)).toBe("files");
     expect(parseRecordingFrom("nonsense")).toBe("files");
     expect(parseRecordingFrom("server")).toBe("server");
+  });
+});
+
+describe("readStanding", () => {
+  it("should read a code waiting to be typed, with its page and how long it works", () => {
+    expect(
+      readStanding({
+        state: "waiting",
+        code: "ABCD2345",
+        page: "http://127.0.0.1:4894/device?user_code=ABCD2345",
+        expires_in: 600,
+      }),
+    ).toEqual({
+      state: "waiting",
+      code: "ABCD2345",
+      page: "http://127.0.0.1:4894/device?user_code=ABCD2345",
+      expiresIn: 600,
+    });
+  });
+
+  it("should read who is signed in, and as what", () => {
+    expect(
+      readStanding({
+        state: "signed_in",
+        role: "admin",
+        email: "ada@example.com",
+        name: "Ada",
+        problem: null,
+      }),
+    ).toEqual({
+      state: "signed_in",
+      role: "admin",
+      email: "ada@example.com",
+      name: "Ada",
+      problem: null,
+    });
+  });
+
+  it("should keep why a sign-in ended", () => {
+    expect(
+      readStanding({ state: "signed_out", problem: "the code expired" }),
+    ).toEqual({ state: "signed_out", problem: "the code expired" });
+  });
+
+  it("should read a server without sign-in as open", () => {
+    expect(readStanding({ state: "open" })).toEqual({ state: "open" });
+  });
+
+  it("should take what it does not know for signed out, never signed in", () => {
+    expect(readStanding({ state: "signed_in" })).toEqual({
+      state: "signed_out",
+      problem: null,
+    });
+    expect(readStanding({ state: "waiting", code: 4 })).toEqual({
+      state: "signed_out",
+      problem: null,
+    });
+    expect(readStanding(null)).toEqual({ state: "signed_out", problem: null });
+  });
+});
+
+describe("codeText", () => {
+  it("should show an eight-letter code in halves", () => {
+    expect(codeText("ABCD2345")).toBe("ABCD-2345");
+  });
+
+  it("should show a code of another length as it is", () => {
+    expect(codeText("CODE0001X")).toBe("CODE0001X");
+  });
+});
+
+describe("pageText", () => {
+  it("should leave out the scheme and the code filled in after the path", () => {
+    expect(pageText("https://auth.example.com/device?user_code=ABCD2345")).toBe(
+      "auth.example.com/device",
+    );
+  });
+
+  it("should keep a port", () => {
+    expect(pageText("http://127.0.0.1:4894/device")).toBe(
+      "127.0.0.1:4894/device",
+    );
+  });
+
+  it("should give back what is not an address", () => {
+    expect(pageText("not a page")).toBe("not a page");
+  });
+});
+
+describe("holderText", () => {
+  const signedIn = {
+    state: "signed_in" as const,
+    role: "member",
+    problem: null,
+  };
+
+  it("should name a person by their email", () => {
+    expect(
+      holderText({ ...signedIn, email: "ada@example.com", name: "Ada" }),
+    ).toBe("ada@example.com");
+  });
+
+  it("should name an API key by its name", () => {
+    expect(holderText({ ...signedIn, email: null, name: "ci" })).toBe("ci");
   });
 });

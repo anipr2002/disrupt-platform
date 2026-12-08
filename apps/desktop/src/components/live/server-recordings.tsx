@@ -6,7 +6,9 @@ import {
   DEFAULT_SERVER,
   listingCount,
   normaliseServer,
+  type PlatformAccountCalls,
   type PlatformListing,
+  type PlatformStanding,
   SERVER_KEY,
   serverRows,
 } from "@/lib/live/platform";
@@ -18,6 +20,10 @@ import {
   SelectValue,
 } from "../ui/select";
 import { FOCUS, NUMBER, PRESS } from "../ui/styles";
+import { ServerAccount } from "./server-account";
+
+/** How often a code waiting to be typed is asked about. */
+const WAITING_POLL_MS = 1000;
 
 const FIELD = `h-8 min-w-0 flex-1 rounded-full bg-zinc-100 px-3.5 text-zinc-900 placeholder:text-zinc-400 ${FOCUS} data-quiet:focus-visible:ring-0`;
 const PRIMARY = `h-8 shrink-0 rounded-full bg-zinc-900 px-3.5 font-medium text-white hover:bg-zinc-700 disabled:opacity-60 ${PRESS} ${FOCUS}`;
@@ -39,13 +45,15 @@ function keptServer(): string {
 /**
  * Recordings a data platform server keeps, by its address: listed newest first, by
  * device when one is chosen, and opened with a click, read from the server by range as
- * any recording at a URL is. The engine reaches the server, not this window. Until
- * sign-in exists a server answers only programs on its own computer, which the line
- * above it says (`RecordingForm`).
+ * any recording at a URL is. The engine reaches the server, not this window. A server
+ * under sign-in is signed in to by a code typed on its sign-in page (`ServerAccount`);
+ * one without answers only programs on its own computer, which the line above it says
+ * (`RecordingForm`).
  */
 export function ServerRecordings({
   list,
   open,
+  account,
   closes,
   autoFocus = true,
 }: {
@@ -53,6 +61,8 @@ export function ServerRecordings({
   list: (server: string, deviceId: string | null) => Promise<PlatformListing>;
   /** Opens one; resolves once the engine has read its index. */
   open: (server: string, recording: string) => Promise<void>;
+  /** Signs in to a server that wants it. */
+  account?: PlatformAccountCalls;
   /** The source open now, which opening one closes. */
   closes: string | null;
   autoFocus?: boolean;
@@ -63,25 +73,57 @@ export function ServerRecordings({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
+  // Where the app stands with the server asked last, and which server that is.
+  const [standing, setStanding] = useState<{
+    server: string;
+    standing: PlatformStanding;
+  } | null>(null);
+  const [signing, setSigning] = useState(false);
+  // Why signing in or out did not happen; kept apart from the listing's problem, which
+  // a want of sign-in makes moot.
+  const [signProblem, setSignProblem] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
   // Answers to an older question are dropped when a newer one is asked.
   const asked = useRef(0);
+  // The server asked about last, whose standing is kept.
+  const current = useRef<string | null>(null);
+
+  // A standing is kept only while its server is still the one asked about.
+  const stand = (about: string, next: PlatformStanding) => {
+    if (current.current === about)
+      setStanding({ server: about, standing: next });
+  };
+
+  const askAccount = (about: string) => {
+    if (!account) return;
+    account
+      .standing(about)
+      .then((next) => stand(about, next))
+      .catch(() => {
+        if (current.current === about) setStanding(null);
+      });
+  };
 
   const ask = (text: string, deviceId: string) => {
-    const server = normaliseServer(text);
-    if (server === null) {
+    const target = normaliseServer(text);
+    if (target === null) {
       setProblem(`Give a server's address, such as ${DEFAULT_SERVER}`);
       return;
     }
     const question = ++asked.current;
+    if (current.current !== target) {
+      current.current = target;
+      setStanding(null);
+    }
+    askAccount(target);
     setBusy(true);
-    list(server, deviceId === EVERY_DEVICE ? null : deviceId)
+    list(target, deviceId === EVERY_DEVICE ? null : deviceId)
       .then((answer) => {
         if (question !== asked.current) return;
         setListing(answer);
         setProblem(null);
         try {
-          localStorage.setItem(SERVER_KEY, answer.server || server);
+          localStorage.setItem(SERVER_KEY, answer.server || target);
         } catch {
           // Not kept; the default is offered next time.
         }
@@ -99,6 +141,46 @@ export function ServerRecordings({
   // The server listed last is listed again as this shows.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, as it shows
   useEffect(() => ask(address, EVERY_DEVICE), []);
+
+  // While a code waits to be typed, the engine is asked each second whether it was;
+  // once it was, the server is listed again as whoever signed in.
+  const waitingOn =
+    standing?.standing.state === "waiting" ? standing.server : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: restarted only for another server's code
+  useEffect(() => {
+    if (waitingOn === null || !account) return;
+    const timer = window.setInterval(() => {
+      account
+        .standing(waitingOn)
+        .then((next) => {
+          stand(waitingOn, next);
+          if (next.state === "signed_in") ask(waitingOn, device);
+        })
+        .catch(() => {
+          // Asked again in a second.
+        });
+    }, WAITING_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [waitingOn, account]);
+
+  const act = (call: (about: string) => Promise<PlatformStanding>) => {
+    const about = standing?.server;
+    if (about === undefined) return;
+    setSigning(true);
+    setSignProblem(null);
+    call(about)
+      .then((next) => {
+        stand(about, next);
+        if (next.state !== "waiting") ask(about, device);
+      })
+      .catch((error: unknown) => setSignProblem(said(error)))
+      .finally(() => setSigning(false));
+  };
+
+  // A refusal for want of a sign-in says nothing the account line does not.
+  const signInWanted =
+    standing?.standing.state === "signed_out" ||
+    standing?.standing.state === "waiting";
 
   const rows = listing ? serverRows(listing) : [];
   const devices = listing?.devices ?? [];
@@ -146,7 +228,32 @@ export function ServerRecordings({
           Opening one closes <span className="text-zinc-700">{closes}</span>.
         </p>
       )}
-      {problem && (
+      {standing && account && (
+        <ServerAccount
+          standing={standing.standing}
+          busy={signing}
+          onSignIn={() => act(account.signIn)}
+          onSignOut={() => act(account.signOut)}
+          onOpenPage={() => {
+            const about = standing.server;
+            setSignProblem(null);
+            account
+              .openPage(about)
+              .then((next) => stand(about, next))
+              .catch((error: unknown) => setSignProblem(said(error)));
+          }}
+        />
+      )}
+      {signProblem && (
+        <p
+          role="alert"
+          data-testid="server-sign-problem"
+          className="mt-2 text-xs break-words text-red-600"
+        >
+          {signProblem}
+        </p>
+      )}
+      {problem && !(signInWanted && listing === null) && (
         <p
           role="alert"
           data-testid="server-problem"
@@ -155,7 +262,7 @@ export function ServerRecordings({
           {problem}
         </p>
       )}
-      {listing && (
+      {listing && !signInWanted && (
         <div className="mt-4" data-testid="server-recordings">
           <div className="flex h-7 items-center justify-between gap-3">
             <span

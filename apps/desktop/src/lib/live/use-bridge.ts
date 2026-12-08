@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeStatus, SourceKind } from "./bridge";
 import {
@@ -9,7 +9,7 @@ import {
   type LaunchStatus,
   launching,
 } from "./launch";
-import type { PlatformListing } from "./platform";
+import type { PlatformAccountCalls, PlatformListing } from "./platform";
 import {
   forgetBridge,
   parseRecentBridges,
@@ -42,6 +42,8 @@ export interface BridgeControls {
   ) => Promise<PlatformListing>;
   /** Opens a recording a data platform server keeps, read from it by range. */
   openFromServer: (server: string, recording: string) => Promise<void>;
+  /** Signing in to a data platform server, through the engine. */
+  serverAccount: PlatformAccountCalls;
   /** Asks again at once, as after a playback change. */
   refresh: () => void;
   disconnect: () => Promise<void>;
@@ -152,6 +154,19 @@ export function useBridge(
     [link],
   );
 
+  const serverAccount = useMemo<PlatformAccountCalls>(() => {
+    const linked = () => {
+      if (!link) throw new Error("the data link is not open");
+      return link;
+    };
+    return {
+      standing: async (server) => linked().platformAccount(server),
+      signIn: async (server) => linked().platformSignIn(server),
+      signOut: async (server) => linked().platformSignOut(server),
+      openPage: async (server) => linked().platformOpenPage(server),
+    };
+  }, [link]);
+
   const disconnect = useCallback(async () => {
     if (!link) return;
     try {
@@ -215,6 +230,7 @@ export function useBridge(
     openFiles,
     serverRecordings,
     openFromServer,
+    serverAccount,
     refresh,
     disconnect,
     forget,
