@@ -93,7 +93,7 @@ use bytes::Bytes;
 
 pub use read::{Messages, READ_AHEAD};
 pub use recording::Recording;
-pub use remote::Http;
+pub use remote::{Http, Tokens, authorize_origin, forget_origin};
 pub use source::{Merged, Placing, Source, TIMES_BATCH};
 pub use times::Times;
 

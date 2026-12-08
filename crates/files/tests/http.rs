@@ -822,3 +822,190 @@ fn an_extract_of_another_file_should_be_left_unused() {
         local.times().expect("times")
     );
 }
+
+/// Tokens that are always `token`.
+fn always(token: &'static str) -> disrupt_files::Tokens {
+    Arc::new(move |_| Some(token.to_owned()))
+}
+
+/// A server that wants `token`, serving `file`.
+fn signed_in_server(file: Vec<u8>, token: &str) -> Server {
+    Server::start(
+        file,
+        Behaviour {
+            token: Some(token.to_owned()),
+            ..Behaviour::default()
+        },
+    )
+}
+
+#[test]
+fn a_server_under_sign_in_should_be_read_with_the_token_given_for_its_origin() {
+    let file = mcap(10, 16 << 10);
+    let (_folder, local) = on_disk(&file);
+    let server = signed_in_server(file, "t-1");
+    disrupt_files::authorize_origin(&server.url, always("t-1"));
+
+    let remote = Recording::open_url(&server.url, &options(16 << 10)).expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        seen(local.messages(&Topics::All, ..))
+    );
+    let sent: Vec<Option<String>> = server
+        .served()
+        .into_iter()
+        .map(|s| s.authorization)
+        .collect();
+    assert!(
+        sent.len() > 1 && sent.iter().all(|a| a.as_deref() == Some("Bearer t-1")),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_server_under_sign_in_should_refuse_a_recording_read_without_one_saying_so() {
+    let server = signed_in_server(mcap(2, 16 << 10), "t-2");
+
+    let opened = Recording::open_url(&server.url, &Http::default());
+
+    assert!(
+        matches!(&opened, Err(FileError::Http { what, .. }) if what.contains("wants a sign-in (401)")),
+        "{:?}",
+        opened.err()
+    );
+}
+
+#[test]
+fn a_token_refused_should_be_renewed_once_and_the_read_go_on() {
+    let file = mcap(10, 16 << 10);
+    let (_folder, local) = on_disk(&file);
+    let server = signed_in_server(file, "fresh");
+    let held = Arc::new(std::sync::Mutex::new("stale".to_owned()));
+    let renewed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (h, r) = (Arc::clone(&held), Arc::clone(&renewed));
+    disrupt_files::authorize_origin(
+        &server.url,
+        Arc::new(move |refused: Option<&str>| {
+            let mut held = h.lock().expect("unpoisoned");
+            if refused == Some(held.as_str()) {
+                *held = "fresh".to_owned();
+                r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Some(held.clone())
+        }),
+    );
+
+    let remote = Recording::open_url(&server.url, &options(16 << 10)).expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        seen(local.messages(&Topics::All, ..))
+    );
+    assert_eq!(renewed.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_token_should_go_to_the_origin_it_was_given_for_and_no_other() {
+    let file = mcap(2, 16 << 10);
+    let signed_in = signed_in_server(file.clone(), "t-3");
+    let other = Server::start(file, Behaviour::default());
+    disrupt_files::authorize_origin(&signed_in.url, always("t-3"));
+
+    Recording::open_url(&other.url, &Http::default()).expect("opens");
+
+    assert!(
+        other.served().iter().all(|s| s.authorization.is_none()),
+        "{:?}",
+        other.served()
+    );
+}
+
+#[test]
+fn a_token_should_not_follow_a_redirect_to_another_origin() {
+    let file = mcap(10, 16 << 10);
+    let (_folder, local) = on_disk(&file);
+    let bucket = Server::start(file, Behaviour::default());
+    let platform = Server::start(
+        Vec::new(),
+        Behaviour {
+            token: Some("t-4".into()),
+            redirect: Some(bucket.url.clone()),
+            ..Behaviour::default()
+        },
+    );
+    disrupt_files::authorize_origin(&platform.url, always("t-4"));
+
+    let remote = Recording::open_url(&platform.url, &options(16 << 10)).expect("opens");
+
+    assert_eq!(
+        seen(remote.messages(&Topics::All, ..)),
+        seen(local.messages(&Topics::All, ..))
+    );
+    assert!(
+        platform
+            .served()
+            .iter()
+            .all(|s| s.authorization.as_deref() == Some("Bearer t-4")),
+        "{:?}",
+        platform.served()
+    );
+    assert!(!bucket.served().is_empty());
+    assert!(
+        bucket.served().iter().all(|s| s.authorization.is_none()),
+        "{:?}",
+        bucket.served()
+    );
+}
+
+#[test]
+fn an_extract_under_sign_in_should_be_fetched_with_its_origins_token() {
+    let file = mcap(40, 16 << 10);
+    let (_folder, local) = on_disk(&file);
+    let server = signed_in_server(file.clone(), "t-5");
+    let extract = signed_in_server(index_extract(&file), "t-5");
+    disrupt_files::authorize_origin(&server.url, always("t-5"));
+    disrupt_files::authorize_origin(&extract.url, always("t-5"));
+
+    let remote = Recording::open_url(&with_extract(&server.url, &extract.url), &Http::default())
+        .expect("opens");
+    let opened = server.served().len();
+
+    assert_eq!(
+        remote.times().expect("times"),
+        local.times().expect("times")
+    );
+    assert_eq!(server.served().len(), opened, "read from the extract alone");
+    assert_eq!(
+        extract
+            .served()
+            .iter()
+            .map(|s| s.authorization.clone())
+            .collect::<Vec<_>>(),
+        [Some("Bearer t-5".to_owned())]
+    );
+}
+
+#[test]
+fn a_recording_read_after_its_origin_is_signed_out_of_should_carry_no_token() {
+    let server = Server::start(mcap(2, 16 << 10), Behaviour::default());
+    disrupt_files::authorize_origin(&server.url, always("t-6"));
+    Recording::open_url(&server.url, &Http::default()).expect("opens");
+    let before = server.served().len();
+
+    disrupt_files::forget_origin(&server.url);
+    Recording::open_url(&server.url, &Http::default()).expect("opens");
+
+    let sent: Vec<Option<String>> = server
+        .served()
+        .into_iter()
+        .map(|s| s.authorization)
+        .collect();
+    assert!(
+        sent[..before]
+            .iter()
+            .all(|a| a.as_deref() == Some("Bearer t-6")),
+        "{sent:?}"
+    );
+    assert!(sent[before..].iter().all(Option::is_none), "{sent:?}");
+}
