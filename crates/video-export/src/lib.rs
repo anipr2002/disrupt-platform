@@ -28,6 +28,35 @@
 //!    time, each answered once encoded, so the window never runs ahead of the encoder;
 //!    here they are encoded on the export's own thread.
 //!
+//! # How fast
+//!
+//! Measured 2026-12-08 on the owner's M-series laptop, a 10 s range of a dashboard of a
+//! Plot, an Image and a 3D panel (`e2e/live-video-export.spec.ts` with
+//! `BENCH_VIDEO=1`; WebKit as the end-to-end tests drive it, the engine a debug build):
+//!
+//! | | MP4, 2058 × 1080, 30 fps | GIF, 640 × 336, 15 fps |
+//! |---|---|---|
+//! | frames | 301 in 68.7 s: 4.4 a second | 151 in 21.1 s: 7.1 a second |
+//! | a frame, median (p95) | 174 ms (391) | 111 ms (321) |
+//! | stepping | 1 ms (4) | 1 ms (2) |
+//! | settling | 82 ms (297) | 87 ms (298) |
+//! | painting | 19 ms (23) | 5 ms (6) |
+//! | sending and encoding | 69 ms (94) | 18 ms (21) |
+//! | file | 311 kB | 1.86 MB |
+//!
+//! Encoding alone (`examples/encode_bench.rs`, release): 16.7 ms a 1080p H.264 frame,
+//! 12.3 ms a 640 × 340 GIF frame with a palette per frame (15.6 dithered), 1.3 ms with
+//! one palette for the file; 55, 15.6, 44 and 3.9 ms in a debug build. So settling,
+//! the panels asking and drawing again, sets the pace, not the encoder. Before
+//! settling waited only for the video's own panels and for slow pollers at most
+//! 250 ms, it took a second a frame.
+//!
+//! # On Linux
+//!
+//! Nothing here is macOS's own: the frames are painted in the page, which WebKitGTK
+//! does as WebKit does, and Cisco publishes Linux builds for x86-64 and arm64. Not yet
+//! tried there: loading Cisco's library from the data folder, and the speed.
+//!
 //! # What is written
 //!
 //! - **MP4**: H.264 through Cisco's own OpenH264 library ([`cisco`]), fetched once into
