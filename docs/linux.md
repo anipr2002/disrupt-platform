@@ -422,3 +422,14 @@ a virtual machine. On Linux, check:
 - The platform's server stages uploads in its folder bucket and renames them through
   `object_store`; check that on Linux, and the live spec's spawning of
   `target/debug/disrupt-platform`.
+
+## Video export and the platform in Compose (2026-12-08)
+
+Built and tried on macOS only. On Linux, check:
+
+- An MP4 export loads Cisco's OpenH264 for Linux from the data folder's `codecs/`
+  (fetched and hash-checked on the first export), and writes the same file as on macOS.
+- Painting each frame from the panels' styles and canvases under WebKitGTK, and how
+  fast an export runs there.
+- The platform's Compose file uses `network_mode: host`, tried only with Docker on
+  macOS.

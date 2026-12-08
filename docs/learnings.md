@@ -5439,3 +5439,43 @@ hours took two cores.
   `ros2_rosbridge_should_give_the_graph_rosapi_gives` failed until the Jazzy container
   was restarted. Restart the container rather than kill a node inside it.
 
+## 2026-12-08: video export, and the platform's bucket and sign-in
+
+- Exporting a range as a video is paced by waiting for the panels to draw each moment,
+  not by encoding: 1080p H.264 encodes in 16.7 ms a frame and a GIF frame in 12.3 ms
+  (release), while each frame first waited about a second. Two things held it: the
+  timeline, not in the video, asked through the same session, and Plot polls its status
+  once a second. Waiting only for the panels in the video, and for a panel that polls on
+  a timer at most 250 ms, brought settling to 82 ms: 4.4 frames a second for 1080p MP4
+  and 7.1 for a GIF, with the engine a debug build.
+- A GIF's palette taken from its first frame drew colours that appear later wrongly (a
+  camera's green came out grey). Each frame now gets its own palette.
+- WebKit's own snapshot of the page would need `unsafe` and does not exist in the
+  browser the tests drive, so each frame is painted into a canvas from the panels'
+  computed styles and canvases. Blurred shadows, gradients and CSS transforms are not
+  painted.
+- Cisco's OpenH264 library loads into the app as signed today (ad hoc). Signed with a
+  Developer ID and the hardened runtime, it will need
+  `com.apple.security.cs.disable-library-validation`.
+- Keeping each upload's message indexes as one object in the bucket took the first
+  tracks of a 1 GB recording from MinIO at 20 Mbps from 4.07 s in 915 requests to
+  0.95 s in 4.
+- Hyper resets the connection when a server answers a refusal before reading the
+  request's body, and the client may see the reset before the answer. The server now
+  reads up to 1 MiB of a refused request first; a test that failed one run in three
+  passed six in a row after.
+- `pnpm deploy` carries a workspace's peers into the deployment (368 MB of
+  `node_modules`, Next.js and Playwright among them, for the sign-in service). Bundling
+  the service with rolldown makes one 2.2 MB file.
+- Better Auth's device flow needs `deviceVerify` before `deviceApprove`.
+- With the whole platform running in Compose: server 2.7 MiB, sign-in 40 MiB,
+  PostgreSQL 24 MiB, MinIO 199 MiB.
+- The Noetic container went unhealthy twice on 2026-12-08, hours after it was last
+  restarted: its foxglove_bridge stopped listening on 8765 (the health check's
+  `/dev/tcp/127.0.0.1/8765` refused), and every ROS 1 test and the rest started beside
+  them failed at `docker compose up`. Restarting `disrupt-ros-noetic-1`, then
+  `disrupt-ros-noetic-rosbridge-1`, fixed it both times. Check `docker ps` for an
+  unhealthy container before reading anything into a ROS failure.
+- `ros1_loss_at_a_bridge_held_back_should_be_counted_exactly_and_put_at_a_time` failed
+  once (`held back []`) with the loss tests run together while the UI tests and another
+  agent's build ran, and passed 3 of 3 alone.

@@ -86,7 +86,11 @@ playhead sits beside its name. Open with the owner:
 - **Video export** of the layout over a range, to MP4, WebM or GIF, rendered frame by
   frame, so it is exact rather than a screen recording. Encoded in Rust, the same on
   macOS and Linux: H.264 in MP4 through Cisco's OpenH264, GIF through the `gif` crate,
-  WebM after (`decisions.md`, 2026-12-08).
+  WebM after (`decisions.md`, 2026-12-08). Built for MP4 and GIF (2026-12-08): from the
+  range's menu and the palette, the playback stepped to each frame's moment and the
+  dashboard's panels painted once each has drawn it; 4.4 frames a second for 1080p MP4
+  and 7.1 for a 640-wide GIF, set by waiting for the panels, not by encoding (16.7 ms a
+  1080p frame). WebM is not built.
 - **Problems** and **performance** views: connection errors, decoders that failed,
   extension errors, server statuses; frame rate, memory, latency, actual playback speed,
   message rates, time spent in each decoder and script.

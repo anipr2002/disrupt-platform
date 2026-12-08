@@ -276,6 +276,17 @@ Also owed to pages that exist:
   - The assistant floats over the page once pushing it would leave the page under
     640 px, below the page's bar.
 
+- **Video export** (2026-12-08). `workbench/timeline` should gain "Export it as a
+  video" in the range's menu (and "Export the range as a video" in the palette): MP4
+  or GIF, the sizes and frame rates offered, that the window must stay shown while it
+  runs, that the first MP4 fetches Cisco's H.264 library and needs the internet, and
+  that the playhead goes back to where it was. The text is in the report of the thread
+  "Video export: MP4 and GIF of a range". Check it against `lib/video-export/` and
+  `crates/video-export`.
+- **The platform** (2026-12-08). A page once the app can sign in: running it with
+  Compose and `.env`, the first admin, API keys for robots and `disrupt-platform
+  upload`, roles, the audit log.
+
 - **A picture of the Scene page.** `workbench/scene` has none yet; the docs-shots
   machine has no frames, so the script needs a configuration that gives parts some.
   The end-to-end tests save pictures of the new page (`test-results/scene-page*.png`)

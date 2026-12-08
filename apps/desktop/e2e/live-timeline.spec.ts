@@ -796,6 +796,7 @@ test("Shift-dragging on the tracks chooses the range, and the assistant is offer
     /Copy its start and end/,
     /Mark it as an event/,
     /Export it to a new file/,
+    "Export it as a video",
     "Ask the assistant about it",
   ]);
   // Offered on the tracks too, as soon as the range is chosen: asked from there.
