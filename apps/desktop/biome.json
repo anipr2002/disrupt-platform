@@ -15,6 +15,7 @@
       "!src/components/icons/bulk.generated.ts",
       "!src/components/icons/bulk",
       "!src/lib/user-scripts/lib.generated.ts",
+      "!src/lib/user-scripts/foxglove-schemas.generated.ts",
       "!out",
       "!src-tauri/gen",
       "!src-tauri/target",

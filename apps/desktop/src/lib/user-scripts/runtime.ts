@@ -51,6 +51,10 @@ export function runtimeMain(
     require: (id: string) => unknown,
     log: (...args: unknown[]) => void,
   ) => void,
+  helpers: Record<
+    string,
+    (exports: Record<string, unknown>, require: (id: string) => unknown) => void
+  > = {},
 ): void {
   // Nothing a script needs reaches outside the worker: each way out is taken from the
   // worker's scope and from every prototype behind it, so it cannot be found again
@@ -136,9 +140,23 @@ export function runtimeMain(
   };
   scope.log = log;
 
-  const modules: Record<string, unknown> = { "./types": {} };
+  // Modules of types only, and each helper module once it is first required. A helper
+  // is named `./time`, `./time.ts` or `./time.js`.
+  const modules: Record<string, unknown> = {
+    types: {},
+    generatedTypes: {},
+    "@foxglove/schemas": {},
+  };
   const require = (id: string): unknown => {
-    if (id in modules) return modules[id];
+    const key = id.startsWith("./")
+      ? id.slice(2).replace(/\.(ts|js)$/, "")
+      : id;
+    if (!(key in modules) && Object.hasOwn(helpers, key)) {
+      const helperExports: Record<string, unknown> = {};
+      modules[key] = helperExports;
+      helpers[key](helperExports, require);
+    }
+    if (key in modules) return modules[key];
     throw new Error(`User script required unknown module: '${id}'`);
   };
 
@@ -193,12 +211,26 @@ export const CLOSED = [
   "BroadcastChannel",
 ] as const;
 
-/** The whole worker for a script compiled to `javascript` (CommonJS). */
-export function workerSource(javascript: string): string {
+/**
+ * The whole worker for a script compiled to `javascript` (CommonJS), with the helper
+ * modules it may require compiled to `modules` (`Compiled.modules`).
+ */
+export function workerSource(
+  javascript: string,
+  modules: Readonly<Record<string, string>> = {},
+): string {
+  const helpers = Object.entries(modules)
+    .map(
+      ([name, js]) =>
+        `${JSON.stringify(name)}: function (exports, require, log, ${CLOSED.join(", ")}) {\n${js}\n}`,
+    )
+    .join(",\n");
   return `"use strict";
 const CLOSED = ${JSON.stringify(CLOSED)};
 (${runtimeMain.toString()})(self, function (exports, require, log, ${CLOSED.join(", ")}) {
 ${javascript}
+}, {
+${helpers}
 });
 `;
 }

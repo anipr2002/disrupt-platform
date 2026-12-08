@@ -141,4 +141,11 @@ export type Vector3 = Point;
 export type Quaternion = { x: number; y: number; z: number; w: number };
 export type Pose = { position: Point; orientation: Quaternion };
 export type Header = { frame_id: string; stamp: Time; seq?: number };
+export type Translation = Point;
+export type Rotation = Quaternion;
+export type Transform = {
+  header: Header;
+  child_frame_id: string;
+  transform: { translation: Translation; rotation: Rotation };
+};
 `;

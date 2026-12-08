@@ -1,9 +1,11 @@
 /**
  * Compiling a user script as Foxglove does: TypeScript checked strictly against
  * JavaScript itself (ES2022), `./types` and the types made from the source's schemas
- * (`types-lib.ts`); its `inputs` and `output` read from its exports; the type its
- * default export returns made into the name and JSON Schema its output topic is
- * described by; and the JavaScript that runs, as CommonJS.
+ * (`types-lib.ts`), the helper modules (`utilities.ts`) and Foxglove's own schemas as
+ * `@foxglove/schemas` (`foxglove-schemas.generated.ts`); its `inputs` and `output` read from its
+ * exports; the type its default export returns made into the name and JSON Schema its
+ * output topic is described by; and the JavaScript that runs, as CommonJS, with the
+ * helper modules' own.
  *
  * TypeScript's own compiler does it, in a worker (`compile-worker.ts`), loaded only when
  * a dashboard has scripts: the window allows no WebAssembly, and only the compiler gives
@@ -11,8 +13,10 @@
  */
 
 import ts from "typescript";
+import { FOXGLOVE_SCHEMAS_MODULE } from "./foxglove-schemas.generated";
 import { LIB_DTS } from "./lib.generated";
 import { TYPES_MODULE } from "./types-lib";
+import { UTILITIES } from "./utilities";
 
 /** What a script is kept as in the layout (`userNodes`). */
 export interface UserScript {
@@ -40,6 +44,8 @@ export interface Compiled {
   diagnostics: Diagnostic[];
   /** The JavaScript that runs, as CommonJS; empty when it has errors. */
   javascript: string;
+  /** Each helper module's JavaScript, by its name (`time`), for the script to require. */
+  modules: Record<string, string>;
   inputs: string[];
   output: string;
   /** The name of its output's type: a schema of the source, or the script's name. */
@@ -54,12 +60,16 @@ const SCRIPT = "/studio_script/index.ts";
 const TYPES = "/studio_script/types.ts";
 const GENERATED = "/studio_script/generatedTypes.ts";
 const LIB = "/lib.d.ts";
+const SCHEMAS = "/node_modules/@foxglove/schemas/index.d.ts";
+const utilityPath = (name: string) => `/studio_script/${name}.ts`;
 
 const OPTIONS: ts.CompilerOptions = {
   strict: true,
   target: ts.ScriptTarget.ES2022,
   module: ts.ModuleKind.CommonJS,
   types: [],
+  // `import { compare } from "./time.ts"`, as Foxglove's documentation writes it.
+  rewriteRelativeImportExtensions: true,
 };
 
 /** For debugging, as in Foxglove: `log(...)` from anywhere in a script. */
@@ -79,6 +89,34 @@ function lib(): ts.SourceFile {
     true,
   );
   return libFile;
+}
+
+/** The helper modules and Foxglove's schemas, parsed once: they never change. */
+let fixedFiles: [string, ts.SourceFile][] | undefined;
+function fixed(): [string, ts.SourceFile][] {
+  fixedFiles ??= [
+    [
+      SCHEMAS,
+      ts.createSourceFile(
+        SCHEMAS,
+        FOXGLOVE_SCHEMAS_MODULE,
+        ts.ScriptTarget.ES2022,
+        true,
+      ),
+    ],
+    ...Object.entries(UTILITIES).map(
+      ([name, source]): [string, ts.SourceFile] => [
+        utilityPath(name),
+        ts.createSourceFile(
+          utilityPath(name),
+          source,
+          ts.ScriptTarget.ES2022,
+          true,
+        ),
+      ],
+    ),
+  ];
+  return fixedFiles;
 }
 
 let typesFile: ts.SourceFile | undefined;
@@ -342,6 +380,7 @@ export function compile(script: UserScript, typesLib: string): Compiled {
   const files = new Map<string, ts.SourceFile>([
     [LIB, lib()],
     [TYPES, typesModule()],
+    ...fixed(),
     [
       GENERATED,
       ts.createSourceFile(GENERATED, typesLib, ts.ScriptTarget.ES2022, true),
@@ -361,6 +400,7 @@ export function compile(script: UserScript, typesLib: string): Compiled {
     files.get(name.replace(/\.d\.ts$/, ".ts")) ??
     [...files.entries()].find(([key]) => name.endsWith(key))?.[1];
   let javascript = "";
+  const modules: Record<string, string> = {};
   const host: ts.CompilerHost = {
     getDefaultLibFileName: () => LIB,
     getCurrentDirectory: () => "/",
@@ -372,6 +412,10 @@ export function compile(script: UserScript, typesLib: string): Compiled {
     getSourceFile: (name) => find(name),
     writeFile: (name, text) => {
       if (name === "/studio_script/index.js") javascript = text;
+      else {
+        const helper = /^\/studio_script\/(\w+)\.js$/.exec(name)?.[1];
+        if (helper && helper in UTILITIES) modules[helper] = text;
+      }
     },
   };
   const program = ts.createProgram([SCRIPT], OPTIONS, host);
@@ -421,10 +465,11 @@ export function compile(script: UserScript, typesLib: string): Compiled {
     }
   }
   const failed = diagnostics.some((d) => d.severity === SEVERITY.error);
-  if (!failed) program.emit(file);
+  if (!failed) program.emit();
   return {
     diagnostics,
     javascript: failed ? "" : javascript,
+    modules: failed ? {} : modules,
     inputs,
     output: typeof output === "string" ? output : "",
     outputDatatype,
