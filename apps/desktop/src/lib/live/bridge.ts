@@ -271,6 +271,7 @@ const BRIDGE_REPLIES = new Set([
   "source_events",
   "source_event",
   "source_event_deleted",
+  "event_types",
   "source_launch",
   "source_export",
 ]);

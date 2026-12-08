@@ -51,6 +51,7 @@ import {
   recordedPlanFromWire,
   type WireRecordedPlan,
 } from "../scene/recorded-plans";
+import { type EventType, readTypes } from "../timeline/event-types";
 import {
   readEvent,
   type TimelineEvent,
@@ -2810,6 +2811,37 @@ export class DataLink {
       metadata: change.metadata,
     })) as unknown as { event: WireEvent };
     return readEvent(reply.event);
+  }
+
+  /** The event types kept on this computer, in the order made. */
+  async eventTypes(): Promise<EventType[]> {
+    return readTypes(
+      await this.request(this.bridgeReplies, { type: "event_types" }),
+    );
+  }
+
+  /** Makes an event type, or changes the one named `was`; gives every type. */
+  async saveEventType(
+    was: string | null,
+    type: EventType,
+  ): Promise<EventType[]> {
+    return readTypes(
+      await this.request(this.bridgeReplies, {
+        type: "event_type_save",
+        ...(was === null ? {} : { was }),
+        event_type: type,
+      }),
+    );
+  }
+
+  /** Lets go of the event type named `name`; gives the types left. */
+  async deleteEventType(name: string): Promise<EventType[]> {
+    return readTypes(
+      await this.request(this.bridgeReplies, {
+        type: "event_type_delete",
+        name,
+      }),
+    );
   }
 
   /** Deletes the event made here with `id`. */

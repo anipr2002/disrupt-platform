@@ -11,6 +11,7 @@ import { SourceSession } from "@/lib/live/panel-data";
 import { sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { sliceOfRange } from "@/lib/timeline/ask-range";
 import type { Plotted } from "@/lib/timeline/envelope";
+import type { EventType } from "@/lib/timeline/event-types";
 import {
   eventColors,
   inOrder,
@@ -31,6 +32,7 @@ import {
 } from "../dashboard/source-dashboard";
 import { AlertTriangleIcon } from "../icons/bulk/alert-triangle";
 import { SquareListIcon } from "../icons/bulk/square-list";
+import type { EventChange } from "../timeline/event-card";
 import { type Shown, TimelinePanel } from "../timeline/timeline-panel";
 import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";
@@ -374,22 +376,49 @@ export function LivePage({
     [putRange, seek],
   );
   const saveEvent = useCallback(
-    (id: string, metadata: Record<string, string>) => {
-      const event = events.find((e) => e.id === id);
-      if (!event) return;
+    (id: string, change: EventChange) => {
       link
-        .saveEvent({
-          id,
-          startNs: event.startNs,
-          endNs: event.endNs,
-          metadata,
-        })
+        .saveEvent({ id, ...change })
         .then((saved) =>
-          setEvents((was) => was.map((e) => (e.id === id ? saved : e))),
+          setEvents((was) =>
+            inOrder(was.map((e) => (e.id === id ? saved : e))),
+          ),
         )
-        .catch(fail);
+        .catch((error: unknown) => {
+          // The list given again lets go of an event dragged and not kept.
+          setEvents((was) => [...was]);
+          fail(error);
+        });
     },
-    [link, events, fail],
+    [link, fail],
+  );
+  // ── Event types: names, colours and the properties events of each must give ─────
+  const [eventTypes, setEventTypes] = useState<readonly EventType[]>([]);
+  useEffect(() => {
+    if (!recording) return;
+    let current = true;
+    link
+      .eventTypes()
+      .then((types) => {
+        if (current) setEventTypes(types);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [link, recording]);
+  const saveEventType = useCallback(
+    async (was: string | null, type: EventType) => {
+      setEventTypes(await link.saveEventType(was, type));
+      // A type renamed is renamed in its events too.
+      if (was !== null && was !== type.name)
+        setEvents((await link.sourceEvents()).events);
+    },
+    [link],
+  );
+  const deleteEventType = useCallback(
+    async (name: string) => setEventTypes(await link.deleteEventType(name)),
+    [link],
   );
   const deleteEvent = useCallback(
     (id: string) => {
@@ -401,7 +430,10 @@ export function LivePage({
     },
     [link, fail],
   );
-  const eventColor = useMemo(() => eventColors(events), [events]);
+  const eventColor = useMemo(
+    () => eventColors(events, eventTypes),
+    [events, eventTypes],
+  );
 
   // ── What the range's menu does ──────────────────────────────────────────────────
   const title = sourceTitle(status.kind, key);
@@ -837,6 +869,9 @@ export function LivePage({
                 onCloseEvent={() => setEditing(null)}
                 onSaveEvent={saveEvent}
                 onDeleteEvent={deleteEvent}
+                eventTypes={eventTypes}
+                onSaveType={saveEventType}
+                onDeleteType={deleteEventType}
               />
             )}
             {files && status.playback && (

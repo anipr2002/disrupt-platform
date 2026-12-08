@@ -63,6 +63,7 @@
 mod act;
 pub mod checks;
 mod encode;
+pub mod event_types;
 pub mod events;
 pub mod export;
 mod files;

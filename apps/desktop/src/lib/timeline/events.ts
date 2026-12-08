@@ -12,6 +12,7 @@
  */
 
 import { SERIES_COLORS } from "../workbench/palette";
+import { type EventType, typeColor } from "./event-types";
 import type { RangeNs } from "./range";
 import type { View } from "./view";
 import { xAt } from "./view";
@@ -56,26 +57,36 @@ export function readEvent(wire: WireEvent): TimelineEvent {
   };
 }
 
-/** What an event is called: its `name`, or else its first property, or "Event". */
+/**
+ * What an event is called: its `name`, or else its type, as Foxglove names an event by
+ * its type, or else its first property, or "Event".
+ */
 export function eventLabel(event: TimelineEvent): string {
   const name = event.metadata.name?.trim();
   if (name) return name;
+  const type = event.metadata.type?.trim();
+  if (type) return type;
   const first = Object.entries(event.metadata).find(([, v]) => v.trim());
   return first ? `${first[0]}: ${first[1]}` : "Event";
 }
 
 /**
- * Each type's colour: the palette's, in the order the types first appear by time, so
- * the same recording looks the same each time; an event of no type is grey.
+ * Each type's colour: a defined type's own (`event-types.ts`), and for a `type` no
+ * type defines, the palette's in the order such types first appear by time, so the
+ * same recording looks the same each time; an event of no type is grey.
  */
 export function eventColors(
   events: readonly TimelineEvent[],
+  defined: readonly EventType[] = [],
 ): (event: TimelineEvent) => string {
-  const types = new Map<string, string>();
+  const types = new Map<string, string>(
+    defined.map((t) => [t.name, typeColor(t)]),
+  );
+  let next = 0;
   for (const event of events) {
     const type = event.metadata.type?.trim();
     if (type && !types.has(type))
-      types.set(type, SERIES_COLORS[types.size % SERIES_COLORS.length]);
+      types.set(type, SERIES_COLORS[next++ % SERIES_COLORS.length]);
   }
   return (event) => types.get(event.metadata.type?.trim() ?? "") ?? NO_TYPE;
 }
@@ -104,6 +115,38 @@ export function eventAt(
       found = event;
   }
   return found;
+}
+
+/** How near an event's end, in pixels, a press on the events row takes hold of it. */
+export const GRIP_PX = 5;
+
+/** Whether an event can be changed here: one made here, of the recording open alone. */
+export function editable(event: TimelineEvent): boolean {
+  return event.from === "kept" && event.slot === null;
+}
+
+/**
+ * What a press `x` pixels across the events row takes hold of on `event`: its start or
+ * end when near one, else the whole of it. A moment is held by the end on the side
+ * pressed, so dragging it out makes a stretch.
+ */
+export function gripAt(
+  event: TimelineEvent,
+  origin: bigint,
+  view: View,
+  width: number,
+  x: number,
+): "start" | "end" | "move" {
+  const x0 = xAt(view, width, Number(event.startNs - origin) / 1e6);
+  const x1 = xAt(view, width, Number(event.endNs - origin) / 1e6);
+  if (x1 - x0 < 1) return x < x0 - 1 ? "start" : x > x1 + 1 ? "end" : "move";
+  // A narrow event keeps its middle third to move it by.
+  const reach = Math.min(GRIP_PX, (x1 - x0) / 3);
+  const toStart = Math.abs(x - x0);
+  const toEnd = Math.abs(x - x1);
+  if (toStart <= reach && toStart <= toEnd) return "start";
+  if (toEnd <= reach) return "end";
+  return "move";
 }
 
 /** Where an event made with Command-E goes: over the range, or a moment at the playhead. */

@@ -638,8 +638,11 @@ test.describe("on a live source", () => {
       const box = await canvas.boundingBox();
       if (!box) throw new Error("the tracks are not on screen");
       const y = box.y + box.height / 2;
-      const at = Math.round(box.x + box.width * 0.6);
-      const to = Math.round(box.x + box.width * 0.9);
+      // A live view is a minute wide, so only its right end has data: from 2.5 s
+      // before its end to 0.5 s before.
+      const { fromMs, spanMs } = await shown(canvas);
+      const at = Math.round(await xOf(canvas, fromMs + spanMs - 2_500));
+      const to = Math.round(await xOf(canvas, fromMs + spanMs - 500));
       await page.mouse.move(at, y);
       await page.keyboard.down("Shift");
       await page.mouse.down();
@@ -719,7 +722,9 @@ test("Shift-dragging on the tracks chooses the range, and the assistant is asked
   // Handed over from the range's menu, next to Export, the assistant opens with it,
   // and the question goes with its block.
   await page.getByTestId("playback-range-menu").click();
-  const items = page.locator('[data-testid^="playback-range-"][role="menuitem"]');
+  const items = page.locator(
+    '[data-testid^="playback-range-"][role="menuitem"]',
+  );
   await expect(items).toHaveText([
     /Zoom the tracks to it/,
     /Copy its start and end/,
@@ -1033,7 +1038,7 @@ test("Cmd E marks an event at the playhead or over the range, kept beside the re
   await expect(page.getByTestId("timeline-event")).toHaveCount(4);
   await expect(page.getByTestId("timeline-event").nth(2)).toContainText("bump");
   await expect(page.getByTestId("timeline-event").nth(3)).toContainText(
-    "type: contact",
+    "contact",
   );
 
   // Deleted from its card.
@@ -1048,6 +1053,139 @@ test("Cmd E marks an event at the playhead or over the range, kept beside the re
   await expect(card).toHaveAttribute("data-event", "kept:1");
   await page.getByTestId("timeline-event-delete").click();
   await expect.poll(async () => (await eventsShown(canvas)).length).toBe(2);
+});
+
+test("an event's type asks for its properties, and its times are typed or dragged, meeting the playhead and other events", async ({
+  page,
+}) => {
+  const canvas = await openTimeline(page, "events-typed");
+  await pause(page);
+
+  // A type with a property every event of it must give.
+  await page.getByTestId("timeline-event-types").click();
+  await page.getByTestId("timeline-event-type-new").click();
+  await page.getByTestId("timeline-event-type-name").fill("slip");
+  await page.getByTestId("timeline-event-type-add").click();
+  await page.getByTestId("timeline-event-type-key").fill("surface");
+  await page.getByTestId("timeline-event-type-kind").click();
+  await page.getByRole("option", { name: "One of" }).click();
+  await page.getByTestId("timeline-event-type-options").fill("tile, carpet");
+  await page.getByTestId("timeline-event-type-required").click();
+  await page.screenshot({ path: "test-results/timeline-event-type.png" });
+  await page.getByTestId("timeline-event-type-save").click();
+  await expect(page.getByTestId("timeline-event-types")).toHaveAttribute(
+    "data-count",
+    "1",
+  );
+  await page.keyboard.press("Escape");
+
+  // An event of it is not kept until it says its surface.
+  await canvas.focus();
+  await page.keyboard.press("Home");
+  await stepTo(page, 12_000, 500);
+  await page.keyboard.press(`${MOD}+e`);
+  const card = page.getByTestId("timeline-event-card");
+  // Copies of one recording share their events, so its number follows those made
+  // before on another copy.
+  await expect(card).toHaveAttribute("data-event", /^kept:\d+$/);
+  const id = await card.getAttribute("data-event");
+  await page.getByTestId("timeline-event-type").click();
+  await page.getByRole("option", { name: "slip" }).click();
+  const surface = page.locator(
+    '[data-testid="timeline-event-field"][data-key="surface"]',
+  );
+  await expect(surface).toBeVisible();
+  await page.getByTestId("timeline-event-done").click();
+  await expect(card).toBeVisible();
+  await expect(page.getByTestId("timeline-event-field-problem")).toHaveText(
+    "`surface` is required by the type `slip`",
+  );
+  await surface.getByRole("combobox").click();
+  await page.getByRole("option", { name: "tile" }).click();
+  await expect(page.getByTestId("timeline-event-field-problem")).toHaveCount(0);
+
+  // Its times, linked: an end before the start is refused; the end moves the end, the
+  // start the whole event.
+  const end = page.getByTestId("timeline-event-end");
+  await end.fill("11");
+  await end.blur();
+  await expect(page.getByTestId("timeline-event-time-problem")).toHaveText(
+    "An event cannot end before it starts",
+  );
+  await end.fill("13.5");
+  await end.blur();
+  await expect(page.getByTestId("timeline-event-duration")).toHaveValue(
+    "1.500",
+  );
+  const start = page.getByTestId("timeline-event-start");
+  await start.fill("12.5");
+  await start.blur();
+  await expect(end).toHaveValue("14.000");
+  await page.screenshot({ path: "test-results/timeline-event-typed.png" });
+  // Every field fits the card: nothing pushes it to scroll sideways.
+  expect(
+    await card.evaluate((c) => c.scrollWidth - c.clientWidth),
+  ).toBeLessThanOrEqual(0);
+  await page.getByTestId("timeline-event-done").click();
+  await expect(card).toHaveCount(0);
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain(`${id}:12500.000-14000.000`);
+
+  // Its end dragged near the playhead meets it exactly.
+  await canvas.focus();
+  await stepTo(page, 16_000, 500);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("the tracks are not on screen");
+  const row = box.y + 28 + 13;
+  const drag = async (fromX: number, toX: number) => {
+    await page.mouse.move(fromX, row);
+    await page.mouse.down();
+    await page.mouse.move((fromX + toX) / 2, row, { steps: 4 });
+    await page.mouse.move(toX, row, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag((await xOf(canvas, 14_000)) - 2, (await xOf(canvas, 16_000)) + 3);
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain(`${id}:12500.000-16000.000`);
+
+  // Moved whole, its start meets the end of the recording's event before it.
+  const middle = await xOf(canvas, 14_250);
+  await drag(middle, (await xOf(canvas, 14_250 - 2_750)) + 3);
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain(`${id}:9750.000-13250.000`);
+  await expect(card).toHaveCount(0);
+
+  // Renaming the type takes the event with it; kept after the page is loaded again.
+  await page.getByTestId("timeline-event-types").click();
+  await page.getByTestId("timeline-event-type-row").first().click();
+  await page.getByTestId("timeline-event-type-name").fill("skid");
+  await page.getByTestId("timeline-event-type-save").click();
+  await expect(page.getByTestId("timeline-event-type-row")).toHaveText([
+    /skid/,
+  ]);
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await openTimeline(page, "events-typed");
+  await expect
+    .poll(() => eventsShown(canvas))
+    .toContain(`${id}:9750.000-13250.000`);
+  await page.getByTestId("timeline-events").click();
+  await expect(
+    page.locator(`[data-testid="timeline-event"][data-id="${id}"]`),
+  ).toContainText("skid");
+  await page.keyboard.press("Escape");
+
+  // Deleted, the type leaves its events their properties.
+  await page.getByTestId("timeline-event-types").click();
+  await page.getByTestId("timeline-event-type-row").first().click();
+  await page.getByTestId("timeline-event-type-delete").click();
+  await expect(page.getByTestId("timeline-event-types")).toHaveAttribute(
+    "data-count",
+    "0",
+  );
 });
 
 /** The offset the Compare pill says, in ms. */

@@ -18,6 +18,10 @@
 //! - The data link adds the episodes marked on the machine a recording the app made was
 //!   of (`disrupt_recorder`).
 //!
+//! The event types ([`crate::event_types`]) are kept in the same folder, in `types.json`,
+//! for every recording. An event made or changed here whose `type` names one is checked
+//! against it.
+//!
 //! ```json
 //! {"recording": {"files": ["run.mcap"], "start_ns": 1763400000000000000,
 //!                "end_ns": 1763400020000000000},
@@ -31,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
+
+use crate::event_types::{self, EventType, TYPE_KEY};
 
 /// The most events kept for one recording.
 pub const MOST_EVENTS: usize = 10_000;
@@ -117,6 +123,9 @@ pub enum EventError {
     /// The events file could not be read or written.
     #[error("{0}")]
     File(String),
+    /// An event type could not be kept, or an event does not give what its type asks.
+    #[error("{0}")]
+    Type(String),
 }
 
 /// The events a recording carries in its metadata records, in the order it holds them.
@@ -315,6 +324,118 @@ impl EventBook {
         self.folder.is_some()
     }
 
+    fn types_path(&self) -> Result<PathBuf, EventError> {
+        let folder = self.folder.as_ref().ok_or(EventError::Off)?;
+        Ok(folder.join(format!("{TYPES_KEY}.json")))
+    }
+
+    fn read_types(&self) -> Result<Vec<EventType>, EventError> {
+        if !self.keeps() {
+            return Ok(Vec::new());
+        }
+        let path = self.types_path()?;
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<KeptTypes>(&bytes)
+                .map(|kept| kept.types)
+                .map_err(|error| {
+                    EventError::File(format!("{} cannot be read: {error}", path.display()))
+                }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(EventError::File(format!(
+                "{} cannot be read: {error}",
+                path.display()
+            ))),
+        }
+    }
+
+    /// The event types, in the order they were made. None when this app keeps none.
+    /// Blocks.
+    pub fn types(&self) -> Result<Vec<EventType>, EventError> {
+        let _held = lock(&self.lock);
+        self.read_types()
+    }
+
+    /// Makes a type (`was` none), or changes the one named `was`, and gives every type.
+    /// A type renamed takes its events made here with it, in every recording's file.
+    /// Blocks.
+    pub fn save_type(
+        &self,
+        was: Option<&str>,
+        changed: EventType,
+    ) -> Result<Vec<EventType>, EventError> {
+        let _held = lock(&self.lock);
+        let types = self.read_types()?;
+        let next = event_types::with_type(&types, was, changed).map_err(EventError::Type)?;
+        write_json(
+            &self.types_path()?,
+            &KeptTypes {
+                types: next.clone(),
+            },
+        )?;
+        if let Some(was) = was {
+            let at = types.iter().position(|t| t.name == was);
+            if let Some(now) = at.and_then(|i| next.get(i)).filter(|t| t.name != was) {
+                self.rename_type(was, &now.name)?;
+            }
+        }
+        Ok(next)
+    }
+
+    /// Lets go of the type named `name`, and gives every type left. Its events keep their
+    /// `type` and properties, as events of no type kept here. Blocks.
+    pub fn delete_type(&self, name: &str) -> Result<Vec<EventType>, EventError> {
+        let _held = lock(&self.lock);
+        let mut types = self.read_types()?;
+        let before = types.len();
+        types.retain(|t| t.name != name);
+        if types.len() == before {
+            return Err(EventError::Type(format!("there is no type named `{name}`")));
+        }
+        write_json(
+            &self.types_path()?,
+            &KeptTypes {
+                types: types.clone(),
+            },
+        )?;
+        Ok(types)
+    }
+
+    /// Every event made here of the type `was` made of the type `name` instead, in each
+    /// recording's file; a file that cannot be read is left as it is.
+    fn rename_type(&self, was: &str, name: &str) -> Result<(), EventError> {
+        let Some(folder) = &self.folder else {
+            return Ok(());
+        };
+        let Ok(files) = std::fs::read_dir(folder) else {
+            return Ok(());
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            let Some(key) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".json"))
+                .filter(|n| *n != TYPES_KEY)
+            else {
+                continue;
+            };
+            let Ok(mut kept) = self.read(key) else {
+                continue;
+            };
+            let mut changed = false;
+            for event in &mut kept.events {
+                if event.metadata.get(TYPE_KEY).map(|t| t.trim()) == Some(was) {
+                    event.metadata.insert(TYPE_KEY.to_owned(), name.to_owned());
+                    changed = true;
+                }
+            }
+            if changed {
+                self.write(key, &kept)?;
+            }
+        }
+        Ok(())
+    }
+
     fn path(&self, key: &str) -> Result<PathBuf, EventError> {
         let folder = self.folder.as_ref().ok_or(EventError::Off)?;
         Ok(folder.join(format!("{key}.json")))
@@ -335,18 +456,7 @@ impl EventBook {
     }
 
     fn write(&self, key: &str, kept: &Kept) -> Result<(), EventError> {
-        let path = self.path(key)?;
-        let failed = |error: &dyn std::fmt::Display| {
-            EventError::File(format!("{} cannot be written: {error}", path.display()))
-        };
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| failed(&e))?;
-        }
-        let text = serde_json::to_vec_pretty(kept).map_err(|e| failed(&e))?;
-        // Written beside it and moved over it, so a crash leaves the old file or the new.
-        let fresh = path.with_extension("json.new");
-        std::fs::write(&fresh, text).map_err(|e| failed(&e))?;
-        std::fs::rename(&fresh, &path).map_err(|e| failed(&e))
+        write_json(&self.path(key)?, kept)
     }
 
     /// The events made for the recording `key`, by when they start. None when this app
@@ -383,6 +493,10 @@ impl EventBook {
         }
         let metadata = checked(metadata)?;
         let _held = lock(&self.lock);
+        let types = self.read_types()?;
+        if let Some(typed) = event_types::type_of(&types, &metadata) {
+            typed.check_event(&metadata).map_err(EventError::Type)?;
+        }
         let mut kept = self.read(key)?;
         kept.recording = about.clone();
         let event = match id {
@@ -430,6 +544,29 @@ impl EventBook {
         }
         self.write(key, &kept)
     }
+}
+
+/// What the types file is called, without `.json`: not a recording's key, which is hex.
+const TYPES_KEY: &str = "types";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct KeptTypes {
+    types: Vec<EventType>,
+}
+
+/// Writes `value` to `path` as JSON, beside it first and then moved over it, so a crash
+/// leaves the old file or the new.
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), EventError> {
+    let failed = |error: &dyn std::fmt::Display| {
+        EventError::File(format!("{} cannot be written: {error}", path.display()))
+    };
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| failed(&e))?;
+    }
+    let text = serde_json::to_vec_pretty(value).map_err(|e| failed(&e))?;
+    let fresh = path.with_extension("json.new");
+    std::fs::write(&fresh, text).map_err(|e| failed(&e))?;
+    std::fs::rename(&fresh, path).map_err(|e| failed(&e))
 }
 
 /// The number of an event made here, from its id; others cannot be changed here.
@@ -719,6 +856,127 @@ mod tests {
         assert_eq!(book.kept("k").expect("read"), []);
         assert_eq!(
             book.save("k", &about(), None, 1, 2, BTreeMap::new()),
+            Err(EventError::Off)
+        );
+    }
+
+    fn slip_type(name: &str) -> EventType {
+        use crate::event_types::{PropertyDef, PropertyKind};
+        EventType {
+            name: name.into(),
+            color: 1,
+            properties: vec![PropertyDef {
+                key: "surface".into(),
+                kind: PropertyKind::Select,
+                required: true,
+                options: vec!["tile".into(), "carpet".into()],
+            }],
+        }
+    }
+
+    #[test]
+    fn types_should_be_kept_in_the_folder_in_the_order_made() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let book = EventBook::at(folder.path());
+        assert_eq!(book.types().expect("read"), []);
+
+        book.save_type(None, slip_type("slip")).expect("made");
+        book.save_type(None, slip_type("fall")).expect("made");
+
+        let again = EventBook::at(folder.path());
+        let names: Vec<String> = again
+            .types()
+            .expect("read")
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(names, ["slip", "fall"]);
+    }
+
+    #[test]
+    fn an_event_of_a_type_should_be_refused_until_it_gives_what_the_type_asks() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let book = EventBook::at(folder.path());
+        book.save_type(None, slip_type("slip")).expect("made");
+
+        let missing = book.save("k", &about(), None, 1, 2, props(&[("type", "slip")]));
+        assert_eq!(
+            missing,
+            Err(EventError::Type(
+                "`surface` is required by the type `slip`".into()
+            ))
+        );
+        let made = book.save(
+            "k",
+            &about(),
+            None,
+            1,
+            2,
+            props(&[("type", "slip"), ("surface", "tile")]),
+        );
+        assert!(made.is_ok(), "{made:?}");
+        // A type no longer kept asks nothing.
+        let untyped = book.save("k", &about(), None, 1, 2, props(&[("type", "trip")]));
+        assert!(untyped.is_ok(), "{untyped:?}");
+    }
+
+    #[test]
+    fn a_type_renamed_should_take_its_events_made_here_with_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let book = EventBook::at(folder.path());
+        book.save_type(None, slip_type("slip")).expect("made");
+        let typed = props(&[("type", "slip"), ("surface", "tile")]);
+        book.save("run-a", &about(), None, 1, 2, typed.clone())
+            .expect("made");
+        book.save("run-b", &about(), None, 3, 4, typed)
+            .expect("made");
+        book.save("run-b", &about(), None, 5, 6, props(&[("type", "fall")]))
+            .expect("made");
+
+        book.save_type(Some("slip"), slip_type("skid"))
+            .expect("renamed");
+
+        let type_in = |key: &str| -> Vec<String> {
+            book.kept(key)
+                .expect("read")
+                .into_iter()
+                .map(|e| e.metadata.get("type").cloned().unwrap_or_default())
+                .collect()
+        };
+        assert_eq!(type_in("run-a"), ["skid"]);
+        assert_eq!(type_in("run-b"), ["skid", "fall"]);
+    }
+
+    #[test]
+    fn a_type_let_go_should_leave_its_events_as_they_were() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let book = EventBook::at(folder.path());
+        book.save_type(None, slip_type("slip")).expect("made");
+        book.save(
+            "k",
+            &about(),
+            None,
+            1,
+            2,
+            props(&[("type", "slip"), ("surface", "tile")]),
+        )
+        .expect("made");
+
+        assert_eq!(book.delete_type("slip").expect("deleted"), []);
+        assert_eq!(book.kept("k").expect("read")[0].metadata["type"], "slip");
+        assert_eq!(
+            book.delete_type("slip"),
+            Err(EventError::Type("there is no type named `slip`".into()))
+        );
+    }
+
+    #[test]
+    fn a_book_that_keeps_nothing_should_list_no_types_and_refuse_to_make_one() {
+        let book = EventBook::off();
+
+        assert_eq!(book.types().expect("read"), []);
+        assert_eq!(
+            book.save_type(None, slip_type("slip")),
             Err(EventError::Off)
         );
     }

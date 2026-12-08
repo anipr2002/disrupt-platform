@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { SERIES_COLORS } from "../workbench/palette";
 import {
+  editable,
   eventAt,
   eventColors,
   eventLabel,
   fixedBecause,
+  gripAt,
   inOrder,
   NO_TYPE,
   propertiesOf,
@@ -65,7 +67,10 @@ describe("readEvent", () => {
 });
 
 describe("eventLabel", () => {
-  it("is its name, or its first property, or Event", () => {
+  it("is its name, or its type, or its first property, or Event", () => {
+    expect(eventLabel(event(0, 1, { surface: "tile", type: " skid " }))).toBe(
+      "skid",
+    );
     expect(eventLabel(event(0, 1, { name: " slip ", type: "fault" }))).toBe(
       "slip",
     );
@@ -89,6 +94,17 @@ describe("eventColors", () => {
       SERIES_COLORS[1],
       SERIES_COLORS[0],
     ]);
+  });
+
+  it("gives a defined type its own colour, and the rest the palette's in order", () => {
+    const events = [
+      event(0, 1, { type: "fault" }),
+      event(2, 3, { type: "grasp" }),
+    ];
+    const color = eventColors(events, [
+      { name: "grasp", color: 5, properties: [] },
+    ]);
+    expect(events.map(color)).toEqual([SERIES_COLORS[0], SERIES_COLORS[5]]);
   });
 });
 
@@ -189,5 +205,39 @@ describe("inOrder", () => {
       "b",
       "a",
     ]);
+  });
+});
+
+describe("gripAt", () => {
+  // 1,000 ms across 1,000 px: a pixel a millisecond.
+  const view = { startMs: 0, spanMs: 1000 };
+  const stretch = event(200, 600);
+
+  it("takes hold of the end pressed near, else the whole event", () => {
+    expect(gripAt(stretch, T0, view, 1000, 203)).toBe("start");
+    expect(gripAt(stretch, T0, view, 1000, 596)).toBe("end");
+    expect(gripAt(stretch, T0, view, 1000, 400)).toBe("move");
+  });
+
+  it("takes hold of a moment by the side pressed, so it can be dragged out", () => {
+    const moment = event(500, 500);
+    expect(gripAt(moment, T0, view, 1000, 503)).toBe("end");
+    expect(gripAt(moment, T0, view, 1000, 497)).toBe("start");
+    expect(gripAt(moment, T0, view, 1000, 500)).toBe("move");
+  });
+
+  it("keeps the middle of a narrow event to move it by", () => {
+    const narrow = event(500, 509);
+    expect(gripAt(narrow, T0, view, 1000, 501)).toBe("start");
+    expect(gripAt(narrow, T0, view, 1000, 504)).toBe("move");
+    expect(gripAt(narrow, T0, view, 1000, 508)).toBe("end");
+  });
+});
+
+describe("editable", () => {
+  it("is true only of an event made here, of the recording open alone", () => {
+    expect(editable({ ...event(0, 1), from: "kept" })).toBe(true);
+    expect(editable({ ...event(0, 1), from: "kept", slot: "B" })).toBe(false);
+    expect(editable({ ...event(0, 1), from: "recording" })).toBe(false);
   });
 });

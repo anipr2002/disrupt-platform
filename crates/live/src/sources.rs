@@ -11,6 +11,7 @@ use serde_json::Value as Json;
 
 use crate::act::{Called, Parameter, Published, Stopped};
 use crate::checks::BridgeChecks;
+use crate::event_types::EventType;
 use crate::events::{self, Event, EventBook, EventError};
 use crate::export::{Export, ExportError, ExportState, Exports, Held};
 use crate::files::{Compare, Files, Playback, PlaybackChange, PlayerStats};
@@ -625,6 +626,26 @@ impl Sources {
             .hub
             .events
             .save(&key, &about, id, start_ns, end_ns, metadata)?)
+    }
+
+    /// The event types kept on this computer, for every recording. Blocks.
+    pub fn event_types(&self) -> Result<Vec<EventType>, LiveError> {
+        Ok(self.hub.events.types()?)
+    }
+
+    /// Makes an event type (`was` none) or changes the one named `was`, and gives every
+    /// type. Blocks.
+    pub fn save_event_type(
+        &self,
+        was: Option<&str>,
+        changed: EventType,
+    ) -> Result<Vec<EventType>, LiveError> {
+        Ok(self.hub.events.save_type(was, changed)?)
+    }
+
+    /// Lets go of the event type named `name`, and gives every type left. Blocks.
+    pub fn delete_event_type(&self, name: &str) -> Result<Vec<EventType>, LiveError> {
+        Ok(self.hub.events.delete_type(name)?)
     }
 
     /// Deletes the event made here with `id`. Blocks.

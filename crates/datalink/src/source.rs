@@ -26,6 +26,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use disrupt_live::event_types::EventType;
 use disrupt_live::launch::LaunchStatus;
 use disrupt_live::processor::Answer;
 use disrupt_live::{
@@ -43,7 +44,7 @@ use crate::protocol::Reply;
 pub(crate) const ANSWER_MAGIC: u32 = u32::from_le_bytes(*b"DPA1");
 
 /// Every request of this module, by `type`.
-const TYPES: [&str; 28] = [
+const TYPES: [&str; 31] = [
     "source_open",
     "source_close",
     "source",
@@ -69,6 +70,9 @@ const TYPES: [&str; 28] = [
     "source_events",
     "source_event_save",
     "source_event_delete",
+    "event_types",
+    "event_type_save",
+    "event_type_delete",
     "source_export",
     "source_export_state",
     "source_export_cancel",
@@ -215,6 +219,20 @@ pub(crate) enum Request {
     SourceEventDelete {
         id: u32,
         event: String,
+    },
+    EventTypes {
+        id: u32,
+    },
+    EventTypeSave {
+        id: u32,
+        /// The type to change, by name; left out, a new one is made.
+        #[serde(default)]
+        was: Option<String>,
+        event_type: EventType,
+    },
+    EventTypeDelete {
+        id: u32,
+        name: String,
     },
     SourceExport {
         id: u32,
@@ -822,6 +840,37 @@ async fn answer_later(
                 Err(e) => error(Some(id), e.to_string()),
             }
         }
+        Request::EventTypes { id } => types_reply(
+            id,
+            tokio::task::spawn_blocking(move || sources.event_types()).await,
+        ),
+        Request::EventTypeSave {
+            id,
+            was,
+            event_type,
+        } => types_reply(
+            id,
+            tokio::task::spawn_blocking(move || {
+                sources.save_event_type(was.as_deref(), event_type)
+            })
+            .await,
+        ),
+        Request::EventTypeDelete { id, name } => types_reply(
+            id,
+            tokio::task::spawn_blocking(move || sources.delete_event_type(&name)).await,
+        ),
+    }
+}
+
+/// Every event type, as it travels, once a question about them is answered.
+fn types_reply(
+    id: u32,
+    answer: Result<Result<Vec<EventType>, disrupt_live::LiveError>, tokio::task::JoinError>,
+) -> Reply {
+    match answer {
+        Ok(Ok(types)) => text(&json!({"type": "event_types", "id": id, "types": types})),
+        Ok(Err(e)) => error(Some(id), e.to_string()),
+        Err(e) => error(Some(id), e.to_string()),
     }
 }
 
@@ -955,6 +1004,35 @@ mod tests {
         assert!(parse(r#"{"type":"catalog"}"#).is_none());
         assert!(parse(r#"{"type":"stop","id":3}"#).is_none());
         assert!(parse("not json").is_none());
+    }
+
+    #[test]
+    fn an_event_type_should_be_read_with_its_properties_and_the_name_it_had() {
+        let parsed = parse(
+            r#"{"type":"event_type_save","id":4,"was":"slip","event_type":{"name":"skid","color":3,"properties":[{"key":"surface","kind":"select","required":true,"options":["tile"]},{"key":"note","kind":"multiline_text"}]}}"#,
+        );
+
+        let Some(Ok(Request::EventTypeSave {
+            id,
+            was,
+            event_type,
+        })) = parsed
+        else {
+            panic!("{parsed:?}");
+        };
+        assert_eq!((id, was.as_deref()), (4, Some("slip")));
+        assert_eq!(event_type.name, "skid");
+        assert_eq!(event_type.properties.len(), 2);
+        assert!(event_type.properties[0].required);
+        assert!(!event_type.properties[1].required);
+        assert!(matches!(
+            parse(r#"{"type":"event_type_delete","id":5,"name":"skid"}"#),
+            Some(Ok(Request::EventTypeDelete { id: 5, .. }))
+        ));
+        assert!(matches!(
+            parse(r#"{"type":"event_types","id":6}"#),
+            Some(Ok(Request::EventTypes { id: 6 }))
+        ));
     }
 
     #[test]
