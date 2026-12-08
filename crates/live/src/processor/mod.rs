@@ -93,6 +93,7 @@ mod signals;
 mod states;
 mod three_d;
 mod timeline;
+mod two_d_plot;
 mod values;
 mod video;
 
@@ -149,6 +150,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("audio", audio::make),
     // User scripts: their inputs handed to the page decoded, and the source's types.
     ("user_scripts", scripts::make),
+    // 2D Plot: the lines, points and polygons of the latest message at a path.
+    ("two_d_plot", two_d_plot::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.

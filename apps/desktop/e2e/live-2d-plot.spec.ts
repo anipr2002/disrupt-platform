@@ -1,0 +1,105 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import { addPanel, openRecording } from "./live-helpers";
+
+/**
+ * The 2D Plot panel, through the engine of `playwright.live.config.ts`, on a recording
+ * made fresh for the run by `e2e/fixtures/make_plot2d_recording.py` (five messages a
+ * second apart, each a red line `planned`, three `cones` and a square `zone`). Each
+ * test opens a copy of its own.
+ */
+
+function recording(name: string): string {
+  process.env.DISRUPT_E2E_PLOT2D_RECORDING ??= mkdtempSync(
+    path.join(tmpdir(), "disrupt-e2e-plot2d-"),
+  );
+  const folder = process.env.DISRUPT_E2E_PLOT2D_RECORDING;
+  const made = path.join(folder, "plot2d.mcap");
+  if (!existsSync(made)) {
+    execFileSync(
+      "uv",
+      [
+        "run",
+        "--with",
+        "mcap==1.6.0",
+        "python",
+        "-I",
+        path.join(__dirname, "fixtures", "make_plot2d_recording.py"),
+        made,
+      ],
+      { stdio: "inherit" },
+    );
+  }
+  const copy = path.join(folder, `${name}.mcap`);
+  if (!existsSync(copy)) copyFileSync(made, copy);
+  return copy;
+}
+
+/** How many of the canvas's pixels are nearly pure red: the line `planned`. */
+const redPixels = (page: Page) =>
+  page.getByTestId("two-dimensional-plot-canvas").evaluate((canvas) => {
+    const c = canvas as HTMLCanvasElement;
+    const g = c.getContext("2d");
+    if (!g) return 0;
+    const pixels = g.getImageData(0, 0, c.width, c.height).data;
+    let count = 0;
+    for (let i = 0; i < pixels.length; i += 4)
+      if (pixels[i] > 200 && pixels[i + 1] < 60 && pixels[i + 2] < 60) count++;
+    return count;
+  });
+
+test("a 2D Plot draws a message's lines, points and polygons, zooms and resets", async ({
+  page,
+}) => {
+  await openRecording(page, recording("draw"));
+  const play = page.getByTestId("play");
+  if ((await play.getAttribute("aria-label")) === "Pause") await play.click();
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("End");
+
+  await addPanel(page, "TwoDimensionalPlot");
+  const field = page.getByTestId("path-start").getByTestId("path-field");
+  await field.fill("/plot2d");
+  await field.press("Enter");
+
+  const panel = page.getByTestId("two-dimensional-plot");
+  await expect(panel.getByText("Path", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("list", { name: "Series" })).toHaveText(
+    /planned\s*cones\s*zone/,
+  );
+  await expect(panel.getByText("y (m)")).toBeVisible();
+  await expect(panel.getByText("x (m)")).toBeVisible();
+  await expect.poll(() => redPixels(page)).toBeGreaterThan(100);
+
+  // The cone at (5, 2): its place on the canvas, from the axes' own ranges.
+  const canvas = page.getByTestId("two-dimensional-plot-canvas");
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("no canvas");
+  // The axes pad the data's 0 to 10 by 5% each side; the area is inset 52, 12, 14, 26.
+  const w = box.width - 52 - 12;
+  const h = box.height - 14 - 26;
+  const at = (x: number, y: number) => ({
+    x: box.x + 52 + ((x + 0.5) / 11) * w,
+    y: box.y + 14 + h - ((y + 0.5) / 11) * h,
+  });
+  const cone = at(5, 2);
+  await page.mouse.move(cone.x, cone.y);
+  await expect(page.getByTestId("two-dimensional-plot-readout")).toHaveText(
+    "cones  5, 2",
+  );
+  await page.screenshot({ path: "test-results/two-dimensional-plot.png" });
+
+  const reset = panel.getByRole("button", { name: "Reset view" });
+  await expect(reset).toHaveCount(0);
+  const before = await redPixels(page);
+  await page.mouse.wheel(0, -400);
+  await expect(reset).toBeVisible();
+  // Nearer, the line is longer on screen.
+  await expect.poll(() => redPixels(page)).toBeGreaterThan(before * 1.3);
+  await reset.click();
+  await expect(reset).toHaveCount(0);
+  await expect.poll(() => redPixels(page)).toBeLessThan(before * 1.1);
+});
