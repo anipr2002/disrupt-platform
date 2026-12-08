@@ -49,6 +49,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# The app's accounts, against a stand-in for the sign-in service.
+disrupt-platform-api = { path = "../platform-api", features = ["stand-in"] }
 # The app's reader of recordings, reading what the server serves as it reads any URL.
 disrupt-files = { path = "../files" }
 # MCAP files written for the tests, compressed as real ones are.

@@ -13,6 +13,32 @@ thiserror.workspace = true
 # `disrupt-files` already reads recordings over HTTP with; its rustls and ring are in the
 # workspace's lockfile. Plain HTTP only until sign-in exists, so TLS is not yet used.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The stand-in sign-in service signs its tokens with Ed25519, as the real one can: the
+# crate the server checks them with.
+ring = { version = "0.17", optional = true }
+# Sessions kept in the system's keychain: the keyring ecosystem's core, with the macOS
+# Keychain's store, and on Linux the Secret Service's over D-Bus in Rust alone (zbus),
+# so nothing more is needed to build it (MIT or Apache-2.0).
+keyring-core = { version = "1.1", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0", optional = true, features = ["keychain"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "1.0", optional = true, features = ["crypto-rust"] }
+
+[features]
+# A stand-in for the sign-in service, for tests of what signs in to it.
+stand-in = ["dep:ring"]
+# The system's keychain as a vault of sessions (`Keychain`).
+keychain = [
+  "dep:keyring-core",
+  "dep:apple-native-keyring-store",
+  "dep:zbus-secret-service-keyring-store",
+]
+
+[dev-dependencies]
+ring = "0.17"
 
 [lints]
 workspace = true
