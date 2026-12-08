@@ -36,6 +36,7 @@ import { SERIES_COLORS } from "@/lib/workbench/palette";
 import type { FrameEntry, ThreeDAnswer } from "./answer";
 import { groundPoint, type Pose7, type Vec3 } from "./click";
 import { colourValues, parseHex, type Rgba, table } from "./colours";
+import { isTwin, settingsName, TWIN_OPACITY } from "./compare";
 import {
   axesVisible,
   DEFAULT_POINT_SIZE,
@@ -314,7 +315,7 @@ export class ThreeDRenderer {
             groups: [],
             objects: [],
             built: emptyBuilt(),
-            look: lookOf(config.topics?.[section.topic]),
+            look: lookOf(config.topics?.[settingsName(section.topic)]),
             poses: new Float32Array(0),
             pool: [],
           });
@@ -341,7 +342,7 @@ export class ThreeDRenderer {
   setConfig(config: ThreeDConfig): void {
     this.config = config;
     for (const [topic, held] of this.sections) {
-      if (held.look !== lookOf(config.topics?.[topic])) {
+      if (held.look !== lookOf(config.topics?.[settingsName(topic)])) {
         this.build(topic, held.version, held.groups);
       }
     }
@@ -540,7 +541,8 @@ export class ThreeDRenderer {
     this.built = emptyBuilt();
     this.pool = pool;
     this.poolUsed = 0;
-    const settings = this.config?.topics?.[topic] ?? {};
+    // A compared recording's section is drawn with the first's settings.
+    const settings = this.config?.topics?.[settingsName(topic)] ?? {};
     const objects = groups.map((group) => {
       const object = this.group(group, settings);
       this.content.add(object);
@@ -561,13 +563,25 @@ export class ThreeDRenderer {
       groups,
       objects,
       built: this.built,
-      look: lookOf(this.config?.topics?.[topic]),
+      look: lookOf(this.config?.topics?.[settingsName(topic)]),
       poses: old?.poses ?? new Float32Array(0),
       pool,
     };
     this.sections.set(topic, held);
     this.built = emptyBuilt();
     this.pool = [];
+    // A compared recording's drawing is seen through, so the first's reads under it.
+    if (isTwin(topic))
+      for (const object of objects)
+        object.traverse((part) => {
+          const material = (part as THREE.Mesh).material;
+          for (const m of Array.isArray(material) ? material : [material]) {
+            if (!m) continue;
+            m.userData.ownOpacity ??= m.opacity;
+            m.transparent = true;
+            m.opacity = m.userData.ownOpacity * TWIN_OPACITY;
+          }
+        });
     this.place(held);
   }
 

@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import { type ComparedRecording, slotOfTopic } from "@/lib/live/compare";
 import { clockText } from "@/lib/live/topics";
 import type { PanelProps } from "../context";
 import {
@@ -77,6 +78,9 @@ function writeReading(row: HTMLElement, state: TopicState): void {
   row.title = details.join(" · ");
 }
 
+/** No recordings compared. */
+const NONE_COMPARED: readonly ComparedRecording[] = [];
+
 /**
  * Map: GNSS fixes and GeoJSON over map tiles. The Map processor keeps every fix and
  * answers with each topic's history thinned to the region shown; tiles come through it
@@ -96,7 +100,8 @@ export default function MapPanel({ context }: PanelProps<MapConfig>) {
   const viewRef = useRef<MapView | null>(null);
   const lastFollowRef = useRef<string>(config.followTopic ?? "");
 
-  const listed = useMemo(() => mapTopics(topics), [topics]);
+  const compared = context.source.compared ?? NONE_COMPARED;
+  const listed = useMemo(() => mapTopics(topics, compared), [topics, compared]);
   // The map is drawn only once the source offers something to put on it, which may be
   // after the panel first shows: the topics of a source just opened come later.
   const drawn = listed.length > 0;
@@ -116,7 +121,10 @@ export default function MapPanel({ context }: PanelProps<MapConfig>) {
         .map((t) => t.name),
     [listed, disabled],
   );
-  const colours = useMemo(() => topicColours(config, topics), [config, topics]);
+  const colours = useMemo(
+    () => topicColours(config, topics, compared),
+    [config, topics, compared],
+  );
   const follow =
     config.followTopic && fixTopics.includes(config.followTopic)
       ? config.followTopic
@@ -298,7 +306,17 @@ export default function MapPanel({ context }: PanelProps<MapConfig>) {
                     : { background: colour }
                 }
               />
-              <span className="truncate">{topic.name}</span>
+              {compared.length > 0 && (
+                <span
+                  data-testid="map-slot"
+                  className="shrink-0 rounded bg-zinc-100 px-1 text-[10px] font-medium text-zinc-600"
+                >
+                  {slotOfTopic(topic.name, compared).slot}
+                </span>
+              )}
+              <span className="truncate">
+                {slotOfTopic(topic.name, compared).topic}
+              </span>
               {!hidden && (
                 <span className="ml-auto flex shrink-0 items-baseline pl-2 text-zinc-900">
                   <span data-part="lat" className={`${NUMBER} text-[11px]`} />

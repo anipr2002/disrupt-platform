@@ -60,6 +60,14 @@
 //! the fixed frame), `robot` (its name, source, links and problem) and `transforms`
 //! (problems with them).
 //!
+//! **Recordings compared.** A recording compared with the first has its topics behind its
+//! slot's prefix (`//B/tf`, `//B/scan`; `disrupt_files::Placing`), already on the first's
+//! clock. Its transforms go into a buffer of their own, so they never move the first's
+//! frames, and each of its drawn topics is placed through that buffer in the same fixed
+//! frame, so both recordings are drawn in one world under one playhead, as Foxglove's
+//! comparison mode draws them. Its joint states move no robot: the robot drawn is the
+//! first's.
+//!
 //! **Asked for a file** a URDF names, `{"asset":"package://robot/meshes/base.stl"}`, it
 //! answers with the file's bytes, fetched as `disrupt_urdf::resolve` says: through the
 //! server's `fetchAsset` when it offers `assets`, from a package under
@@ -122,6 +130,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A frame's name as the buffer keeps it, without the one leading `/` ROS 1 writes.
 fn bare(frame: &str) -> &str {
     frame.strip_prefix('/').unwrap_or(frame)
+}
+
+/// The compared recording a topic is of, by its prefix (`//B`), and its own name there;
+/// none for the first's. No ROS name starts with `//`.
+fn slot_of(name: &str) -> (Option<&str>, &str) {
+    if let Some(rest) = name.strip_prefix("//")
+        && let Some(at) = rest.find('/')
+    {
+        return (Some(&name[..at + 2]), &name[at + 2..]);
+    }
+    (None, name)
 }
 
 fn is_joint_state(schema: &str) -> bool {
@@ -381,6 +400,8 @@ struct State {
     seq: u64,
     restarts: u64,
     buffer: Buffer,
+    /// Each compared recording's transforms, by its prefix (`//B`).
+    compared: HashMap<String, Buffer>,
     /// Frames some transform topic places, which the URDF leaves alone.
     published: HashSet<String>,
     /// The latest URDF text each `std_msgs/String` topic carried.
@@ -513,8 +534,9 @@ impl State {
                 return;
             }
         };
+        let (slot, own) = slot_of(name);
         if transforms {
-            let kind = if is_static_topic(name) {
+            let kind = if is_static_topic(own) {
                 TfKind::Static
             } else {
                 TfKind::Dynamic
@@ -522,14 +544,27 @@ impl State {
             match transforms_from(schema, &value) {
                 Ok(list) => {
                     for t in &list {
-                        self.published.insert(bare(&t.child).to_string());
-                        if let Err(refused) = self.buffer.insert(t, kind) {
+                        let inserted = match slot {
+                            Some(prefix) => self
+                                .compared
+                                .entry(prefix.to_string())
+                                .or_default()
+                                .insert(t, kind),
+                            None => {
+                                self.published.insert(bare(&t.child).to_string());
+                                self.buffer.insert(t, kind)
+                            }
+                        };
+                        if let Err(refused) = inserted {
                             self.refuse(name, refused.to_string());
                         }
                     }
                 }
                 Err(error) => self.refuse(name, error.to_string()),
             }
+        } else if joints && slot.is_some() {
+            // The robot drawn is the first recording's; another's joints do not move it.
+            return;
         } else if joints {
             if let Some((positions, stamp)) = disrupt_urdf::joint_state(&value) {
                 self.move_robot(&positions, stamp);
@@ -1167,6 +1202,7 @@ impl ThreeD {
         // only when it changed since the panel's last answer, their places always.
         let mut sections: Vec<Section<'_>> = Vec::new();
         let mut topics_json = Vec::new();
+        let no_buffer = Buffer::default();
         for (topic, settings) in &question.topics {
             let shown = settings.visible.unwrap_or(true);
             let offered = self.source.topic(topic);
@@ -1305,7 +1341,12 @@ impl ThreeD {
                             .collect();
                     }
                 }
-                match place_group(&state.buffer, fixed_name.as_deref(), group) {
+                // A compared recording's topic is placed by its own transforms.
+                let buffer = match slot_of(topic).0 {
+                    Some(prefix) => state.compared.get(prefix).unwrap_or(&no_buffer),
+                    None => &state.buffer,
+                };
+                match place_group(buffer, fixed_name.as_deref(), group) {
                     Ok(pose) => poses.push(Some(pose)),
                     Err(why) => {
                         poses.push(None);
@@ -1711,6 +1752,7 @@ impl Processor for ThreeD {
     fn restart(&self, restart: &Restart) {
         let mut state = lock(&self.state);
         state.buffer.clear();
+        state.compared.clear();
         state.published.clear();
         state.joints = None;
         state.topics.clear();
@@ -1848,13 +1890,18 @@ mod tests {
 
     /// `parent` placing `child` 2 m along x.
     fn transform(parent: &str, child: &str) -> Message {
+        transform_on("/tf", parent, child, 2.0)
+    }
+
+    /// `parent` placing `child` `x` m along x, on the transform topic `topic`.
+    fn transform_on(topic: &str, parent: &str, child: &str, x: f64) -> Message {
         let data = Ros1::default()
             .len(1)
             .u32(0)
             .time(1_000_000_000)
             .string(parent)
             .string(child)
-            .f64(2.0)
+            .f64(x)
             .f64(0.0)
             .f64(0.0)
             .f64(0.0)
@@ -1862,7 +1909,11 @@ mod tests {
             .f64(0.0)
             .f64(1.0)
             .done();
-        testing::message(&tf_topic(), 1_000_000_000, data)
+        testing::message(
+            &testing::ros1_topic(topic, "tf2_msgs/TFMessage", TF),
+            1_000_000_000,
+            data,
+        )
     }
 
     fn three_d() -> (crate::source::Feed, Arc<dyn Processor>) {
@@ -1908,6 +1959,111 @@ mod tests {
             .map(|t| (t.to_string(), json!({"visible": true})))
             .collect();
         json!({"topics": topics, "urdf": {"visible": false}})
+    }
+
+    /// A 3D panel's processor with a recording compared: its topics behind `//B`.
+    fn compared() -> (crate::source::Feed, Arc<dyn Processor>) {
+        let feed = testing::feed();
+        feed.open(
+            Some("file:///run-a.mcap".into()),
+            None,
+            vec![
+                scan_topic("/scan"),
+                scan_topic("//B/scan"),
+                tf_topic(),
+                testing::ros1_topic("//B/tf", "tf2_msgs/TFMessage", TF),
+            ],
+        );
+        let three_d = make(&testing::context(&feed));
+        (feed, three_d)
+    }
+
+    /// The place of the one group of `topic`'s section.
+    fn pose_of_topic(head: &Json, poses: &[[f32; 7]], topic: &str) -> [f32; 7] {
+        let mut at = 0;
+        for section in head["sections"].as_array().expect("sections") {
+            let groups = section["groups"].as_u64().expect("groups") as usize;
+            if section["topic"] == topic {
+                assert_eq!(groups, 1, "{section}");
+                return poses[at];
+            }
+            at += groups;
+        }
+        panic!("no section of {topic}: {head}");
+    }
+
+    #[test]
+    fn slot_of_should_find_a_compared_recordings_prefix_and_its_own_name() {
+        assert_eq!(slot_of("//B/tf"), (Some("//B"), "/tf"));
+        assert_eq!(slot_of("//B/a/b"), (Some("//B"), "/a/b"));
+        assert_eq!(slot_of("/tf"), (None, "/tf"));
+        assert_eq!(slot_of("//B"), (None, "//B"));
+    }
+
+    #[test]
+    fn compared_recordings_topic_should_be_placed_by_its_own_transforms_in_the_same_fixed_frame() {
+        let (_feed, three_d) = compared();
+        three_d.take(&[
+            transform_on("/tf", "map", "base", 1.0),
+            transform_on("//B/tf", "map", "base", 5.0),
+            scan("/scan", "base"),
+            scan("//B/scan", "base"),
+        ]);
+
+        let mut asked = asking(&["/scan", "//B/scan"]);
+        asked["displayFrame"] = json!("map");
+        let (head, poses) = drawing(&*three_d, asked);
+
+        assert_eq!(head["fixedFrame"], "map");
+        assert_eq!(head["missing"], json!([]));
+        assert_eq!(poses.len(), 2);
+        assert_eq!(pose_of_topic(&head, &poses, "/scan")[..3], [1.0, 0.0, 0.0]);
+        assert_eq!(
+            pose_of_topic(&head, &poses, "//B/scan")[..3],
+            [5.0, 0.0, 0.0]
+        );
+        // The first's frames are its own: the compared recording's moved none of them.
+        let names: Vec<&str> = head["frames"]
+            .as_array()
+            .expect("frames")
+            .iter()
+            .filter_map(|f| f["name"].as_str())
+            .collect();
+        assert_eq!(names, ["map", "base"]);
+    }
+
+    #[test]
+    fn compared_recordings_topic_should_say_what_it_lacks_without_its_own_transform() {
+        let (_feed, three_d) = compared();
+        three_d.take(&[
+            transform_on("/tf", "map", "base", 1.0),
+            scan("/scan", "base"),
+            scan("//B/scan", "base"),
+        ]);
+
+        let mut asked = asking(&["/scan", "//B/scan"]);
+        asked["displayFrame"] = json!("map");
+        let (head, poses) = drawing(&*three_d, asked);
+
+        assert_eq!(pose_of_topic(&head, &poses, "/scan")[..3], [1.0, 0.0, 0.0]);
+        assert!(
+            pose_of_topic(&head, &poses, "//B/scan")[0].is_nan(),
+            "{poses:?}"
+        );
+        assert_eq!(head["missing"][0]["topic"], "//B/scan");
+    }
+
+    #[test]
+    fn compared_recordings_with_no_transforms_should_both_be_drawn_in_the_first_messages_frame() {
+        let (_feed, three_d) = compared();
+        three_d.take(&[scan("/scan", "laser"), scan("//B/scan", "laser")]);
+
+        let (head, poses) = drawing(&*three_d, asking(&["/scan", "//B/scan"]));
+
+        assert_eq!(head["fixedFrame"], "laser");
+        assert_eq!(poses.len(), 2);
+        assert_eq!(poses[0], poses[1]);
+        assert_eq!(poses[1], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]

@@ -3,6 +3,7 @@
  * question its processor (`state_transitions`) is asked, and each state's colour.
  */
 
+import { type ComparedRecording, slotPath } from "@/lib/live/compare";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 
 /** One path, as Foxglove's settings keep it. */
@@ -47,6 +48,37 @@ export function shownPaths(config: StateTransitionsConfig): StatePath[] {
   return config.paths.filter(
     (path) => path.enabled !== false && path.value.trim() !== "",
   );
+}
+
+/** One lane: a path as read, the name it is drawn with, and its recording when compared. */
+export interface Lane extends StatePath {
+  name: string;
+  /** `A`, `B`, … when recordings are compared; none otherwise. */
+  slot?: string;
+}
+
+/**
+ * The lanes of the paths shown: one each, or, with recordings compared, one for each
+ * path in each recording, the first's and then each other's under it, as Foxglove draws
+ * the same path from every source.
+ */
+export function lanesOf(
+  paths: readonly StatePath[],
+  compared: readonly ComparedRecording[],
+): Lane[] {
+  return paths.flatMap((path) => {
+    const name = path.label?.trim() || path.value.trim();
+    if (compared.length === 0) return [{ ...path, name }];
+    return [
+      { ...path, name, slot: "A" },
+      ...compared.map((other) => ({
+        ...path,
+        value: slotPath(path.value, other.prefix),
+        name,
+        slot: other.slot,
+      })),
+    ];
+  });
 }
 
 /** The question for the paths shown. */

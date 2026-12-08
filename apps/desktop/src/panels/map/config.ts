@@ -5,6 +5,7 @@
  * app's own: `historyHidden`, the topics drawn as their latest fix alone.
  */
 
+import { type ComparedRecording, paler, slotOfTopic } from "@/lib/live/compare";
 import { SERIES_COLORS } from "@/lib/workbench/palette";
 import type { Topic } from "../context";
 import type { Setting, SettingsTree } from "../settings";
@@ -57,28 +58,55 @@ export function mapKind(schemaName: string): "fix" | "geojson" | null {
   return null;
 }
 
-/** The source's topics the map can draw, sorted by name, as Foxglove lists them. */
-export function mapTopics(topics: readonly Topic[]): Topic[] {
+/**
+ * The source's topics the map can draw, sorted by name, as Foxglove lists them; with
+ * recordings compared, each compared recording's topic under the first's of the same
+ * name.
+ */
+export function mapTopics(
+  topics: readonly Topic[],
+  compared: readonly ComparedRecording[] = [],
+): Topic[] {
   return topics
     .filter((topic) => mapKind(topic.schemaName) !== null)
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .map((topic) => ({ topic, at: slotOfTopic(topic.name, compared) }))
+    .sort(
+      (a, b) =>
+        a.at.topic.localeCompare(b.at.topic) ||
+        a.at.slot.localeCompare(b.at.slot),
+    )
+    .map(({ topic }) => topic);
 }
 
-/** Each map topic's colour: the one chosen for it, else the palette's in order. */
+/**
+ * Each map topic's colour: the one chosen for it, else the palette's in order; a
+ * compared recording's topic takes a paler one of the first's of the same name, as
+ * Plot draws it.
+ */
 export function topicColours(
   config: MapConfig,
   topics: readonly Topic[],
+  compared: readonly ComparedRecording[] = [],
 ): Map<string, string> {
   const colours = new Map<string, string>();
-  mapTopics(topics).forEach((topic, i) => {
-    const chosen = config.topicColors?.[topic.name];
+  const chosenFor = (name: string) => {
+    const chosen = config.topicColors?.[name];
+    return typeof chosen === "string" && /^#[0-9a-f]{6}/i.test(chosen)
+      ? chosen
+      : null;
+  };
+  let next = 0;
+  for (const topic of mapTopics(topics, compared)) {
+    const at = slotOfTopic(topic.name, compared);
+    const first = at.slot === "A" ? undefined : colours.get(at.topic);
     colours.set(
       topic.name,
-      typeof chosen === "string" && /^#[0-9a-f]{6}/i.test(chosen)
-        ? chosen
-        : SERIES_COLORS[i % SERIES_COLORS.length],
+      chosenFor(topic.name) ??
+        (first
+          ? paler(first, 0.45)
+          : SERIES_COLORS[next++ % SERIES_COLORS.length]),
     );
-  });
+  }
   return colours;
 }
 

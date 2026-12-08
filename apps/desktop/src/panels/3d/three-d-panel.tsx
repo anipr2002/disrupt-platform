@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { InlineCode } from "@/components/ui/inline-code";
 import { FLOATING, FOCUS, NUMBER, PILL_BUTTON } from "@/components/ui/styles";
+import type { ComparedRecording } from "@/lib/live/compare";
 import {
   applyKey,
   type Orbit,
@@ -40,6 +41,7 @@ import {
   schemaFor,
   type Vec3,
 } from "./click";
+import { ownTopics, wantedWithTwins, withTwins } from "./compare";
 import {
   CAMERA_INFO_DEFAULTS,
   cameraInfoFor,
@@ -112,22 +114,30 @@ interface Status {
   waiting: string | null;
 }
 
-/** What the panel asks its processor, from its settings and the source's topics. */
+/** No recordings compared. */
+const NONE_COMPARED: readonly ComparedRecording[] = [];
+
+/**
+ * What the panel asks its processor, from its settings and the source's topics: each
+ * of the first recording's topics, and with recordings compared, each one's twin too.
+ */
 function question(
   config: ThreeDConfig,
-  topics: readonly Topic[],
+  all: readonly Topic[],
+  compared: readonly ComparedRecording[],
   after: string | null,
   budget: number,
   known: Record<string, string>,
   framesKnown: string | null,
 ) {
   const urdf = urdfLayer(config)?.layer ?? DEFAULT_URDF;
-  const asked: Record<string, unknown> = {};
+  const topics = ownTopics(all, compared);
+  const own: Record<string, object> = {};
   for (const topic of topics) {
     const kind = kindOf(topic.schemaName);
     if (!isDrawn(kind)) continue;
     const settings = config.topics?.[topic.name];
-    asked[topic.name] = {
+    own[topic.name] = {
       visible: topicShown(kind, settings),
       colorMode: settings?.colorMode ?? null,
       colorField: settings?.colorField ?? null,
@@ -137,6 +147,7 @@ function question(
         : {}),
     };
   }
+  const asked = withTwins(own, new Set(all.map((t) => t.name)), compared);
   return {
     after,
     displayFrame: config.followTf || null,
@@ -266,13 +277,23 @@ function urdfIsQuiet(config: ThreeDConfig, topics: readonly Topic[]): boolean {
 
 /** The 3D panel: the robot, its scans, clouds and markers, placed by its transforms. */
 export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
-  const { config, setConfig, topics, data, source, act } = context;
+  const { config, setConfig, data, source, act } = context;
+  const compared = source.compared ?? NONE_COMPARED;
+  const comparedRef = useRef(compared);
+  comparedRef.current = compared;
+  /** Every topic offered, the compared recordings' among them. */
+  const allTopics = context.topics;
+  /** The first recording's topics: those the settings list. */
+  const topics = useMemo(
+    () => ownTopics(allTopics, compared),
+    [allTopics, compared],
+  );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<ThreeDRenderer | null>(null);
   const configRef = useRef(config);
   configRef.current = config;
-  const topicsRef = useRef(topics);
-  topicsRef.current = topics;
+  const topicsRef = useRef(allTopics);
+  topicsRef.current = allTopics;
   const orbitRef = useRef<Orbit>(orbitOf(config.cameraState));
   const dirtyRef = useRef(true);
   /** Asks for a drawing at once, for settings just changed; set by the ask loop. */
@@ -366,6 +387,7 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
       const body = question(
         configRef.current,
         topicsRef.current,
+        comparedRef.current,
         fresh ? null : seq,
         budget(),
         rendererRef.current?.known() ?? {},
@@ -445,7 +467,10 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
   }, [source.name]);
 
   // What the panel needs from the source.
-  const wanted = useMemo(() => wantedTopics(config, topics), [config, topics]);
+  const wanted = useMemo(
+    () => wantedWithTwins(wantedTopics(config, topics), allTopics, compared),
+    [config, topics, allTopics, compared],
+  );
   const wantedKey = wanted.join("\n");
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the list's value
   useEffect(() => {

@@ -9,6 +9,7 @@ import { topicOfPath } from "../gauge/values";
 import { useResolvedPaths } from "../variables";
 import {
   DEFAULT_RANGE_S,
+  lanesOf,
   type RunsAnswer,
   type StateTransitionsConfig,
   shownPaths,
@@ -27,6 +28,7 @@ const utcOffsetNs = () => -new Date().getTimezoneOffset() * 60e9;
 
 interface Hovered {
   path: string;
+  slot?: string;
   state: string;
   startNs: bigint;
   endNs: bigint;
@@ -34,7 +36,8 @@ interface Hovered {
 
 /**
  * Message paths over time as runs of states, one lane each, coloured by state and named
- * where a run is wide enough. Rust keeps each path's changes (`state_transitions`); the
+ * where a run is wide enough; with recordings compared, each path's lane from each, the
+ * compared one's under the first's. Rust keeps each path's changes (`state_transitions`); the
  * runs in the window shown are asked for ten times a second and drawn on a canvas,
  * outside React. The state under the pointer is said above the lanes.
  */
@@ -47,10 +50,14 @@ export default function StateTransitionsPanel({
     context.variables,
     typed.map((path) => path.value),
   );
+  const compared = context.source.compared;
   const paths = useMemo(
     () =>
-      typed.map((path, i) => ({ ...path, value: resolved[i] ?? path.value })),
-    [typed, resolved],
+      lanesOf(
+        typed.map((path, i) => ({ ...path, value: resolved[i] ?? path.value })),
+        compared ?? [],
+      ),
+    [typed, resolved, compared],
   );
   const rangeS =
     typeof config.xAxisRange === "number" && config.xAxisRange > 0
@@ -146,6 +153,13 @@ export default function StateTransitionsPanel({
       g.clearRect(0, 0, width, height);
       const got = drawn;
       if (!got) return;
+      // Each lane's latest run, its recording and when it began, for tests to read.
+      element.dataset.latest = got.paths
+        .map((lane, i) => {
+          const run = lane.runs.at(-1);
+          return `${paths[i]?.slot ?? ""}:${run ? `${run[1]}@${run[0]}` : ""}`;
+        })
+        .join(" ");
       const from = BigInt(got.from_ns);
       const to = BigInt(got.to_ns);
       const span = Number(to - from) || 1;
@@ -158,9 +172,16 @@ export default function StateTransitionsPanel({
       got.paths.forEach((lane, index) => {
         const top = index * (LABEL_PX + BAR_PX + GAP_PX);
         const barTop = top + LABEL_PX;
-        const name = paths[index]?.label || lane.path;
+        const name = paths[index]?.name || lane.path;
+        const slot = paths[index]?.slot;
         g.fillStyle = "#71717a";
         g.fillText(name, PAD_X, top + LABEL_PX / 2, plotWidth);
+        if (slot) {
+          // The recording it is read from, after its name, as Plot's legend says it.
+          const after = PAD_X + Math.min(plotWidth, g.measureText(name).width);
+          g.fillStyle = "#a1a1aa";
+          g.fillText(slot, after + 6, top + LABEL_PX / 2);
+        }
         g.fillStyle = "#f4f4f5";
         g.fillRect(PAD_X, barTop, plotWidth, BAR_PX);
         const last = lane.last_ns === null ? null : BigInt(lane.last_ns);
@@ -188,7 +209,7 @@ export default function StateTransitionsPanel({
             at.x >= x0 &&
             at.x <= x0 + w
           ) {
-            hover = { path: name, state, startNs: start, endNs: end };
+            hover = { path: name, slot, state, startNs: start, endNs: end };
           }
         });
       });
@@ -213,6 +234,7 @@ export default function StateTransitionsPanel({
         const now = hover as Hovered | null;
         if (
           was?.path === now?.path &&
+          was?.slot === now?.slot &&
           was?.state === now?.state &&
           was?.startNs === now?.startNs
         )
@@ -257,8 +279,11 @@ export default function StateTransitionsPanel({
       >
         {hovered ? (
           <>
-            {hovered.path} ={" "}
-            <span className="text-zinc-900">{hovered.state}</span> from{" "}
+            {hovered.path}
+            {hovered.slot && (
+              <span data-testid="state-hovered-slot"> in {hovered.slot}</span>
+            )}{" "}
+            = <span className="text-zinc-900">{hovered.state}</span> from{" "}
             <span className={NUMBER}>
               {clockTime(hovered.startNs, MILLISECOND, utcOffsetNs())}
             </span>
