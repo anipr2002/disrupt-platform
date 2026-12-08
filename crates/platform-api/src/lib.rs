@@ -18,7 +18,7 @@
 mod client;
 mod types;
 
-pub use client::{Client, ClientError, normalise_address};
+pub use client::{Client, ClientError, Credential, normalise_address};
 pub use types::{
     ApiError, AuditEntry, Device, DeviceSummary, ImportStatus, Link, NewDevice, Recording,
     RecordingQuery, SignIn, SortOrder, StreamRequest, Topic, TopicQuery, UploadRequest,

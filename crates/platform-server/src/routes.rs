@@ -292,7 +292,13 @@ async fn route(shared: Arc<Shared>, request: Request<Incoming>) -> Answer {
         .map(|rest| rest.split('/').collect())
         .unwrap_or_default();
     let method = request.method().clone();
-    let caller = caller(&shared, &request, &segments).await?;
+    let caller = match caller(&shared, &request, &segments).await {
+        Ok(caller) => caller,
+        Err(failure) => {
+            drain(request.into_body()).await;
+            return Err(failure);
+        }
+    };
     match (&method, segments.as_slice()) {
         (&Method::GET, ["sign-in"]) => ok(&sign_in(&shared)),
         (&Method::GET, ["recordings"]) => list_recordings(&shared, &request).await,
@@ -320,6 +326,21 @@ async fn route(shared: Arc<Shared>, request: Request<Incoming>) -> Answer {
             StatusCode::NOT_FOUND,
             format!("there is no route {method} {path}"),
         )),
+    }
+}
+
+/// The most of a refused request's body read before it is answered.
+const MOST_DRAINED: usize = 1 << 20;
+
+/// Reads a refused request's body, up to [`MOST_DRAINED`], so that closing the
+/// connection after the refusal does not reset it before the client reads why.
+async fn drain(mut body: Incoming) {
+    let mut read = 0;
+    while read < MOST_DRAINED {
+        match body.frame().await {
+            Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
+            _ => return,
+        }
     }
 }
 
@@ -594,6 +615,9 @@ async fn json_body<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T,
         .and_then(|h| h.to_str().ok())
         .is_some_and(|h| h.trim_start().starts_with("application/json"));
     if !is_json {
+        // Read what was sent first: answering with the body unread resets the
+        // connection, and the client may see the reset before the answer.
+        drain(request.into_body()).await;
         return Err(Failure::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "send JSON, with `Content-Type: application/json`",

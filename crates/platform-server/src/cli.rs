@@ -23,6 +23,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use disrupt_platform_api::Credential;
+
 use crate::Database;
 use crate::auth::Auth;
 use crate::bucket::{Bucket, DEFAULT_LINK_LIFETIME, S3};
@@ -62,6 +64,8 @@ pub enum Command {
         device: Option<String>,
         /// The key of the one file.
         key: Option<String>,
+        /// The organisation's API key, to a server with sign-in; never printed.
+        api_key: Option<Credential>,
     },
     /// Say how it is used.
     Help,
@@ -95,7 +99,8 @@ disrupt-platform: the data platform's server
       issued by DISRUPT_PLATFORM_AUTH_ISSUER (that address unless given).
 
   disrupt-platform upload FILE... [--server http://127.0.0.1:4890] [--device NAME] [--key KEY]
-      Uploads MCAP files, as coming from the device NAME (added if new).
+      Uploads MCAP files, as coming from the device NAME (added if new). To a server with
+      sign-in, as the organisation's API key in DISRUPT_PLATFORM_API_KEY.
 ";
 
 /// What `args` (without the program's name) and `env` ask for, or why they cannot be
@@ -204,6 +209,10 @@ pub fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Co
         files,
         device: flag("device"),
         key,
+        api_key: env("DISRUPT_PLATFORM_API_KEY")
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .map(Credential::ApiKey),
     })
 }
 
@@ -410,8 +419,22 @@ mod tests {
                 files: vec![PathBuf::from("a.mcap"), PathBuf::from("b.mcap")],
                 device: Some("rover-1".into()),
                 key: None,
+                api_key: None,
             })
         );
+    }
+
+    #[test]
+    fn an_upload_should_sign_in_with_the_api_key_in_the_environment() {
+        let env = |name: &str| (name == "DISRUPT_PLATFORM_API_KEY").then(|| "dsp_key".to_owned());
+
+        let said = parse(&args("upload a.mcap"), env);
+
+        assert!(
+            matches!(&said, Ok(Command::Upload { api_key: Some(Credential::ApiKey(key)), .. }) if key == "dsp_key"),
+            "{said:?}"
+        );
+        assert!(!format!("{said:?}").contains("dsp_key"));
     }
 
     #[test]

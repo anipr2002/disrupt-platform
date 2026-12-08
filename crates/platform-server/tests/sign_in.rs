@@ -13,11 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine;
+use disrupt_platform_api::{ClientError, Credential, RecordingQuery, UploadRequest};
 use disrupt_platform_server::{AUDIENCE, Auth, Bucket};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
-use support::{Answer, SECOND, Server, T0, mcap_file, request};
+use support::{Answer, SECOND, Server, T0, file, mcap_file, request};
 
 const ORGANISATION: &str = "org_robots";
 const KEY_ID: &str = "key-1";
@@ -33,17 +34,23 @@ fn now() -> u64 {
         .as_secs()
 }
 
-/// The sign-in service as the server sees it: its keys, at `/api/auth/jwks`.
+/// The API key the stand-in service takes, for a member.
+const API_KEY: &str = "dsp_rover_key";
+
+/// The sign-in service as the server sees it: its keys, at `/api/auth/jwks`; and as a
+/// program does: a token for [`API_KEY`] at `/platform/token`.
 struct Keys {
-    pair: Ed25519KeyPair,
+    pair: Arc<Ed25519KeyPair>,
     url: String,
     fetched: Arc<AtomicU64>,
+    /// Tokens given.
+    given: Arc<AtomicU64>,
 }
 
 impl Keys {
     fn publish() -> Self {
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
-        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pair = Arc::new(Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap());
         let document = json!({"keys": [{
             "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": KEY_ID,
             "x": enc(pair.public_key().as_ref()),
@@ -53,21 +60,46 @@ impl Keys {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let fetched = Arc::new(AtomicU64::new(0));
         let counted = Arc::clone(&fetched);
+        let given = Arc::new(AtomicU64::new(0));
+        let giving = Arc::clone(&given);
+        let signer = Arc::clone(&pair);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut first = String::new();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 reader.read_line(&mut first).unwrap();
+                let mut api_key = None;
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
                         break;
                     }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("x-api-key")
+                    {
+                        api_key = Some(value.trim().to_owned());
+                    }
                 }
+                let token;
                 let (status, body) = if first.starts_with("GET /api/auth/jwks ") {
                     counted.fetch_add(1, Ordering::SeqCst);
                     ("200 OK", document.as_str())
+                } else if first.starts_with(&format!(
+                    "POST /platform/token?organizationId={ORGANISATION} "
+                )) {
+                    if api_key.as_deref() == Some(API_KEY) {
+                        giving.fetch_add(1, Ordering::SeqCst);
+                        let claims = claims("apikey:key_1", "member", ORGANISATION, now() + 900);
+                        token = json!({"token": signed(&signer, &claims), "expiresIn": 900})
+                            .to_string();
+                        ("200 OK", token.as_str())
+                    } else {
+                        (
+                            "401 Unauthorized",
+                            r#"{"error":"the API key is not one this sign-in gave"}"#,
+                        )
+                    }
                 } else {
                     ("404 Not Found", "{}")
                 };
@@ -78,7 +110,20 @@ impl Keys {
                 );
             }
         });
-        Self { pair, url, fetched }
+        Self {
+            pair,
+            url,
+            fetched,
+            given,
+        }
+    }
+
+    /// Sign-in as a program on another computer reaches it: at its own address.
+    fn reachable(&self) -> Auth {
+        Auth {
+            public_url: self.url.clone(),
+            ..self.auth()
+        }
     }
 
     fn auth(&self) -> Auth {
@@ -92,18 +137,23 @@ impl Keys {
 
     /// A token of `claims`, signed by the published key.
     fn sign(&self, claims: &Value) -> String {
-        let head = enc(json!({"alg": "EdDSA", "kid": KEY_ID, "typ": "JWT"})
-            .to_string()
-            .as_bytes());
-        let body = enc(claims.to_string().as_bytes());
-        let signature = self.pair.sign(format!("{head}.{body}").as_bytes());
-        format!("{head}.{body}.{}", enc(signature.as_ref()))
+        signed(&self.pair, claims)
     }
 
     /// A token for `user` in the organisation with `role`, good for fifteen minutes.
     fn token(&self, user: &str, role: &str) -> String {
         self.sign(&claims(user, role, ORGANISATION, now() + 900))
     }
+}
+
+/// A token of `claims`, signed by `pair`.
+fn signed(pair: &Ed25519KeyPair, claims: &Value) -> String {
+    let head = enc(json!({"alg": "EdDSA", "kid": KEY_ID, "typ": "JWT"})
+        .to_string()
+        .as_bytes());
+    let body = enc(claims.to_string().as_bytes());
+    let signature = pair.sign(format!("{head}.{body}").as_bytes());
+    format!("{head}.{body}.{}", enc(signature.as_ref()))
 }
 
 fn claims(user: &str, role: &str, organisation: &str, expires: u64) -> Value {
@@ -480,5 +530,67 @@ fn the_audit_log_should_say_who_did_what_and_be_read_only_by_an_admin() {
             said("usr_ann", "recording.stream"),
             said("usr_ann", "recording.delete"),
         ]
+    );
+}
+
+#[test]
+fn a_program_with_an_api_key_should_upload_and_list_through_the_client() {
+    let keys = Keys::publish();
+    let server = Server::start_on("127.0.0.1:0", Bucket::Folder, Some(keys.reachable()));
+    let client = server
+        .client()
+        .signed_in_with(Credential::ApiKey(API_KEY.into()));
+    let path = file(
+        server.folder.path(),
+        "drive.mcap",
+        &mcap_file(T0, 2, SECOND),
+    );
+
+    let recording = client
+        .upload(
+            &path,
+            &UploadRequest {
+                filename: "drive.mcap".into(),
+                device_name: Some("rover-1".into()),
+                ..UploadRequest::default()
+            },
+        )
+        .unwrap();
+    let listed = client.recordings(&RecordingQuery::default()).unwrap();
+    let devices = client.devices().unwrap();
+
+    assert_eq!(listed, [recording]);
+    assert_eq!(devices.len(), 1);
+    // One token, kept for every request until it is about to expire.
+    assert_eq!(keys.given.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_program_with_a_wrong_api_key_should_be_told_the_sign_in_refused_it() {
+    let keys = Keys::publish();
+    let server = Server::start_on("127.0.0.1:0", Bucket::Folder, Some(keys.reachable()));
+    let client = server
+        .client()
+        .signed_in_with(Credential::ApiKey("dsp_wrong".into()));
+
+    let refused = client.devices();
+
+    assert!(
+        matches!(&refused, Err(ClientError::Refused { status: 401, message, .. })
+            if message.contains("the sign-in refused")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_program_without_a_credential_should_be_refused_by_a_server_with_sign_in() {
+    let keys = Keys::publish();
+    let server = Server::start_on("127.0.0.1:0", Bucket::Folder, Some(keys.reachable()));
+
+    let refused = server.client().devices();
+
+    assert!(
+        matches!(&refused, Err(ClientError::Refused { status: 401, .. })),
+        "{refused:?}"
     );
 }
