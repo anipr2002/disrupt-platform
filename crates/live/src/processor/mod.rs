@@ -86,6 +86,7 @@ mod graph;
 mod image;
 mod log;
 mod map;
+mod performance;
 mod plot;
 mod raw;
 mod scripts;
@@ -149,6 +150,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("audio", audio::make),
     // User scripts: their inputs handed to the page decoded, and the source's types.
     ("user_scripts", scripts::make),
+    // Playback Performance: messages and bytes a second reaching the panels, and seeks.
+    ("playback_performance", performance::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.

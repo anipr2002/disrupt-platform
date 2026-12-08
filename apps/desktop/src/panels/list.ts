@@ -15,6 +15,7 @@ import indicator from "./indicator";
 import map from "./map";
 import markdown from "./markdown";
 import parameters from "./parameters";
+import playbackPerformance from "./playback-performance";
 import plot from "./plot";
 import publish from "./publish";
 import rawMessages from "./raw-messages";
@@ -52,4 +53,5 @@ export const PANELS: readonly AnyPanel[] = [
   variableSlider,
   userScripts,
   sourceInfo,
+  playbackPerformance,
 ];
