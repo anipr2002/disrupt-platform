@@ -45,11 +45,12 @@ test("opens on the machines, ready to type a ROS bridge's address", async ({
   await page.screenshot({ path: "test-results/home.png" });
 });
 
-test("opens with the app's name until something is set up", async ({
+test("opens with the app's name, and what it is for until something is set up", async ({
   page,
 }) => {
   const welcome = page.getByTestId("welcome");
   await expect(welcome.getByRole("img", { name: "Disrupt" })).toBeVisible();
+  await expect(welcome.getByTestId("welcome-words")).toBeVisible();
   await expect(title(page, "Machines")).toBeVisible();
 
   // Once a bridge has been opened, the home screen is the person's own.
@@ -62,7 +63,9 @@ test("opens with the app's name until something is set up", async ({
   await page.reload();
 
   await expect(title(page, "Machines")).toBeVisible();
-  await expect(welcome).toHaveCount(0);
+  await expect(welcome.getByRole("img", { name: "Disrupt" })).toBeVisible();
+  await expect(welcome.getByTestId("welcome-words")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/home-set-up.png" });
 });
 
 test("lifts the launch screen once the engine answers", async ({ page }) => {
