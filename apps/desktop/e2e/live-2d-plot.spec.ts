@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { addPanel, openRecording } from "./live-helpers";
+import { addPanel, recording as demo, openRecording } from "./live-helpers";
 
 /**
  * The 2D Plot panel, through the engine of `playwright.live.config.ts`, on a recording
@@ -114,4 +114,42 @@ test("a 2D Plot draws a message's lines, points and polygons, zooms and resets",
   await expect
     .poll(async () => Math.abs((await redPixels(page)) - before))
     .toBeLessThan(before * 0.1);
+});
+
+test("two recordings opened at once play as one, with the topics of both", async ({
+  page,
+}) => {
+  // One path a line, as the home screen's field takes them and the dialog hands them.
+  await openRecording(
+    page,
+    `${demo("together-demo")}\n${recording("together-plot")}`,
+  );
+  await expect(
+    page.getByText("together-demo.mcap and 1 more").first(),
+  ).toBeVisible();
+  const topics = page.getByTestId("bridge-topics");
+  await expect(
+    topics.locator('[data-testid="topic-row"][data-topic="/demo/sine"]'),
+  ).toBeVisible();
+  await expect(
+    topics.locator('[data-testid="topic-row"][data-topic="/plot2d"]'),
+  ).toBeVisible();
+
+  // Both files start at the same moment, so the playback runs as long as the longer.
+  await expect(page.getByTestId("playback-bar")).toContainText("20.000 s");
+  const play = page.getByTestId("play");
+  if ((await play.getAttribute("aria-label")) === "Pause") await play.click();
+  await page.getByTestId("playback-track").focus();
+  await page.keyboard.press("End");
+  await addPanel(page, "TwoDimensionalPlot");
+  const field = page.getByTestId("path-start").getByTestId("path-field");
+  await field.fill("/plot2d");
+  await field.press("Enter");
+  await expect(
+    page
+      .getByTestId("two-dimensional-plot")
+      .getByRole("list", { name: "Series" }),
+  ).toHaveText(/planned\s*cones\s*zone/);
+  await expect.poll(() => redPixels(page)).toBeGreaterThan(100);
+  await page.screenshot({ path: "test-results/two-recordings.png" });
 });
