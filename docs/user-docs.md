@@ -252,6 +252,30 @@ Also owed to pages that exist:
   `crates/agent/src/desk.rs` and `modules/robot/README.md`. The end-to-end tests save
   its pictures (`test-results/humanoid-*.png`).
 
+- **Ranges, events, comparing, the panels added on 2026-12-08** (2026-12-08). The
+  Mintlify server was not authorised in the session that built them; the text to put
+  in is in the two agents' reports (threads "Timeline: ranges, events, comparison, live
+  filmstrips, problems" and "Hide Viam pages, then smaller Foxglove gaps"):
+  - `workbench/timeline`: Shift-drag makes the range, on live sources too, and the old
+    slice is gone; Ask the assistant shows above the track names once a range is
+    chosen, and in the range's menu beside Zoom, Copy, Mark as an event and Export;
+    event types (typed properties, a colour; renaming one renames it on every kept
+    event) and an event's start and end changed by typing or dragging, snapping to
+    the playhead and other events; State Transitions, Map and 3D drawing both
+    recordings compared (B half-transparent in 3D, paler on the Map); a live camera's
+    filmstrip while a panel shows it, at most four pictures a second, thinned over
+    long sessions.
+  - `workbench/dashboards`: Playback Performance and 2D Plot in the list of panels,
+    with what each number means; Audio plays CompressedAudio in Opus, AAC (ADTS) and
+    G.726; user scripts import Foxglove's helper modules (`./time`, `./vectors`,
+    `./quaternions`, `./markers`, `./pointClouds`, `./readers`) and `@foxglove/schemas`;
+    3D draws cameras calibrated with `kannala_brandt` or `equidistant`.
+  - Opening recordings: several files open as one, merged by time.
+  - Wherever Control, Tuning, Configure, Logs, Connect and a machine's Scene are
+    described: hidden by default since 2026-12-08.
+  - The assistant floats over the page once pushing it would leave the page under
+    640 px, below the page's bar.
+
 - **A picture of the Scene page.** `workbench/scene` has none yet; the docs-shots
   machine has no frames, so the script needs a configuration that gives parts some.
   The end-to-end tests save pictures of the new page (`test-results/scene-page*.png`)

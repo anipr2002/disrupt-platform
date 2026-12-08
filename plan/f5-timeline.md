@@ -84,8 +84,9 @@ playhead sits beside its name. Open with the owner:
 - **Comparison mode**: recordings A, B, C… each with an offset, drawn together in Plot,
   State Transitions, Map and 3D, as Foxglove 3.0 does.
 - **Video export** of the layout over a range, to MP4, WebM or GIF, rendered frame by
-  frame, so it is exact rather than a screen recording. Which encoder runs where is
-  decided when this starts, since WebKit's video encoding differs between macOS and Linux.
+  frame, so it is exact rather than a screen recording. Encoded in Rust, the same on
+  macOS and Linux: H.264 in MP4 through Cisco's OpenH264, GIF through the `gif` crate,
+  WebM after (`decisions.md`, 2026-12-08).
 - **Problems** and **performance** views: connection errors, decoders that failed,
   extension errors, server statuses; frame rate, memory, latency, actual playback speed,
   message rates, time spent in each decoder and script.

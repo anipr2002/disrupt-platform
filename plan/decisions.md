@@ -29,6 +29,9 @@ old one through; do not rewrite history.
 | 2026-12-01 | Recordings are kept as uploaded and read in place by range; `/recordings/{id}/bytes/{name}` is ours, where Foxglove serves a signed link on another host | One route serves a folder bucket now; on S3 the stream link becomes a presigned bucket URL, so bytes never pass through the server |
 | 2026-12-01 | The assistant's slice of the timeline (Shift-drag on the tracks) becomes the range: "Ask the assistant" moves into the range's menu, and ranges are made to work on live sources too, as the slice does | Owner's decision, on merging the assistant with ranges. Two ways to choose a stretch of time is one too many. Until that is done both stay, as each was built and tested |
 | 2026-12-01 | The hackathon's factory-floor page and its radar, lidar and "what fell" panels are dropped; the workbench simulation in `modules/robot/workbench` stays | Owner's decision. Foxglove has no such page or panels |
+| 2026-12-08 | Video export encodes in Rust, not in the window: the window draws each frame of the layout at the range's times and hands its pixels to the engine, which encodes them. MP4 (H.264) first, through OpenH264 (Cisco, BSD-2) on macOS and Linux alike, loading Cisco's own prebuilt library, fetched on the first MP4 export and checked against its published hash; GIF through the `gif` crate, with nothing fetched; WebM (VP9) after | Owner asked for the most relevant encoder. Encoding outside WebKit makes macOS and Linux write the same files, which settles the open question. MP4 with H.264 plays wherever this person pastes a clip (Slack, GitHub, QuickTime, every browser). Cisco's binary carries Cisco's H.264 patent licence, as in Firefox; the same code compiled by us would not. The workspace forbids `unsafe`, which rules out calling VideoToolbox ourselves |
+| 2026-12-08 | The assistant floats over the page once pushing it would leave the page under 640 px (other side panels keep 480), and floats below the page's bar | With the assistant open, a source's bar drew its controls over each other: they need about 600 px even with the search pill, Add panel and Problems down to their icons. The other side panels sit below the bar and leave it alone; raising their threshold too made the Timeline page's measurement panel float at 1280 px. Floating below the bar keeps Stop, which is in it, uncovered (`AGENTS.md`, "Stop is one action away") |
+| 2026-12-08 | The Viam-only pages (Control, Tuning, Configure, Logs, Connect and the machine's Scene) are hidden from the sidebar, the palette and the shortcuts behind one switch; their code, routes and tests stay. A Viam machine stays a source, with its dashboards, timeline, recordings and Stop; the Agents page stays, since the assistant and the operator's rules live there | Owner's decision. The app is organised around sources now; the pages come back by turning the switch on |
 
 ## Open
 
@@ -37,9 +40,4 @@ old one through; do not rewrite history.
   code ported in) is added.
 - **Where user scripts run**: in a worker in the webview or in a JavaScript engine inside
   Rust (`f4-layouts-and-logic.md`). Decided by measurement when F4 starts.
-- **The video encoder** for video export, which differs between macOS's and Linux's WebKit
-  (`f5-timeline.md`).
-- **What becomes of the Viam-only pages** (Control, Configure, Tuning, the Viam agent
-  harness) as the app reorganises around sources. They keep working until the owner says
-  otherwise.
 - **Whether we also host the platform** for people who do not want to run it.

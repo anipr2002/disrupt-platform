@@ -432,7 +432,10 @@ Things that are true today and will bite if forgotten. Remove an item when it is
 - Measuring a stretch scans every sample in it: about 1.6 ms for eight signals over
   ten minutes at 1 kHz. Fine for one measurement; not for hours of high-rate data.
 - The sidebar so far lists Machines; a machine's Timeline, Control, Tuning, Scene,
-  Logs, Configure and Connect; and Agents and Recordings. The pages of later
+  Logs, Configure and Connect; and Agents and Recordings. Since 2026-12-08 the pages
+  only a Viam machine has (Control, Tuning, Configure, Logs, Connect and its Scene) are
+  hidden behind one switch (`VIAM_PAGES_SHOWN` in `src/lib/workbench/route.ts`, or
+  `?viam=1`), as the app is organised around sources (`plan/decisions.md`). The pages of later
   milestones (Code, Modules, Data, Models, Fleet, Settings) appear as they are built.
 - The Scene shows a machine's frame system on a page of its own, at the moment the
   timeline's cursor is on, which a strip along its bottom scrubs: each part the

@@ -380,7 +380,7 @@ decoding in the processor (dav1d for AV1, and the others likewise) is the fallba
 - macOS's WebKit tabs only to fields unless the system's keyboard navigation is on, so
   the app gives the controls Tab must reach `tabIndex={0}`. Check what WebKitGTK tabs to.
 - The sidebar shows only icons under 1280 px, and right-hand panels float over the page
-  when pushing it would leave it under 480 px; check both at a Linux desktop's usual
+  when pushing it would leave it under 480 px (640 px for the assistant); check both at a Linux desktop's usual
   window sizes and scaling.
 - Files dragged over the window are outlined with "Drop to open" through Tauri's
   drag-drop event, and "Choose files" filters the dialog to `.mcap`, `.bag`, `.db3` and

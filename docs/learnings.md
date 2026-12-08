@@ -5394,3 +5394,48 @@ hours took two cores.
   duplicate arrival twice, since the ledger's `received` includes duplicates: one
   duplicate under rosbridge's "Write queue full" made 3,001 of 3,000. They now count
   each arrival once.
+
+## 2026-12-08: the timeline's second round, smaller gaps, and a bar that gave way
+
+- A live camera's pictures are kept as they arrived and drawn only when a strip asks
+  for them. A budget of 128 MiB across cameras that, when full, halves the camera
+  holding most (every other picture dropped, the rest twice as far apart) keeps a long
+  session covered more thinly; dropping the oldest kept only the last 17 s or so of raw
+  640×480 pictures.
+- A mutation test can hang rather than fail: a thinning that freed nothing looped for
+  14 minutes and held the shared `e2e` lock until killed. macOS has no `timeout`; wrap
+  such runs in `perl -e 'alarm N; exec @ARGV'`. The loop now stops when a pass frees
+  nothing.
+- ffmpeg's G.726 departs from ITU-T G.726 in two places: it rounds the step size's MIX
+  `(yl + (yu − (yl>>6))·al) >> 6` as one sum, and at 40 kbit/s its UPB leak is 2^-8
+  where the standard says 2^-9. `crates/audio` follows the standard; a test-only mode
+  matches ffmpeg bit for bit.
+- Rust audio decoders tried: `opus-decoder` panics on stereo; `oxideav-aac` refuses
+  ffmpeg's stereo frames; Symphonia is MPL-2.0, which the open licence question rules
+  out for now; `rusty_aac` was left for doubts about where its code came from. Chosen:
+  `opus-rs` (BSD-3, above 90 dB SNR against libopus) and `aac-decoder` (MIT, above
+  60 dB against ffmpeg).
+- `fisheye62` stays refused. Foxglove's source was not reachable to read its order of
+  coefficients, and projectaria-tools 2.4.1 disagrees with itself: FISHEYE624 with its
+  extra terms zeroed matches the documented formula to 3e-14, its FISHEYE62 gives a
+  different tangential part. The radial part agrees in both, and with OpenCV.
+- `apps/desktop/tsconfig.json` must exclude `out/`: `next build` type-checked the
+  compile worker's source left there by an earlier build, so every second production
+  build failed, and the Tauri build always runs `pnpm build`.
+- A source's bar with the assistant open drew its controls over each other: the
+  controls' box could shrink to nothing while its buttons could not. Its contents need
+  about 600 px with the search pill, Add panel and Problems at their icons, so the
+  assistant, the one side panel as tall as the window, now floats below 640 px of page,
+  and starts below the bar when floating so Stop is never under it. Raising the
+  threshold for every side panel instead made the Timeline page's measurement panel and
+  a source's Problems float at 1280 px, and eight end-to-end tests of their motion and
+  room failed. Measuring the bar right after a window
+  resize read it before the panel had decided to float: wait three frames.
+- Before the merge, the Jazzy container still held a GPS loop, a video bridge on 8790
+  and a camera-info publisher, five days old, from checks run by hand; they were
+  stopped, and the unhealthy Noetic bridge restarted, then its rosbridge. Stopping the
+  video bridge by hand left rosapi's graph stale (`ros2 node list` showed `/fixture`,
+  rosapi's graph did not, and still listed the bridge), so
+  `ros2_rosbridge_should_give_the_graph_rosapi_gives` failed until the Jazzy container
+  was restarted. Restart the container rather than kill a node inside it.
+
