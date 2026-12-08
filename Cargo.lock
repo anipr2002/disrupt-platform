@@ -2069,6 +2069,8 @@ dependencies = [
  "hyper-util",
  "mcap",
  "object_store",
+ "reqwest",
+ "ring 0.17.14",
  "serde",
  "serde_json",
  "tempfile",

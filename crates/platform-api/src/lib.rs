@@ -12,15 +12,16 @@
 //! file over HTTP: [`Client::stream_link`] asks the server where (Foxglove's
 //! `POST /data/stream`), and the answer is opened like any URL of a recording.
 //!
-//! There is no sign-in yet: a server answers only on its own computer until there is.
+//! A server with no sign-in answers only programs on its own computer. One with sign-in
+//! ([`SignIn`] says where) answers requests carrying a token from its sign-in service.
 
 mod client;
 mod types;
 
 pub use client::{Client, ClientError, normalise_address};
 pub use types::{
-    ApiError, Device, DeviceSummary, ImportStatus, Link, NewDevice, Recording, RecordingQuery,
-    SortOrder, StreamRequest, Topic, TopicQuery, UploadRequest,
+    ApiError, AuditEntry, Device, DeviceSummary, ImportStatus, Link, NewDevice, Recording,
+    RecordingQuery, SignIn, SortOrder, StreamRequest, Topic, TopicQuery, UploadRequest,
 };
 
 /// Where a server listens unless told otherwise.

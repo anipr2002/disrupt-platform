@@ -192,6 +192,39 @@ pub struct ApiError {
     pub error: String,
 }
 
+/// How to sign in to a server (`GET /v1/sign-in`), which anyone may ask.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignIn {
+    /// Where its sign-in service is, or nothing when the server has no sign-in and
+    /// answers only programs on its own computer.
+    pub sign_in: Option<String>,
+    /// The organisation whose recordings it keeps: its ID in the sign-in service.
+    pub organization: Option<String>,
+}
+
+/// One entry of the audit log (`GET /v1/audit-log`): something someone did, kept and
+/// never changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    /// Its place in the log, from 1.
+    pub id: u64,
+    /// When, in RFC 3339.
+    pub at: String,
+    /// Who: the user's ID in the sign-in service, `local` for a program on the server's
+    /// own computer when there is no sign-in.
+    pub actor: String,
+    /// What, such as `recording.add` or `sign-in`.
+    pub action: String,
+    /// What it was done to, such as a recording's ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// More about it, as written by whoever did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
+}
+
 /// Which way a listing is sorted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortOrder {

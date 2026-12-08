@@ -88,7 +88,8 @@ pub(crate) fn now_ns() -> u64 {
 impl Catalogue {
     /// Adds a device. Its name must be valid ([`valid_device_name`]) and not taken, and
     /// its properties a JSON object.
-    pub fn add_device(&self, device: &NewDevice) -> Result<DeviceRow, CatalogueError> {
+    /// `actor` is who added it, for the audit log.
+    pub fn add_device(&self, device: &NewDevice, actor: &str) -> Result<DeviceRow, CatalogueError> {
         if let Some(why) = valid_device_name(&device.name) {
             return Err(CatalogueError::Invalid(why));
         }
@@ -113,10 +114,19 @@ impl Catalogue {
             created_at: now,
             updated_at: now,
         };
-        self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO devices (id, name, properties, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
             params![row.id, row.name, row.properties, stored(now)?],
         )?;
+        crate::audit::write(
+            &tx,
+            actor,
+            crate::action::DEVICE_ADD,
+            Some(&row.id),
+            Some(&serde_json::json!({ "name": row.name })),
+        )?;
+        tx.commit()?;
         Ok(row)
     }
 
@@ -137,7 +147,8 @@ impl Catalogue {
 
     /// The device with this name, added with no properties if there is none, as an upload
     /// naming a new device adds it.
-    pub fn device_named(&self, name: &str) -> Result<DeviceRow, CatalogueError> {
+    /// `actor` is who is asking, for the audit log should it be added.
+    pub fn device_named(&self, name: &str, actor: &str) -> Result<DeviceRow, CatalogueError> {
         if let Some(device) = self
             .db
             .query_row(
@@ -149,10 +160,13 @@ impl Catalogue {
         {
             return Ok(device);
         }
-        self.add_device(&NewDevice {
-            name: name.to_owned(),
-            properties: "{}".into(),
-        })
+        self.add_device(
+            &NewDevice {
+                name: name.to_owned(),
+                properties: "{}".into(),
+            },
+            actor,
+        )
     }
 
     /// Every device, by name.
@@ -181,7 +195,7 @@ mod tests {
     #[test]
     fn a_device_should_be_found_by_its_id_and_by_its_name() {
         let catalogue = Catalogue::in_memory().unwrap();
-        let added = catalogue.add_device(&named("rover-1")).unwrap();
+        let added = catalogue.add_device(&named("rover-1"), "local").unwrap();
 
         assert_eq!(catalogue.device(&added.id).unwrap().as_ref(), Some(&added));
         assert_eq!(catalogue.device("rover-1").unwrap(), Some(added));
@@ -191,10 +205,10 @@ mod tests {
     #[test]
     fn a_device_name_taken_should_be_refused() {
         let catalogue = Catalogue::in_memory().unwrap();
-        catalogue.add_device(&named("rover-1")).unwrap();
+        catalogue.add_device(&named("rover-1"), "local").unwrap();
 
         assert!(matches!(
-            catalogue.add_device(&named("rover-1")),
+            catalogue.add_device(&named("rover-1"), "local"),
             Err(CatalogueError::Conflict(_))
         ));
     }
@@ -207,7 +221,7 @@ mod tests {
         }
         let catalogue = Catalogue::in_memory().unwrap();
         assert!(matches!(
-            catalogue.add_device(&named("rover 1")),
+            catalogue.add_device(&named("rover 1"), "local"),
             Err(CatalogueError::Invalid(_))
         ));
     }
@@ -216,10 +230,13 @@ mod tests {
     fn properties_that_are_not_an_object_should_be_refused() {
         let catalogue = Catalogue::in_memory().unwrap();
 
-        let added = catalogue.add_device(&NewDevice {
-            name: "rover-1".into(),
-            properties: "[1, 2]".into(),
-        });
+        let added = catalogue.add_device(
+            &NewDevice {
+                name: "rover-1".into(),
+                properties: "[1, 2]".into(),
+            },
+            "local",
+        );
 
         assert!(matches!(added, Err(CatalogueError::Invalid(_))));
     }
@@ -228,8 +245,8 @@ mod tests {
     fn a_device_named_by_an_upload_should_be_added_once() {
         let catalogue = Catalogue::in_memory().unwrap();
 
-        let first = catalogue.device_named("rover-1").unwrap();
-        let again = catalogue.device_named("rover-1").unwrap();
+        let first = catalogue.device_named("rover-1", "local").unwrap();
+        let again = catalogue.device_named("rover-1", "local").unwrap();
 
         assert_eq!(first, again);
         assert_eq!(catalogue.devices().unwrap().len(), 1);
@@ -239,7 +256,7 @@ mod tests {
     fn devices_should_be_listed_by_name() {
         let catalogue = Catalogue::in_memory().unwrap();
         for name in ["rover-2", "arm", "rover-1"] {
-            catalogue.add_device(&named(name)).unwrap();
+            catalogue.add_device(&named(name), "local").unwrap();
         }
 
         let names: Vec<String> = catalogue

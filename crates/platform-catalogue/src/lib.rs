@@ -14,6 +14,9 @@
 //! - **Schemas**, kept once however many recordings use them: a fleet's recordings share
 //!   a handful.
 //!
+//! - **The audit log**: every change, by whom and when, written with the change and never
+//!   changed or removed ([`Catalogue::audit_log`]).
+//!
 //! Recordings are listed by device, time, topic and file name, sorted as Foxglove's API
 //! sorts them ([`RecordingFilter`]), and their topics gathered across recordings
 //! ([`TopicFilter`]).
@@ -23,6 +26,7 @@
 //! async thread. Times are nanoseconds since the Unix epoch, as MCAP keeps them, up to
 //! the year 2262, which is as far as SQLite's integers reach.
 
+mod audit;
 mod devices;
 mod recordings;
 mod schema;
@@ -31,6 +35,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+pub use audit::{AuditRow, action};
 pub use devices::{DeviceFilter, DeviceRow, NewDevice, valid_device_name};
 pub use recordings::{
     AttachmentEntry, ChannelEntry, ChunkEntry, Index, MetadataEntry, NewRecording, RecordingFilter,
@@ -172,10 +177,13 @@ mod tests {
         {
             let catalogue = Catalogue::open(&path).unwrap();
             catalogue
-                .add_device(&NewDevice {
-                    name: "rover-1".into(),
-                    properties: "{}".into(),
-                })
+                .add_device(
+                    &NewDevice {
+                        name: "rover-1".into(),
+                        properties: "{}".into(),
+                    },
+                    "local",
+                )
                 .unwrap();
         }
 

@@ -236,6 +236,7 @@ mod tests {
             listen: "127.0.0.1:0".parse().unwrap_or_else(|_| unreachable!()),
             data: folder.path().to_owned(),
             bucket: Default::default(),
+            auth: None,
         })
         .await
         .unwrap_or_else(|e| panic!("{e}"));

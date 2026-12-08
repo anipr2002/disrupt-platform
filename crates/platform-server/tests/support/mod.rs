@@ -11,7 +11,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 
 use disrupt_platform_api::Client;
-use disrupt_platform_server::{Bucket, Config, Running, start};
+use disrupt_platform_server::{Auth, Bucket, Config, Running, start};
 
 pub mod minio;
 
@@ -35,6 +35,12 @@ impl Server {
 
     /// A server keeping recordings in `bucket`.
     pub fn start_with(bucket: Bucket) -> Self {
+        Self::start_on("127.0.0.1:0", bucket, None)
+    }
+
+    /// A server listening on `listen`, keeping recordings in `bucket`, with sign-in
+    /// through `auth` if given.
+    pub fn start_on(listen: &str, bucket: Bucket, auth: Option<Auth>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -43,9 +49,10 @@ impl Server {
         let folder = tempfile::tempdir().expect("folder");
         let running = runtime
             .block_on(start(Config {
-                listen: "127.0.0.1:0".parse().expect("address"),
+                listen: listen.parse().expect("address"),
                 data: folder.path().to_owned(),
                 bucket,
+                auth,
             }))
             .expect("started");
         let address = running.address();

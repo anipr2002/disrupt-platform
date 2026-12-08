@@ -28,11 +28,13 @@ async fn main() -> anyhow::Result<()> {
             listen,
             data,
             bucket,
+            auth,
         } => {
             let running = start(Config {
                 listen,
                 data: data.clone(),
                 bucket,
+                auth,
             })
             .await?;
             // Tests and scripts wait for this line, and read the port from it.

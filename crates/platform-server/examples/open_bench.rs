@@ -309,6 +309,7 @@ fn main() {
             listen: "127.0.0.1:0".parse().expect("address"),
             data: folder.join("server"),
             bucket: Default::default(),
+            auth: None,
         }))
         .expect("server");
     let client = Client::new(&running.url()).expect("client");
@@ -393,6 +394,7 @@ fn s3(file: &Path, size: u64, endpoint: &str) {
     let running = runtime
         .block_on(start(Config {
             listen: "127.0.0.1:0".parse().expect("address"),
+            auth: None,
             data: data.clone(),
             bucket: Bucket::S3(S3 {
                 bucket: env("BENCH_S3_BUCKET"),

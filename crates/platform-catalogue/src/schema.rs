@@ -115,6 +115,24 @@ const VERSIONS: &[&str] = &[
     r"
     ALTER TABLE recordings ADD COLUMN indexes TEXT;
     ",
+    // 3: the audit log, which refuses to be changed; and who asked for each upload.
+    r"
+    CREATE TABLE audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        subject TEXT,
+        -- JSON, as whoever did it wrote it.
+        detail TEXT
+    );
+    CREATE TRIGGER audit_log_never_changed BEFORE UPDATE ON audit_log
+    BEGIN SELECT RAISE(ABORT, 'the audit log is never changed'); END;
+    CREATE TRIGGER audit_log_never_removed BEFORE DELETE ON audit_log
+    BEGIN SELECT RAISE(ABORT, 'nothing is ever removed from the audit log'); END;
+
+    ALTER TABLE uploads ADD COLUMN actor TEXT;
+    ",
 ];
 
 /// Runs the statements of every version the catalogue has not run yet. Blocks.

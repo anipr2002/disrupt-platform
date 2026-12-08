@@ -19,10 +19,13 @@
 //!   answers one range a request.
 //! - **The catalogue** is SQLite, in `<data>/catalogue.sqlite3`.
 //!
-//! There is no sign-in yet, so the server listens only on a loopback address and answers
-//! only programs on its own computer ([`ServerError::NotLoopback`]). Nothing it does
-//! reaches beyond the folder it is given.
+//! With no sign-in configured, the server listens only on a loopback address and answers
+//! only programs on its own computer ([`ServerError::NotLoopback`]). With sign-in
+//! ([`Config::auth`], `src/auth.rs`) it may listen anywhere, and then answers only
+//! requests carrying a token from the sign-in service for its organisation, with a role
+//! that allows what they ask.
 
+mod auth;
 mod bucket;
 pub mod cli;
 mod extract;
@@ -44,6 +47,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+pub use crate::auth::{AUDIENCE, Auth};
 pub use crate::bucket::{Bucket, BucketError, DEFAULT_LINK_LIFETIME, MOST_LINK_LIFETIME, S3};
 use crate::routes::Shared;
 
@@ -53,14 +57,18 @@ const HEADERS_WITHIN: Duration = Duration::from_secs(30);
 /// How the server is run.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Where it listens: a loopback address until sign-in exists. Port 0 takes any free
-    /// port; [`Running::address`] says which.
+    /// Where it listens: a loopback address unless [`Config::auth`] is set. Port 0 takes
+    /// any free port; [`Running::address`] says which.
     pub listen: SocketAddr,
     /// The folder it keeps everything in: the catalogue, and the bucket when it is a
     /// folder. Made if missing.
     pub data: PathBuf,
     /// Where recordings are kept.
     pub bucket: Bucket,
+    /// Sign-in: when set, every request but the few that carry their own permission must
+    /// carry a token from this sign-in service, and the server may listen beyond this
+    /// computer. When not, it answers only programs on this computer, as anyone.
+    pub auth: Option<Auth>,
 }
 
 /// Why the server could not start.
@@ -68,7 +76,7 @@ pub struct Config {
 pub enum ServerError {
     /// It was asked to listen beyond this computer.
     #[error(
-        "{0} is not this computer's own address: until sign-in exists, the server listens only on 127.0.0.1 or [::1], so nothing on the network can reach recordings with no one signed in"
+        "{0} is not this computer's own address: with no sign-in configured, the server listens only on 127.0.0.1 or [::1], so nothing on the network can reach recordings with no one signed in"
     )]
     NotLoopback(SocketAddr),
     /// Its folder could not be made or used.
@@ -85,6 +93,9 @@ pub enum ServerError {
     /// The bucket could not be opened.
     #[error(transparent)]
     Bucket(#[from] BucketError),
+    /// Sign-in could not be set up.
+    #[error("cannot check sign-ins: {0}")]
+    Auth(String),
     /// It could not listen.
     #[error("cannot listen on {address}: {why}")]
     Listen {
@@ -130,9 +141,15 @@ impl Running {
 
 /// Opens the catalogue and the bucket in `config.data` and starts listening.
 pub async fn start(config: Config) -> Result<Running, ServerError> {
-    if !config.listen.ip().is_loopback() {
+    if !config.listen.ip().is_loopback() && config.auth.is_none() {
         return Err(ServerError::NotLoopback(config.listen));
     }
+    let gate = config
+        .auth
+        .clone()
+        .map(auth::Gate::new)
+        .transpose()
+        .map_err(ServerError::Auth)?;
     let folder = |why: std::io::Error| ServerError::Folder {
         path: config.data.clone(),
         why: why.to_string(),
@@ -161,6 +178,7 @@ pub async fn start(config: Config) -> Result<Running, ServerError> {
         bucket: Arc::clone(&bucket.store),
         links: bucket,
         address: address.to_string(),
+        gate,
     });
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(accept(listener, shared, stopped));

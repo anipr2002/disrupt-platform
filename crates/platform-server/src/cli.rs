@@ -1,7 +1,7 @@
 //! What the `disrupt-platform` program is asked to do, from its arguments:
 //!
 //! ```text
-//! disrupt-platform [serve] [--listen 127.0.0.1:4890] [--data FOLDER] [--bucket s3://NAME]
+//! disrupt-platform [serve] [--listen 127.0.0.1:4890] [--data FOLDER] [--bucket s3://NAME] [--auth URL]
 //! disrupt-platform upload FILE... [--server http://127.0.0.1:4890] [--device NAME] [--key KEY]
 //! ```
 //!
@@ -10,13 +10,18 @@
 //! from the environment, as AWS's own tools read them, so they never show in a list of
 //! processes: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` and
 //! `AWS_ENDPOINT_URL`; and `DISRUPT_PLATFORM_PUBLIC_ENDPOINT` and
-//! `DISRUPT_PLATFORM_LINK_LIFETIME` (seconds) for its links. Uploading with `--key` takes
-//! one file.
+//! `DISRUPT_PLATFORM_LINK_LIFETIME` (seconds) for its links. Sign-in is `--auth` or
+//! `DISRUPT_PLATFORM_AUTH`, the sign-in service as the server reaches it, with
+//! `DISRUPT_PLATFORM_ORGANIZATION`, and `DISRUPT_PLATFORM_AUTH_PUBLIC` and
+//! `DISRUPT_PLATFORM_AUTH_ISSUER` where people reach it at another address. Uploading
+//! with `--key` takes one file; to a server with sign-in, with the API key in
+//! `DISRUPT_PLATFORM_API_KEY`, never a flag, so it never shows in a list of processes.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::auth::Auth;
 use crate::bucket::{Bucket, DEFAULT_LINK_LIFETIME, S3};
 
 /// Where the server listens unless told otherwise.
@@ -26,6 +31,10 @@ pub const DEFAULT_DATA: &str = "disrupt-platform-data";
 
 /// What the program is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "made once for each run of the program"
+)]
 pub enum Command {
     /// Run the server.
     Serve {
@@ -35,6 +44,8 @@ pub enum Command {
         data: PathBuf,
         /// Where recordings are kept.
         bucket: Bucket,
+        /// Sign-in, if the server has it.
+        auth: Option<Auth>,
     },
     /// Upload recordings to a server.
     Upload {
@@ -58,7 +69,7 @@ disrupt-platform: the data platform's server
   disrupt-platform [serve] [--listen 127.0.0.1:4890] [--data FOLDER] [--bucket s3://NAME]
       Keeps recordings in FOLDER/bucket and their catalogue in FOLDER/catalogue.sqlite3
       (FOLDER is ./disrupt-platform-data unless given, or DISRUPT_PLATFORM_DATA). Listens
-      on this computer only until sign-in exists (or DISRUPT_PLATFORM_LISTEN).
+      on this computer only (or DISRUPT_PLATFORM_LISTEN), unless it has sign-in.
 
       With --bucket s3://NAME (or DISRUPT_PLATFORM_BUCKET), keeps recordings in that
       bucket of an S3-compatible store instead, reached with AWS_ACCESS_KEY_ID,
@@ -68,6 +79,12 @@ disrupt-platform: the data platform's server
       DISRUPT_PLATFORM_LINK_LIFETIME seconds (60 unless given), signed for
       DISRUPT_PLATFORM_PUBLIC_ENDPOINT when the app reaches the store at another address
       than the server does.
+
+      With --auth URL (or DISRUPT_PLATFORM_AUTH), the sign-in service as the server
+      reaches it, answers only requests signed in to the organisation whose ID is
+      DISRUPT_PLATFORM_ORGANIZATION, and may listen on any address. People reach the
+      service at DISRUPT_PLATFORM_AUTH_PUBLIC (URL unless given), and its tokens are
+      issued by DISRUPT_PLATFORM_AUTH_ISSUER (that address unless given).
 
   disrupt-platform upload FILE... [--server http://127.0.0.1:4890] [--device NAME] [--key KEY]
       Uploads MCAP files, as coming from the device NAME (added if new).
@@ -118,7 +135,7 @@ pub fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Co
             .map(|(_, v)| v.clone())
     };
     let allowed: &[&str] = if command == "serve" {
-        &["listen", "data", "bucket"]
+        &["listen", "data", "bucket", "auth"]
     } else {
         &["server", "device", "key"]
     };
@@ -132,7 +149,7 @@ pub fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Co
         let listen = flag("listen")
             .or_else(|| env("DISRUPT_PLATFORM_LISTEN"))
             .unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
-        let listen = listen.parse().map_err(|_| {
+        let listen: SocketAddr = listen.parse().map_err(|_| {
             format!("`{listen}` is not an address to listen on, such as 127.0.0.1:4890")
         })?;
         let data = flag("data")
@@ -142,10 +159,17 @@ pub fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Co
             flag("bucket").or_else(|| env("DISRUPT_PLATFORM_BUCKET")),
             &env,
         )?;
+        let auth = auth(flag("auth").or_else(|| env("DISRUPT_PLATFORM_AUTH")), &env)?;
+        if !listen.ip().is_loopback() && auth.is_none() {
+            return Err(format!(
+                "{listen} is not this computer's own address, and with no sign-in (--auth) the server listens only on 127.0.0.1 or [::1]"
+            ));
+        }
         return Ok(Command::Serve {
             listen,
             data: PathBuf::from(data),
             bucket,
+            auth,
         });
     }
     if files.is_empty() {
@@ -161,6 +185,48 @@ pub fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Co
         device: flag("device"),
         key,
     })
+}
+
+/// Sign-in through the service at `url`, if one is named, with what `env` says of it.
+fn auth(
+    url: Option<String>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<Auth>, String> {
+    let set = |name: &str| {
+        env(name)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let Some(url) = url
+        .map(|u| u.trim().trim_end_matches('/').to_owned())
+        .filter(|u| !u.is_empty())
+    else {
+        return Ok(None);
+    };
+    let web = |name: &str, value: &str| {
+        if value.starts_with("http://") || value.starts_with("https://") {
+            Ok(())
+        } else {
+            Err(format!(
+                "{name} is an http:// or https:// address, not `{value}`"
+            ))
+        }
+    };
+    web("the sign-in service", &url)?;
+    let organization = set("DISRUPT_PLATFORM_ORGANIZATION").ok_or(
+        "a server with sign-in needs DISRUPT_PLATFORM_ORGANIZATION, the ID of the organisation whose recordings it keeps",
+    )?;
+    let public_url = set("DISRUPT_PLATFORM_AUTH_PUBLIC")
+        .map(|u| u.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| url.clone());
+    web("DISRUPT_PLATFORM_AUTH_PUBLIC", &public_url)?;
+    let issuer = set("DISRUPT_PLATFORM_AUTH_ISSUER").unwrap_or_else(|| public_url.clone());
+    Ok(Some(Auth {
+        url,
+        public_url,
+        issuer,
+        organization,
+    }))
 }
 
 /// The bucket `named` (`s3://NAME`, or a folder when `None`), with what `env` says to
@@ -221,8 +287,52 @@ mod tests {
                 listen: "127.0.0.1:4890".parse().unwrap_or_else(|_| unreachable!()),
                 data: PathBuf::from("disrupt-platform-data"),
                 bucket: Bucket::Folder,
+                auth: None,
             })
         );
+    }
+
+    #[test]
+    fn sign_in_should_be_reached_as_the_flags_and_environment_say() {
+        let env = |name: &str| match name {
+            "DISRUPT_PLATFORM_ORGANIZATION" => Some("org_1".to_owned()),
+            "DISRUPT_PLATFORM_AUTH_PUBLIC" => Some("https://sign-in.example.com/".to_owned()),
+            _ => None,
+        };
+
+        let said = parse(
+            &args("serve --listen 0.0.0.0:4890 --auth http://127.0.0.1:4894/"),
+            env,
+        );
+
+        assert!(
+            matches!(&said, Ok(Command::Serve { listen, auth: Some(auth), .. })
+            if !listen.ip().is_loopback() && *auth == Auth {
+                url: "http://127.0.0.1:4894".into(),
+                public_url: "https://sign-in.example.com".into(),
+                issuer: "https://sign-in.example.com".into(),
+                organization: "org_1".into(),
+            }),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn listening_beyond_this_computer_with_no_sign_in_should_be_refused() {
+        let said = parse(&args("serve --listen 0.0.0.0:4890"), none);
+
+        assert!(said.is_err_and(|why| why.contains("no sign-in")));
+    }
+
+    #[test]
+    fn sign_in_with_no_organisation_or_a_strange_address_should_be_refused() {
+        let no_organisation = parse(&args("serve --auth http://127.0.0.1:4894"), none);
+        let org =
+            |name: &str| (name == "DISRUPT_PLATFORM_ORGANIZATION").then(|| "org_1".to_owned());
+        let strange = parse(&args("serve --auth 127.0.0.1:4894"), org);
+
+        assert!(no_organisation.is_err_and(|why| why.contains("DISRUPT_PLATFORM_ORGANIZATION")));
+        assert!(strange.is_err_and(|why| why.contains("http://")));
     }
 
     #[test]
@@ -309,6 +419,7 @@ mod tests {
                     secret_access_key: "secret".into(),
                     link_lifetime: Duration::from_secs(600),
                 }),
+                auth: None,
             })
         );
     }

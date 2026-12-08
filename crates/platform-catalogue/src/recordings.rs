@@ -124,6 +124,8 @@ pub struct UploadRow {
     pub device_id: Option<String>,
     /// Its key, if any.
     pub key: Option<String>,
+    /// Who announced it, for the audit log: `local` for one announced before sign-in.
+    pub actor: String,
 }
 
 /// A recording to add, once its file is in the bucket and its summary read.
@@ -427,6 +429,7 @@ impl Catalogue {
         filename: &str,
         device_id: Option<&str>,
         key: Option<&str>,
+        actor: &str,
     ) -> Result<UploadRow, CatalogueError> {
         if filename.trim().is_empty() {
             return Err(CatalogueError::Invalid("an upload needs a filename".into()));
@@ -443,10 +446,11 @@ impl Catalogue {
             filename: filename.to_owned(),
             device_id: device_id.map(str::to_owned),
             key: key.map(str::to_owned),
+            actor: actor.to_owned(),
         };
         self.db.execute(
-            "INSERT INTO uploads (token, filename, device_id, key, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![upload.token, upload.filename, upload.device_id, upload.key, stored(now_ns())?],
+            "INSERT INTO uploads (token, filename, device_id, key, created_at, actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![upload.token, upload.filename, upload.device_id, upload.key, stored(now_ns())?, upload.actor],
         )?;
         Ok(upload)
     }
@@ -456,7 +460,7 @@ impl Catalogue {
         Ok(self
             .db
             .query_row(
-                "SELECT token, filename, device_id, key FROM uploads WHERE token = ?1",
+                "SELECT token, filename, device_id, key, COALESCE(actor, 'local') FROM uploads WHERE token = ?1",
                 params![token],
                 |row| {
                     Ok(UploadRow {
@@ -464,6 +468,7 @@ impl Catalogue {
                         filename: row.get(1)?,
                         device_id: row.get(2)?,
                         key: row.get(3)?,
+                        actor: row.get(4)?,
                     })
                 },
             )
@@ -476,6 +481,7 @@ impl Catalogue {
         &mut self,
         recording: &NewRecording,
         upload: Option<&str>,
+        actor: &str,
     ) -> Result<RecordingRow, CatalogueError> {
         let index = &recording.index;
         let tx = self.db.transaction()?;
@@ -587,6 +593,18 @@ impl Catalogue {
         if let Some(token) = upload {
             tx.execute("DELETE FROM uploads WHERE token = ?1", params![token])?;
         }
+        crate::audit::write(
+            &tx,
+            actor,
+            crate::action::RECORDING_ADD,
+            Some(&recording.id),
+            Some(&serde_json::json!({
+                "path": recording.path,
+                "size": recording.size,
+                "deviceId": recording.device_id,
+                "key": recording.key,
+            })),
+        )?;
         tx.commit()?;
         self.recording(&recording.id)?
             .ok_or_else(|| CatalogueError::NotFound {
@@ -712,17 +730,31 @@ impl Catalogue {
 
     /// Takes the recording with this key or ID out of the catalogue, with its index, and
     /// answers where its file is in the bucket, for the caller to delete.
-    pub fn delete_recording(&self, key_or_id: &str) -> Result<RecordingRow, CatalogueError> {
+    /// `actor` is who deleted it, for the audit log.
+    pub fn delete_recording(
+        &self,
+        key_or_id: &str,
+        actor: &str,
+    ) -> Result<RecordingRow, CatalogueError> {
         let recording = self
             .recording(key_or_id)?
             .ok_or_else(|| CatalogueError::NotFound {
                 what: "recording",
                 name: key_or_id.to_owned(),
             })?;
-        self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
             "DELETE FROM recordings WHERE id = ?1",
             params![recording.id],
         )?;
+        crate::audit::write(
+            &tx,
+            actor,
+            crate::action::RECORDING_DELETE,
+            Some(&recording.id),
+            Some(&serde_json::json!({ "path": recording.path, "size": recording.size })),
+        )?;
+        tx.commit()?;
         Ok(recording)
     }
 
@@ -866,7 +898,7 @@ mod tests {
         seconds: u64,
         topics: &[&str],
     ) -> RecordingRow {
-        let device_id = device.map(|name| catalogue.device_named(name).unwrap().id);
+        let device_id = device.map(|name| catalogue.device_named(name, "local").unwrap().id);
         let id = fresh_id("rec").unwrap();
         catalogue
             .add_recording(
@@ -882,6 +914,7 @@ mod tests {
                     index: index(start, seconds, topics),
                 },
                 None,
+                "local",
             )
             .unwrap()
     }
@@ -1133,6 +1166,7 @@ mod tests {
                     index: changed,
                 },
                 None,
+                "local",
             )
             .unwrap();
 
@@ -1212,13 +1246,16 @@ mod tests {
     fn an_upload_should_be_found_by_its_token_until_its_recording_is_added() {
         let mut catalogue = Catalogue::in_memory().unwrap();
         let device = catalogue
-            .add_device(&NewDevice {
-                name: "rover-1".into(),
-                properties: "{}".into(),
-            })
+            .add_device(
+                &NewDevice {
+                    name: "rover-1".into(),
+                    properties: "{}".into(),
+                },
+                "local",
+            )
             .unwrap();
         let upload = catalogue
-            .add_upload("drive.mcap", Some(&device.id), Some("drive-1"))
+            .add_upload("drive.mcap", Some(&device.id), Some("drive-1"), "local")
             .unwrap();
         assert_eq!(
             catalogue.upload(&upload.token).unwrap().as_ref(),
@@ -1240,6 +1277,7 @@ mod tests {
                     index: index(T0, 60, &["/pose"]),
                 },
                 Some(&upload.token),
+                "local",
             )
             .unwrap();
 
@@ -1268,10 +1306,11 @@ mod tests {
                     index: index(T0, 60, &["/pose"]),
                 },
                 None,
+                "local",
             )
             .unwrap();
 
-        let again = catalogue.add_upload("a.mcap", None, Some("drive-1"));
+        let again = catalogue.add_upload("a.mcap", None, Some("drive-1"), "local");
 
         assert!(matches!(again, Err(CatalogueError::Conflict(_))));
     }
@@ -1295,6 +1334,7 @@ mod tests {
                     index: index(T0, 1, &["/pose"]),
                 },
                 None,
+                "local",
             )
             .unwrap();
 
@@ -1308,7 +1348,7 @@ mod tests {
         let mut catalogue = Catalogue::in_memory().unwrap();
         let added = add(&mut catalogue, "a.mcap", None, T0, 60, &["/pose"]);
 
-        let deleted = catalogue.delete_recording(&added.id).unwrap();
+        let deleted = catalogue.delete_recording(&added.id, "local").unwrap();
 
         assert_eq!(deleted.object, added.object);
         assert!(
@@ -1320,7 +1360,7 @@ mod tests {
         assert!(catalogue.chunks(&added.id).unwrap().is_empty());
         assert!(catalogue.channels(&added.id).unwrap().is_empty());
         assert!(matches!(
-            catalogue.delete_recording(&added.id),
+            catalogue.delete_recording(&added.id, "local"),
             Err(CatalogueError::NotFound { .. })
         ));
     }
