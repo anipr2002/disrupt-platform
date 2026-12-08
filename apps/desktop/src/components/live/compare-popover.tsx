@@ -62,6 +62,8 @@ export function ComparePopover({
   onSlide,
   onInterleaved,
   onStop,
+  open,
+  onOpenChange,
 }: {
   /** The recording open, which another is compared with. */
   paths: readonly string[];
@@ -75,11 +77,13 @@ export function ComparePopover({
   onSlide: (offsetNs: bigint) => void;
   onInterleaved: (interleaved: boolean) => void;
   onStop: () => void;
+  /** Whether it is open: kept by the page, so its menu can open it too. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const other = compared[0] ?? null;
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={(next) => onOpenChange(next)}>
       <Popover.Trigger
         data-testid="compare"
         data-compared={other ? other.slot : ""}
@@ -125,7 +129,7 @@ export function ComparePopover({
                 onSlide={onSlide}
                 onInterleaved={onInterleaved}
                 onStop={() => {
-                  setOpen(false);
+                  onOpenChange(false);
                   onStop();
                 }}
               />
@@ -133,7 +137,7 @@ export function ComparePopover({
               <OpenAnother
                 paths={paths}
                 onCompare={(others) =>
-                  onCompare(others).then(() => setOpen(false))
+                  onCompare(others).then(() => onOpenChange(false))
                 }
               />
             )}

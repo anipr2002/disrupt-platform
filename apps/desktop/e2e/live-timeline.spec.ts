@@ -9,6 +9,7 @@ import {
   BridgeProxy,
   connectBridge,
   needsRos,
+  openCompare,
   openRecording,
 } from "./live-helpers";
 
@@ -784,6 +785,11 @@ test("Shift-dragging on the tracks chooses the range, and the assistant is offer
     ((toMs - fromMs) / 1000).toFixed(3),
   );
   expect(await playbackMs(page)).toBe(before);
+  // Both say in words what they are, not a bare ⋮ or icon.
+  await expect(page.getByTestId("playback-range-menu")).toHaveText("Actions");
+  await expect(page.getByTestId("timeline-ask")).toHaveText(
+    "Ask the assistant",
+  );
 
   // Handed over from the range's menu, next to Export, the assistant opens with it,
   // and the question goes with its block.
@@ -906,8 +912,7 @@ test("the source's bar gives way as it narrows, and nothing in it is drawn over 
   await expect(page.locator('[data-panel="assistant"]')).toHaveAttribute(
     "data-floating",
   );
-  await page.getByTestId("source-close").click({ trial: true });
-  await page.getByTestId("problems-toggle").click({ trial: true });
+  await page.getByTestId("source-more").click({ trial: true });
   // The words have gone and the names stay for assistive technology.
   await expect(bar.getByRole("button", { name: "Add panel" })).toBeVisible();
   await page.screenshot({ path: "test-results/source-bar-narrow.png" });
@@ -1354,7 +1359,7 @@ test("a second recording opened to compare shows its tracks beside the first's, 
   const second = recording("compare-b");
 
   // Opened from the page's bar, in slot B, starting where the first starts.
-  await page.getByTestId("compare").click();
+  await openCompare(page);
   await page.getByTestId("compare-paths").fill(second);
   await page.screenshot({ path: "test-results/timeline-compare-open.png" });
   await page.getByTestId("compare-open").click();
@@ -1424,7 +1429,7 @@ test("a second recording opened to compare shows its tracks beside the first's, 
   await page.screenshot({ path: "test-results/timeline-compare.png" });
 
   // Lined up by an event chosen in each: its lift on the first's.
-  await page.getByTestId("compare").click();
+  await openCompare(page);
   await expect(page.getByTestId("compare-event-a")).toContainText("lift");
   await expect(page.getByTestId("compare-event-b")).toContainText("lift");
   await page.getByTestId("compare-align-events").click();
@@ -1461,7 +1466,7 @@ test("a second recording opened to compare shows its tracks beside the first's, 
   await page.screenshot({ path: "test-results/timeline-compare-plot.png" });
 
   // Let go, the first is alone again.
-  await page.getByTestId("compare").click();
+  await openCompare(page);
   await page.getByTestId("compare-stop").click();
   await expect(page.getByTestId("timeline")).toContainText("35 topics", {
     timeout: 10_000,

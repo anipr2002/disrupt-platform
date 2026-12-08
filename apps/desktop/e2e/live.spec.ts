@@ -187,8 +187,9 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
   await page.mouse.move(area.x + area.width * 0.97, area.y + area.height / 2);
   await expect(plot.getByTestId("plot-readout")).toHaveText(/^\s*1(\.0+)?\s*$/);
 
-  // Problems, from the right: this bridge keeps one message per topic.
-  await page.getByTestId("problems-toggle").click();
+  // Problems, from the bar's ⋯ menu: this bridge keeps one message per topic.
+  await page.getByTestId("source-more").click();
+  await page.getByTestId("source-more-problems").click();
   const problems = page.getByTestId("bridge-problems");
   await expect(
     problems.locator('[data-testid="problem"][data-kind="keeps_one"]'),

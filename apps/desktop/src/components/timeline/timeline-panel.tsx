@@ -1445,9 +1445,11 @@ export function TimelinePanel({
                 data-testid="timeline-ask"
                 title="Ask the assistant about the range, with what each topic did over it"
                 onClick={() => onRangeAction("ask")}
-                className={`${PILL_BUTTON} h-6 shrink-0 gap-1 px-2 text-xs text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900`}
+                // A filled slab like the bar's Assistant button, so it is seen at once
+                // (the owner's ask, 2026-12-09).
+                className={`${PILL_BUTTON} h-6 shrink-0 gap-1.5 bg-zinc-100 px-2.5 text-xs font-medium text-zinc-800 hover:bg-zinc-200/80 hover:text-zinc-900`}
               >
-                <AskSparkleIcon className="size-3.5 text-zinc-400" />
+                <AskSparkleIcon className="size-3.5" />
                 Ask the assistant
               </button>
             )}

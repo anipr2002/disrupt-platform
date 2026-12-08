@@ -102,6 +102,66 @@ test("the source's bar and the playback bar carry the brand's indigo, the panels
   await page.screenshot({ path: "test-results/live-brand-bars.png" });
 });
 
+test("the source's bar keeps the search in its middle and the assistant in sight, and the rest under its ⋯", async ({
+  page,
+}) => {
+  await openRecording(page, recording("bar-calm"));
+  const bar = page.getByTestId("source-bar");
+  const search = bar.getByRole("button", { name: "Search or run" });
+  await expect(search).toBeVisible();
+  const barBox = await bar.boundingBox();
+  const searchBox = await search.boundingBox();
+  if (!barBox || !searchBox) throw new Error("the bar is not on screen");
+  expect(
+    Math.abs(searchBox.x + searchBox.width / 2 - (barBox.x + barBox.width / 2)),
+  ).toBeLessThan(2);
+  await expect(bar.getByTestId("assistant-toggle")).toHaveText(/Assistant/);
+
+  // Nothing compared, no problems, no variables: none of them in the bar.
+  for (const id of ["compare", "problems-toggle", "variables", "source-close"])
+    await expect(bar.getByTestId(id)).toHaveCount(0);
+  await page.getByTestId("source-more").click();
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Variables",
+    "Compare with another recording",
+    /^Problems/,
+    "Close the recording",
+  ]);
+  await page.screenshot({ path: "test-results/source-bar-more.png" });
+
+  // Compare, chosen there, comes into the bar while its popover is open, and goes
+  // with it while nothing is compared.
+  await page.getByTestId("source-more-compare").click();
+  await expect(page.getByTestId("compare-popup")).toBeVisible();
+  await expect(bar.getByTestId("compare")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("compare-popup")).toHaveCount(0);
+  await expect(bar.getByTestId("compare")).toHaveCount(0);
+
+  // Variables, chosen there, open their popover from where they would sit.
+  await page.getByTestId("source-more").click();
+  await page.getByTestId("source-more-variables").click();
+  await expect(page.getByTestId("variables-list")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("variables-list")).toHaveCount(0);
+
+  // A panel at rest shows only its data: its gear comes with the pointer. Of two,
+  // the one added last holds the keyboard; the other is at rest.
+  await addPanel(page, "Plot");
+  await addPanel(page, "Plot");
+  const rest = page.locator(
+    '[data-testid="dashboard-stack"]:not([data-focused])',
+  );
+  await expect(rest).toHaveCount(1);
+  const gear = rest.getByTestId("panel-settings-open");
+  await page.mouse.move(barBox.x + barBox.width / 2, barBox.y - 20);
+  await expect(gear).toHaveCSS("opacity", "0");
+  const box = await rest.boundingBox();
+  if (!box) throw new Error("no panel on screen");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(gear).toHaveCSS("opacity", "1");
+});
+
 /**
  * A copy of the recording served over HTTP, each part of it taking `slowMs()` to
  * arrive, so an opening lasts long enough to see. It answers one range at a time, as S3
