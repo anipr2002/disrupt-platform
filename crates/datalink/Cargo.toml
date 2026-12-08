@@ -20,7 +20,9 @@ disrupt-layouts = { path = "../layouts" }
 disrupt-live = { path = "../live" }
 disrupt-machine.workspace = true
 # A data platform server's recordings, listed and opened from the app.
-disrupt-platform-api = { path = "../platform-api" }
+disrupt-files = { path = "../files" }
+# Sessions on data platform servers kept in the system's keychain.
+disrupt-platform-api = { path = "../platform-api", features = ["keychain"] }
 disrupt-recorder.workspace = true
 # How much of their plans the coding agents on this computer have left, for the Agents page.
 disrupt-usage-limits.workspace = true
@@ -41,7 +43,8 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 # A real platform server, listed and linked to through the module that reaches one; and
 # MCAP files written for it and, with metadata records, for the events' tests, by MCAP's
-# own writer.
+# own writer; and a stand-in for its sign-in service.
+disrupt-platform-api = { path = "../platform-api", features = ["keychain", "stand-in"] }
 disrupt-platform-server = { path = "../platform-server" }
 mcap = "0.26"
 tempfile = "3"

@@ -260,6 +260,47 @@ fn signing_out_should_end_the_session_and_forget_it_everywhere() {
 }
 
 #[test]
+fn a_link_on_another_origin_should_be_read_with_the_accounts_token_until_signed_out() {
+    let setup = setup();
+    sign_in_as(&setup, &ada());
+    let server = setup.server.url();
+    let link = "http://bytes.example:9000/v1/recordings/rec_1/bytes/abc";
+    setup.told.lock().unwrap().clear();
+
+    setup.accounts.link(&server, link);
+    setup.accounts.link(&server, link);
+
+    assert_eq!(
+        *setup.told.lock().unwrap(),
+        [(link.to_owned(), true)],
+        "told once, signed in"
+    );
+    setup.accounts.sign_out(&server).unwrap();
+    assert!(
+        setup
+            .told
+            .lock()
+            .unwrap()
+            .contains(&(link.to_owned(), false)),
+        "{:?}",
+        setup.told.lock().unwrap()
+    );
+}
+
+#[test]
+fn a_link_given_while_signed_out_should_be_read_without_a_token() {
+    let setup = setup();
+    let server = setup.server.url();
+
+    setup.accounts.link(
+        &server,
+        "http://bytes.example:9000/v1/recordings/rec_1/bytes/abc",
+    );
+
+    assert!(setup.told.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_session_ended_at_the_sign_in_should_stand_signed_out_saying_so() {
     let setup = setup();
     sign_in_as(&setup, &ada());
