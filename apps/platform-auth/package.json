@@ -1,0 +1,28 @@
+{
+  "name": "@disrupt/platform-auth",
+  "private": true,
+  "type": "module",
+  "description": "Sign-in for the self-hosted platform: Better Auth beside the server, sharing its PostgreSQL, publishing the keys the server checks tokens with.",
+  "scripts": {
+    "start": "node --experimental-strip-types src/main.ts",
+    "bundle": "rolldown -c rolldown.config.ts && cp src/audit-log.sql dist/",
+    "lint": "biome check",
+    "format": "biome format --write",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@better-auth/api-key": "1.7.26",
+    "better-auth": "1.7.26",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.4.2",
+    "@types/node": "^22.20.5",
+    "@types/pg": "8.23.1",
+    "jose": "6.3.0",
+    "rolldown": "1.2.19",
+    "typescript": "^5",
+    "vitest": "^5.1.0"
+  }
+}

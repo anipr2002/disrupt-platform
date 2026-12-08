@@ -24,10 +24,19 @@ async fn main() -> anyhow::Result<()> {
             print!("{}", cli::USAGE);
             Ok(())
         }
-        Command::Serve { listen, data } => {
+        Command::Serve {
+            listen,
+            data,
+            bucket,
+            database,
+            auth,
+        } => {
             let running = start(Config {
                 listen,
                 data: data.clone(),
+                bucket,
+                database,
+                auth,
             })
             .await?;
             // Tests and scripts wait for this line, and read the port from it.
@@ -48,8 +57,13 @@ async fn main() -> anyhow::Result<()> {
             files,
             device,
             key,
+            api_key,
         } => tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let client = Client::new(&server)?;
+            let client = match api_key {
+                Some(credential) => client.signed_in_with(credential),
+                None => client,
+            };
             for file in files {
                 let filename = file.file_name().map_or_else(
                     || file.display().to_string(),

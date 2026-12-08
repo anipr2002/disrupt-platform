@@ -1,0 +1,8 @@
+# Only what the sign-in service's image needs: the workspace's manifests and the service.
+*
+!package.json
+!pnpm-workspace.yaml
+!pnpm-lock.yaml
+!apps/platform-auth/
+apps/platform-auth/node_modules/
+apps/platform-auth/dist/

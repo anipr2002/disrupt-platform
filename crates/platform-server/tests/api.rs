@@ -70,7 +70,10 @@ fn an_uploaded_recording_should_be_listed_with_its_device_and_time_range() {
     assert_eq!(Some(&device[0].id), uploaded.device.as_ref().map(|d| &d.id));
     assert_eq!(
         server.bucket(),
-        [format!("recordings/{}.mcap", uploaded.id)]
+        [
+            format!("recordings/{}.indexes", uploaded.id),
+            format!("recordings/{}.mcap", uploaded.id)
+        ]
     );
 }
 
@@ -466,6 +469,9 @@ fn the_server_should_refuse_to_listen_beyond_this_computer() {
     let started = runtime.block_on(start(Config {
         listen: "0.0.0.0:0".parse().unwrap(),
         data: folder.path().to_owned(),
+        bucket: Default::default(),
+        auth: None,
+        database: None,
     }));
 
     assert!(
@@ -480,6 +486,9 @@ fn recordings_should_still_be_listed_after_the_server_starts_again() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let config = Config {
         listen: "127.0.0.1:0".parse().unwrap(),
+        bucket: Default::default(),
+        auth: None,
+        database: None,
         data: folder.path().to_owned(),
     };
     let path = file(folder.path(), "a.mcap", &mcap_file(T0, 1, 4096));

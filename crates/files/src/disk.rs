@@ -111,7 +111,16 @@ impl Disk {
     /// Over HTTP, reads exactly those bytes, many in one request where the server allows
     /// ([`Remote::read_ranges`]), rather than the pages that hold them; on this computer,
     /// reads each in turn. Blocks.
+    /// A file over HTTP whose URL names an extract of its message indexes serves what
+    /// the extract holds from it.
     pub(crate) fn read_many(&self, wanted: &[(u64, u64)]) -> Result<Vec<Vec<u8>>, FileError> {
+        self.ranges(wanted, true)
+    }
+
+    /// Reads each of `wanted`, as [`Disk::read_many`] says, from a file's extract only
+    /// when `extract`: what opening a file reads is never in one, and fetching the
+    /// extract then would make opening wait for it.
+    fn ranges(&self, wanted: &[(u64, u64)], extract: bool) -> Result<Vec<Vec<u8>>, FileError> {
         for &(offset, len) in wanted {
             if !offset.checked_add(len).is_some_and(|end| end <= self.len) {
                 return Err(self.damaged(
@@ -125,7 +134,7 @@ impl Disk {
                 .iter()
                 .map(|&(offset, len)| self.read(offset, len))
                 .collect(),
-            Source::Remote(remote) => remote.read_ranges(wanted),
+            Source::Remote(remote) => remote.read_ranges(wanted, extract),
         }
     }
 
@@ -134,7 +143,7 @@ impl Disk {
     /// such as an index at the end of a file. Blocks.
     pub(crate) fn read_exactly(&self, offset: u64, len: u64) -> Result<Vec<u8>, FileError> {
         Ok(self
-            .read_many(&[(offset, len)])?
+            .ranges(&[(offset, len)], false)?
             .into_iter()
             .next()
             .unwrap_or_default())

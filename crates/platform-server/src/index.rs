@@ -315,6 +315,11 @@ pub(crate) mod tests {
         out.into_inner()
     }
 
+    /// The index of a whole file in memory, which must have one.
+    pub(crate) fn index_of_file(bytes: &[u8]) -> Index {
+        index(bytes).expect("indexed")
+    }
+
     fn index(bytes: &[u8]) -> Result<Index, IndexError> {
         let len = len_of(bytes);
         let footer = &bytes[bytes.len() - FOOTER_AND_MAGIC as usize..];

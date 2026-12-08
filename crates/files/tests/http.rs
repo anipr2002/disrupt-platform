@@ -720,3 +720,105 @@ fn a_file_longer_than_the_first_request_but_no_longer_than_a_page_may_come_whole
     );
     assert_eq!(server.served().len(), 1, "{:?}", server.served());
 }
+
+/// An extract of `file` holding every chunk's message indexes, as the data platform's
+/// server keeps one beside each recording (`crates/platform-server/src/extract.rs`).
+fn index_extract(file: &[u8]) -> Vec<u8> {
+    let runs: Vec<(u64, u64)> = summary(file)
+        .chunk_indexes
+        .iter()
+        .filter_map(|c| {
+            Some((
+                *c.message_index_offsets.values().min()?,
+                c.message_index_length,
+            ))
+        })
+        .collect();
+    let mut out = b"DIX1".to_vec();
+    out.extend_from_slice(&(file.len() as u64).to_le_bytes());
+    out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
+    for (at, len) in &runs {
+        out.extend_from_slice(&at.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+    }
+    for (at, len) in &runs {
+        out.extend_from_slice(&file[*at as usize..(*at + *len) as usize]);
+    }
+    out
+}
+
+/// `url` with its extract at `extract` named in its fragment.
+fn with_extract(url: &str, extract: &str) -> String {
+    let encoded: String = extract
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("{url}#disrupt-index={encoded}")
+}
+
+#[test]
+fn times_should_come_from_the_extract_a_url_names_and_not_the_file() {
+    // A server that answers one range a request, as S3 does.
+    let file = mcap(40, 16 << 10);
+    let (_folder, local) = on_disk(&file);
+    let server = Server::start(file.clone(), Behaviour::default());
+    let extract = Server::start(index_extract(&file), Behaviour::default());
+
+    let remote = Recording::open_url(&with_extract(&server.url, &extract.url), &Http::default())
+        .expect("opens");
+    let opened = server.served().len();
+    let fetched_on_opening = extract.served().len();
+    let times = remote.times().expect("times");
+
+    assert_eq!(
+        fetched_on_opening, 0,
+        "opening does not wait for the extract"
+    );
+    assert_eq!(times, local.times().expect("times"));
+    assert_eq!(server.served().len(), opened, "{:?}", server.served());
+    assert_eq!(extract.served().len(), 1, "{:?}", extract.served());
+}
+
+#[test]
+fn times_should_be_read_from_the_file_when_its_extract_cannot_be_fetched() {
+    let file = mcap(10, 16 << 10);
+    let (_folder, local) = on_disk(&file);
+    let server = Server::start(file.clone(), Behaviour::default());
+    let extract = Server::start(
+        index_extract(&file),
+        Behaviour {
+            status: Some(403),
+            ..Behaviour::default()
+        },
+    );
+
+    let remote = Recording::open_url(&with_extract(&server.url, &extract.url), &Http::default())
+        .expect("opens");
+
+    assert_eq!(
+        remote.times().expect("times"),
+        local.times().expect("times")
+    );
+}
+
+#[test]
+fn an_extract_of_another_file_should_be_left_unused() {
+    let file = mcap(10, 16 << 10);
+    let other = mcap(12, 16 << 10);
+    let (_folder, local) = on_disk(&file);
+    let server = Server::start(file, Behaviour::default());
+    let extract = Server::start(index_extract(&other), Behaviour::default());
+
+    let remote = Recording::open_url(&with_extract(&server.url, &extract.url), &Http::default())
+        .expect("opens");
+
+    assert_eq!(
+        remote.times().expect("times"),
+        local.times().expect("times")
+    );
+}

@@ -2,13 +2,14 @@
 
 use std::fs::File;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::types::{
-    ApiError, Device, Link, Recording, RecordingQuery, StreamRequest, Topic, TopicQuery,
+    ApiError, Device, Link, Recording, RecordingQuery, SignIn, StreamRequest, Topic, TopicQuery,
     UploadRequest,
 };
 
@@ -78,12 +79,41 @@ pub fn normalise_address(address: &str) -> Option<String> {
     (!host.is_empty() && !rest.contains(char::is_whitespace)).then(|| format!("{scheme}://{rest}"))
 }
 
+/// What a client signs in to a server with sign-in by. Neither is ever printed.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Credential {
+    /// An organisation's API key, as its admin made it in the sign-in service.
+    ApiKey(String),
+    /// A session's token, such as a program signed in by a code typed elsewhere has.
+    Session(String),
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ApiKey(_) => "ApiKey(…)",
+            Self::Session(_) => "Session(…)",
+        })
+    }
+}
+
+/// A token for the server is asked for again this long before it expires.
+const RENEW_BEFORE: Duration = Duration::from_secs(60);
+
+/// The token for the server a credential was exchanged for, and when to renew it.
+#[derive(Debug)]
+struct Tokens {
+    credential: Credential,
+    held: Mutex<Option<(String, Instant)>>,
+}
+
 /// A server, reached over HTTP. Every call blocks.
 #[derive(Debug, Clone)]
 pub struct Client {
     base: String,
     agent: ureq::Agent,
     uploads: ureq::Agent,
+    signed_in: Option<Arc<Tokens>>,
 }
 
 impl Client {
@@ -104,7 +134,105 @@ impl Client {
             base,
             agent: agent(Some(ASK_TIMEOUT)),
             uploads: agent(None),
+            signed_in: None,
         })
+    }
+
+    /// The same server, asked as whoever `credential` signs in: each request carries a
+    /// token for the server, which the sign-in service the server names
+    /// (`GET /v1/sign-in`) gives for the credential, renewed before it expires.
+    #[must_use]
+    pub fn signed_in_with(mut self, credential: Credential) -> Self {
+        self.signed_in = Some(Arc::new(Tokens {
+            credential,
+            held: Mutex::new(None),
+        }));
+        self
+    }
+
+    /// Where to sign in to the server, or that it has no sign-in (`GET /v1/sign-in`).
+    pub fn sign_in(&self) -> Result<SignIn, ClientError> {
+        let response = self
+            .agent
+            .get(self.url("/sign-in"))
+            .call()
+            .map_err(|error| self.unreachable(&error))?;
+        self.read(response)
+    }
+
+    /// The token requests carry, asked for when there is none or it is about to expire.
+    fn token(&self) -> Result<Option<String>, ClientError> {
+        let Some(tokens) = &self.signed_in else {
+            return Ok(None);
+        };
+        let mut held = tokens.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((token, renew_at)) = &*held
+            && Instant::now() < *renew_at
+        {
+            return Ok(Some(token.clone()));
+        }
+        let sign_in = self.sign_in()?;
+        let (Some(service), Some(organization)) = (sign_in.sign_in, sign_in.organization) else {
+            return Err(ClientError::Refused {
+                address: self.base.clone(),
+                status: 400,
+                message: "this server has no sign-in, so it answers only programs on its own computer, signed in or not".into(),
+            });
+        };
+        let url = format!(
+            "{}/platform/token?organizationId={}",
+            service.trim_end_matches('/'),
+            encode(&organization)
+        );
+        let request = self.agent.post(&url);
+        let request = match &tokens.credential {
+            Credential::ApiKey(key) => request.header("x-api-key", key),
+            Credential::Session(session) => {
+                request.header("Authorization", &format!("Bearer {session}"))
+            }
+        };
+        let response = request
+            .send_empty()
+            .map_err(|error| ClientError::Unreachable {
+                address: service.clone(),
+                why: error.to_string(),
+            })?;
+        let given: Given = self.read(response).map_err(|error| match error {
+            ClientError::Refused {
+                status, message, ..
+            } => ClientError::Refused {
+                address: service.clone(),
+                status,
+                message: format!("the sign-in refused: {message}"),
+            },
+            other => other,
+        })?;
+        let lasts = Duration::from_secs(given.expires_in).saturating_sub(RENEW_BEFORE);
+        *held = Some((given.token.clone(), Instant::now() + lasts));
+        Ok(Some(given.token))
+    }
+
+    /// Forgets the token held, so the next request asks for another.
+    fn forget_token(&self) {
+        if let Some(tokens) = &self.signed_in {
+            *tokens.held.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    }
+
+    /// Sends what `make` makes with the token, if signed in; once again with a new token
+    /// if the server refuses the one held, which it does once the sign-in's keys change.
+    fn send(
+        &self,
+        make: impl Fn(Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+        let token = self.token()?;
+        let response = make(token.as_deref()).map_err(|error| self.unreachable(&error))?;
+        if response.status().as_u16() != 401 || token.is_none() {
+            return Ok(response);
+        }
+        self.forget_token();
+        let token = self.token()?;
+        make(token.as_deref()).map_err(|error| self.unreachable(&error))
     }
 
     /// The server's address, as requests are sent to it.
@@ -156,12 +284,15 @@ impl Client {
         path: &str,
         query: Vec<(&'static str, String)>,
     ) -> Result<T, ClientError> {
-        let response = self
-            .agent
-            .get(self.url(path))
-            .query_pairs(query)
-            .call()
-            .map_err(|error| self.unreachable(&error))?;
+        let response = self.send(|token| {
+            let request = self.agent.get(self.url(path)).query_pairs(query.clone());
+            match token {
+                Some(token) => request
+                    .header("Authorization", &format!("Bearer {token}"))
+                    .call(),
+                None => request.call(),
+            }
+        })?;
         self.read(response)
     }
 
@@ -174,12 +305,18 @@ impl Client {
             address: self.base.clone(),
             why: error.to_string(),
         })?;
-        let response = self
-            .agent
-            .post(self.url(path))
-            .header("Content-Type", "application/json")
-            .send(json)
-            .map_err(|error| self.unreachable(&error))?;
+        let response = self.send(|token| {
+            let request = self
+                .agent
+                .post(self.url(path))
+                .header("Content-Type", "application/json");
+            match token {
+                Some(token) => request
+                    .header("Authorization", &format!("Bearer {token}"))
+                    .send(&json),
+                None => request.send(&json),
+            }
+        })?;
         self.read(response)
     }
 
@@ -217,7 +354,8 @@ impl Client {
     }
 
     /// Uploads the file at `path` as `request` describes it: asks for a link
-    /// (`POST /data/upload`), then sends the file there whole. Answers with the
+    /// (`POST /data/upload`), then sends the file there whole, with no token: the link
+    /// is the permission. Answers with the
     /// recording once the server has read its summary.
     pub fn upload(&self, path: &Path, request: &UploadRequest) -> Result<Recording, ClientError> {
         let file = File::open(path).map_err(|error| ClientError::File {
@@ -233,6 +371,14 @@ impl Client {
             .map_err(|error| self.unreachable(&error))?;
         self.read(response)
     }
+}
+
+/// What the sign-in service gives for a credential.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Given {
+    token: String,
+    expires_in: u64,
 }
 
 /// A path segment, with what would end or split it percent-encoded.

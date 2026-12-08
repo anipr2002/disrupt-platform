@@ -5,36 +5,49 @@
 //! | `GET /v1/recordings` | Lists recordings, by device, time, topic and file name |
 //! | `GET /v1/recordings/{keyOrId}` | One recording |
 //! | `DELETE /v1/recordings/{keyOrId}` | Deletes a recording and its file |
-//! | `GET`, `HEAD /v1/recordings/{id}/bytes/{name}` | The recording's file, by range; `name` is the file's, for whoever reads the URL |
+//! | `GET`, `HEAD /v1/recordings/{id}/bytes/{name}` | The recording's file, by range; `name` is the file's, for whoever reads the URL. From an S3 bucket, a GET is sent on to the store by a presigned link (`307`), so the bytes never pass through the server |
+//! | `GET /v1/recordings/{id}/indexes` | The recording's message indexes, kept as one object beside it at upload (`src/extract.rs`), sent on to an S3 store the same way |
 //! | `GET /v1/devices`, `POST /v1/devices`, `GET /v1/devices/{nameOrId}` | Devices |
 //! | `GET /v1/data/topics` | Topics of a recording, or of a device's recordings over a time |
 //! | `POST /v1/data/upload` | A link to send a file to |
 //! | `PUT /v1/data/upload/{token}` | The file, whole; answered once it is a recording |
-//! | `POST /v1/data/stream` | Where a recording is read from, by range |
+//! | `POST /v1/data/stream` | Where a recording is read from, by range: its `bytes`, the same link each time; from an S3 bucket with where its message indexes are as `#disrupt-index=` |
 //!
-//! Until sign-in exists, the server answers only programs on its own computer: a
-//! request must name a loopback host (so a web page cannot reach it under another name)
-//! and carry no `Origin` (so a web page cannot reach it at all).
+//! | `GET /v1/sign-in` | Where to sign in, or that there is no sign-in |
+//! | `GET /v1/audit-log` | What has been done, oldest first, for admins |
+//!
+//! With no sign-in, the server answers only programs on its own computer: a request
+//! must name a loopback host (so a web page cannot reach it under another name) and
+//! carry no `Origin` (so a web page cannot reach it at all), and anyone may do anything.
+//!
+//! With sign-in, the host may be any, but every request must carry a token from the
+//! sign-in service (`Authorization: Bearer`) with a role that allows it ([`needs`]),
+//! except `GET /v1/sign-in` and an upload's `PUT`, whose token was given only to a
+//! member. `Origin` is still refused. A recording's bytes and indexes need a token too,
+//! so a link to them is no use to anyone not signed in.
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine;
+
+use crate::auth::{Caller, Gate, Role};
 use bytes::Bytes;
 use disrupt_platform_api::{
-    ApiError, Device, DeviceSummary, ImportStatus, Link, MOST_LISTED, NewDevice, Recording,
-    StreamRequest, Topic, UploadRequest,
+    ApiError, AuditEntry, Device, DeviceSummary, ImportStatus, Link, MOST_LISTED, NewDevice,
+    Recording, SignIn, StreamRequest, Topic, UploadRequest,
 };
 use disrupt_platform_catalogue::{
     Catalogue, CatalogueError, DeviceFilter, DeviceRow, NewRecording, RecordingFilter,
-    RecordingRow, Sort, TopicFilter, fresh_id,
+    RecordingRow, Sort, TopicFilter, action, fresh_id,
 };
 use futures_util::StreamExt;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::header::{
-    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST, HeaderValue, ORIGIN, RANGE,
+    ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST,
+    HeaderValue, LOCATION, ORIGIN, RANGE, WWW_AUTHENTICATE,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use object_store::buffered::BufWriter;
@@ -44,6 +57,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
 
+use crate::extract::Walker;
 use crate::index::{self, IndexError, MAGIC};
 use crate::range::{Wanted, wanted};
 use crate::time;
@@ -65,8 +79,12 @@ const PARTS_AT_ONCE: usize = 16;
 pub(crate) struct Shared {
     pub(crate) catalogue: Mutex<Catalogue>,
     pub(crate) bucket: Arc<dyn ObjectStore>,
+    /// Links straight to the bucket's objects, where it gives them.
+    pub(crate) links: crate::bucket::Opened,
     /// Where the server listens, for links when a request names no host.
     pub(crate) address: String,
+    /// Checks sign-ins, when the server has them.
+    pub(crate) gate: Option<Gate>,
 }
 
 /// A request refused or failed, with its status and why.
@@ -74,6 +92,8 @@ pub(crate) struct Shared {
 struct Failure {
     status: StatusCode,
     message: String,
+    /// Whether signing in (again) would help, said in `WWW-Authenticate`.
+    sign_in: bool,
 }
 
 impl Failure {
@@ -81,6 +101,7 @@ impl Failure {
         Self {
             status,
             message: message.into(),
+            sign_in: false,
         }
     }
 
@@ -145,12 +166,19 @@ pub(crate) async fn respond(
             } else {
                 tracing::debug!(%method, %path, status = %failure.status, message = %failure.message);
             }
-            json(
+            let mut response = json(
                 failure.status,
                 &ApiError {
                     error: failure.message,
                 },
-            )
+            );
+            if failure.sign_in {
+                response.headers_mut().insert(
+                    WWW_AUTHENTICATE,
+                    HeaderValue::from_static("Bearer realm=\"disrupt-platform\""),
+                );
+            }
+            response
         }
     })
 }
@@ -177,53 +205,184 @@ fn host_of(shared: &Shared, request: &Request<Incoming>) -> String {
         .map_or_else(|| shared.address.clone(), str::to_owned)
 }
 
-async fn route(shared: Arc<Shared>, request: Request<Incoming>) -> Answer {
-    let headers = request.headers();
-    if !headers
-        .get(HOST)
-        .and_then(|h| h.to_str().ok())
-        .is_none_or(is_loopback_host)
-    {
-        return Err(Failure::new(
-            StatusCode::FORBIDDEN,
-            "until sign-in exists, the server answers only at localhost, 127.0.0.1 or [::1]",
-        ));
+/// What a request needs before it is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    /// Nothing: it says how to sign in, or carries its own permission (an upload's
+    /// token, which only a member was given).
+    Nothing,
+    /// Someone signed in with at least this role.
+    Role(Role),
+}
+
+/// What `method` on `segments` (the path after `/v1/`) needs under sign-in. Reading needs
+/// any role; adding devices and recordings needs a member; deleting and reading the
+/// audit log need an admin. An unknown route needs a viewer, so it is never told apart
+/// from a known one before sign-in.
+fn needs(method: &Method, segments: &[&str]) -> Needs {
+    match (method, segments) {
+        (&Method::GET, ["sign-in"]) | (&Method::PUT, ["data", "upload", _]) => Needs::Nothing,
+        (&Method::POST, ["devices"] | ["data", "upload"]) => Needs::Role(Role::Member),
+        (&Method::DELETE, _) | (&Method::GET, ["audit-log"]) => Needs::Role(Role::Admin),
+        _ => Needs::Role(Role::Viewer),
     }
+}
+
+/// Who is asking, or why they may not.
+async fn caller(
+    shared: &Shared,
+    request: &Request<Incoming>,
+    segments: &[&str],
+) -> Result<Caller, Failure> {
+    let headers = request.headers();
+    let Some(gate) = &shared.gate else {
+        if !headers
+            .get(HOST)
+            .and_then(|h| h.to_str().ok())
+            .is_none_or(is_loopback_host)
+        {
+            return Err(Failure::new(
+                StatusCode::FORBIDDEN,
+                "with no sign-in, the server answers only at localhost, 127.0.0.1 or [::1]",
+            ));
+        }
+        if headers.contains_key(ORIGIN) {
+            return Err(Failure::new(
+                StatusCode::FORBIDDEN,
+                "with no sign-in, the server answers programs on its own computer, not web pages",
+            ));
+        }
+        return Ok(Caller::local());
+    };
+    // The app reaches the server through its engine, never from a page, and nothing a
+    // page could do with a token held in it is wanted.
     if headers.contains_key(ORIGIN) {
         return Err(Failure::new(
             StatusCode::FORBIDDEN,
-            "until sign-in exists, the server answers programs on its own computer, not web pages",
+            "the server answers programs, not web pages",
         ));
     }
+    let wanted = match needs(request.method(), segments) {
+        Needs::Nothing => return Ok(Caller::anyone()),
+        Needs::Role(role) => role,
+    };
+    let header = headers.get(AUTHORIZATION).and_then(|h| h.to_str().ok());
+    let caller = gate.caller(header).await.map_err(|refusal| {
+        let mut failure = Failure::new(refusal.status(), refusal.to_string());
+        failure.sign_in = refusal.status() == StatusCode::UNAUTHORIZED;
+        failure
+    })?;
+    if caller.role < wanted {
+        return Err(Failure::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "this needs the role {} or above, and you are a {}",
+                wanted.name(),
+                caller.role.name()
+            ),
+        ));
+    }
+    Ok(caller)
+}
+
+async fn route(shared: Arc<Shared>, request: Request<Incoming>) -> Answer {
     let path = request.uri().path().to_owned();
     let segments: Vec<&str> = path
         .strip_prefix("/v1/")
         .map(|rest| rest.split('/').collect())
         .unwrap_or_default();
     let method = request.method().clone();
+    let caller = match caller(&shared, &request, &segments).await {
+        Ok(caller) => caller,
+        Err(failure) => {
+            drain(request.into_body()).await;
+            return Err(failure);
+        }
+    };
     match (&method, segments.as_slice()) {
+        (&Method::GET, ["sign-in"]) => ok(&sign_in(&shared)),
         (&Method::GET, ["recordings"]) => list_recordings(&shared, &request).await,
         (&Method::GET, ["recordings", id]) => get_recording(&shared, decode(id)?).await,
-        (&Method::DELETE, ["recordings", id]) => delete_recording(&shared, decode(id)?).await,
+        (&Method::DELETE, ["recordings", id]) => {
+            delete_recording(&shared, decode(id)?, caller).await
+        }
         (&Method::GET | &Method::HEAD, ["recordings", id, "bytes", _name]) => {
             let id = decode(id)?;
             bytes(&shared, &request, id).await
         }
+        (&Method::GET, ["recordings", id, "indexes"]) => indexes(&shared, decode(id)?).await,
         (&Method::GET, ["devices"]) => list_devices(&shared).await,
-        (&Method::POST, ["devices"]) => add_device(&shared, request).await,
+        (&Method::POST, ["devices"]) => add_device(&shared, request, caller).await,
         (&Method::GET, ["devices", name]) => get_device(&shared, decode(name)?).await,
         (&Method::GET, ["data", "topics"]) => topics(&shared, &request).await,
-        (&Method::POST, ["data", "upload"]) => announce_upload(&shared, request).await,
+        (&Method::POST, ["data", "upload"]) => announce_upload(&shared, request, caller).await,
         (&Method::PUT, ["data", "upload", token]) => {
             let token = decode(token)?;
             receive_upload(&shared, request, token).await
         }
-        (&Method::POST, ["data", "stream"]) => stream(&shared, request).await,
+        (&Method::POST, ["data", "stream"]) => stream(&shared, request, caller).await,
+        (&Method::GET, ["audit-log"]) => audit_log(&shared, &request).await,
         _ => Err(Failure::new(
             StatusCode::NOT_FOUND,
             format!("there is no route {method} {path}"),
         )),
     }
+}
+
+/// The most of a refused request's body read before it is answered.
+const MOST_DRAINED: usize = 1 << 20;
+
+/// Reads a refused request's body, up to [`MOST_DRAINED`], so that closing the
+/// connection after the refusal does not reset it before the client reads why.
+async fn drain(mut body: Incoming) {
+    let mut read = 0;
+    while read < MOST_DRAINED {
+        match body.frame().await {
+            Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
+            _ => return,
+        }
+    }
+}
+
+fn sign_in(shared: &Shared) -> SignIn {
+    match &shared.gate {
+        Some(gate) => SignIn {
+            sign_in: Some(gate.auth.public_url.clone()),
+            organization: Some(gate.auth.organization.clone()),
+        },
+        None => SignIn::default(),
+    }
+}
+
+/// The audit log, oldest first: up to `limit` entries (at most [`MOST_LISTED`]) after
+/// the one numbered `after`.
+async fn audit_log(shared: &Arc<Shared>, request: &Request<Incoming>) -> Answer {
+    let query = query(request);
+    let number = |name: &str, default: u64| -> Result<u64, Failure> {
+        param(&query, name, None).map_or(Ok(default), |v| {
+            v.parse()
+                .map_err(|_| Failure::bad(format!("`{name}` is a whole number, not `{v}`")))
+        })
+    };
+    let after = number("after", 0)?;
+    let limit = number("limit", 100)?;
+    let limit = u32::try_from(limit)
+        .ok()
+        .filter(|l| (1..=MOST_LISTED).contains(l))
+        .ok_or_else(|| Failure::bad(format!("`limit` is from 1 to {MOST_LISTED}")))?;
+    let rows = with_catalogue(shared, move |c| c.audit_log(after, limit)).await?;
+    let entries: Vec<AuditEntry> = rows
+        .into_iter()
+        .map(|row| AuditEntry {
+            id: row.id,
+            at: time::rfc3339(row.at),
+            actor: row.actor,
+            action: row.action,
+            subject: row.subject,
+            detail: row.detail.and_then(|d| serde_json::from_str(&d).ok()),
+        })
+        .collect();
+    ok(&entries)
 }
 
 /// A path segment, percent-decoded.
@@ -421,12 +580,17 @@ async fn get_recording(shared: &Arc<Shared>, key_or_id: String) -> Answer {
     ))
 }
 
-async fn delete_recording(shared: &Arc<Shared>, key_or_id: String) -> Answer {
-    let row = with_catalogue(shared, move |c| c.delete_recording(&key_or_id)).await?;
+async fn delete_recording(shared: &Arc<Shared>, key_or_id: String, caller: Caller) -> Answer {
+    let row = with_catalogue(shared, move |c| {
+        c.delete_recording(&key_or_id, &caller.user)
+    })
+    .await?;
     // Out of the catalogue first, so it is never listed without its file; a file left
     // behind by a failure here is only space.
-    if let Err(error) = shared.bucket.delete(&Path::from(row.object.as_str())).await {
-        tracing::warn!(object = %row.object, %error, "a deleted recording's file was left in the bucket");
+    for object in std::iter::once(&row.object).chain(&row.indexes) {
+        if let Err(error) = shared.bucket.delete(&Path::from(object.as_str())).await {
+            tracing::warn!(%object, %error, "a deleted recording's object was left in the bucket");
+        }
     }
     ok(&serde_json::json!({}))
 }
@@ -451,6 +615,9 @@ async fn json_body<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T,
         .and_then(|h| h.to_str().ok())
         .is_some_and(|h| h.trim_start().starts_with("application/json"));
     if !is_json {
+        // Read what was sent first: answering with the body unread resets the
+        // connection, and the client may see the reset before the answer.
+        drain(request.into_body()).await;
         return Err(Failure::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "send JSON, with `Content-Type: application/json`",
@@ -465,13 +632,13 @@ async fn json_body<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T,
         .map_err(|e| Failure::bad(format!("the body is not what was expected: {e}")))
 }
 
-async fn add_device(shared: &Arc<Shared>, request: Request<Incoming>) -> Answer {
+async fn add_device(shared: &Arc<Shared>, request: Request<Incoming>, caller: Caller) -> Answer {
     let device: NewDevice = json_body(request).await?;
     let new = disrupt_platform_catalogue::NewDevice {
         name: device.name,
         properties: serde_json::Value::Object(device.properties).to_string(),
     };
-    let row = with_catalogue(shared, move |c| c.add_device(&new)).await?;
+    let row = with_catalogue(shared, move |c| c.add_device(&new, &caller.user)).await?;
     ok(&device_of(row))
 }
 
@@ -500,7 +667,11 @@ async fn topics(shared: &Arc<Shared>, request: &Request<Incoming>) -> Answer {
         .collect::<Vec<_>>())
 }
 
-async fn announce_upload(shared: &Arc<Shared>, request: Request<Incoming>) -> Answer {
+async fn announce_upload(
+    shared: &Arc<Shared>,
+    request: Request<Incoming>,
+    caller: Caller,
+) -> Answer {
     let host = host_of(shared, &request);
     let asked: UploadRequest = json_body(request).await?;
     if asked.filename.trim().is_empty() {
@@ -521,10 +692,15 @@ async fn announce_upload(shared: &Arc<Shared>, request: Request<Incoming>) -> An
                     })?
                     .id,
             ),
-            (None, Some(name)) => Some(c.device_named(name)?.id),
+            (None, Some(name)) => Some(c.device_named(name, &caller.user)?.id),
             (None, None) => None,
         };
-        c.add_upload(&asked.filename, device_id.as_deref(), asked.key.as_deref())
+        c.add_upload(
+            &asked.filename,
+            device_id.as_deref(),
+            asked.key.as_deref(),
+            &caller.user,
+        )
     })
     .await?;
     ok(&Link {
@@ -552,6 +728,7 @@ async fn receive_upload(shared: &Arc<Shared>, request: Request<Incoming>, token:
     let mut writer = BufWriter::new(Arc::clone(&shared.bucket), object.clone());
     let mut body = request.into_body();
     let mut head: Vec<u8> = Vec::with_capacity(MAGIC.len());
+    let mut walker = Walker::default();
     let mut size = 0u64;
     let refused = |status: StatusCode, message: String| Failure::new(status, message);
     let mut failure: Option<Failure> = None;
@@ -581,6 +758,7 @@ async fn receive_upload(shared: &Arc<Shared>, request: Request<Incoming>, token:
             }
         }
         size += data.len() as u64;
+        walker.feed(&data);
         if let Err(error) = writer.put(data).await {
             failure = Some(refused(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -621,27 +799,46 @@ async fn receive_upload(shared: &Arc<Shared>, request: Request<Incoming>, token:
             ));
         }
     };
+    // Its message indexes as one object beside it. A recording without them is read
+    // by range as any other, so failing to keep them refuses nothing.
+    let mut indexes = None;
+    if let Some(extract) = walker.finish(size) {
+        let at = Path::from(format!("recordings/{id}.indexes"));
+        match shared.bucket.put(&at, extract.into()).await {
+            Ok(_) => indexes = Some(at),
+            Err(error) => {
+                tracing::warn!(%id, %error, "a recording's message indexes were not kept beside it");
+            }
+        }
+    }
     let new = NewRecording {
         id,
         path: upload.filename.clone(),
         object: object.to_string(),
+        indexes: indexes.as_ref().map(ToString::to_string),
         size,
         device_id: upload.device_id.clone(),
         key: upload.key.clone(),
         created_at,
         index,
     };
-    let kept = with_catalogue(shared, move |c| c.add_recording(&new, Some(&upload.token))).await;
+    let kept = with_catalogue(shared, move |c| {
+        c.add_recording(&new, Some(&upload.token), &upload.actor)
+    })
+    .await;
     match kept {
         Ok(row) => ok(&recording_of(row)),
         Err(failure) => {
             let _ = shared.bucket.delete(&object).await;
+            if let Some(indexes) = &indexes {
+                let _ = shared.bucket.delete(indexes).await;
+            }
             Err(failure)
         }
     }
 }
 
-async fn stream(shared: &Arc<Shared>, request: Request<Incoming>) -> Answer {
+async fn stream(shared: &Arc<Shared>, request: Request<Incoming>, caller: Caller) -> Answer {
     let host = host_of(shared, &request);
     let asked: StreamRequest = json_body(request).await?;
     if asked.topics.is_some()
@@ -660,17 +857,97 @@ async fn stream(shared: &Arc<Shared>, request: Request<Incoming>) -> Answer {
         ));
     };
     let asked_for = key_or_id.clone();
-    let row = with_catalogue(shared, move |c| c.recording(&key_or_id))
-        .await?
-        .ok_or_else(|| not_found("recording", &asked_for))?;
-    ok(&Link {
-        link: format!(
-            "http://{host}/v1/recordings/{}/bytes/{}",
-            row.id,
-            encode(file_name(&row.path))
-        ),
+    // Handing out where a recording is read from is its download, for the audit log;
+    // each range read of it after is not written, or one opening would write thousands.
+    let row = with_catalogue(shared, move |c| {
+        let row = c.recording(&key_or_id)?;
+        if let Some(row) = &row {
+            c.audit(&caller.user, action::RECORDING_STREAM, Some(&row.id), None)?;
+        }
+        Ok(row)
     })
+    .await?
+    .ok_or_else(|| not_found("recording", &asked_for))?;
+    // The link is always the server's own and the same each time, so the app knows a
+    // recording opened again as the one it opened before. From a store that gives
+    // presigned links, each read of it is sent on to the store (`bytes`).
+    let link = format!(
+        "http://{host}/v1/recordings/{}/bytes/{}",
+        row.id,
+        encode(file_name(&row.path))
+    );
+    // Where its message indexes are rides in the fragment, which no client sends and
+    // `disrupt-files` reads. Only a store that answers one range a request needs them:
+    // the server answers many at once itself.
+    let link = match (&row.indexes, shared.links.signer.is_some()) {
+        (Some(_), true) => {
+            let indexes = format!("http://{host}/v1/recordings/{}/indexes", row.id);
+            format!("{link}#{INDEX_FRAGMENT}{}", encode(&indexes))
+        }
+        _ => link,
+    };
+    ok(&Link { link })
 }
+
+/// Sends a read of `object` on to the store, by a presigned link of its own, if the store
+/// gives such links: the bytes go from the store to the reader, never through the server.
+async fn sent_on(shared: &Shared, object: &Path) -> Result<Option<Response<Body>>, Failure> {
+    let Some(link) = shared.links.link(object).await else {
+        return Ok(None);
+    };
+    let link = link.map_err(|why| {
+        Failure::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("a link to the recording could not be signed: {why}"),
+        )
+    })?;
+    let mut response = Response::new(empty());
+    *response.status_mut() = StatusCode::TEMPORARY_REDIRECT;
+    let headers = response.headers_mut();
+    headers.insert(
+        LOCATION,
+        HeaderValue::from_str(&link).map_err(|e| Failure::bad(e.to_string()))?,
+    );
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(Some(response))
+}
+
+/// A recording's message indexes, as kept beside it (`src/extract.rs`).
+async fn indexes(shared: &Arc<Shared>, id: String) -> Answer {
+    let asked = id.clone();
+    let row = with_catalogue(shared, move |c| c.recording(&id))
+        .await?
+        .filter(|row| row.id == asked)
+        .ok_or_else(|| not_found("recording", &asked))?;
+    let Some(indexes) = row.indexes else {
+        return Err(Failure::new(
+            StatusCode::NOT_FOUND,
+            format!("{asked} keeps no message indexes beside it"),
+        ));
+    };
+    let object = Path::from(indexes.as_str());
+    if let Some(response) = sent_on(shared, &object).await? {
+        return Ok(response);
+    }
+    let bytes = shared
+        .bucket
+        .get(&object)
+        .await
+        .map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .bytes()
+        .await
+        .map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut response = Response::new(full(bytes));
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    Ok(response)
+}
+
+/// What a stream link's fragment starts with when it says where the recording's message
+/// indexes are kept: `disrupt-files` reads it.
+pub(crate) const INDEX_FRAGMENT: &str = "disrupt-index=";
 
 /// The last part of a file's path, or a name for it when it has none.
 fn file_name(path: &str) -> &str {
@@ -702,6 +979,12 @@ async fn bytes(shared: &Arc<Shared>, request: &Request<Incoming>, id: String) ->
     let len = row.size;
     let range = request.headers().get(RANGE).and_then(|h| h.to_str().ok());
     let object = Path::from(row.object.as_str());
+    // A presigned link is signed for one method, so a HEAD is answered here.
+    if request.method() == Method::GET
+        && let Some(response) = sent_on(shared, &object).await?
+    {
+        return Ok(response);
+    }
     let (status, first, last) = match wanted(range, len) {
         Wanted::Whole => (StatusCode::OK, 0, len.checked_sub(1)),
         Wanted::Part { first, last } => (StatusCode::PARTIAL_CONTENT, first, Some(last)),

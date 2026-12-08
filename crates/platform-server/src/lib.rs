@@ -11,15 +11,25 @@
 //!   served by range requests (`/v1/recordings/{id}/bytes/{name}`), so the app reads it
 //!   as it reads any MCAP file over HTTP (`disrupt-files`): its summary, then only the
 //!   chunks wanted. `POST /v1/data/stream` says where.
-//! - **The bucket** is a folder (`<data>/bucket`) through `object_store`, which also
-//!   speaks S3, GCS and Azure Blob, so a bucket elsewhere takes the same code.
-//! - **The catalogue** is SQLite, in `<data>/catalogue.sqlite3`.
+//! - **The bucket** is a folder (`<data>/bucket`), or a bucket in any S3-compatible
+//!   store ([`Bucket`]), both through `object_store`. From an S3 bucket a recording is
+//!   read straight from the store by a presigned link, so its bytes never pass through
+//!   the server, and its message indexes are kept as one object beside it at upload
+//!   (`src/extract.rs`), so a timeline's first tracks take one request where a store
+//!   answers one range a request.
+//! - **The catalogue** is SQLite, in `<data>/catalogue.sqlite3`, or PostgreSQL
+//!   ([`Config::database`]), the one the sign-in service keeps its users in.
 //!
-//! There is no sign-in yet, so the server listens only on a loopback address and answers
-//! only programs on its own computer ([`ServerError::NotLoopback`]). Nothing it does
-//! reaches beyond the folder it is given.
+//! With no sign-in configured, the server listens only on a loopback address and answers
+//! only programs on its own computer ([`ServerError::NotLoopback`]). With sign-in
+//! ([`Config::auth`], `src/auth.rs`) it may listen anywhere, and then answers only
+//! requests carrying a token from the sign-in service for its organisation, with a role
+//! that allows what they ask.
 
+mod auth;
+mod bucket;
 pub mod cli;
+mod extract;
 mod index;
 mod range;
 mod routes;
@@ -34,11 +44,12 @@ use disrupt_platform_catalogue::{Catalogue, CatalogueError};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use object_store::local::LocalFileSystem;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+pub use crate::auth::{AUDIENCE, Auth};
+pub use crate::bucket::{Bucket, BucketError, DEFAULT_LINK_LIFETIME, MOST_LINK_LIFETIME, S3};
 use crate::routes::Shared;
 
 /// How long a client may take to send a request's headers.
@@ -47,11 +58,40 @@ const HEADERS_WITHIN: Duration = Duration::from_secs(30);
 /// How the server is run.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Where it listens: a loopback address until sign-in exists. Port 0 takes any free
-    /// port; [`Running::address`] says which.
+    /// Where it listens: a loopback address unless [`Config::auth`] is set. Port 0 takes
+    /// any free port; [`Running::address`] says which.
     pub listen: SocketAddr,
-    /// The folder it keeps everything in: the catalogue and the bucket. Made if missing.
+    /// The folder it keeps everything in: the catalogue, and the bucket when it is a
+    /// folder. Made if missing.
     pub data: PathBuf,
+    /// Where recordings are kept.
+    pub bucket: Bucket,
+    /// The PostgreSQL the catalogue is kept in, such as
+    /// `postgres://platform:secret@127.0.0.1:4893/platform`; SQLite in `data` when not.
+    pub database: Option<Database>,
+    /// Sign-in: when set, every request but the few that carry their own permission must
+    /// carry a token from this sign-in service, and the server may listen beyond this
+    /// computer. When not, it answers only programs on this computer, as anyone.
+    pub auth: Option<Auth>,
+}
+
+/// Where a PostgreSQL is, with the password to it, which is never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Database(pub String);
+
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `postgres://user:password@host/db`: the password, if any, left out.
+        let shown = match (self.0.split_once("://"), self.0.rfind('@')) {
+            (Some((scheme, rest)), Some(at)) if at > scheme.len() + 3 => {
+                let credentials = &rest[..at - scheme.len() - 3];
+                let user = credentials.split(':').next().unwrap_or("");
+                format!("{scheme}://{user}:…@{}", &self.0[at + 1..])
+            }
+            _ => self.0.clone(),
+        };
+        f.debug_tuple("Database").field(&shown).finish()
+    }
 }
 
 /// Why the server could not start.
@@ -59,7 +99,7 @@ pub struct Config {
 pub enum ServerError {
     /// It was asked to listen beyond this computer.
     #[error(
-        "{0} is not this computer's own address: until sign-in exists, the server listens only on 127.0.0.1 or [::1], so nothing on the network can reach recordings with no one signed in"
+        "{0} is not this computer's own address: with no sign-in configured, the server listens only on 127.0.0.1 or [::1], so nothing on the network can reach recordings with no one signed in"
     )]
     NotLoopback(SocketAddr),
     /// Its folder could not be made or used.
@@ -73,6 +113,12 @@ pub enum ServerError {
     /// The catalogue could not be opened.
     #[error(transparent)]
     Catalogue(#[from] CatalogueError),
+    /// The bucket could not be opened.
+    #[error(transparent)]
+    Bucket(#[from] BucketError),
+    /// Sign-in could not be set up.
+    #[error("cannot check sign-ins: {0}")]
+    Auth(String),
     /// It could not listen.
     #[error("cannot listen on {address}: {why}")]
     Listen {
@@ -118,27 +164,32 @@ impl Running {
 
 /// Opens the catalogue and the bucket in `config.data` and starts listening.
 pub async fn start(config: Config) -> Result<Running, ServerError> {
-    if !config.listen.ip().is_loopback() {
+    if !config.listen.ip().is_loopback() && config.auth.is_none() {
         return Err(ServerError::NotLoopback(config.listen));
     }
+    let gate = config
+        .auth
+        .clone()
+        .map(auth::Gate::new)
+        .transpose()
+        .map_err(ServerError::Auth)?;
     let folder = |why: std::io::Error| ServerError::Folder {
         path: config.data.clone(),
         why: why.to_string(),
     };
-    let bucket_folder = config.data.join("bucket");
-    std::fs::create_dir_all(&bucket_folder).map_err(folder)?;
+    std::fs::create_dir_all(&config.data).map_err(folder)?;
+    let bucket = bucket::open(&config.bucket, &config.data.join("bucket"))?;
     let catalogue_file = config.data.join("catalogue.sqlite3");
-    let catalogue = tokio::task::spawn_blocking(move || Catalogue::open(&catalogue_file))
-        .await
-        .map_err(|e| ServerError::Folder {
-            path: config.data.clone(),
-            why: e.to_string(),
-        })??;
-    let bucket =
-        LocalFileSystem::new_with_prefix(&bucket_folder).map_err(|e| ServerError::Folder {
-            path: bucket_folder.clone(),
-            why: e.to_string(),
-        })?;
+    let database = config.database.clone();
+    let catalogue = tokio::task::spawn_blocking(move || match database {
+        Some(Database(url)) => Catalogue::connect(&url),
+        None => Catalogue::open(&catalogue_file),
+    })
+    .await
+    .map_err(|e| ServerError::Folder {
+        path: config.data.clone(),
+        why: e.to_string(),
+    })??;
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|e| ServerError::Listen {
@@ -151,8 +202,10 @@ pub async fn start(config: Config) -> Result<Running, ServerError> {
     })?;
     let shared = Arc::new(Shared {
         catalogue: Mutex::new(catalogue),
-        bucket: Arc::new(bucket),
+        bucket: Arc::clone(&bucket.store),
+        links: bucket,
         address: address.to_string(),
+        gate,
     });
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(accept(listener, shared, stopped));
@@ -191,5 +244,23 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>, mut stopped: oneshot
                 tracing::debug!(%peer, %error, "connection ended");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Database;
+
+    #[test]
+    fn a_databases_password_should_never_be_printed() {
+        let database = Database("postgres://platform:s3cret@127.0.0.1:4893/platform".into());
+
+        let shown = format!("{database:?}");
+
+        assert!(!shown.contains("s3cret"), "{shown}");
+        assert!(
+            shown.contains("platform:…@127.0.0.1:4893/platform"),
+            "{shown}"
+        );
     }
 }
