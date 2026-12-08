@@ -312,6 +312,8 @@ struct Live {
     tracks: HashMap<Arc<str>, LiveTrack>,
     /// What each log topic said.
     said: HashMap<Arc<str>, logs::LiveSaid>,
+    /// Each camera's pictures, or each video's keyframes, for its filmstrip.
+    film: HashMap<Arc<str>, film::LiveFilm>,
 }
 
 impl Live {
@@ -348,6 +350,37 @@ impl Live {
                 .entry(Arc::clone(&message.topic.name))
                 .or_default()
                 .take(said, oldest);
+        }
+        if film::is_filmed(&message.topic) {
+            let strip = self
+                .film
+                .entry(Arc::clone(&message.topic.name))
+                .or_default();
+            strip.take(&message.topic, message.log_time, &message.data);
+            strip.forget_before(oldest);
+            self.thin_film();
+        }
+    }
+
+    /// Thins the camera holding most until the cameras hold no more than
+    /// [`film::LIVE_KEPT_BYTES`] between them.
+    fn thin_film(&mut self) {
+        self.thin_film_to(film::LIVE_KEPT_BYTES);
+    }
+
+    fn thin_film_to(&mut self, budget: usize) {
+        loop {
+            let kept: usize = self.film.values().map(film::LiveFilm::bytes).sum();
+            if kept <= budget {
+                break;
+            }
+            let most = self.film.values_mut().max_by_key(|strip| strip.bytes());
+            // A strip of one picture cannot be thinned: what is over the budget stays.
+            if !most.is_some_and(film::LiveFilm::thin)
+                || self.film.values().map(film::LiveFilm::bytes).sum::<usize>() == kept
+            {
+                break;
+            }
         }
     }
 }
@@ -691,9 +724,17 @@ impl Timeline {
             .into_iter()
             .find(|t| &*t.name == name)
             .ok_or_else(|| format!("the source has no topic `{name}`"))?;
+        let asked = film::Asked {
+            topic: &topic,
+            slots: &slots,
+            height,
+            have: &have,
+        };
         let (Some(recorded), Some(recording)) = (self.recorded(), self.source.recording()) else {
-            // A live source's pictures are not kept: nothing to show.
-            return Ok(film::encode(&vec![0; slots.len()], &[], false));
+            let kept = lock(&self.live).film.get(name).map(film::LiveFilm::copy);
+            return self
+                .film
+                .answer_live(self.source.generation(), kept, &asked);
         };
         let recorded = recorded?;
         let track = recorded.tracks.get(name);
@@ -718,17 +759,7 @@ impl Timeline {
             Some(track) => &track.times[..],
             None => &[][..],
         };
-        self.film.answer(
-            &self.source,
-            &recording,
-            times,
-            &film::Asked {
-                topic: &topic,
-                slots: &slots,
-                height,
-                have: &have,
-            },
-        )
+        self.film.answer(&self.source, &recording, times, &asked)
     }
 
     fn log_at(&self, question: &Question) -> Result<Json, String> {
@@ -1750,5 +1781,141 @@ mod tests {
 
         assert_eq!(answer["source"], "none");
         assert_eq!(answer["tracks"], json!([]));
+    }
+
+    /// A timeline on a live source whose `/camera` and `/video` are taken.
+    fn live_cameras() -> (
+        Feed,
+        Arc<dyn Processor>,
+        Arc<crate::Topic>,
+        Arc<crate::Topic>,
+    ) {
+        let (feed, board) = feed();
+        feed.open(Some("ws://test".into()), None, Vec::new());
+        let camera = testing::ros1_topic("/camera", "sensor_msgs/Image", IMAGE);
+        let video = testing::ros1_topic("/video", "foxglove_msgs/CompressedVideo", VIDEO);
+        feed.set_topics([Arc::clone(&camera), Arc::clone(&video)]);
+        feed.set_wanted(BTreeSet::from(["/camera".to_owned(), "/video".to_owned()]));
+        (feed, timeline_of(board), camera, video)
+    }
+
+    #[test]
+    fn a_live_cameras_filmstrip_should_show_what_arrived_a_quarter_second_apart_at_least() {
+        let (_feed, timeline, camera, _) = live_cameras();
+        timeline.take(&[
+            testing::message(&camera, 1_000 * MS, picture([255, 0, 0])),
+            // Too soon after the last kept: passed over.
+            testing::message(&camera, 1_100 * MS, picture([0, 255, 0])),
+            testing::message(&camera, 1_500 * MS, picture([0, 0, 255])),
+        ]);
+
+        let (slots, pictures) =
+            read_film(&film_of(&*timeline, "/camera", &[900, 1_200, 1_600], &[]));
+
+        assert_eq!(slots, [0, 1_000 * MS, 1_500 * MS]);
+        let firsts: Vec<_> = pictures
+            .iter()
+            .map(|(log, kind, w, h, _, data)| (*log, *kind, *w, *h, data[..4].to_vec()))
+            .collect();
+        assert_eq!(
+            firsts,
+            [
+                (1_000 * MS, 1, 4, 2, vec![255, 0, 0, 255]),
+                (1_500 * MS, 1, 4, 2, vec![0, 0, 255, 255]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_live_videos_filmstrip_should_show_its_keyframes_as_they_arrived() {
+        use crate::processor::video::bitstream::tests::{access_units, fixture};
+        let (_feed, timeline, _, video) = live_cameras();
+        let messages: Vec<_> = access_units(&fixture("h264-x264.h264"), false)
+            .into_iter()
+            .enumerate()
+            .map(|(i, unit)| {
+                let t = 1_000 * MS + 100 * MS * i as u64;
+                let data = testing::Ros1::default()
+                    .time(t)
+                    .string("camera")
+                    .bytes(&unit)
+                    .string("h264")
+                    .done();
+                testing::message(&video, t, data)
+            })
+            .collect();
+        timeline.take(&messages);
+
+        let (slots, pictures) =
+            read_film(&film_of(&*timeline, "/video", &[1_050, 1_450, 1_550], &[]));
+
+        assert_eq!(slots, [1_000 * MS, 1_000 * MS, 1_500 * MS]);
+        let keys: Vec<_> = pictures
+            .iter()
+            .map(|(log, kind, _, _, codec, data)| (*log, *kind, codec.clone(), data.len() > 100))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (1_000 * MS, 2, "avc1.42c00d".to_string(), true),
+                (1_500 * MS, 2, "avc1.42c00d".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_live_camera_nothing_took_should_show_nothing() {
+        let (_feed, timeline, _, _) = live_cameras();
+
+        let (slots, pictures) = read_film(&film_of(&*timeline, "/camera", &[1_000, 2_000], &[]));
+
+        assert_eq!((slots, pictures.len()), (vec![0, 0], 0));
+    }
+
+    #[test]
+    fn a_live_cameras_pictures_should_be_let_go_of_when_another_source_opens() {
+        let (feed, timeline, camera, _) = live_cameras();
+        timeline.take(&[testing::message(&camera, 1_000 * MS, picture([255, 0, 0]))]);
+
+        feed.open(Some("ws://other".into()), None, Vec::new());
+        feed.set_topics([Arc::clone(&camera)]);
+        timeline.restart(&Restart {
+            why: Why::Opened,
+            at_ns: None,
+            epoch: 2,
+        });
+
+        let (slots, _) = read_film(&film_of(&*timeline, "/camera", &[2_000], &[]));
+        assert_eq!(slots, [0]);
+    }
+
+    #[test]
+    fn live_cameras_over_their_budget_should_thin_the_one_holding_most() {
+        let camera = testing::ros1_topic("/camera", "sensor_msgs/Image", IMAGE);
+        let small = testing::ros1_topic("/small", "sensor_msgs/Image", IMAGE);
+        let mut live = Live::default();
+        for i in 0..8 {
+            let t = 1_000 * MS * (i + 1);
+            live.film.entry(Arc::clone(&camera.name)).or_default().take(
+                &camera,
+                t,
+                &bytes::Bytes::from(vec![0; 100]),
+            );
+            live.film.entry(Arc::clone(&small.name)).or_default().take(
+                &small,
+                t,
+                &bytes::Bytes::from(vec![0; 10]),
+            );
+        }
+
+        live.thin_film_to(500);
+
+        let kept = |name: &str| live.film[name].copy().0;
+        // Halved, keeping the newest: 4 × 100 + 8 × 10 is within 500.
+        assert_eq!(
+            kept("/camera"),
+            [2_000 * MS, 4_000 * MS, 6_000 * MS, 8_000 * MS]
+        );
+        assert_eq!(kept("/small").len(), 8);
     }
 }

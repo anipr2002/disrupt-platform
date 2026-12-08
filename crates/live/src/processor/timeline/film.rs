@@ -13,7 +13,13 @@
 //! What was made is kept, up to [`KEPT_BYTES`], so scrubbing back costs nothing; the
 //! least recently used goes first. At most [`MOST_MADE`] pictures are made for one
 //! answer: the rest are left for the next question, so no answer holds the timeline up.
-//! Only recordings have filmstrips: a live source's pictures are not kept.
+//!
+//! A live source's cameras have filmstrips too, from what arrives while a panel takes
+//! them ([`LiveFilm`]): a picture at most every [`LIVE_EVERY_NS`], or each keyframe of a
+//! video, as it arrived, made only when a strip asks for it. They are kept as long as
+//! the timeline keeps the source's times, within [`LIVE_KEPT_BYTES`] across cameras:
+//! past that, the camera holding most lets go of every other picture and keeps them
+//! twice as far apart from then on, so a long history stays covered, more thinly.
 //!
 //! Asked `{"what": "film", "topic", "times_ns": ["…"], "height": 44, "have": ["…"]}`,
 //! it answers `DFS1`, little-endian:
@@ -67,6 +73,10 @@ pub const MOST_MADE: usize = 12;
 pub const MOST_HEIGHT: u32 = 512;
 /// How many bytes of pictures made are kept.
 pub const KEPT_BYTES: usize = 48 << 20;
+/// How close together a live camera's pictures are kept, at first.
+pub const LIVE_EVERY_NS: u64 = 250_000_000;
+/// How many bytes of a live source's pictures and keyframes are kept, across cameras.
+pub const LIVE_KEPT_BYTES: usize = 128 << 20;
 
 /// The picture schemas the Image panel decodes, without `/msg/`.
 const PICTURES: &[&str] = &[
@@ -81,6 +91,108 @@ const PICTURES: &[&str] = &[
 /// Whether `topic` carries pictures a filmstrip shows.
 pub fn is_picture(topic: &Topic) -> bool {
     PICTURES.contains(&topic.schema.replace("/msg/", "/").as_str())
+}
+
+/// Whether `topic` has a filmstrip: pictures or compressed video.
+pub fn is_filmed(topic: &Topic) -> bool {
+    is_video(topic) || is_picture(topic)
+}
+
+/// Refuses a topic with no filmstrip, saying why.
+fn check(topic: &Topic) -> Result<(), String> {
+    if is_filmed(topic) {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{}` ({}) holds no pictures or video",
+            topic.name, topic.schema
+        ))
+    }
+}
+
+/// A live camera's pictures, or a live video's keyframes, as they arrived, in log-time
+/// order.
+#[derive(Debug)]
+pub(super) struct LiveFilm {
+    kept: VecDeque<(u64, Bytes)>,
+    /// How close together pictures are kept, doubled each time the strip is thinned.
+    every: u64,
+    bytes: usize,
+}
+
+impl Default for LiveFilm {
+    fn default() -> Self {
+        LiveFilm {
+            kept: VecDeque::new(),
+            every: LIVE_EVERY_NS,
+            bytes: 0,
+        }
+    }
+}
+
+impl LiveFilm {
+    /// Keeps `data`, a message of `topic` logged at `log_ns`, if it is at least
+    /// [`LiveFilm::every`] after the newest kept and, for video, a keyframe. One that
+    /// arrives out of order is passed over: the strip is thinned anyway.
+    pub(super) fn take(&mut self, topic: &Topic, log_ns: u64, data: &Bytes) {
+        if self
+            .kept
+            .back()
+            .is_some_and(|(newest, _)| log_ns < newest.saturating_add(self.every))
+        {
+            return;
+        }
+        if is_video(topic) {
+            let Ok((format, _, frame)) = frame_of(topic, data) else {
+                return;
+            };
+            if !bitstream::read(format, &frame).key {
+                return;
+            }
+        }
+        self.bytes += data.len();
+        self.kept.push_back((log_ns, data.clone()));
+    }
+
+    /// Lets go of what was logged before `oldest`.
+    pub(super) fn forget_before(&mut self, oldest: u64) {
+        while self.kept.front().is_some_and(|(t, _)| *t < oldest) {
+            if let Some((_, gone)) = self.kept.pop_front() {
+                self.bytes -= gone.len();
+            }
+        }
+    }
+
+    /// Lets go of every other picture, keeping the newest, and keeps them twice as far
+    /// apart from now on. Whether anything was let go of.
+    pub(super) fn thin(&mut self) -> bool {
+        if self.kept.len() < 2 {
+            return false;
+        }
+        let newest = self.kept.len() - 1;
+        let mut at = 0;
+        let bytes = &mut self.bytes;
+        self.kept.retain(|(_, data)| {
+            let keep = (newest - at).is_multiple_of(2);
+            at += 1;
+            if !keep {
+                *bytes -= data.len();
+            }
+            keep
+        });
+        self.every = self.every.saturating_mul(2);
+        true
+    }
+
+    /// The bytes kept.
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// The log times kept, and the message kept at each.
+    pub(super) fn copy(&self) -> (Vec<u64>, Vec<Bytes>) {
+        self.kept.iter().cloned().unzip()
+    }
 }
 
 /// A picture made for a filmstrip.
@@ -222,14 +334,8 @@ impl Film {
         times: &[u64],
         asked: &Asked<'_>,
     ) -> Result<Vec<u8>, String> {
-        let video = is_video(asked.topic);
-        if !video && !is_picture(asked.topic) {
-            return Err(format!(
-                "`{}` ({}) holds no pictures or video",
-                asked.topic.name, asked.topic.schema
-            ));
-        }
-        let keys = if video {
+        check(asked.topic)?;
+        let keys = if is_video(asked.topic) {
             match self.keys(source, asked.topic, recording) {
                 Some(keys) => keys,
                 // Nothing to show until the keyframes are found: every slot empty.
@@ -238,8 +344,42 @@ impl Film {
         } else {
             Arc::from(times)
         };
-        let slots = latest_at(&keys, asked.slots);
-        let generation = source.generation();
+        let only = Topics::only([asked.topic.name.to_string()]);
+        self.answer_from(source.generation(), &keys, asked, |log_ns| match recording
+            .files
+            .messages(&only, log_ns..=log_ns)
+            .next()
+        {
+            Some(message) => Ok(Some(message.map_err(|e| e.to_string())?.data)),
+            None => Ok(None),
+        })
+    }
+
+    /// The answer to `asked` about a live source's camera, from what its strip kept
+    /// (`kept`, as [`LiveFilm::copy`] gives it; `None` for a camera nothing took).
+    pub(super) fn answer_live(
+        &self,
+        generation: u64,
+        kept: Option<(Vec<u64>, Vec<Bytes>)>,
+        asked: &Asked<'_>,
+    ) -> Result<Vec<u8>, String> {
+        check(asked.topic)?;
+        let (times, data) = kept.unwrap_or_default();
+        self.answer_from(generation, &times, asked, |log_ns| {
+            Ok(times.binary_search(&log_ns).ok().map(|at| data[at].clone()))
+        })
+    }
+
+    /// The answer to `asked`, each slot showing the latest of `keys` at or before it,
+    /// whose message `read` gives.
+    fn answer_from(
+        &self,
+        generation: u64,
+        keys: &[u64],
+        asked: &Asked<'_>,
+        read: impl Fn(u64) -> Result<Option<Bytes>, String>,
+    ) -> Result<Vec<u8>, String> {
+        let slots = latest_at(keys, asked.slots);
         let mut sent = HashSet::new();
         let mut pictures = Vec::new();
         let mut made_now = 0;
@@ -262,8 +402,10 @@ impl Film {
                 Some(made) => made,
                 None if made_now < MOST_MADE => {
                     made_now += 1;
-                    let Some(made) = self.make(recording, asked.topic, log_ns, asked.height)?
-                    else {
+                    let Some(data) = read(log_ns)? else {
+                        continue;
+                    };
+                    let Some(made) = self.make(asked.topic, &data, asked.height)? else {
                         continue;
                     };
                     lock(&self.made).put(key, made.clone());
@@ -276,21 +418,10 @@ impl Film {
         Ok(encode(&slots, &pictures, false))
     }
 
-    /// The picture or keyframe of `topic` logged at `log_ns`, made to fit `height`.
-    fn make(
-        &self,
-        recording: &Recorded,
-        topic: &Topic,
-        log_ns: u64,
-        height: u32,
-    ) -> Result<Option<Made>, String> {
-        let only = Topics::only([topic.name.to_string()]);
-        let Some(message) = recording.files.messages(&only, log_ns..=log_ns).next() else {
-            return Ok(None);
-        };
-        let message = message.map_err(|e| e.to_string())?;
+    /// The picture or keyframe in `data`, a message of `topic`, made to fit `height`.
+    fn make(&self, topic: &Topic, data: &[u8], height: u32) -> Result<Option<Made>, String> {
         if is_video(topic) {
-            let (format, _, data) = frame_of(topic, &message.data)?;
+            let (format, _, data) = frame_of(topic, data)?;
             let kind = bitstream::read(format, &data);
             let Some(codec) = kind.codec.filter(|_| kind.key) else {
                 return Ok(None);
@@ -308,7 +439,7 @@ impl Film {
             }));
         }
         let decoder = topic.decoder.as_ref().map_err(Clone::clone)?;
-        let value = decoder.decode(&message.data).map_err(|e| e.to_string())?;
+        let value = decoder.decode(data).map_err(|e| e.to_string())?;
         let picture = Picture::from_message(&value).map_err(|e| e.to_string())?;
         let shown = lock(&self.renderer)
             .render(&picture, &Request::fit(u32::MAX, height))

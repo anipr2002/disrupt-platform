@@ -156,6 +156,8 @@ const MOST_BUCKETS = 16_384;
 
 /** How often a filmstrip may be asked for: ten times a second at most, never back to back. */
 const FILM_EVERY_MS = 100;
+/** How often a live camera's filmstrip is asked for again, for what has arrived since. */
+const FILM_LIVE_AGAIN_MS = 1_000;
 /** The pixel between two pictures of a filmstrip. */
 const FILM_GAP_PX = 1;
 /** The most pictures one filmstrip holds; the oldest go first. */
@@ -693,14 +695,14 @@ export function TimelinePanel({
   );
   /**
    * Asks for one camera's pictures across `view`, if any row in sight lacks them and
-   * the pacer lets a question go: a recording's only, since a live source keeps none.
+   * the pacer lets a question go. A live camera's are what arrived while it was taken.
    */
   const askFilm = useCallback(
     (view: View, width: number, dpr: number) => {
       const origin = originRef.current;
       const pacer = pacerRef.current;
       const now = performance.now();
-      if (live || origin === null || !pacer.ready(now)) return;
+      if (origin === null || !pacer.ready(now)) return;
       const inner = ROW_HEIGHT - 2 * ROW_PAD;
       for (const topic of visibleRef.current) {
         const kind = kindsRef.current.get(topic);
@@ -755,7 +757,12 @@ export function TimelinePanel({
             film.ms = slots.ms;
             film.origin = origin;
             film.logs = answer.slots;
-            film.againAt = answer.finding ? performance.now() + 250 : 0;
+            // A live camera's pictures keep coming, so its strip is asked for again.
+            film.againAt = answer.finding
+              ? performance.now() + 250
+              : live
+                ? performance.now() + FILM_LIVE_AGAIN_MS
+                : 0;
             for (const picture of fresh) {
               film.pending.add(picture.logNs);
               void imageOf(picture, height).then((image) => {

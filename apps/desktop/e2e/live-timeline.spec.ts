@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -613,6 +613,70 @@ test.describe("on a live source", () => {
       await live.click();
       await expect(live).toHaveCount(0);
     } finally {
+      await proxy.cut();
+    }
+  });
+
+  test("a live camera taken by a panel draws what arrived along its track", async ({
+    page,
+  }) => {
+    // A camera of the run's own, published in the ROS 2 container: a 2 × 2 picture of
+    // one red, ten times a second.
+    const camera = `/e2e_film_${Date.now()}/image`;
+    const red = "239, 68, 68";
+    const picture = `{header: {frame_id: camera}, height: 2, width: 2, encoding: rgb8, step: 6, data: [${Array(4).fill(red).join(", ")}]}`;
+    const publisher = spawn(
+      "docker",
+      [
+        "exec",
+        "disrupt-ros-jazzy-1",
+        "bash",
+        "-lc",
+        `source /opt/ros/jazzy/setup.bash && timeout 90 ros2 topic pub -r 10 ${camera} sensor_msgs/msg/Image "${picture}"`,
+      ],
+      { stdio: "ignore" },
+    );
+    const proxy = await BridgeProxy.start();
+    try {
+      await connectBridge(page, proxy.url);
+      // An Image panel takes the camera, once the bridge offers it; the timeline keeps
+      // what arrives.
+      await expect(
+        page.getByRole("button", { name: new RegExp(`^${camera} `) }),
+      ).toBeVisible({ timeout: 20_000 });
+      await addPanel(page, "Image");
+      const field = page.getByTestId("path-start").getByTestId("path-field");
+      await field.fill(camera);
+      await field.press("Enter");
+      const toggle = page.getByTestId("timeline-toggle");
+      if ((await toggle.getAttribute("aria-expanded")) !== "true")
+        await toggle.click();
+      const track = row(page, camera);
+      await track.scrollIntoViewIfNeeded();
+      await expect(track).toHaveAttribute("data-taken", "true", {
+        timeout: 10_000,
+      });
+      await expect(track).toHaveAttribute("data-film", /^[1-9]/, {
+        timeout: 15_000,
+      });
+      // Its pictures fill its track where they arrived: the newest seconds, at the right
+      // of the minute shown.
+      const box = await trackBox(page, camera);
+      const newest = {
+        ...box,
+        x: box.x + box.width * 0.85,
+        width: box.width * 0.15,
+      };
+      await expect
+        .poll(async () => colourShare(page, newest, "#ef4444"), {
+          timeout: 10_000,
+        })
+        .toBeGreaterThan(10);
+      await page.screenshot({ path: "test-results/timeline-live-film.png" });
+      const oldest = { ...box, width: box.width * 0.15 };
+      expect(await colourShare(page, oldest, "#ef4444")).toBe(0);
+    } finally {
+      publisher.kill();
       await proxy.cut();
     }
   });
