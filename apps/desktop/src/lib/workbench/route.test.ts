@@ -6,7 +6,25 @@ import {
   MACHINE_PAGES,
   parseRoute,
   routeHash,
+  VIAM_PAGES,
+  viamPagesShown,
 } from "./route";
+
+describe("viamPagesShown", () => {
+  it("should hide the Viam pages unless the address asks for them", () => {
+    expect(viamPagesShown("")).toBe(false);
+    expect(viamPagesShown("?port=4782&token=machine")).toBe(false);
+    expect(viamPagesShown("?viam=0")).toBe(false);
+    expect(viamPagesShown("?port=4782&viam=1")).toBe(true);
+    expect(viamPagesShown("?viam=1")).toBe(true);
+  });
+
+  it("should leave the timeline and dashboards out of the Viam pages", () => {
+    expect(VIAM_PAGES).not.toContain("timeline");
+    expect(VIAM_PAGES).not.toContain("dashboards");
+    for (const page of VIAM_PAGES) expect(MACHINE_PAGES).toContain(page);
+  });
+});
 
 describe("parseRoute", () => {
   it("opens on the machines when there is no fragment", () => {

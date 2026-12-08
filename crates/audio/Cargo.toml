@@ -1,0 +1,20 @@
+[package]
+name = "disrupt-audio"
+description = "Compressed audio to 16-bit samples, for the Audio panel: Opus, AAC in ADTS frames, and G.726. No I/O, no async."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Opus (RFC 6716), libopus's decoder in pure Rust, with no C. BSD-3-Clause, as libopus.
+# Within 100 dB of libopus on the fixtures. (`opus-decoder`, which forbids unsafe,
+# panicked on stereo packets: a shift that overflows in its anti-collapse mask.)
+opus-rs = "0.1.42"
+# AAC-LC, HE-AAC and HE-AAC v2 from ADTS frames, in pure Rust from the standards alone,
+# with no dependencies and no unsafe. MIT. (`oxideav-aac` refused ffmpeg's first stereo
+# frames.)
+aac-decoder = "0.0.3"
+thiserror.workspace = true
+
+[lints]
+workspace = true

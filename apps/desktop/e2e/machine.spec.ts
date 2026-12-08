@@ -39,7 +39,7 @@ async function engine<T>(ask: (link: DataLink) => Promise<T>): Promise<T> {
 
 test.beforeEach(async ({ page }) => {
   await engine((link) => link.disconnectMachine());
-  await page.goto("/?port=4782&token=machine#/timeline");
+  await page.goto("/?port=4782&token=machine&viam=1#/timeline");
   // Each test starts from the demo, with no arrangement of plots saved.
   await page.evaluate(() => localStorage.clear());
   await page.reload();
@@ -263,7 +263,7 @@ test("says which machines answer, on the machines", async ({ page }) => {
     [MACHINE, "localhost:1"],
   );
 
-  await page.goto("/?port=4782&token=machine");
+  await page.goto("/?port=4782&token=machine&viam=1");
 
   const row = (address: string) =>
     machineList(page)
@@ -1797,6 +1797,99 @@ test.describe("the command palette", () => {
     await page.keyboard.press("Enter");
 
     await expect(page.getByTestId("stop-said")).toHaveText("Stopped");
+  });
+});
+
+test.describe("the pages only a Viam machine has", () => {
+  test.afterEach(async () => {
+    await engine(async (link) => {
+      if ((await link.machine()).state === "connected") await link.stop();
+    });
+  });
+
+  test("should be hidden everywhere unless the address asks for them", async ({
+    page,
+  }) => {
+    // The switch is off: no `viam=1` in the address.
+    await page.goto("/?port=4782&token=machine#/timeline");
+    await connect(page, MACHINE);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      CONNECTING,
+    );
+
+    // The popover lists the components, but none opens a page of controls.
+    await expect(
+      page.getByRole("list", { name: "Components", exact: true }),
+    ).toContainText("motor1");
+    await expect(
+      page.getByRole("button", { name: "Control motor1" }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    const places = page.getByRole("navigation", { name: "Places" });
+    await expect(place(page, "Dashboards")).toBeVisible();
+    for (const hidden of ["Control", "Scene", "Connect", "Logs", "Configure"])
+      await expect(
+        places.getByRole("link", { name: hidden, exact: true }),
+      ).toHaveCount(0);
+    // Stop is still one action away.
+    await expect(page.getByRole("button", { name: /^Stop/ })).toBeVisible();
+    await page.screenshot({ path: "test-results/viam-pages-hidden.png" });
+
+    // A page asked for by its address falls back to the timeline.
+    await page.goto("/?port=4782&token=machine#/control");
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      CONNECTING,
+    );
+    await expect(controls(page)).toBeHidden();
+    await expect(page.getByTestId("trace-view")).toBeVisible();
+
+    const palette = page.getByRole("dialog", { name: "Search or run" });
+    await page.keyboard.press("Meta+k");
+    await expect(palette).toBeVisible();
+    await page.keyboard.type("motor1");
+    await expect(palette.getByRole("option", { name: /^Control/ })).toHaveCount(
+      0,
+    );
+    await page.keyboard.press("Meta+a");
+    await page.keyboard.type("Go to");
+    await expect(palette.getByRole("option").first()).toBeVisible();
+    await expect(
+      palette.getByRole("option", { name: /Control|Scene|Configure|Logs/ }),
+    ).toHaveCount(0);
+    await page.screenshot({
+      path: "test-results/viam-pages-hidden-palette.png",
+    });
+    await page.keyboard.press("Escape");
+
+    await page.keyboard.press("?");
+    const sheet = page.getByTestId("shortcuts");
+    await expect(
+      sheet.getByRole("region", { name: "Dashboards" }),
+    ).toBeVisible();
+    await expect(sheet.getByRole("region", { name: "Machines" })).toHaveCount(
+      0,
+    );
+    await page.screenshot({
+      path: "test-results/viam-pages-hidden-shortcuts.png",
+    });
+  });
+
+  test("should be listed when the address asks for them", async ({ page }) => {
+    await connect(page, MACHINE);
+    await expect(machineButton(page)).toHaveAttribute(
+      "data-state",
+      "connected",
+      CONNECTING,
+    );
+    await page.keyboard.press("Escape");
+
+    await expect(place(page, "Control")).toBeVisible();
+    await expect(place(page, "Connect")).toBeVisible();
   });
 });
 

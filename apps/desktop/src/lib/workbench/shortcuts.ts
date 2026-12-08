@@ -18,13 +18,20 @@ export interface ShortcutGroup {
   shortcuts: Shortcut[];
 }
 
-/** The shortcuts for this computer: ⌘ on a Mac, Ctrl elsewhere. */
-export function shortcutGroups(mac: boolean): ShortcutGroup[] {
+/**
+ * The shortcuts for this computer: ⌘ on a Mac, Ctrl elsewhere. Those of the pages only
+ * a Viam machine has (Configure and the Scene's build mode) only while those pages are
+ * shown (`viamPagesShown`).
+ */
+export function shortcutGroups(
+  mac: boolean,
+  viamPages = false,
+): ShortcutGroup[] {
   const cmd = mac ? "⌘" : "Ctrl";
   const shift = mac ? "⇧" : "Shift";
   const alt = mac ? "⌥" : "Alt";
   const ctrl = mac ? "⌃" : "Ctrl";
-  return [
+  const groups: ShortcutGroup[] = [
     {
       title: "Everywhere",
       shortcuts: [
@@ -107,6 +114,9 @@ export function shortcutGroups(mac: boolean): ShortcutGroup[] {
       shortcuts: [{ keys: [cmd, "S"], does: "Save the script and run it" }],
     },
   ];
+  return viamPages
+    ? groups
+    : groups.filter((group) => group.title !== "Machines");
 }
 
 /**

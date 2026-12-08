@@ -32,7 +32,7 @@ test.beforeEach(async ({ page }) => {
     await link.disconnectMachine();
     await link.clearDrawings();
   });
-  await page.goto("/?port=4790&token=draw#/");
+  await page.goto("/?port=4790&token=draw&viam=1#/");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
 });

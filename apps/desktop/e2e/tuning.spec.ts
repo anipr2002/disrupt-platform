@@ -89,7 +89,7 @@ test.beforeAll(() => {
 
 test.beforeEach(async ({ page }) => {
   await engine((link) => link.disconnectMachine());
-  await page.goto("/?port=4785&token=tuning#/timeline");
+  await page.goto("/?port=4785&token=tuning&viam=1#/timeline");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);

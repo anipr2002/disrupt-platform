@@ -134,6 +134,8 @@ describe("heavyKind", () => {
       ["foxglove.Grid", "Grids"],
       ["shape_msgs/msg/Mesh", "Meshes"],
       ["foxglove.RawAudio", "Audio"],
+      ["foxglove.CompressedAudio", "Audio"],
+      ["foxglove_msgs/msg/CompressedAudio", "Audio"],
       ["audio_common_msgs/msg/AudioData", "Audio"],
     ] as const) {
       expect(heavyKind(schema), schema).toBe(kind);

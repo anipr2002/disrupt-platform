@@ -14,7 +14,7 @@ import { frameRow, sceneAt, treeRow } from "./helpers";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4796", token: "scene-page" };
-const PAGE = "/?port=4796&token=scene-page";
+const PAGE = "/?port=4796&token=scene-page&viam=1";
 const MACHINE = "localhost:18111";
 const DRAW_PORT = 13032;
 

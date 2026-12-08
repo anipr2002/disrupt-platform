@@ -94,6 +94,7 @@ mod signals;
 mod states;
 mod three_d;
 mod timeline;
+mod two_d_plot;
 mod values;
 mod video;
 
@@ -152,6 +153,8 @@ pub const PROCESSORS: &[(&str, Make)] = &[
     ("user_scripts", scripts::make),
     // Playback Performance: messages and bytes a second reaching the panels, and seeks.
     ("playback_performance", performance::make),
+    // 2D Plot: the lines, points and polygons of the latest message at a path.
+    ("two_d_plot", two_d_plot::make),
 ];
 
 /// What a processor reaches: the engine, and the source as it is now.

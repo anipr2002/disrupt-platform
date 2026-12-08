@@ -5,9 +5,9 @@ import { AUDIO_SCHEMAS, type AudioConfig, DEFAULT_AUDIO } from "./audio";
 export type { AudioConfig } from "./audio";
 
 /**
- * Raw audio (`foxglove.RawAudio`: 16-bit PCM and G.711) heard in step with the moment
- * shown, and its waveform over a window. Compressed audio and keeping the pitch at
- * other speeds are not done yet.
+ * Audio (`foxglove.RawAudio`: 16-bit PCM and G.711; `foxglove.CompressedAudio`: Opus,
+ * AAC and G.726, decoded by the `audio` processor) heard in step with the moment shown,
+ * and its waveform over a window. Keeping the pitch at other speeds is not done yet.
  */
 export default definePanel<AudioConfig>({
   type: "Audio",

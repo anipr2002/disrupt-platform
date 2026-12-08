@@ -34,7 +34,7 @@ test.beforeEach(async ({ page }) => {
     await link.endRecording();
     await link.disconnectMachine();
   });
-  await page.goto("/?port=4784&token=recordings#/timeline");
+  await page.goto("/?port=4784&token=recordings&viam=1#/timeline");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await expect.poll(() => frameCount(page)).toBeGreaterThan(0);

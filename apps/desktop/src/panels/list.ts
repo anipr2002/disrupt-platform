@@ -27,10 +27,12 @@ import table from "./table";
 import teleop from "./teleop";
 import topicGraph from "./topic-graph";
 import transformTree from "./transform-tree";
+import twoDimensionalPlot from "./two-dimensional-plot";
 import userScripts from "./user-scripts";
 
 export const PANELS: readonly AnyPanel[] = [
   plot,
+  twoDimensionalPlot,
   image,
   threeD,
   rawMessages,

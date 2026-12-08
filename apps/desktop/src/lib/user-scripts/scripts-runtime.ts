@@ -335,7 +335,7 @@ export class ScriptRuntime {
       const running: Running = {
         id,
         compiled,
-        source: workerSource(compiled.javascript),
+        source: workerSource(compiled.javascript, compiled.modules),
         worker: null,
         waiting: [],
       };

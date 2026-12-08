@@ -185,10 +185,17 @@ describe("Audio", () => {
     expect(describeOf(audioHooks, cfg({}))).toBeNull();
   });
 
-  it("should take a topic of raw audio dropped on it, and nothing else", () => {
+  it("should take a topic of raw or compressed audio dropped on it, and nothing else", () => {
     expect(
       dropOn(audioHooks, cfg({}), topic("/mic", "foxglove.RawAudio"))?.topic,
     ).toBe("/mic");
+    expect(
+      dropOn(
+        audioHooks,
+        cfg({}),
+        topic("/voice", "foxglove_msgs/msg/CompressedAudio"),
+      )?.topic,
+    ).toBe("/voice");
     expect(
       dropOn(audioHooks, cfg({}), topic("/camera", "sensor_msgs/msg/Image")),
     ).toBeNull();

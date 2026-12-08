@@ -39,7 +39,7 @@ test.beforeEach(async ({ page }) => {
     // Not connected yet: the arm starts at zero anyway.
   });
   await engine((link) => link.disconnectMachine());
-  await page.goto("/?port=4786&token=scene#/");
+  await page.goto("/?port=4786&token=scene&viam=1#/");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
 });

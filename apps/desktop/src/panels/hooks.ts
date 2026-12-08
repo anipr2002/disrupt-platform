@@ -33,6 +33,10 @@ import { LOG_SCHEMAS, type RosOutConfig } from "./ros-out/rows";
 import type { StateTransitionsConfig } from "./state-transitions/runs";
 import type { TableConfig } from "./table/shape";
 import type { TeleopConfig } from "./teleop/twist";
+import {
+  pathOf as plot2dPathOf,
+  type TwoDimensionalPlotConfig,
+} from "./two-dimensional-plot/plot2d";
 
 type Hooks<Config extends object> = Pick<
   PanelDefinition<Config>,
@@ -106,6 +110,15 @@ const onePath = <Config extends { path: string }>(): Hooks<Config> => ({
   },
 });
 export const gaugeHooks = onePath<GaugeConfig>();
+
+/** 2D Plot reads a whole message, kept as Foxglove keeps it, under `path.value`. */
+export const twoDimensionalPlotHooks: Hooks<TwoDimensionalPlotConfig> = {
+  describe: (config) => text(plot2dPathOf(config)),
+  acceptDrop: (config, dropped) =>
+    dropped.numeric
+      ? null
+      : { ...config, path: { value: pathOrTopic(dropped) } },
+};
 export const indicatorHooks = onePath<IndicatorConfig>();
 
 /** A panel showing a topic or a path into it, as a tree or rows. */

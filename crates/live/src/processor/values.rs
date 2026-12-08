@@ -74,12 +74,19 @@ pub(crate) struct Values {
 }
 
 pub(crate) fn make(context: &Context) -> Arc<dyn Processor> {
-    Arc::new(Values {
-        source: context.source.clone(),
-        state: Mutex::new(State::default()),
-        arrived: Condvar::new(),
-        compiled: Mutex::new(HashMap::new()),
-    })
+    Arc::new(Values::new(context))
+}
+
+impl Values {
+    /// A store of each wanted topic's latest message, for this and other processors.
+    pub(crate) fn new(context: &Context) -> Values {
+        Values {
+            source: context.source.clone(),
+            state: Mutex::new(State::default()),
+            arrived: Condvar::new(),
+            compiled: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -116,7 +123,7 @@ pub(crate) fn shown(value: &Value, most: usize) -> Json {
 }
 
 /// The topic a path's text names, without parsing the rest.
-fn topic_of(text: &str) -> &str {
+pub(crate) fn topic_of(text: &str) -> &str {
     let trimmed = text.trim_start();
     let end = trimmed
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/')))
@@ -181,25 +188,25 @@ impl Values {
         }
     }
 
-    fn value_of(&self, text: &str, most: usize, variables: &Variables) -> Json {
+    /// What `text` selects from its topic's latest message.
+    pub(crate) fn select(&self, text: &str, variables: &Variables) -> Selected {
         let topic_name = topic_of(text);
-        let fail = |problem: String| json!({ "path": text, "value": null, "found": false, "log_time_ns": null, "problem": problem });
         if topic_name.is_empty() {
-            return fail("a path starts with its topic, as `/odom.pose`".to_string());
+            return Selected::Problem("a path starts with its topic, as `/odom.pose`".to_string());
         }
         let Some(topic) = self.source.topic(topic_name) else {
-            return fail(format!("The source offers no topic `{topic_name}` now"));
+            return Selected::Problem(format!("The source offers no topic `{topic_name}` now"));
         };
         let checked = match self.checked(text, &topic) {
             Ok(checked) => checked,
-            Err(problem) => return fail(problem),
+            Err(problem) => return Selected::Problem(problem),
         };
         let kept = lock(&self.state).latest.get(topic_name).cloned();
         let Some(kept) = kept else {
-            return json!({ "path": text, "value": null, "found": false, "log_time_ns": null, "problem": null });
+            return Selected::Nothing;
         };
         let Ok(decoder) = &kept.topic.decoder else {
-            return fail(format!("`{topic_name}` cannot be read"));
+            return Selected::Problem(format!("`{topic_name}` cannot be read"));
         };
         // A topic offered anew since the path was checked: check it against this one.
         let checked = if Arc::ptr_eq(&kept.topic, &topic) {
@@ -207,15 +214,34 @@ impl Values {
         } else {
             match self.checked(text, &kept.topic) {
                 Ok(checked) => checked,
-                Err(problem) => return fail(problem),
+                Err(problem) => return Selected::Problem(problem),
             }
         };
         let decoded = match decoder.decode(&kept.data) {
             Ok(decoded) => decoded,
-            Err(error) => return fail(error.to_string()),
+            Err(error) => return Selected::Problem(error.to_string()),
         };
-        let selected = checked.evaluate(&decoded, variables);
-        let (value, found) = if checked.path().is_multi() {
+        Selected::Found {
+            values: checked.evaluate(&decoded, variables),
+            multi: checked.path().is_multi(),
+            log_time: kept.log_time,
+        }
+    }
+
+    fn value_of(&self, text: &str, most: usize, variables: &Variables) -> Json {
+        let fail = |problem: String| json!({ "path": text, "value": null, "found": false, "log_time_ns": null, "problem": problem });
+        let (selected, multi, log_time) = match self.select(text, variables) {
+            Selected::Problem(problem) => return fail(problem),
+            Selected::Nothing => {
+                return json!({ "path": text, "value": null, "found": false, "log_time_ns": null, "problem": null });
+            }
+            Selected::Found {
+                values,
+                multi,
+                log_time,
+            } => (values, multi, log_time),
+        };
+        let (value, found) = if multi {
             (
                 Json::Array(selected.iter().map(|v| shown(v, most)).collect()),
                 true,
@@ -230,10 +256,40 @@ impl Values {
             "path": text,
             "value": value,
             "found": found,
-            "log_time_ns": kept.log_time.to_string(),
+            "log_time_ns": log_time.to_string(),
             "problem": null,
         })
     }
+
+    /// The `seq` of the newest message on any of `topics`; 0 for none.
+    pub(crate) fn newest(&self, topics: &[&str]) -> u64 {
+        let state = lock(&self.state);
+        topics
+            .iter()
+            .filter_map(|topic| state.latest.get(*topic))
+            .map(|kept| kept.seq)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Waits up to [`NEWER_WAIT`] for a message newer than `after` on any of `topics`.
+    pub(crate) fn wait_for_newer(&self, topics: &[&str], after: u64) -> bool {
+        self.wait_newer(topics, after, Instant::now() + NEWER_WAIT)
+    }
+}
+
+/// What a path selects from its topic's latest message.
+pub(crate) enum Selected {
+    /// The path cannot be read: it does not parse or fit, or its topic is not offered.
+    Problem(String),
+    /// No message has come on its topic.
+    Nothing,
+    /// What it selected: one value, none, or for a path with a slice, a list.
+    Found {
+        values: Vec<Value>,
+        multi: bool,
+        log_time: u64,
+    },
 }
 
 impl Processor for Values {
@@ -281,15 +337,7 @@ impl Processor for Values {
                 ));
             }
         }
-        let seq = {
-            let state = lock(&self.state);
-            topics
-                .iter()
-                .filter_map(|topic| state.latest.get(*topic))
-                .map(|kept| kept.seq)
-                .max()
-                .unwrap_or(0)
-        };
+        let seq = self.newest(&topics);
         let most = question.most.unwrap_or(DEFAULT_MOST).clamp(1, 10_000);
         let variables = Variables::new();
         let values: Vec<Json> = question

@@ -24,7 +24,7 @@ import { treeRow } from "./helpers";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4800", token: "move" };
-const PAGE = "/?port=4800&token=move";
+const PAGE = "/?port=4800&token=move&viam=1";
 const PORT = 18115;
 const MACHINE = `localhost:${PORT}`;
 const ROOT = path.resolve(__dirname, "../../..");

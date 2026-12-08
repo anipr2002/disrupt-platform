@@ -694,4 +694,182 @@ mod tests {
 
         crate::testing::fixture("answers/user_scripts.bin", &bytes);
     }
+
+    /// Foxglove's schemas, as the SDK describes them, in the TypeScript a user script is
+    /// checked against when it imports `@foxglove/schemas`: one type a message, each enum
+    /// a `const enum` under the name Foxglove's TypeScript gives it, so its values are
+    /// written into the script and nothing is required at run time. Written to
+    /// `apps/desktop/src/lib/user-scripts/foxglove-schemas.generated.ts`; after the SDK
+    /// changes, `UPDATE_FIXTURES=1 cargo test -p disrupt-live foxglove_schemas`.
+    #[test]
+    fn foxglove_schemas_should_be_the_declarations_scripts_are_checked_against() {
+        use disrupt_decode::{FieldType, Primitive, Repeat};
+        use foxglove::Encode;
+        use foxglove::messages as fg;
+
+        macro_rules! schemas {
+            ($($t:ident),* $(,)?) => {
+                vec![$(<fg::$t as Encode>::get_schema().expect("a schema")),*]
+            };
+        }
+        let all = schemas![
+            ArrowPrimitive,
+            CameraCalibration,
+            CircleAnnotation,
+            Color,
+            CompressedAudio,
+            CompressedImage,
+            CompressedPointCloud,
+            CompressedVideo,
+            CubePrimitive,
+            CylinderPrimitive,
+            Event,
+            FrameTransform,
+            FrameTransforms,
+            GeoJson,
+            Grid,
+            ImageAnnotations,
+            JointState,
+            JointStates,
+            KeyValuePair,
+            LaserScan,
+            LinePrimitive,
+            LocationFix,
+            LocationFixes,
+            Log,
+            ModelPrimitive,
+            Odometry,
+            PackedElementField,
+            Point2,
+            Point3,
+            Point3InFrame,
+            PointCloud,
+            PointsAnnotation,
+            Pose,
+            PoseInFrame,
+            PosesInFrame,
+            Quaternion,
+            RawAudio,
+            RawImage,
+            SceneEntity,
+            SceneEntityDeletion,
+            SceneUpdate,
+            SpherePrimitive,
+            TextAnnotation,
+            TextPrimitive,
+            TriangleListPrimitive,
+            Vector2,
+            Vector3,
+            VoxelGrid,
+        ];
+        // Each enum's message and field, and the name Foxglove's TypeScript gives it.
+        let enums: [(&str, &str, &str); 6] = [
+            ("foxglove.LinePrimitive", "type", "LineType"),
+            ("foxglove.Log", "level", "LogLevel"),
+            ("foxglove.PackedElementField", "type", "NumericType"),
+            ("foxglove.PointsAnnotation", "type", "PointsAnnotationType"),
+            (
+                "foxglove.SceneEntityDeletion",
+                "type",
+                "SceneEntityDeletionType",
+            ),
+            (
+                "foxglove.LocationFix",
+                "position_covariance_type",
+                "PositionCovarianceType",
+            ),
+        ];
+        let short = |name: &str| name.trim_start_matches("foxglove.").to_string();
+
+        let mut types: std::collections::BTreeMap<String, String> = Default::default();
+        for schema in &all {
+            let decoder =
+                disrupt_decode::Decoder::new("protobuf", &schema.name, "protobuf", &schema.data)
+                    .expect("Foxglove's own schema reads");
+            let definitions = decoder.definitions();
+            for ty in &definitions.types {
+                let name = short(&ty.name);
+                if types.contains_key(&name) {
+                    continue;
+                }
+                let enum_of = |field: &str| {
+                    enums
+                        .iter()
+                        .find(|(m, f, _)| *m == ty.name && *f == field)
+                        .map(|(_, _, e)| *e)
+                };
+                let mut text = String::new();
+                if !ty.constants.is_empty() {
+                    let named = enums
+                        .iter()
+                        .find(|(m, _, _)| *m == ty.name)
+                        .map(|(_, _, e)| *e)
+                        .unwrap_or_else(|| panic!("{} has an enum not named here", ty.name));
+                    text.push_str(&format!("export const enum {named} {{\n"));
+                    for constant in &ty.constants {
+                        text.push_str(&format!("  {} = {},\n", constant.name, constant.value));
+                    }
+                    text.push_str("}\n\n");
+                }
+                text.push_str(&format!("export type {name} = {{\n"));
+                for field in &ty.fields {
+                    let bytes = matches!(field.ty, FieldType::Primitive(Primitive::UInt8))
+                        && field.repeat != Repeat::Once;
+                    let one = match field.ty {
+                        FieldType::Message(i) => short(&definitions.types[i].name),
+                        FieldType::Primitive(p) => match p {
+                            Primitive::Bool => "boolean".into(),
+                            Primitive::String | Primitive::WString => "string".into(),
+                            Primitive::Time => "Time".into(),
+                            Primitive::Duration => "Duration".into(),
+                            _ => enum_of(&field.name).unwrap_or("number").into(),
+                        },
+                    };
+                    let written = if bytes {
+                        "Uint8Array".to_string()
+                    } else if field.repeat == Repeat::Once {
+                        one
+                    } else {
+                        format!("{one}[]")
+                    };
+                    text.push_str(&format!("  {}: {written};\n", field.name));
+                }
+                text.push_str("};\n");
+                types.insert(name, text);
+            }
+        }
+        let mut module = String::from(
+            "export type Time = { sec: number; nsec: number };\nexport type Duration = Time;\n",
+        );
+        for text in types.values() {
+            module.push('\n');
+            module.push_str(text);
+        }
+        let file = format!(
+            "// Made by `foxglove_schemas_should_be_the_declarations_scripts_are_checked_against` \
+             in crates/live/src/processor/scripts.rs from the Foxglove SDK 0.31; do not \
+             edit.\nexport const FOXGLOVE_SCHEMAS_MODULE = {};\n",
+            serde_json::to_string(&module).expect("text"),
+        );
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/desktop/src/lib/user-scripts/foxglove-schemas.generated.ts"
+        );
+        if std::env::var_os("UPDATE_FIXTURES").is_some() {
+            std::fs::write(path, &file).expect("written");
+        }
+        let kept = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            kept == file,
+            "foxglove-schemas.generated.ts is out of date: UPDATE_FIXTURES=1 cargo test -p \
+             disrupt-live foxglove_schemas"
+        );
+        // Every enum named here was found.
+        for (_, _, name) in enums {
+            assert!(
+                module.contains(&format!("export const enum {name} ")),
+                "{name}"
+            );
+        }
+    }
 }

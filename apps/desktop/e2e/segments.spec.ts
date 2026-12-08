@@ -20,7 +20,7 @@ import { frameCount, sceneTrack, treeRow } from "./helpers";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4797", token: "segments" };
-const PAGE = "/?port=4797&token=segments#/timeline";
+const PAGE = "/?port=4797&token=segments&viam=1#/timeline";
 const PORT = 18112;
 const ADDRESS = `localhost:${PORT}`;
 const ROOT = path.resolve(__dirname, "../../..");

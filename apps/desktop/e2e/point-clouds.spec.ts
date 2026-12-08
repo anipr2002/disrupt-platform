@@ -27,7 +27,7 @@ async function engine<T>(ask: (link: DataLink) => Promise<T>): Promise<T> {
 
 test.beforeEach(async ({ page }) => {
   await engine((link) => link.disconnectMachine());
-  await page.goto("/?port=4787&token=points#/");
+  await page.goto("/?port=4787&token=points&viam=1#/");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
 });

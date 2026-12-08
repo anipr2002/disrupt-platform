@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+disrupt-audio = { path = "../audio" }
 disrupt-decode = { path = "../decode" }
 disrupt-engine.workspace = true
 disrupt-files = { path = "../files" }
