@@ -114,8 +114,21 @@ export function bridgeTitle(url: string): string {
   return url.replace(/^ws:\/\//, "");
 }
 
-/** A file's name, without its folders. */
+/**
+ * A file's name, without its folders; of a URL, without its query or fragment (a data
+ * platform's link carries where its message indexes are in its fragment) and
+ * percent-decoded.
+ */
 function fileName(path: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    const bare = path.replace(/[?#].*$/, "");
+    const name = fileName(bare.replace(/^https?:\/\/[^/]*/i, ""));
+    try {
+      return decodeURIComponent(name) || bare;
+    } catch {
+      return name || bare;
+    }
+  }
   const trimmed = path.replace(/[/\\]+$/, "");
   return (
     trimmed.slice(

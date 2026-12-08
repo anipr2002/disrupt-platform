@@ -5,12 +5,13 @@
 //! | `GET /v1/recordings` | Lists recordings, by device, time, topic and file name |
 //! | `GET /v1/recordings/{keyOrId}` | One recording |
 //! | `DELETE /v1/recordings/{keyOrId}` | Deletes a recording and its file |
-//! | `GET`, `HEAD /v1/recordings/{id}/bytes/{name}` | The recording's file, by range; `name` is the file's, for whoever reads the URL |
+//! | `GET`, `HEAD /v1/recordings/{id}/bytes/{name}` | The recording's file, by range; `name` is the file's, for whoever reads the URL. From an S3 bucket, a GET is sent on to the store by a presigned link (`307`), so the bytes never pass through the server |
+//! | `GET /v1/recordings/{id}/indexes` | The recording's message indexes, kept as one object beside it at upload (`src/extract.rs`), sent on to an S3 store the same way |
 //! | `GET /v1/devices`, `POST /v1/devices`, `GET /v1/devices/{nameOrId}` | Devices |
 //! | `GET /v1/data/topics` | Topics of a recording, or of a device's recordings over a time |
 //! | `POST /v1/data/upload` | A link to send a file to |
 //! | `PUT /v1/data/upload/{token}` | The file, whole; answered once it is a recording |
-//! | `POST /v1/data/stream` | Where a recording is read from, by range: a presigned link straight to the store when the bucket is S3, with where its message indexes are as `#disrupt-index=` |
+//! | `POST /v1/data/stream` | Where a recording is read from, by range: its `bytes`, the same link each time; from an S3 bucket with where its message indexes are as `#disrupt-index=` |
 //!
 //! Until sign-in exists, the server answers only programs on its own computer: a
 //! request must name a loopback host (so a web page cannot reach it under another name)
@@ -34,7 +35,8 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::header::{
-    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST, HeaderValue, ORIGIN, RANGE,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST, HeaderValue,
+    LOCATION, ORIGIN, RANGE,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use object_store::buffered::BufWriter;
@@ -212,6 +214,7 @@ async fn route(shared: Arc<Shared>, request: Request<Incoming>) -> Answer {
             let id = decode(id)?;
             bytes(&shared, &request, id).await
         }
+        (&Method::GET, ["recordings", id, "indexes"]) => indexes(&shared, decode(id)?).await,
         (&Method::GET, ["devices"]) => list_devices(&shared).await,
         (&Method::POST, ["devices"]) => add_device(&shared, request).await,
         (&Method::GET, ["devices", name]) => get_device(&shared, decode(name)?).await,
@@ -686,36 +689,81 @@ async fn stream(shared: &Arc<Shared>, request: Request<Incoming>) -> Answer {
     let row = with_catalogue(shared, move |c| c.recording(&key_or_id))
         .await?
         .ok_or_else(|| not_found("recording", &asked_for))?;
-    let signed = |link: Option<Result<String, String>>| {
-        link.transpose().map_err(|why| {
-            Failure::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("a link to the recording could not be signed: {why}"),
-            )
-        })
+    // The link is always the server's own and the same each time, so the app knows a
+    // recording opened again as the one it opened before. From a store that gives
+    // presigned links, each read of it is sent on to the store (`bytes`).
+    let link = format!(
+        "http://{host}/v1/recordings/{}/bytes/{}",
+        row.id,
+        encode(file_name(&row.path))
+    );
+    // Where its message indexes are rides in the fragment, which no client sends and
+    // `disrupt-files` reads. Only a store that answers one range a request needs them:
+    // the server answers many at once itself.
+    let link = match (&row.indexes, shared.links.signer.is_some()) {
+        (Some(_), true) => {
+            let indexes = format!("http://{host}/v1/recordings/{}/indexes", row.id);
+            format!("{link}#{INDEX_FRAGMENT}{}", encode(&indexes))
+        }
+        _ => link,
     };
-    let object = Path::from(row.object.as_str());
-    let Some(link) = signed(shared.links.link(&object).await)? else {
-        return ok(&Link {
-            link: format!(
-                "http://{host}/v1/recordings/{}/bytes/{}",
-                row.id,
-                encode(file_name(&row.path))
-            ),
-        });
+    ok(&Link { link })
+}
+
+/// Sends a read of `object` on to the store, by a presigned link of its own, if the store
+/// gives such links: the bytes go from the store to the reader, never through the server.
+async fn sent_on(shared: &Shared, object: &Path) -> Result<Option<Response<Body>>, Failure> {
+    let Some(link) = shared.links.link(object).await else {
+        return Ok(None);
     };
-    // Where its message indexes are rides in the fragment, which no client sends to the
-    // store and `disrupt-files` reads.
-    let indexes = match &row.indexes {
-        Some(indexes) => signed(shared.links.link(&Path::from(indexes.as_str())).await)?,
-        None => None,
+    let link = link.map_err(|why| {
+        Failure::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("a link to the recording could not be signed: {why}"),
+        )
+    })?;
+    let mut response = Response::new(empty());
+    *response.status_mut() = StatusCode::TEMPORARY_REDIRECT;
+    let headers = response.headers_mut();
+    headers.insert(
+        LOCATION,
+        HeaderValue::from_str(&link).map_err(|e| Failure::bad(e.to_string()))?,
+    );
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(Some(response))
+}
+
+/// A recording's message indexes, as kept beside it (`src/extract.rs`).
+async fn indexes(shared: &Arc<Shared>, id: String) -> Answer {
+    let asked = id.clone();
+    let row = with_catalogue(shared, move |c| c.recording(&id))
+        .await?
+        .filter(|row| row.id == asked)
+        .ok_or_else(|| not_found("recording", &asked))?;
+    let Some(indexes) = row.indexes else {
+        return Err(Failure::new(
+            StatusCode::NOT_FOUND,
+            format!("{asked} keeps no message indexes beside it"),
+        ));
     };
-    ok(&Link {
-        link: match indexes {
-            Some(indexes) => format!("{link}#{INDEX_FRAGMENT}{}", encode(&indexes)),
-            None => link,
-        },
-    })
+    let object = Path::from(indexes.as_str());
+    if let Some(response) = sent_on(shared, &object).await? {
+        return Ok(response);
+    }
+    let bytes = shared
+        .bucket
+        .get(&object)
+        .await
+        .map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .bytes()
+        .await
+        .map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut response = Response::new(full(bytes));
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    Ok(response)
 }
 
 /// What a stream link's fragment starts with when it says where the recording's message
@@ -752,6 +800,12 @@ async fn bytes(shared: &Arc<Shared>, request: &Request<Incoming>, id: String) ->
     let len = row.size;
     let range = request.headers().get(RANGE).and_then(|h| h.to_str().ok());
     let object = Path::from(row.object.as_str());
+    // A presigned link is signed for one method, so a HEAD is answered here.
+    if request.method() == Method::GET
+        && let Some(response) = sent_on(shared, &object).await?
+    {
+        return Ok(response);
+    }
     let (status, first, last) = match wanted(range, len) {
         Wanted::Whole => (StatusCode::OK, 0, len.checked_sub(1)),
         Wanted::Part { first, last } => (StatusCode::PARTIAL_CONTENT, first, Some(last)),

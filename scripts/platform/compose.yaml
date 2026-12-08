@@ -1,0 +1,96 @@
+# The self-hosted platform on one computer: the server and MinIO as its bucket.
+#
+#   docker compose -f scripts/platform/compose.yaml up -d --build --wait
+#
+# Until sign-in exists, the server answers only programs on its own computer, so every
+# service here uses the host's network and listens on its loopback alone: the server on
+# 127.0.0.1:4890, MinIO's S3 API on 127.0.0.1:4891 and its console on 127.0.0.1:4892.
+# The app reaches recordings straight from MinIO at the address the server reaches it
+# by, so links need no other public address. Ports are set in `.env` beside this file,
+# or the environment; keys too (the defaults are for trying it on one computer only).
+name: disrupt-platform
+
+x-minio: &minio-image pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+
+services:
+  minio:
+    # MinIO's own images are no longer published; this is a community build of its source.
+    image: *minio-image
+    network_mode: host
+    command:
+      - server
+      - /data
+      - --address
+      - 127.0.0.1:${DISRUPT_MINIO_PORT:-4891}
+      - --console-address
+      - 127.0.0.1:${DISRUPT_MINIO_CONSOLE_PORT:-4892}
+    environment:
+      MINIO_ROOT_USER: ${DISRUPT_MINIO_USER:-disrupt}
+      MINIO_ROOT_PASSWORD: ${DISRUPT_MINIO_PASSWORD:-disrupt-change-me}
+    volumes:
+      - minio:/data
+    mem_limit: 512m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:${DISRUPT_MINIO_PORT:-4891}/minio/health/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Makes the bucket, and a key for the server that can use only it, then stops.
+  bucket:
+    image: *minio-image
+    network_mode: host
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${DISRUPT_MINIO_USER:-disrupt}
+      MINIO_ROOT_PASSWORD: ${DISRUPT_MINIO_PASSWORD:-disrupt-change-me}
+      BUCKET: ${DISRUPT_PLATFORM_BUCKET_NAME:-recordings}
+      SERVER_KEY: ${DISRUPT_PLATFORM_S3_KEY:-disrupt-platform}
+      SERVER_SECRET: ${DISRUPT_PLATFORM_S3_SECRET:-disrupt-platform-change-me}
+      ENDPOINT: http://127.0.0.1:${DISRUPT_MINIO_PORT:-4891}
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        mc alias set local "$$ENDPOINT" "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null
+        mc mb --ignore-existing "local/$$BUCKET"
+        printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}' "$$BUCKET" "$$BUCKET" > /tmp/policy.json
+        mc admin policy create local disrupt-platform /tmp/policy.json
+        mc admin user add local "$$SERVER_KEY" "$$SERVER_SECRET"
+        mc admin policy attach local disrupt-platform --user "$$SERVER_KEY" || true
+    restart: "no"
+
+  server:
+    build:
+      context: ../..
+      dockerfile: scripts/platform/Dockerfile
+    image: disrupt-platform:dev
+    network_mode: host
+    depends_on:
+      bucket:
+        condition: service_completed_successfully
+    environment:
+      DISRUPT_PLATFORM_LISTEN: 127.0.0.1:${DISRUPT_PLATFORM_PORT:-4890}
+      DISRUPT_PLATFORM_DATA: /data
+      DISRUPT_PLATFORM_BUCKET: s3://${DISRUPT_PLATFORM_BUCKET_NAME:-recordings}
+      AWS_ACCESS_KEY_ID: ${DISRUPT_PLATFORM_S3_KEY:-disrupt-platform}
+      AWS_SECRET_ACCESS_KEY: ${DISRUPT_PLATFORM_S3_SECRET:-disrupt-platform-change-me}
+      AWS_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://127.0.0.1:${DISRUPT_MINIO_PORT:-4891}
+      RUST_LOG: info
+    volumes:
+      - server:/data
+    mem_limit: 256m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${DISRUPT_PLATFORM_PORT:-4890}"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  minio:
+  server:

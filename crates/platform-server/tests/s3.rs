@@ -1,8 +1,9 @@
 //! Recordings kept in a bucket of a real S3-compatible store, MinIO in Docker
 //! (`support/minio.rs`): uploaded through the server, and read by the app's own reader
-//! (`disrupt-files`) straight from the store by the presigned link the server hands out,
-//! the store reached through a proxy that counts what it is asked, as the app reaches
-//! MinIO at another address than the server does under Docker Compose.
+//! (`disrupt-files`) from the link the server hands out, each read of which the server
+//! sends on to the store by a presigned link of its own, the store reached through a
+//! proxy that counts what it is asked, as the app reaches MinIO at another address than
+//! the server does under Docker Compose.
 
 #![allow(clippy::expect_used, reason = "tests")]
 
@@ -77,16 +78,13 @@ fn a_recording_should_be_read_straight_from_the_store_as_the_same_file_on_disk()
     let local = file(server.folder.path(), "local.mcap", &bytes);
     let (_, link) = uploaded(&server, "drive.mcap", &bytes);
     let local = Recording::open(&local).expect("opens");
-    let before = request(server.address, "GET", "/v1/devices", &[], b"");
-    assert_eq!(before.status, 200);
 
     let remote = Recording::open_url(&link, &Http::default()).expect("opens from the store");
 
     assert!(
-        link.starts_with(&format!("{public}/{bucket}/recordings/")),
+        link.starts_with(&format!("{}/v1/recordings/", server.url())),
         "{link}"
     );
-    assert!(link.contains("X-Amz-Signature="), "{link}");
     assert_eq!(
         seen(remote.messages(&Topics::All, ..)),
         seen(local.messages(&Topics::All, ..))
@@ -181,8 +179,61 @@ fn a_file_that_is_not_mcap_should_leave_nothing_in_the_bucket() {
     );
 }
 
+/// Where the server sends a read of `link` (a path on the server) on to.
+fn sent_to(server: &Server, link: &str) -> String {
+    let path = link
+        .strip_prefix(&server.url())
+        .expect("a link to the server")
+        .split('#')
+        .next()
+        .expect("a path");
+    let answer = request(server.address, "GET", path, &[("Range", "bytes=0-7")], b"");
+    assert_eq!(answer.status, 307, "{}", answer.text());
+    assert_eq!(
+        answer.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    answer.headers["location"].clone()
+}
+
 #[test]
-fn a_link_should_stop_working_when_its_lifetime_is_over() {
+fn the_link_should_be_the_same_each_time_and_each_read_sent_on_to_the_store() {
+    let Some(minio) = minio() else { return };
+    let bucket = minio.bucket("same");
+    let server = Server::start_with(minio.s3(&bucket, None));
+    let (id, link) = uploaded(&server, "drive.mcap", &mcap_file(T0, 2, 4096));
+
+    let again = server.client().stream_link(&id).expect("a link");
+    let store = sent_to(&server, &link);
+
+    assert_eq!(again, link);
+    assert!(
+        link.starts_with(&format!(
+            "{}/v1/recordings/{id}/bytes/drive.mcap#disrupt-index=",
+            server.url()
+        )),
+        "{link}"
+    );
+    assert!(
+        store.starts_with(&format!(
+            "{}/{bucket}/recordings/{id}.mcap?",
+            minio.endpoint
+        )),
+        "{store}"
+    );
+    assert!(store.contains("X-Amz-Signature="), "{store}");
+    let read = ureq::get(&store)
+        .header("Range", "bytes=0-7")
+        .call()
+        .expect("read from the store")
+        .body_mut()
+        .read_to_vec()
+        .expect("bytes");
+    assert_eq!(read, b"\x89MCAP0\r\n");
+}
+
+#[test]
+fn a_link_to_the_store_should_stop_working_when_its_lifetime_is_over() {
     let Some(minio) = minio() else { return };
     let bucket = minio.bucket("expired");
     let Bucket::S3(s3) = minio.s3(&bucket, None) else {
@@ -193,29 +244,31 @@ fn a_link_should_stop_working_when_its_lifetime_is_over() {
         ..s3
     }));
     let (_, link) = uploaded(&server, "drive.mcap", &mcap_file(T0, 2, 4096));
+    let store = sent_to(&server, &link);
     std::thread::sleep(Duration::from_secs(2));
 
-    let refused = Recording::open_url(&link, &Http::default());
+    let refused = ureq::get(&store).call();
 
     assert!(
-        matches!(&refused, Err(error) if error.to_string().contains("403")),
+        matches!(&refused, Err(ureq::Error::StatusCode(403))),
         "{refused:?}"
     );
 }
 
 #[test]
-fn a_link_whose_signature_was_changed_should_be_refused() {
+fn a_link_to_the_store_changed_to_another_object_should_be_refused() {
     let Some(minio) = minio() else { return };
     let bucket = minio.bucket("forged");
     let server = Server::start_with(minio.s3(&bucket, None));
     let (id, link) = uploaded(&server, "drive.mcap", &mcap_file(T0, 2, 4096));
+    let (other, _) = uploaded(&server, "other.mcap", &mcap_file(T0, 2, 4096));
     // The same signature for another object.
-    let forged = link.replace(&id, "rec_0000000000000000");
+    let forged = sent_to(&server, &link).replace(&id, &other);
 
-    let refused = Recording::open_url(&forged, &Http::default());
+    let refused = ureq::get(&forged).call();
 
     assert!(
-        matches!(&refused, Err(error) if error.to_string().contains("403")),
+        matches!(&refused, Err(ureq::Error::StatusCode(403))),
         "{refused:?}"
     );
 }

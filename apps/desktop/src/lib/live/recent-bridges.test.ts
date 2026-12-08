@@ -202,6 +202,19 @@ describe("sourceTitle", () => {
     );
   });
 
+  it("should name a recording read over HTTP by its file's name alone", () => {
+    expect(
+      sourceTitle(
+        "files",
+        "http://127.0.0.1:4890/v1/recordings/rec_1/bytes/drive%201.mcap?a=b#disrupt-index=http%3A%2F%2Fs%2Fx",
+      ),
+    ).toBe("drive 1.mcap");
+  });
+
+  it("should keep a # or ? in the name of a file on this computer", () => {
+    expect(sourceTitle("files", "/runs/take #2?.mcap")).toBe("take #2?.mcap");
+  });
+
   it("should name a rosbridge by its address without the ws://", () => {
     expect(sourceTitle("rosbridge", "ws://r:9090")).toBe("r:9090");
   });

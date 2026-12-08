@@ -1,0 +1,8 @@
+# Only what Cargo needs to build the server: the workspace's manifests and its crates.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!apps/desktop/src-tauri/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/

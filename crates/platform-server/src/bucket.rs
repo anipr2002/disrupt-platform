@@ -2,8 +2,9 @@
 //! S3-compatible store (AWS S3, MinIO, Cloudflare R2, Ceph, Backblaze B2), both through
 //! `object_store`, so every route reads and writes either with the same calls.
 //!
-//! In an S3 bucket a recording is read without passing through the server: the stream
-//! link is a presigned URL to the object itself, valid for [`S3::link_lifetime`]. A store
+//! In an S3 bucket a recording is read without passing through the server: each read of
+//! the stream link is sent on to a presigned URL of the object itself, minted for that
+//! read and valid for [`S3::link_lifetime`]. A store
 //! that the server reaches at one address and the app at another (MinIO in Docker
 //! Compose: `http://minio:9000` inside, `http://127.0.0.1:4891` outside) signs its links
 //! for [`S3::public_endpoint`], since a signature covers the host it was made for.
@@ -19,9 +20,10 @@ use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 use object_store::signer::Signer;
 
-/// How long a link to a recording in an S3 bucket works unless told otherwise: a working
-/// day with a recording open. SigV4 allows at most seven days.
-pub const DEFAULT_LINK_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
+/// How long a link to a recording in an S3 bucket works unless told otherwise. Each read
+/// gets a link of its own, so it need only outlast the redirect to it; a store checks it
+/// when a request starts, so a long read is not cut off.
+pub const DEFAULT_LINK_LIFETIME: Duration = Duration::from_secs(60);
 /// The longest a presigned link may work, as SigV4 allows.
 pub const MOST_LINK_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -209,7 +211,7 @@ mod tests {
             "{link}"
         );
         assert!(link.contains("X-Amz-Signature="), "{link}");
-        assert!(link.contains("X-Amz-Expires=43200"), "{link}");
+        assert!(link.contains("X-Amz-Expires=60"), "{link}");
     }
 
     #[tokio::test]

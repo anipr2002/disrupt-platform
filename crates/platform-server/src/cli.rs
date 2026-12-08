@@ -64,9 +64,10 @@ disrupt-platform: the data platform's server
       bucket of an S3-compatible store instead, reached with AWS_ACCESS_KEY_ID,
       AWS_SECRET_ACCESS_KEY, AWS_REGION (us-east-1 unless given) and AWS_ENDPOINT_URL
       (AWS itself unless given, such as http://127.0.0.1:9000 for MinIO). Recordings are
-      read straight from the store by links that work for DISRUPT_PLATFORM_LINK_LIFETIME
-      seconds (12 hours unless given), signed for DISRUPT_PLATFORM_PUBLIC_ENDPOINT when
-      the app reaches the store at another address than the server does.
+      read straight from the store, each read sent on to a link of its own that works for
+      DISRUPT_PLATFORM_LINK_LIFETIME seconds (60 unless given), signed for
+      DISRUPT_PLATFORM_PUBLIC_ENDPOINT when the app reaches the store at another address
+      than the server does.
 
   disrupt-platform upload FILE... [--server http://127.0.0.1:4890] [--device NAME] [--key KEY]
       Uploads MCAP files, as coming from the device NAME (added if new).

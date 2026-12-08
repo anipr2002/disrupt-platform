@@ -12,9 +12,9 @@
 //!
 //! With `BENCH_S3_ENDPOINT` (such as `http://127.0.0.1:9000`), `BENCH_S3_BUCKET` and
 //! `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the server keeps the recording in that
-//! S3-compatible bucket instead, and the reads are made straight from the store by the
-//! presigned link the server gives, through the 20 Mbps link: once with the message index
-//! object the link names, and once without it, one range a request, as before it was kept.
+//! S3-compatible bucket instead, each read of the server's link sent on to the store, both
+//! reached through the 20 Mbps link: once with the message index object the link names,
+//! and once without it, one range a request, as before it was kept.
 //!
 //! Writes an MCAP file of `gigabytes` (1 unless given) into `<folder>`: a camera of
 //! 100 kB pictures that do not compress at 30 Hz and an IMU at 200 Hz, in the `mcap`
@@ -387,7 +387,7 @@ fn s3(file: &Path, size: u64, endpoint: &str) {
     let link = Arc::new(Link {
         free_at: Mutex::new(Instant::now()),
     });
-    let (slow, slow_counts) = proxy(store, Some(link));
+    let (slow, slow_counts) = proxy(store, Some(Arc::clone(&link)));
     let data = tempfile_folder(file);
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let running = runtime
@@ -423,7 +423,15 @@ fn s3(file: &Path, size: u64, endpoint: &str) {
         "uploaded to the bucket and indexed in {took:.2} s ({:.0} MB/s)",
         size as f64 / 1e6 / took
     );
-    let link = client.stream_link(&recording.id).expect("a link");
+    // The server is reached over the same slow link as the store, each read of it being
+    // sent on to the store.
+    let (to_server, _) = proxy(running.address(), Some(link));
+    let (at, by) = (running.address().to_string(), to_server.to_string());
+    let link = client
+        .stream_link(&recording.id)
+        .expect("a link")
+        .replace(&at, &by)
+        .replace(&at.replace(':', "%3A"), &by.replace(':', "%3A"));
     let without = link.split('#').next().unwrap_or(&link).to_owned();
     assert_ne!(link, without, "the link names the message index object");
     let runs: usize = std::env::var("BENCH_SLOW_RUNS")
