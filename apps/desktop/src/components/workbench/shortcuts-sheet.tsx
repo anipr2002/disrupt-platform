@@ -11,10 +11,13 @@ import { FLOATING, FOCUS } from "../ui/styles";
  */
 export function ShortcutsSheet({
   mac,
+  viamPages,
   open,
   onOpenChange,
 }: {
   mac: boolean;
+  /** Whether the pages only a Viam machine has are shown, with their shortcuts. */
+  viamPages: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -35,7 +38,10 @@ export function ShortcutsSheet({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onOpenChange]);
 
-  const groups = useMemo(() => shortcutGroups(mac), [mac]);
+  const groups = useMemo(
+    () => shortcutGroups(mac, viamPages),
+    [mac, viamPages],
+  );
   // The sheet itself takes the keyboard, so nothing in it looks chosen.
   const popup = useRef<HTMLDivElement>(null);
 

@@ -39,7 +39,7 @@ function pressOf(keys: readonly string[]): KeyPress {
 }
 
 const keysFor = (mac: boolean, does: string) => {
-  const shortcut = shortcutGroups(mac)
+  const shortcut = shortcutGroups(mac, true)
     .flatMap((group) => group.shortcuts)
     .find((s) => s.does === does);
   if (!shortcut) throw new Error(`no shortcut that does "${does}"`);
@@ -48,7 +48,7 @@ const keysFor = (mac: boolean, does: string) => {
 
 describe("shortcutGroups", () => {
   it("should group the shortcuts by where they work", () => {
-    expect(shortcutGroups(true).map((group) => group.title)).toEqual([
+    expect(shortcutGroups(true, true).map((group) => group.title)).toEqual([
       "Everywhere",
       "Dashboards",
       "Machines",
@@ -57,6 +57,17 @@ describe("shortcutGroups", () => {
       "3D panel",
       "User Scripts panel",
     ]);
+  });
+
+  it("should leave out the Viam pages' shortcuts while those pages are hidden", () => {
+    const titles = shortcutGroups(true).map((group) => group.title);
+    expect(titles).not.toContain("Machines");
+    expect(titles).toContain("Dashboards");
+    expect(
+      shortcutGroups(false)
+        .flatMap((group) => group.shortcuts)
+        .map((s) => s.does),
+    ).not.toContain("Save the configuration, or the Scene's build changes");
   });
 
   it("should write the keys with symbols on a Mac and in words elsewhere", () => {
@@ -68,7 +79,7 @@ describe("shortcutGroups", () => {
 
   it("should give every shortcut keys and words, once each", () => {
     for (const mac of [true, false]) {
-      const all = shortcutGroups(mac).flatMap((group) => group.shortcuts);
+      const all = shortcutGroups(mac, true).flatMap((group) => group.shortcuts);
       for (const shortcut of all) {
         expect(shortcut.keys.length).toBeGreaterThan(0);
         expect(shortcut.does.trim()).not.toBe("");

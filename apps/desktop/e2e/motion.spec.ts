@@ -22,7 +22,7 @@ import { MOTION_AGENT_SOCKET } from "./motion-socket";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4791", token: "motion" };
-const PAGE = "/?port=4791&token=motion";
+const PAGE = "/?port=4791&token=motion&viam=1";
 const MACHINE = "localhost:18104";
 const CRATE_MACHINE = "localhost:18105";
 

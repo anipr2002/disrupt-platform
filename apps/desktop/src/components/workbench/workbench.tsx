@@ -77,6 +77,7 @@ import {
   type MachinePage,
   ROUTE_TITLES,
   type Route,
+  viamPagesShown,
 } from "@/lib/workbench/route";
 import { addShellProblem, isShellKey } from "@/lib/workbench/shell";
 import {
@@ -322,6 +323,10 @@ export function Workbench() {
       ? status.address
       : null;
   const dashboards = dashboardMachine !== null;
+  // The pages only a Viam machine has, hidden unless the switch is on. Read after
+  // the first paint, as the address is, so the static page matches it.
+  const [viamPages, setViamPages] = useState(false);
+  useEffect(() => setViamPages(viamPagesShown()), []);
   const abilities = useMemo(
     () => ({
       drivable,
@@ -331,8 +336,18 @@ export function Workbench() {
       reachable,
       framed,
       dashboards,
+      viamPages,
     }),
-    [drivable, tunable, logged, configurable, reachable, framed, dashboards],
+    [
+      drivable,
+      tunable,
+      logged,
+      configurable,
+      reachable,
+      framed,
+      dashboards,
+      viamPages,
+    ],
   );
   // What the Dashboards page offers the palette while it is shown, and its commands.
   const [dashboardsShown, setDashboardsShown] =
@@ -705,7 +720,8 @@ export function Workbench() {
       places,
       listShown,
       sidebar: shownSidebar,
-      drivable,
+      // Components are controlled on the Control page, so only while it is offered.
+      drivable: places.includes("control"),
       playing: played !== null,
       episode: paletteEpisode,
       canMake,
@@ -727,7 +743,6 @@ export function Workbench() {
       places,
       listShown,
       shownSidebar,
-      drivable,
       played,
       paletteEpisode,
       canMake,
@@ -900,9 +915,9 @@ export function Workbench() {
                 onConnect={machine.connect}
                 onRun={machine.run}
                 onDisconnect={letGo}
-                onEditConfig={() => go("configure")}
+                onEditConfig={viamPages ? () => go("configure") : undefined}
                 onForget={machine.forgetMachine}
-                onControl={drivable ? control : undefined}
+                onControl={drivable && viamPages ? control : undefined}
               />
             ) : null}
             {live && page && !played && recordings.status?.auto && (
@@ -981,6 +996,7 @@ export function Workbench() {
         )}
         <ShortcutsSheet
           mac={mac}
+          viamPages={viamPages}
           open={shortcutsOpen}
           onOpenChange={setShortcutsOpen}
         />
@@ -1310,7 +1326,7 @@ export function Workbench() {
             onAllowAgents={agents.allowAgents}
             link={live?.link ?? null}
             onShowPlan={
-              framed && !played && page !== "scene"
+              framed && viamPages && !played && page !== "scene"
                 ? () => go("scene")
                 : undefined
             }

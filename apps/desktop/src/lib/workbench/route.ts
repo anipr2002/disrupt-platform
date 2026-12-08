@@ -17,6 +17,41 @@ export const MACHINE_PAGES = [
 ] as const;
 export type MachinePage = (typeof MACHINE_PAGES)[number];
 
+/**
+ * The machine's pages only a Viam machine has. Hidden by the owner's decision
+ * (2026-12-08) while the app is shown as Foxglove's equal: listed in no sidebar,
+ * palette or shortcuts sheet, and linked to from no other page. Their code and routes
+ * stay. A Viam machine is still a source, with its timeline, dashboards, recordings
+ * and Stop.
+ */
+export const VIAM_PAGES = [
+  "control",
+  "tuning",
+  "scene",
+  "logs",
+  "configure",
+  "connect",
+] as const satisfies readonly MachinePage[];
+
+/** The switch for `VIAM_PAGES`: true shows them everywhere. */
+const VIAM_PAGES_SHOWN = false;
+
+/**
+ * Whether the pages only a Viam machine has are shown: `VIAM_PAGES_SHOWN`, or an
+ * address that asks for them with `?viam=1`, as the end-to-end tests of those pages
+ * do. The query outlives moving between pages, which only changes the fragment.
+ */
+export function viamPagesShown(search?: string): boolean {
+  if (VIAM_PAGES_SHOWN) return true;
+  const query =
+    search ?? (typeof window === "undefined" ? "" : window.location.search);
+  return new URLSearchParams(query).get("viam") === "1";
+}
+
+export function isViamPage(page: MachinePage): boolean {
+  return (VIAM_PAGES as readonly string[]).includes(page);
+}
+
 /** The app's areas, which are about no one machine. */
 export const APP_AREAS = ["machines", "agents", "recordings"] as const;
 export type AppArea = (typeof APP_AREAS)[number];

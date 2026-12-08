@@ -19,7 +19,7 @@ import { sceneAt } from "./helpers";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4798", token: "visuals" };
-const PAGE = "/?port=4798&token=visuals";
+const PAGE = "/?port=4798&token=visuals&viam=1";
 const PORT = 18113;
 const MACHINE = `localhost:${PORT}`;
 const ROOT = path.resolve(__dirname, "../../..");

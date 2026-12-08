@@ -17,7 +17,7 @@ import { DataLink } from "../src/lib/datalink/client";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4807", token: "humanoid" };
-const PAGE = "/?port=4807&token=humanoid";
+const PAGE = "/?port=4807&token=humanoid&viam=1";
 const PORT = 18129;
 const ROOT = path.resolve(__dirname, "../../..");
 const MODULE = path.join(ROOT, "target/robot-module/disrupt-robot-humanoid");

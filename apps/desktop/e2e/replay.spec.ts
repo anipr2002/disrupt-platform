@@ -15,7 +15,7 @@ import { REPLAY_DRAW_PORT, REPLAY_SOCKET } from "./replay-engine";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4793", token: "replay" };
-const PAGE = "/?port=4793&token=replay";
+const PAGE = "/?port=4793&token=replay&viam=1";
 const MACHINE = "localhost:18107";
 
 /** Where the arm starts, in degrees: bent, away from its singularities. */

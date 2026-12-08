@@ -19,7 +19,7 @@ import { chooseIn, frameRow, sceneAt, treeRow } from "./helpers";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4804", token: "rover" };
-const PAGE = "/?port=4804&token=rover";
+const PAGE = "/?port=4804&token=rover&viam=1";
 const ROVER_PORT = 18123;
 const CHOICE_PORT = 18124;
 const ROVER = `localhost:${ROVER_PORT}`;

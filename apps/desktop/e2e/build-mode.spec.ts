@@ -15,7 +15,7 @@ import { treeRow } from "./helpers";
  */
 
 const ENGINE = { url: "ws://127.0.0.1:4801", token: "build" };
-const PAGE = "/?port=4801&token=build";
+const PAGE = "/?port=4801&token=build&viam=1";
 const MACHINE = "localhost:18116";
 const FILE = path.join(BUILD_FOLDER, "machine.json");
 

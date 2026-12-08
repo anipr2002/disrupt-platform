@@ -14,6 +14,7 @@ import type { MachineStatus } from "@/lib/datalink/client";
 import { describeMachine } from "./machine";
 import {
   isMachinePage,
+  isViamPage,
   MACHINE_PAGES,
   type MachinePage,
   ROUTE_TITLES,
@@ -85,6 +86,11 @@ export interface MachineAbilities {
    * address, so the demo has none.
    */
   dashboards?: boolean;
+  /**
+   * Whether the pages only a Viam machine has are shown at all (`viamPagesShown`).
+   * Off, they are offered whatever the machine has behind them.
+   */
+  viamPages?: boolean;
 }
 
 /** An open machine with nothing beyond its timeline, such as the demo. */
@@ -108,13 +114,16 @@ export function machinePages(abilities: MachineAbilities): MachinePage[] {
     configure: abilities.configurable,
     connect: abilities.reachable,
   };
-  return MACHINE_PAGES.filter((page) => offered[page]);
+  return MACHINE_PAGES.filter(
+    (page) => offered[page] && (abilities.viamPages || !isViamPage(page)),
+  );
 }
 
 /**
  * The page drawn for `route`. A page the machine cannot offer right now, such as
- * Control while it reconnects, falls back to the timeline; the address keeps the page
- * asked for, so it comes back when the machine does.
+ * Control while it reconnects or any page hidden by `viamPages`, falls back to the
+ * timeline; the address keeps the page asked for, so it comes back when the machine
+ * does.
  */
 export function shownPage(
   route: MachinePage,

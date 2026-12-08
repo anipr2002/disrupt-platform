@@ -45,8 +45,8 @@ interface Props {
   /** Starts viam-server from a configuration file on this computer. */
   onRun: (config: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
-  /** Opens the configuration of a machine this app ran. */
-  onEditConfig: () => void;
+  /** Opens the configuration of a machine this app ran; none while Configure is hidden. */
+  onEditConfig?: () => void;
   onForget: (address: string) => void;
   /** Opens the controls for a component; absent while nothing can be driven. */
   onControl?: (component: string) => void;
@@ -235,10 +235,13 @@ export function MachineMenu({
                     onSwitch={() => setSwitching(true)}
                     onDisconnect={() => void onDisconnect()}
                     onRunAgain={(config) => void connect(config)}
-                    onEditConfig={() => {
-                      setOpen(false);
-                      onEditConfig();
-                    }}
+                    onEditConfig={
+                      onEditConfig &&
+                      (() => {
+                        setOpen(false);
+                        onEditConfig();
+                      })
+                    }
                     onControl={
                       onControl &&
                       ((component) => {
@@ -407,7 +410,8 @@ function MachineView({
   onSwitch: () => void;
   onDisconnect: () => void;
   onRunAgain: (config: string) => void;
-  onEditConfig: () => void;
+  /** Opens the Configure page; none while it is hidden. */
+  onEditConfig?: () => void;
   onControl?: (component: string) => void;
 }) {
   const state = status?.state ?? "idle";
@@ -518,7 +522,7 @@ function MachineView({
             Run again
           </button>
         )}
-        {run && (
+        {run && onEditConfig && (
           <button
             type="button"
             onClick={onEditConfig}

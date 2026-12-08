@@ -25,10 +25,22 @@ const status = (more: Partial<MachineStatus>): MachineStatus => ({
 });
 
 const NOTHING = ONLY_TIMELINE;
+// With the pages only a Viam machine has shown, unless a test says otherwise.
 const able = (more: Partial<MachineAbilities>): MachineAbilities => ({
   ...ONLY_TIMELINE,
+  viamPages: true,
   ...more,
 });
+const EVERYTHING: MachineAbilities = {
+  drivable: true,
+  tunable: true,
+  logged: true,
+  configurable: true,
+  reachable: true,
+  framed: true,
+  dashboards: true,
+  viamPages: true,
+};
 
 describe("openMachine", () => {
   it("is nothing at home with no machine connected", () => {
@@ -96,17 +108,7 @@ describe("machinePages", () => {
   });
 
   it("adds each page once there is something behind it, in the sidebar's order", () => {
-    expect(
-      machinePages({
-        drivable: true,
-        tunable: true,
-        logged: true,
-        configurable: true,
-        reachable: true,
-        framed: true,
-        dashboards: true,
-      }),
-    ).toEqual([
+    expect(machinePages(EVERYTHING)).toEqual([
       "timeline",
       "dashboards",
       "control",
@@ -134,6 +136,17 @@ describe("machinePages", () => {
     ]);
     expect(machinePages(NOTHING)).not.toContain("dashboards");
   });
+
+  it("should offer only the timeline and dashboards when the Viam pages are hidden", () => {
+    expect(machinePages({ ...EVERYTHING, viamPages: false })).toEqual([
+      "timeline",
+      "dashboards",
+    ]);
+    expect(machinePages({ ...EVERYTHING, viamPages: undefined })).toEqual([
+      "timeline",
+      "dashboards",
+    ]);
+  });
 });
 
 describe("shownPage", () => {
@@ -152,6 +165,20 @@ describe("shownPage", () => {
 
   it("shows the scene of a machine whose parts have frames", () => {
     expect(shownPage("scene", able({ framed: true }))).toBe("scene");
+  });
+
+  it("should fall back to the timeline for a Viam page while they are hidden", () => {
+    const hidden = { ...EVERYTHING, viamPages: false };
+    for (const page of [
+      "control",
+      "tuning",
+      "scene",
+      "logs",
+      "configure",
+      "connect",
+    ] as const)
+      expect(shownPage(page, hidden)).toBe("timeline");
+    expect(shownPage("dashboards", hidden)).toBe("dashboards");
   });
 });
 
