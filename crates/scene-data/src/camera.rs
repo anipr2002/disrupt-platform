@@ -5,17 +5,20 @@
 //! The camera model is the pinhole Foxglove's panel uses (and ROS's `image_geometry`
 //! before it): a pixel is turned into a direction through `K`, with the lens's distortion
 //! taken out by five rounds of the iteration OpenCV's `undistortPoints` makes, for the
-//! `plumb_bob` model (five coefficients) and `rational_polynomial` (eight). Each pixel is
-//! then put `distance` metres out, along its ray (`planarProjectionFactor` 0, the default:
+//! `plumb_bob` model (five coefficients) and `rational_polynomial` (eight). A fisheye lens,
+//! `kannala_brandt` or ROS's name for the same model, `equidistant` (OpenCV's `fisheye`:
+//! `k1`–`k4`), is undone as OpenCV's `fisheye::undistortPoints` does, by Newton's method on
+//! the angle from the axis; it sees past 90°, where a pixel has a ray but no place on a
+//! plane ahead, so there it stays on its ray. Each pixel is then put `distance` metres out, along its ray (`planarProjectionFactor` 0, the default:
 //! the picture lies on a sphere round the camera) or on the plane that far in front
 //! (`planarProjectionFactor` 1), or between the two. The frame is the optical one: x
 //! right, y down, z out of the lens.
 //!
 //! What it refuses is what Foxglove's model refuses: a size of zero, a distortion model
-//! other than those two, `K`, `R` or `P` of the wrong length, a focal length of zero in
-//! `P`, and binning or a region of interest, which it cannot place. Foxglove's newer
-//! releases add Kannala–Brandt and the other fisheye models; they are refused here, with
-//! their name, until they are added.
+//! other than those, `K`, `R` or `P` of the wrong length, a focal length of zero in `P`,
+//! and binning or a region of interest, which it cannot place. Foxglove also reads Project
+//! Aria's `fisheye62`; it is refused here, with its name, until the order Foxglove reads
+//! its coefficients in is known.
 
 use disrupt_clouds::Time;
 use disrupt_decode::Value;
@@ -74,7 +77,8 @@ pub struct Calibration {
     pub width: u32,
     /// The picture's height, in pixels.
     pub height: u32,
-    /// `plumb_bob`, `rational_polynomial`, or empty for none.
+    /// `plumb_bob`, `rational_polynomial`, `kannala_brandt`, `equidistant`, or empty for
+    /// none.
     pub distortion_model: String,
     /// The distortion coefficients, as many as were sent.
     pub d: Vec<f64>,
@@ -179,9 +183,19 @@ pub struct CameraModel {
     fy: f64,
     cx: f64,
     cy: f64,
-    /// `k1 k2 p1 p2 k3 k4 k5 k6`, zeros where fewer were sent.
+    /// `k1 k2 p1 p2 k3 k4 k5 k6` for a pinhole lens, `k1 k2 k3 k4` for a fisheye; zeros
+    /// where fewer were sent.
     d: [f64; 8],
+    fisheye: bool,
 }
+
+/// The distortion models read, and whether each is a fisheye's.
+const MODELS: [(&str, bool); 4] = [
+    ("plumb_bob", false),
+    ("rational_polynomial", false),
+    ("kannala_brandt", true),
+    ("equidistant", true),
+];
 
 impl CameraModel {
     /// The model of a calibration, or why it has none.
@@ -194,12 +208,16 @@ impl CameraModel {
             )));
         }
         let model = c.distortion_model.as_str();
-        if !model.is_empty() && model != "plumb_bob" && model != "rational_polynomial" {
-            return Err(SceneError::Invalid(format!(
-                "the distortion model \"{model}\" is not read yet; plumb_bob and \
-                 rational_polynomial are"
-            )));
-        }
+        let fisheye = match MODELS.iter().find(|(name, _)| *name == model) {
+            Some((_, fisheye)) => *fisheye,
+            None if model.is_empty() => false,
+            None => {
+                return Err(SceneError::Invalid(format!(
+                    "the distortion model \"{model}\" is not read yet; plumb_bob, \
+                     rational_polynomial, kannala_brandt and equidistant are"
+                )));
+            }
+        };
         for (name, values, lengths) in [
             ("K", &c.k, &[0usize, 9][..]),
             ("R", &c.r, &[0, 9][..]),
@@ -243,6 +261,7 @@ impl CameraModel {
             cx: k[2],
             cy: k[5],
             d,
+            fisheye,
         })
     }
 
@@ -252,17 +271,61 @@ impl CameraModel {
     }
 
     /// Where a pixel lies on the plane one metre in front of the camera, with the lens's
-    /// bending taken out.
+    /// bending taken out. A fisheye's pixel at or past 90° from the axis meets no such
+    /// plane, and is given its ray instead.
     pub fn plane(&self, u: f64, v: f64) -> [f64; 3] {
-        let (x, y) = self.undistort((u - self.cx) / self.fx, (v - self.cy) / self.fy);
-        [x, y, 1.0]
+        let (x0, y0) = ((u - self.cx) / self.fx, (v - self.cy) / self.fy);
+        if !self.fisheye {
+            let (x, y) = self.undistort(x0, y0);
+            return [x, y, 1.0];
+        }
+        let [x, y, z] = self.fisheye_ray(x0, y0);
+        if z <= 1e-9 {
+            [x, y, z]
+        } else {
+            [x / z, y / z, 1.0]
+        }
     }
 
     /// The unit direction a pixel looks along.
     pub fn ray(&self, u: f64, v: f64) -> [f64; 3] {
-        let [x, y, z] = self.plane(u, v);
-        let norm = (x * x + y * y + z * z).sqrt();
-        [x / norm, y / norm, z / norm]
+        let (x0, y0) = ((u - self.cx) / self.fx, (v - self.cy) / self.fy);
+        if self.fisheye {
+            return self.fisheye_ray(x0, y0);
+        }
+        let (x, y) = self.undistort(x0, y0);
+        let norm = (x * x + y * y + 1.0).sqrt();
+        [x / norm, y / norm, 1.0 / norm]
+    }
+
+    /// The unit direction of a point on a fisheye's distorted plane. Its distance from
+    /// the centre is the angle `θd` the lens shows for the true angle θ from the axis,
+    /// `θd = θ (1 + k1 θ² + k2 θ⁴ + k3 θ⁶ + k4 θ⁸)`, solved for θ by Newton's method as
+    /// OpenCV's `fisheye::undistortPoints` solves it, but run until the step is lost in
+    /// rounding and kept between 0 and 180°, so a lens that sees past 90° keeps its rays.
+    fn fisheye_ray(&self, x0: f64, y0: f64) -> [f64; 3] {
+        let [k1, k2, k3, k4, ..] = self.d;
+        let theta_d = (x0 * x0 + y0 * y0).sqrt();
+        if theta_d == 0.0 {
+            return [0.0, 0.0, 1.0];
+        }
+        let mut theta = theta_d.min(std::f64::consts::PI);
+        for _ in 0..20 {
+            let t2 = theta * theta;
+            let (t4, t6, t8) = (t2 * t2, t2 * t2 * t2, t2 * t2 * t2 * t2);
+            let slope = 1.0 + 3.0 * k1 * t2 + 5.0 * k2 * t4 + 7.0 * k3 * t6 + 9.0 * k4 * t8;
+            if slope <= 0.0 {
+                // The lens's curve has turned back: no angle further out shows nearer.
+                break;
+            }
+            let step = (theta * (1.0 + k1 * t2 + k2 * t4 + k3 * t6 + k4 * t8) - theta_d) / slope;
+            theta = (theta - step).clamp(0.0, std::f64::consts::PI);
+            if step.abs() < 1e-14 {
+                break;
+            }
+        }
+        let across = theta.sin() / theta_d;
+        [x0 * across, y0 * across, theta.cos()]
     }
 
     /// Where a pixel is put by `projection`.
@@ -493,6 +556,61 @@ mod tests {
         );
     }
 
+    /// `k1`–`k4` of a fisheye lens, as OpenCV's `fisheye::calibrate` gives them.
+    const FISHEYE: [f64; 4] = [-0.0347, 0.0058, -0.0021, 0.00031];
+
+    /// The reference points are OpenCV 4.12's `fisheye::undistortPoints` (ten rounds, to
+    /// 1e-8) of a 120° camera, from (320, 240) out to (100, 100), 86.5° off the axis;
+    /// `fisheye::distortPoints` gives each pixel back.
+    #[test]
+    fn plane_should_take_out_kannala_brandt_distortion_as_opencv_fisheye_does() {
+        for name in ["kannala_brandt", "equidistant"] {
+            let model = CameraModel::new(&camera(120.0, name, &FISHEYE)).expect("model");
+
+            close(model.plane(320.0, 240.0), [0.0, 0.0, 1.0]);
+            close(
+                model.plane(500.0, 300.0),
+                [1.7069231697083864, 0.5689743899027954, 1.0],
+            );
+            close(
+                model.plane(200.0, 160.0),
+                [-0.851070391071533, -0.5673802607143554, 1.0],
+            );
+            close(
+                model.plane(420.0, 400.0),
+                [0.9395370596608845, 1.5032592954574155, 1.0],
+            );
+            close(
+                model.plane(310.0, 90.0),
+                [-0.07301020639463604, -1.0951530959195406, 1.0],
+            );
+            let near_edge = model.plane(100.0, 100.0);
+            let opencv = [-13.951377114796239, -8.878149073052152];
+            // Out there a tenth of a millionth of a radian is 4e-6 on the plane.
+            assert!((near_edge[0] - opencv[0]).abs() < 1e-7, "{near_edge:?}");
+            assert!((near_edge[1] - opencv[1]).abs() < 1e-7, "{near_edge:?}");
+        }
+    }
+
+    #[test]
+    fn ray_should_look_past_90_degrees_through_a_fisheye() {
+        // An equidistant lens with no distortion: a pixel's distance from the centre, in
+        // focal lengths, is its angle from the axis.
+        let model = CameraModel::new(&camera(120.0, "equidistant", &[])).expect("model");
+        let fx = 640.0 / (2.0 * 60f64.to_radians().tan());
+        let angle = 100f64.to_radians();
+
+        let ray = model.ray(320.0 + angle * fx, 240.0);
+        close(ray, [angle.sin(), 0.0, angle.cos()]);
+        // Past 90° there is no plane ahead, so the pixel keeps its ray.
+        close(model.plane(320.0 + angle * fx, 240.0), ray);
+        let quarter = 45f64.to_radians();
+        close(
+            model.ray(320.0, 240.0 - quarter * fx),
+            [0.0, -quarter.sin(), quarter.cos()],
+        );
+    }
+
     #[test]
     fn place_should_put_a_pixel_along_its_ray_by_default_and_on_the_plane_when_planar() {
         let model = CameraModel::new(&camera(90.0, "", &[])).expect("model");
@@ -529,8 +647,8 @@ mod tests {
         let refused = |c: Calibration| CameraModel::new(&c).expect_err("refused").to_string();
         let mut zero = camera(60.0, "", &[]);
         zero.width = 0;
-        let mut fisheye = camera(60.0, "equidistant", &[]);
-        fisheye.d = vec![0.1; 4];
+        let mut fisheye = camera(60.0, "fisheye62", &[]);
+        fisheye.d = vec![0.1; 6];
         let mut short = camera(60.0, "", &[]);
         short.p.pop();
         let mut flat = camera(60.0, "", &[]);
@@ -539,7 +657,7 @@ mod tests {
         binned.binning = [2, 2];
 
         assert!(refused(zero).contains("0×480"));
-        assert!(refused(fisheye).contains("\"equidistant\""));
+        assert!(refused(fisheye).contains("\"fisheye62\""));
         assert!(refused(short).contains("`P` holds 11 numbers, not 12"));
         assert!(refused(flat).contains("focal length is zero"));
         assert!(refused(binned).contains("binning"));
