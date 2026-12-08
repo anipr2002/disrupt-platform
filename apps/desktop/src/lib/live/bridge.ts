@@ -274,6 +274,9 @@ const BRIDGE_REPLIES = new Set([
   "event_types",
   "source_launch",
   "source_export",
+  "video_export",
+  "video_export_stepped",
+  "video_export_frame",
 ]);
 
 /** Whether a reply's `type` is one about the source. */

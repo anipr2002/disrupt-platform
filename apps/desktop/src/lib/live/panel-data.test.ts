@@ -47,3 +47,43 @@ describe("clockNow", () => {
     expect(clockNow({ playback: past, at: 0 }, 1)).toBe(900n);
   });
 });
+
+describe("SourceSession's asks", () => {
+  const answering = () => {
+    let answer: (value: unknown) => void = () => {};
+    const link = {
+      sourceAsk: () =>
+        new Promise((resolve) => {
+          answer = (body) => resolve({ epoch: 0, body });
+        }),
+    } as unknown as DataLink;
+    return { link, answer: (body: unknown) => answer(body) };
+  };
+
+  it("should hold a panel's ask open until it is answered, for an export to wait on", async () => {
+    const { link, answer } = answering();
+    const session = new SourceSession(link);
+    const data = session.panel("plot-1");
+
+    const mark = performance.now();
+    const asked = data.ask("plot", {});
+    const whileAsked = session.asks.waitingFor(mark, mark);
+    answer("ok");
+    await asked;
+    const later = performance.now() + 1000;
+
+    expect(whileAsked).toEqual(["plot-1"]);
+    expect(session.asks.waitingFor(later, later)).toEqual([]);
+  });
+
+  it("should forget a panel once it has gone", () => {
+    const { link } = answering();
+    const session = new SourceSession(link);
+    const data = session.panel("image-1");
+    void data.ask("image", {});
+
+    data.dispose();
+
+    expect(session.asks.known()).toEqual([]);
+  });
+});

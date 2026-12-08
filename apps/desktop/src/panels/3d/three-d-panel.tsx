@@ -28,6 +28,7 @@ import {
   viewKey,
   zoomed,
 } from "@/lib/scene/view";
+import { redrawsWith } from "@/lib/video-export/redraw";
 import type { PanelProps, Topic } from "../context";
 import { decodeAnswer, type FrameEntry, type ThreeDAnswer } from "./answer";
 import {
@@ -358,7 +359,10 @@ export default function ThreeDPanel({ context }: PanelProps<ThreeDConfig>) {
       frame = requestAnimationFrame(draw);
     };
     frame = requestAnimationFrame(draw);
+    // A video export copies the canvas, whose buffer is not kept once shown.
+    const stopRedraws = redrawsWith(canvas, () => renderer.render());
     return () => {
+      stopRedraws();
       cancelAnimationFrame(frame);
       renderer.dispose();
       rendererRef.current = null;

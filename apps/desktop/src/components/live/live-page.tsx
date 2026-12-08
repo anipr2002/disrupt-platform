@@ -23,6 +23,7 @@ import { exportableTopics } from "@/lib/timeline/export";
 import { isEventKey, isExportKey, isTimelineKey } from "@/lib/timeline/keys";
 import { type RangeNs, rangeCopy } from "@/lib/timeline/range";
 import { type RangeActionId, rangeActions } from "@/lib/timeline/range-actions";
+import { VideoJob } from "@/lib/video-export/job";
 import { askAbout } from "@/lib/workbench/assistant-slice";
 import type { LiveCommand, LiveShown } from "@/lib/workbench/command-palette";
 import { isToggleListKey } from "@/lib/workbench/signal-list-toggle";
@@ -41,6 +42,7 @@ import { ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 import { ComparePopover } from "./compare-popover";
 import { LostBand, Unreached } from "./connection-state";
 import { ExportPopover } from "./export-popover";
+import { ExportVideoPopover } from "./export-video-popover";
 import { PlaybackBar } from "./playback-bar";
 import { PROBLEMS_ID, ProblemsPanel } from "./problems-panel";
 import { SourceStop } from "./source-stop";
@@ -361,9 +363,21 @@ export function LivePage({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mac, recording, openExport]);
-  // A range let go takes its export popover with it.
+  // ── Exporting the range as a video ──────────────────────────────────────────────
+  const [videoOpen, setVideoOpen] = useState(false);
+  // Kept by the page, so a video goes on while its popover is shut; the page gone, it
+  // is cancelled and leaves nothing behind.
+  const [videoJob] = useState(() => new VideoJob());
+  useEffect(() => () => videoJob.cancel(), [videoJob]);
+  const openVideo = useCallback(() => {
+    if (rangeRef.current) setVideoOpen(true);
+  }, []);
+  // A range let go takes its export popovers with it.
   useEffect(() => {
-    if (!hasRange) setExportOpen(false);
+    if (!hasRange) {
+      setExportOpen(false);
+      setVideoOpen(false);
+    }
   }, [hasRange]);
 
   /** Jumps to an event: the playhead to its start and the range to its stretch. */
@@ -489,12 +503,15 @@ export function LivePage({
         case "export":
           openExport();
           break;
+        case "video":
+          openVideo();
+          break;
         case "ask":
           askAboutRange();
           break;
       }
     },
-    [keepTimeline, markEvent, openExport, askAboutRange],
+    [keepTimeline, markEvent, openExport, openVideo, askAboutRange],
   );
 
   const dashboard = useRef<SourceDashboardHandle>(null);
@@ -615,6 +632,9 @@ export function LivePage({
           break;
         case "export-range":
           openExport();
+          break;
+        case "export-video":
+          openVideo();
           break;
         case "ask-range":
           askAboutRange();
@@ -911,6 +931,20 @@ export function LivePage({
                 endNs={status.playback.endNs}
                 paths={status.paths}
                 topics={ownTopics}
+              />
+            )}
+            {files && status.playback && (
+              <ExportVideoPopover
+                link={link}
+                session={session}
+                job={videoJob}
+                open={videoOpen && hasRange}
+                onOpenChange={setVideoOpen}
+                anchor={rangeElementRef}
+                rangeRef={rangeRef}
+                startNs={status.playback.startNs}
+                endNs={status.playback.endNs}
+                paths={status.paths}
               />
             )}
           </div>

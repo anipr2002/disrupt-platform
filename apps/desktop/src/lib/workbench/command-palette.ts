@@ -60,6 +60,7 @@ export type LiveCommand =
   | { kind: "toggle-problems" }
   | { kind: "play-pause" }
   | { kind: "export-range" }
+  | { kind: "export-video" }
   | { kind: "ask-range" }
   | { kind: "stop" }
   | { kind: "close" };
@@ -289,6 +290,12 @@ function liveActions(state: PaletteState): PaletteItem[] {
           shortcut: mac ? "⇧⌘E" : "Ctrl+Shift+E",
           keywords: "trim save copy mcap file download topics",
         },
+      ),
+      action(
+        "live-export-video",
+        "Export the range as a video",
+        does({ kind: "export-video" }),
+        { keywords: "mp4 gif movie record screen dashboard clip share" },
       ),
     );
   if (live.connected && live.hasRange)

@@ -62,6 +62,12 @@ import {
   readExport,
   type WireExport,
 } from "../timeline/export";
+import { frameMessage, type VideoFormat } from "../video-export/frames";
+import {
+  readVideoExport,
+  type VideoExportState,
+  type WireVideoExport,
+} from "../video-export/state";
 import { decodeAnswer, isAnswer } from "./answer";
 import {
   type Board,
@@ -2887,6 +2893,87 @@ export class DataLink {
       type: "source_export_cancel",
     })) as unknown as { export: WireExport };
     return readExport(reply.export);
+  }
+
+  /**
+   * Starts a video of the recording open: `frames` frames of `width` × `height` at
+   * `fps`, written to `path`, each drawn by this window and sent with
+   * `sendVideoFrame`. Answered at once; an MP4 then fetches Cisco's library if it must.
+   */
+  async startVideoExport(start: {
+    path: string;
+    format: VideoFormat;
+    width: number;
+    height: number;
+    fps: number;
+    frames: number;
+    replace: boolean;
+  }): Promise<VideoExportState> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "video_export",
+      ...start,
+    })) as unknown as { export: WireVideoExport };
+    return readVideoExport(reply.export);
+  }
+
+  /**
+   * Steps the recording open to `atNs`, paused, answered once every panel's processor
+   * has taken the messages up to it; with the playback and the source's epoch then.
+   */
+  async stepVideoExport(
+    atNs: bigint,
+  ): Promise<{ playback: Playback; epoch: number }> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type: "video_export_step",
+      at_ns: atNs.toString(),
+    })) as unknown as WirePlaybackReply;
+    return { playback: readPlayback(reply.playback), epoch: reply.epoch };
+  }
+
+  /** Sends frame `index`'s RGBA pixels; answered once it is encoded. */
+  sendVideoFrame(
+    index: number,
+    pixels: Uint8ClampedArray | Uint8Array,
+  ): Promise<VideoExportState> {
+    return new Promise((resolve, reject) => {
+      if (this.socket.readyState !== WebSocket.OPEN) {
+        reject(new Error("data link is not open"));
+        return;
+      }
+      const id = this.takeId();
+      this.bridgeReplies.set(id, {
+        resolve: (reply) =>
+          resolve(
+            readVideoExport(
+              (reply as unknown as { export: WireVideoExport }).export,
+            ),
+          ),
+        reject,
+      });
+      this.socket.send(frameMessage(id, index, pixels));
+    });
+  }
+
+  /** Ends the video once every frame sent is encoded; answered when it is written. */
+  async finishVideoExport(): Promise<VideoExportState> {
+    return this.videoExportReply("video_export_finish");
+  }
+
+  /** How the video export under way, or the last one, stands. */
+  async videoExportState(): Promise<VideoExportState> {
+    return this.videoExportReply("video_export_state");
+  }
+
+  /** Cancels the video export under way; answered once nothing is left of it. */
+  async cancelVideoExport(): Promise<VideoExportState> {
+    return this.videoExportReply("video_export_cancel");
+  }
+
+  private async videoExportReply(type: string): Promise<VideoExportState> {
+    const reply = (await this.request(this.bridgeReplies, {
+      type,
+    })) as unknown as { export: WireVideoExport };
+    return readVideoExport(reply.export);
   }
 
   /** Publishes one message, written as JSON with its type's field names. */

@@ -951,6 +951,22 @@ describe("the live page's items", () => {
     ]).toEqual(["⇧⌘E", "Ctrl+Shift+E"]);
   });
 
+  it("offers to export a recording's range as a video only while one is chosen", () => {
+    const exporting = (change: Partial<LiveShown>) =>
+      items({ files: true, playing: false, ...change }).find(
+        (item) => item.id === "action:live-export-video",
+      );
+
+    expect(exporting({ hasRange: false })).toBeUndefined();
+    expect(exporting({ files: false, playing: null, hasRange: true })).toBe(
+      undefined,
+    );
+    expect(exporting({ hasRange: true })?.command).toEqual({
+      kind: "live",
+      does: { kind: "export-video" },
+    });
+  });
+
   it("offers to ask the assistant about the range of a recording or a live source while one is chosen", () => {
     const asking = (change: Partial<LiveShown>) =>
       items(change).find((item) => item.id === "action:live-ask-range");

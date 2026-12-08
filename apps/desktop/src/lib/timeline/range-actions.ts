@@ -6,7 +6,13 @@
  */
 
 /** Each thing a range's menu can do. */
-export type RangeActionId = "zoom" | "copy" | "event" | "export" | "ask";
+export type RangeActionId =
+  | "zoom"
+  | "copy"
+  | "event"
+  | "export"
+  | "video"
+  | "ask";
 
 /** One line of the menu. */
 export interface RangeAction {
@@ -18,7 +24,10 @@ export interface RangeAction {
 
 /** What the source open allows to be done with its range. */
 export interface RangeAllows {
-  /** A recording, whose events are kept beside it and which can be exported. */
+  /**
+   * A recording, whose events are kept beside it and which can be exported, to a file
+   * or as a video.
+   */
   recording: boolean;
   /** Whether there is an assistant to ask, and a name to tell it the source by. */
   assistant: boolean;
@@ -46,6 +55,8 @@ export function rangeActions(allows: RangeAllows, mac: boolean): RangeAction[] {
         label: "Export it to a new file",
         shortcut: mac ? "⇧⌘E" : "Ctrl+Shift+E",
       },
+      // As the dashboard draws it; from the palette by keyboard.
+      { id: "video", label: "Export it as a video" },
     );
   if (allows.assistant)
     actions.push({ id: "ask", label: "Ask the assistant about it" });

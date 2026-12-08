@@ -25,6 +25,7 @@
  */
 
 import type { DataLink } from "@/lib/datalink/client";
+import { AskLedger } from "../video-export/settle";
 import type { Playback, SourceKind, SourceStatus } from "./bridge";
 
 /** A panel's own data, from the source through Rust. */
@@ -88,6 +89,9 @@ export class SourceSession {
   private readonly momentListeners = new Set<() => void>();
   private kind: SourceKind | null = null;
   private clock: Clock | null = null;
+
+  /** Every panel's asks, open and answered, for a video export to wait on. */
+  readonly asks = new AskLedger();
 
   constructor(private readonly link: DataLink) {}
 
@@ -181,9 +185,14 @@ export class SourceSession {
         });
       },
       async ask<T>(processor: string, body: unknown): Promise<T | ArrayBuffer> {
-        const answer = await link.sourceAsk(id, processor, body);
-        session.noteEpoch(answer.epoch);
-        return answer.body as T | ArrayBuffer;
+        const answered = session.asks.begin(id);
+        try {
+          const answer = await link.sourceAsk(id, processor, body);
+          session.noteEpoch(answer.epoch);
+          return answer.body as T | ArrayBuffer;
+        } finally {
+          answered();
+        }
       },
       get epoch() {
         return session.epoch;
@@ -194,6 +203,7 @@ export class SourceSession {
       dispose() {
         if (disposed) return;
         disposed = true;
+        session.asks.forget(id);
         if (said !== "[]") link.sourceWant(id, []).catch(() => {});
       },
     };

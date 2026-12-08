@@ -431,9 +431,12 @@ impl Start {
             "gif" => Format::Gif,
             other => return Err(format!("`{other}` is not a format: `mp4` or `gif`")),
         };
+        // A palette per frame unless one for the file is asked for: a dashboard's
+        // colours change over a range (a camera's picture, a plot's new line), and a
+        // palette made from the first frame has none of those that come later.
         let palette = match self.palette.as_deref() {
-            None | Some("global") => Palette::Global,
-            Some("per_frame") => Palette::PerFrame,
+            None | Some("per_frame") => Palette::PerFrame,
+            Some("global") => Palette::Global,
             Some(other) => {
                 return Err(format!(
                     "`{other}` is not a palette: `global` or `per_frame`"

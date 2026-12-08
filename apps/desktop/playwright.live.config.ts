@@ -60,6 +60,8 @@ export default defineConfig({
         // The assistant asked about a slice of the timeline is a stand-in for Claude Code.
         DISRUPT_CLAUDE: "e2e/fixtures/fake-claude.sh",
         DISRUPT_EVENTS: process.env.DISRUPT_E2E_LIVE_EVENTS,
+        // Cisco's H.264 library for video export, fetched once and kept between runs.
+        DISRUPT_CODECS: path.join(__dirname, "../../target/e2e-codecs"),
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

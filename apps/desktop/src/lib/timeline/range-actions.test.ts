@@ -5,11 +5,18 @@ const ids = (recording: boolean, assistant: boolean) =>
   rangeActions({ recording, assistant }, true).map((a) => a.id);
 
 describe("rangeActions", () => {
-  it("should offer a recording's range every action, asking the assistant next to export", () => {
-    expect(ids(true, true)).toEqual(["zoom", "copy", "event", "export", "ask"]);
+  it("should offer a recording's range every action, asking the assistant after the exports", () => {
+    expect(ids(true, true)).toEqual([
+      "zoom",
+      "copy",
+      "event",
+      "export",
+      "video",
+      "ask",
+    ]);
   });
 
-  it("should offer a live source's range no event or export, which need a recording", () => {
+  it("should offer a live source's range no event or export of either kind, which need a recording", () => {
     expect(ids(false, true)).toEqual(["zoom", "copy", "ask"]);
   });
 

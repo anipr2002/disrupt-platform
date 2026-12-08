@@ -17,7 +17,7 @@
 //!    and drawn, and nothing is still being asked: a barrier over the panels' own
 //!    questions (`settle.ts`), so no panel needs to know it is being filmed.
 //! 3. **Composing.** The dashboard's element is painted into one canvas at the export's
-//!    size (`compose.ts`): each canvas (2D and WebGL alike) copied at its place, and
+//!    size (`paint.ts`, with WebGL canvases drawn again just before, `redraw.ts`): each canvas (2D and WebGL alike) copied at its place, and
 //!    the DOM around and inside the panels (titles, text, borders, backgrounds) painted
 //!    from its computed styles. WebKit's own snapshot of the page was ruled out: Tauri
 //!    gives no portable one, WKWebView's `takeSnapshot` and WebKitGTK's `get_snapshot`
