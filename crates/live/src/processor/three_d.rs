@@ -2337,7 +2337,7 @@ mod tests {
         let (_feed, three_d) = cameras();
         let mut fisheye = calibration(2.0);
         let mut value: Json = serde_json::from_slice(&fisheye.data).expect("JSON");
-        value["distortion_model"] = json!("equidistant");
+        value["distortion_model"] = json!("fisheye62");
         fisheye.data = value.to_string().into_bytes().into();
         three_d.take(&[fisheye]);
 
@@ -2347,7 +2347,7 @@ mod tests {
         );
 
         let problems = head["topics"][1]["problems"].to_string();
-        assert!(problems.contains("equidistant"), "{problems}");
+        assert!(problems.contains("fisheye62"), "{problems}");
     }
 
     #[test]

@@ -9,11 +9,15 @@ export type PanelMotion = "slide" | "instant";
 
 /**
  * The narrowest the page beside a side panel may become before the panel floats over
- * it instead of pushing it aside: a plot or a camera readable, and a source's bar
- * whole, whose controls need about 600 px once their words have given way
- * (`live-page.tsx`).
+ * it instead of pushing it aside: about one plot or one camera, readable.
  */
-export const LEAST_MAIN_PX = 640;
+export const LEAST_MAIN_PX = 480;
+
+/**
+ * The same for a panel as tall as the window, which narrows the page's bar too: a
+ * source's bar needs about 600 px once its words have given way (`live-page.tsx`).
+ */
+export const LEAST_BESIDE_BAR_PX = 640;
 
 interface Props {
   /** Names the panel in tests, as `data-panel`. */
@@ -40,6 +44,8 @@ interface Props {
    * the bar and the Stop in it. Left out, it starts at the top of its row.
    */
   floatBelow?: string;
+  /** The narrowest the page beside it may become before it floats. */
+  leastMain?: number;
   /**
    * How it opens with the pointer. "cover" (the default): the width and the contents
    * move together in 200 ms. "column": the assistant's, from the owner's Serena
@@ -82,6 +88,7 @@ export function SidePanel({
   width,
   onDisplaced,
   floatBelow = "top-0",
+  leastMain = LEAST_MAIN_PX,
   reveal = "cover",
   children,
 }: Props) {
@@ -103,7 +110,7 @@ export function SidePanel({
         if (child instanceof HTMLElement && child.dataset.panel)
           others += child.getBoundingClientRect().width;
       }
-      setFloating(row.clientWidth - others - px < LEAST_MAIN_PX);
+      setFloating(row.clientWidth - others - px < leastMain);
     };
     decide();
     const watcher = new ResizeObserver(decide);
@@ -116,7 +123,7 @@ export function SidePanel({
       )
         watcher.observe(child);
     return () => watcher.disconnect();
-  }, [px, side]);
+  }, [px, side, leastMain]);
 
   const displaced = useRef(onDisplaced);
   displaced.current = onDisplaced;

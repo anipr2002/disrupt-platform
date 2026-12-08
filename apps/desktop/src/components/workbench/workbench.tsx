@@ -111,7 +111,11 @@ import { AskSparkleIcon } from "../icons/ask-sparkle";
 import { SquareListIcon } from "../icons/bulk/square-list";
 import { FileDrop } from "../live/file-drop";
 import { ScenePage } from "../scene/scene-page";
-import { type PanelMotion, SidePanel } from "../ui/side-panel";
+import {
+  LEAST_BESIDE_BAR_PX,
+  type PanelMotion,
+  SidePanel,
+} from "../ui/side-panel";
 import { FOCUS, ICON_BUTTON, PILL_BUTTON } from "../ui/styles";
 import { AgentRequests } from "./agent-requests";
 import { AgentsPage } from "./agents-page";
@@ -1340,8 +1344,10 @@ export function Workbench() {
           motion={assistantMotion}
           side="right"
           width="w-95"
-          // Every page's bar is h-11, the live page's with Stop in it.
+          // Every page's bar is h-11, the live page's with Stop in it; the bar keeps
+          // the room its controls need.
           floatBelow="top-11"
+          leastMain={LEAST_BESIDE_BAR_PX}
           reveal="column"
         >
           <AssistantPanel
