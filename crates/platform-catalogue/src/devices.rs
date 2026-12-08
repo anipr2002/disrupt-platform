@@ -1,7 +1,6 @@
 //! Devices: what recordings come from.
 
-use rusqlite::{OptionalExtension, Row, params};
-
+use crate::db::{Row, Sql, values};
 use crate::{Catalogue, CatalogueError, fresh_id, stored, unstored};
 
 /// A device as the catalogue keeps it.
@@ -66,13 +65,13 @@ pub fn valid_device_name(name: &str) -> Option<String> {
     None
 }
 
-fn device_of(row: &Row<'_>) -> rusqlite::Result<DeviceRow> {
+fn device_of(row: &Row) -> Result<DeviceRow, CatalogueError> {
     Ok(DeviceRow {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        properties: row.get(2)?,
-        created_at: unstored(row.get(3)?),
-        updated_at: unstored(row.get(4)?),
+        id: row.text(0)?,
+        name: row.text(1)?,
+        properties: row.text(2)?,
+        created_at: unstored(row.int(3)?),
+        updated_at: unstored(row.int(4)?),
     })
 }
 
@@ -114,51 +113,47 @@ impl Catalogue {
             created_at: now,
             updated_at: now,
         };
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO devices (id, name, properties, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![row.id, row.name, row.properties, stored(now)?],
-        )?;
-        crate::audit::write(
-            &tx,
-            actor,
-            crate::action::DEVICE_ADD,
-            Some(&row.id),
-            Some(&serde_json::json!({ "name": row.name })),
-        )?;
-        tx.commit()?;
+        self.db.transaction(|tx| {
+            tx.run(
+                "INSERT INTO devices (id, name, properties, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                &values![&row.id, &row.name, &row.properties, stored(now)?],
+            )?;
+            crate::audit::write(
+                tx,
+                actor,
+                crate::action::DEVICE_ADD,
+                Some(&row.id),
+                Some(&serde_json::json!({ "name": row.name })),
+            )
+        })?;
         Ok(row)
     }
 
     /// The device with this ID or, failing that, this name.
     pub fn device(&self, name_or_id: &str) -> Result<Option<DeviceRow>, CatalogueError> {
-        Ok(self
-            .db
-            .query_row(
+        self.db
+            .row(
                 &format!(
-                    "SELECT {DEVICE_COLUMNS} FROM devices WHERE id = ?1 \
-                     UNION ALL SELECT {DEVICE_COLUMNS} FROM devices WHERE name = ?1 LIMIT 1"
+                    "SELECT {DEVICE_COLUMNS} FROM devices WHERE id = ?1 OR name = ?1 \
+                     ORDER BY CASE WHEN id = ?1 THEN 0 ELSE 1 END LIMIT 1"
                 ),
-                params![name_or_id],
-                device_of,
-            )
-            .optional()?)
+                &values![name_or_id],
+            )?
+            .as_ref()
+            .map(device_of)
+            .transpose()
     }
 
     /// The device with this name, added with no properties if there is none, as an upload
     /// naming a new device adds it.
     /// `actor` is who is asking, for the audit log should it be added.
     pub fn device_named(&self, name: &str, actor: &str) -> Result<DeviceRow, CatalogueError> {
-        if let Some(device) = self
-            .db
-            .query_row(
-                &format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE name = ?1"),
-                params![name],
-                device_of,
-            )
-            .optional()?
-        {
-            return Ok(device);
+        if let Some(row) = self.db.row(
+            &format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE name = ?1"),
+            &values![name],
+        )? {
+            return device_of(&row);
         }
         self.add_device(
             &NewDevice {
@@ -171,11 +166,14 @@ impl Catalogue {
 
     /// Every device, by name.
     pub fn devices(&self) -> Result<Vec<DeviceRow>, CatalogueError> {
-        let mut statement = self.db.prepare_cached(&format!(
-            "SELECT {DEVICE_COLUMNS} FROM devices ORDER BY name"
-        ))?;
-        let rows = statement.query_map([], device_of)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.db
+            .rows(
+                &format!("SELECT {DEVICE_COLUMNS} FROM devices ORDER BY name"),
+                &[],
+            )?
+            .iter()
+            .map(device_of)
+            .collect()
     }
 }
 

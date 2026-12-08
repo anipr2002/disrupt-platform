@@ -2,9 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::types::Value;
-use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
-
+use crate::db::{Row, Sql, Value, values};
 use crate::devices::{DeviceFilter, now_ns};
 use crate::{Catalogue, CatalogueError, random, stored, stored_len, unstored};
 
@@ -311,25 +309,26 @@ fn digest(name: &str, encoding: &str, data: &[u8]) -> i64 {
 }
 
 /// The ID of `schema` among those kept, keeping it if it is not yet.
-fn keep_schema(tx: &Transaction<'_>, schema: &SchemaEntry) -> Result<i64, CatalogueError> {
+fn keep_schema(tx: &dyn Sql, schema: &SchemaEntry) -> Result<i64, CatalogueError> {
     let digest = digest(&schema.name, &schema.encoding, &schema.data);
-    let mut same = tx.prepare_cached(
+    let found = values![
+        digest,
+        schema.name.as_str(),
+        schema.encoding.as_str(),
+        schema.data.as_slice()
+    ];
+    if let Some(row) = tx.row(
         "SELECT id FROM schemas WHERE digest = ?1 AND name = ?2 AND encoding = ?3 AND data = ?4",
-    )?;
-    if let Some(id) = same
-        .query_row(
-            params![digest, schema.name, schema.encoding, schema.data],
-            |row| row.get(0),
-        )
-        .optional()?
-    {
-        return Ok(id);
+        &found,
+    )? {
+        return row.int(0);
     }
-    tx.execute(
-        "INSERT INTO schemas (digest, name, encoding, data) VALUES (?1, ?2, ?3, ?4)",
-        params![digest, schema.name, schema.encoding, schema.data],
-    )?;
-    Ok(tx.last_insert_rowid())
+    tx.row(
+        "INSERT INTO schemas (digest, name, encoding, data) VALUES (?1, ?2, ?3, ?4) RETURNING id",
+        &found,
+    )?
+    .ok_or_else(|| CatalogueError::Database("a schema kept gave no ID".into()))?
+    .int(0)
 }
 
 /// Where each channel's message index is, packed as the `chunks` table keeps it.
@@ -360,22 +359,22 @@ fn unpack(bytes: &[u8]) -> BTreeMap<u16, u64> {
 const RECORDING_COLUMNS: &str = "r.id, r.key, r.path, r.object, r.size, r.device_id, d.name, \
      r.created_at, r.imported_at, r.start_time, r.end_time, r.message_count, r.indexes";
 
-fn recording_of(row: &Row<'_>) -> rusqlite::Result<RecordingRow> {
-    let device_id: Option<String> = row.get(5)?;
-    let device_name: Option<String> = row.get(6)?;
+fn recording_of(row: &Row) -> Result<RecordingRow, CatalogueError> {
+    let device_id = row.maybe_text(5)?;
+    let device_name = row.maybe_text(6)?;
     Ok(RecordingRow {
-        id: row.get(0)?,
-        key: row.get(1)?,
-        path: row.get(2)?,
-        object: row.get(3)?,
-        size: unstored(row.get(4)?),
+        id: row.text(0)?,
+        key: row.maybe_text(1)?,
+        path: row.text(2)?,
+        object: row.text(3)?,
+        size: unstored(row.int(4)?),
         device: device_id.zip(device_name),
-        created_at: unstored(row.get(7)?),
-        imported_at: unstored(row.get(8)?),
-        start: unstored(row.get(9)?),
-        end: unstored(row.get(10)?),
-        message_count: unstored(row.get(11)?),
-        indexes: row.get(12)?,
+        created_at: unstored(row.int(7)?),
+        imported_at: unstored(row.int(8)?),
+        start: unstored(row.int(9)?),
+        end: unstored(row.int(10)?),
+        message_count: unstored(row.int(11)?),
+        indexes: row.maybe_text(12)?,
     })
 }
 
@@ -403,11 +402,11 @@ fn time_conditions(
     values: &mut Vec<Value>,
 ) -> Result<(), CatalogueError> {
     if let Some(start) = start {
-        values.push(Value::Integer(stored(start)?));
+        values.push(Value::Int(stored(start)?));
         conditions.push(format!("r.end_time >= ?{}", values.len()));
     }
     if let Some(end) = end {
-        values.push(Value::Integer(stored(end)?));
+        values.push(Value::Int(stored(end)?));
         conditions.push(format!("r.start_time <= ?{}", values.len()));
     }
     Ok(())
@@ -421,9 +420,26 @@ fn where_clause(conditions: &[String]) -> String {
     }
 }
 
+/// The recording with this key or, failing that, this ID, read through `db`.
+fn recording_in(db: &dyn Sql, key_or_id: &str) -> Result<Option<RecordingRow>, CatalogueError> {
+    db.row(
+        &format!(
+            "SELECT {RECORDING_COLUMNS} FROM recordings r \
+             LEFT JOIN devices d ON d.id = r.device_id \
+             WHERE r.key = ?1 OR r.id = ?1 \
+             ORDER BY CASE WHEN r.key = ?1 THEN 0 ELSE 1 END LIMIT 1"
+        ),
+        &values![key_or_id],
+    )?
+    .as_ref()
+    .map(recording_of)
+    .transpose()
+}
+
 impl Catalogue {
     /// Announces a file to come: a link token for it, which [`Catalogue::upload`] finds
-    /// again. A key already taken by a recording is refused.
+    /// again. A key already taken by a recording is refused. `actor` is who announced it,
+    /// for the audit log when it arrives.
     pub fn add_upload(
         &self,
         filename: &str,
@@ -448,35 +464,44 @@ impl Catalogue {
             key: key.map(str::to_owned),
             actor: actor.to_owned(),
         };
-        self.db.execute(
-            "INSERT INTO uploads (token, filename, device_id, key, created_at, actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![upload.token, upload.filename, upload.device_id, upload.key, stored(now_ns())?, upload.actor],
+        self.db.run(
+            "INSERT INTO uploads (token, filename, device_id, key, created_at, actor) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            &values![
+                &upload.token,
+                &upload.filename,
+                upload.device_id.clone(),
+                upload.key.clone(),
+                stored(now_ns())?,
+                &upload.actor,
+            ],
         )?;
         Ok(upload)
     }
 
     /// The upload whose link holds `token`, if it has not been used.
     pub fn upload(&self, token: &str) -> Result<Option<UploadRow>, CatalogueError> {
-        Ok(self
-            .db
-            .query_row(
-                "SELECT token, filename, device_id, key, COALESCE(actor, 'local') FROM uploads WHERE token = ?1",
-                params![token],
-                |row| {
-                    Ok(UploadRow {
-                        token: row.get(0)?,
-                        filename: row.get(1)?,
-                        device_id: row.get(2)?,
-                        key: row.get(3)?,
-                        actor: row.get(4)?,
-                    })
-                },
-            )
-            .optional()?)
+        self.db
+            .row(
+                "SELECT token, filename, device_id, key, COALESCE(actor, 'local') \
+                 FROM uploads WHERE token = ?1",
+                &values![token],
+            )?
+            .map(|row| {
+                Ok(UploadRow {
+                    token: row.text(0)?,
+                    filename: row.text(1)?,
+                    device_id: row.maybe_text(2)?,
+                    key: row.maybe_text(3)?,
+                    actor: row.text(4)?,
+                })
+            })
+            .transpose()
     }
 
     /// Adds a recording with its index, and lets go of the upload it came from, all at
     /// once: either all of it is kept, or none. A key another recording has is refused.
+    /// `actor` is who added it, for the audit log.
     pub fn add_recording(
         &mut self,
         recording: &NewRecording,
@@ -484,149 +509,131 @@ impl Catalogue {
         actor: &str,
     ) -> Result<RecordingRow, CatalogueError> {
         let index = &recording.index;
-        let tx = self.db.transaction()?;
-        if let Some(key) = &recording.key {
-            let taken: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM recordings WHERE key = ?1",
-                    params![key],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if taken.is_some() {
+        self.db.transaction(|tx| {
+            if let Some(key) = &recording.key
+                && tx
+                    .row("SELECT id FROM recordings WHERE key = ?1", &values![key])?
+                    .is_some()
+            {
                 return Err(CatalogueError::Conflict(format!(
                     "a recording was already uploaded with the key `{key}`"
                 )));
             }
-        }
-        tx.execute(
-            "INSERT INTO recordings (id, key, path, object, size, device_id, created_at, \
-             imported_at, start_time, end_time, message_count, indexes) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                recording.id,
-                recording.key,
-                recording.path,
-                recording.object,
-                stored_len(recording.size)?,
-                recording.device_id,
-                stored(recording.created_at)?,
-                stored(now_ns())?,
-                stored(index.start)?,
-                stored(index.end)?,
-                stored_len(index.message_count)?,
-                recording.indexes,
-            ],
-        )?;
-        let mut schema_rows = BTreeMap::new();
-        for schema in &index.schemas {
-            schema_rows.insert(schema.id, keep_schema(&tx, schema)?);
-        }
-        {
-            let mut channel = tx.prepare_cached(
-                "INSERT INTO channels (recording_id, id, topic, message_encoding, schema_id, \
-                 metadata, message_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            tx.run(
+                "INSERT INTO recordings (id, key, path, object, size, device_id, created_at, \
+                 imported_at, start_time, end_time, message_count, indexes) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                &values![
+                    &recording.id,
+                    recording.key.clone(),
+                    &recording.path,
+                    &recording.object,
+                    stored_len(recording.size)?,
+                    recording.device_id.clone(),
+                    stored(recording.created_at)?,
+                    stored(now_ns())?,
+                    stored(index.start)?,
+                    stored(index.end)?,
+                    stored_len(index.message_count)?,
+                    recording.indexes.clone(),
+                ],
             )?;
+            let mut schema_rows = BTreeMap::new();
+            for schema in &index.schemas {
+                schema_rows.insert(schema.id, keep_schema(tx, schema)?);
+            }
             for entry in &index.channels {
                 let metadata = serde_json::to_string(&entry.metadata)
                     .map_err(|e| CatalogueError::Invalid(e.to_string()))?;
                 let count = entry.message_count.map(stored_len).transpose()?;
-                channel.execute(params![
-                    recording.id,
-                    entry.id,
-                    entry.topic,
-                    entry.message_encoding,
-                    entry.schema_id.and_then(|id| schema_rows.get(&id)),
-                    metadata,
-                    count,
-                ])?;
+                tx.run(
+                    "INSERT INTO channels (recording_id, id, topic, message_encoding, schema_id, \
+                     metadata, message_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    &values![
+                        &recording.id,
+                        i64::from(entry.id),
+                        &entry.topic,
+                        &entry.message_encoding,
+                        entry.schema_id.and_then(|id| schema_rows.get(&id).copied()),
+                        metadata,
+                        count,
+                    ],
+                )?;
             }
-            let mut chunk = tx.prepare_cached(
-                "INSERT INTO chunks (recording_id, record_offset, record_length, \
-                 message_start_time, message_end_time, compression, compressed_size, \
-                 uncompressed_size, message_indexes, message_index_length) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )?;
             for entry in &index.chunks {
-                chunk.execute(params![
-                    recording.id,
-                    stored_len(entry.offset)?,
-                    stored_len(entry.length)?,
-                    stored(entry.message_start_time)?,
-                    stored(entry.message_end_time)?,
-                    entry.compression,
-                    stored_len(entry.compressed_size)?,
-                    stored_len(entry.uncompressed_size)?,
-                    pack(&entry.message_indexes),
-                    stored_len(entry.message_index_length)?,
-                ])?;
+                tx.run(
+                    "INSERT INTO chunks (recording_id, record_offset, record_length, \
+                     message_start_time, message_end_time, compression, compressed_size, \
+                     uncompressed_size, message_indexes, message_index_length) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    &values![
+                        &recording.id,
+                        stored_len(entry.offset)?,
+                        stored_len(entry.length)?,
+                        stored(entry.message_start_time)?,
+                        stored(entry.message_end_time)?,
+                        &entry.compression,
+                        stored_len(entry.compressed_size)?,
+                        stored_len(entry.uncompressed_size)?,
+                        pack(&entry.message_indexes),
+                        stored_len(entry.message_index_length)?,
+                    ],
+                )?;
             }
-            let mut attachment = tx.prepare_cached(
-                "INSERT INTO attachments (recording_id, record_offset, record_length, log_time, \
-                 create_time, data_size, name, media_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
             for entry in &index.attachments {
-                attachment.execute(params![
-                    recording.id,
-                    stored_len(entry.offset)?,
-                    stored_len(entry.length)?,
-                    stored(entry.log_time)?,
-                    stored(entry.create_time)?,
-                    stored_len(entry.data_size)?,
-                    entry.name,
-                    entry.media_type,
-                ])?;
+                tx.run(
+                    "INSERT INTO attachments (recording_id, record_offset, record_length, \
+                     log_time, create_time, data_size, name, media_type) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    &values![
+                        &recording.id,
+                        stored_len(entry.offset)?,
+                        stored_len(entry.length)?,
+                        stored(entry.log_time)?,
+                        stored(entry.create_time)?,
+                        stored_len(entry.data_size)?,
+                        &entry.name,
+                        &entry.media_type,
+                    ],
+                )?;
             }
-            let mut metadata = tx.prepare_cached(
-                "INSERT INTO metadata (recording_id, record_offset, record_length, name) \
-                 VALUES (?1, ?2, ?3, ?4)",
-            )?;
             for entry in &index.metadata {
-                metadata.execute(params![
-                    recording.id,
-                    stored_len(entry.offset)?,
-                    stored_len(entry.length)?,
-                    entry.name,
-                ])?;
+                tx.run(
+                    "INSERT INTO metadata (recording_id, record_offset, record_length, name) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    &values![
+                        &recording.id,
+                        stored_len(entry.offset)?,
+                        stored_len(entry.length)?,
+                        &entry.name,
+                    ],
+                )?;
             }
-        }
-        if let Some(token) = upload {
-            tx.execute("DELETE FROM uploads WHERE token = ?1", params![token])?;
-        }
-        crate::audit::write(
-            &tx,
-            actor,
-            crate::action::RECORDING_ADD,
-            Some(&recording.id),
-            Some(&serde_json::json!({
-                "path": recording.path,
-                "size": recording.size,
-                "deviceId": recording.device_id,
-                "key": recording.key,
-            })),
-        )?;
-        tx.commit()?;
-        self.recording(&recording.id)?
-            .ok_or_else(|| CatalogueError::NotFound {
+            if let Some(token) = upload {
+                tx.run("DELETE FROM uploads WHERE token = ?1", &values![token])?;
+            }
+            crate::audit::write(
+                tx,
+                actor,
+                crate::action::RECORDING_ADD,
+                Some(&recording.id),
+                Some(&serde_json::json!({
+                    "path": recording.path,
+                    "size": recording.size,
+                    "deviceId": recording.device_id,
+                    "key": recording.key,
+                })),
+            )?;
+            recording_in(tx, &recording.id)?.ok_or_else(|| CatalogueError::NotFound {
                 what: "recording",
                 name: recording.id.clone(),
             })
+        })
     }
 
     /// The recording with this key or, failing that, this ID.
     pub fn recording(&self, key_or_id: &str) -> Result<Option<RecordingRow>, CatalogueError> {
-        Ok(self
-            .db
-            .query_row(
-                &format!(
-                    "SELECT {RECORDING_COLUMNS} FROM recordings r \
-                     LEFT JOIN devices d ON d.id = r.device_id \
-                     WHERE r.key = ?1 OR r.id = ?1 ORDER BY r.key = ?1 DESC LIMIT 1"
-                ),
-                params![key_or_id],
-                recording_of,
-            )
-            .optional()?)
+        recording_in(&self.db, key_or_id)
     }
 
     /// The recordings `filter` asks for, in its order; those that sort alike, by ID.
@@ -649,45 +656,55 @@ impl Catalogue {
                 values.len()
             ));
         }
-        let order = if filter.descending { "DESC" } else { "ASC" };
-        values.push(Value::Integer(i64::from(filter.limit)));
+        // A recording with no device sorts first by device name, as SQLite has it; said
+        // outright, since PostgreSQL has it the other way round.
+        let (order, nulls) = if filter.descending {
+            ("DESC", "NULLS LAST")
+        } else {
+            ("ASC", "NULLS FIRST")
+        };
+        values.push(Value::Int(i64::from(filter.limit)));
         let limit = values.len();
-        values.push(Value::Integer(i64::from(filter.offset)));
+        values.push(Value::Int(i64::from(filter.offset)));
         let offset = values.len();
         let sql = format!(
             "SELECT {RECORDING_COLUMNS} FROM recordings r \
              LEFT JOIN devices d ON d.id = r.device_id {} \
-             ORDER BY {} {order}, r.id {order} LIMIT ?{limit} OFFSET ?{offset}",
+             ORDER BY {} {order} {nulls}, r.id {order} LIMIT ?{limit} OFFSET ?{offset}",
             where_clause(&conditions),
             filter.sort.column(),
         );
-        let mut statement = self.db.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), recording_of)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.db
+            .rows(&sql, &values)?
+            .iter()
+            .map(recording_of)
+            .collect()
     }
 
     /// The chunks of the recording `id`, in the order its file holds them.
     pub fn chunks(&self, id: &str) -> Result<Vec<ChunkEntry>, CatalogueError> {
-        let mut statement = self.db.prepare_cached(
-            "SELECT record_offset, record_length, message_start_time, message_end_time, \
-             compression, compressed_size, uncompressed_size, message_indexes, \
-             message_index_length FROM chunks WHERE recording_id = ?1 ORDER BY record_offset",
-        )?;
-        let rows = statement.query_map(params![id], |row| {
-            let packed: Vec<u8> = row.get(7)?;
-            Ok(ChunkEntry {
-                offset: unstored(row.get(0)?),
-                length: unstored(row.get(1)?),
-                message_start_time: unstored(row.get(2)?),
-                message_end_time: unstored(row.get(3)?),
-                compression: row.get(4)?,
-                compressed_size: unstored(row.get(5)?),
-                uncompressed_size: unstored(row.get(6)?),
-                message_indexes: unpack(&packed),
-                message_index_length: unstored(row.get(8)?),
+        self.db
+            .rows(
+                "SELECT record_offset, record_length, message_start_time, message_end_time, \
+                 compression, compressed_size, uncompressed_size, message_indexes, \
+                 message_index_length FROM chunks WHERE recording_id = ?1 ORDER BY record_offset",
+                &values![id],
+            )?
+            .iter()
+            .map(|row| {
+                Ok(ChunkEntry {
+                    offset: unstored(row.int(0)?),
+                    length: unstored(row.int(1)?),
+                    message_start_time: unstored(row.int(2)?),
+                    message_end_time: unstored(row.int(3)?),
+                    compression: row.text(4)?,
+                    compressed_size: unstored(row.int(5)?),
+                    uncompressed_size: unstored(row.int(6)?),
+                    message_indexes: unpack(&row.bytes(7)?),
+                    message_index_length: unstored(row.int(8)?),
+                })
             })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+            .collect()
     }
 
     /// The channels of the recording `id`, by their ID in the file, with their schemas.
@@ -695,67 +712,67 @@ impl Catalogue {
         &self,
         id: &str,
     ) -> Result<Vec<(ChannelEntry, Option<SchemaEntry>)>, CatalogueError> {
-        let mut statement = self.db.prepare_cached(
-            "SELECT c.id, c.topic, c.message_encoding, c.metadata, c.message_count, \
-             s.name, s.encoding, s.data FROM channels c LEFT JOIN schemas s ON s.id = c.schema_id \
-             WHERE c.recording_id = ?1 ORDER BY c.id",
-        )?;
-        let rows = statement.query_map(params![id], |row| {
-            let metadata: String = row.get(3)?;
-            let count: Option<i64> = row.get(4)?;
-            let name: Option<String> = row.get(5)?;
-            let schema = match name {
-                Some(name) => Some(SchemaEntry {
-                    id: 0,
-                    name,
-                    encoding: row.get(6)?,
-                    data: row.get(7)?,
-                }),
-                None => None,
-            };
-            Ok((
-                ChannelEntry {
-                    id: row.get(0)?,
-                    topic: row.get(1)?,
-                    message_encoding: row.get(2)?,
-                    schema_id: None,
-                    metadata: serde_json::from_str(&metadata).unwrap_or_default(),
-                    message_count: count.map(unstored),
-                },
-                schema,
-            ))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.db
+            .rows(
+                "SELECT c.id, c.topic, c.message_encoding, c.metadata, c.message_count, \
+                 s.name, s.encoding, s.data FROM channels c \
+                 LEFT JOIN schemas s ON s.id = c.schema_id \
+                 WHERE c.recording_id = ?1 ORDER BY c.id",
+                &values![id],
+            )?
+            .iter()
+            .map(|row| {
+                let schema = match row.maybe_text(5)? {
+                    Some(name) => Some(SchemaEntry {
+                        id: 0,
+                        name,
+                        encoding: row.text(6)?,
+                        data: row.bytes(7)?,
+                    }),
+                    None => None,
+                };
+                Ok((
+                    ChannelEntry {
+                        id: u16::try_from(row.int(0)?).unwrap_or(u16::MAX),
+                        topic: row.text(1)?,
+                        message_encoding: row.text(2)?,
+                        schema_id: None,
+                        metadata: serde_json::from_str(&row.text(3)?).unwrap_or_default(),
+                        message_count: row.maybe_int(4)?.map(unstored),
+                    },
+                    schema,
+                ))
+            })
+            .collect()
     }
 
     /// Takes the recording with this key or ID out of the catalogue, with its index, and
-    /// answers where its file is in the bucket, for the caller to delete.
-    /// `actor` is who deleted it, for the audit log.
+    /// answers where its file is in the bucket, for the caller to delete. `actor` is who
+    /// deleted it, for the audit log.
     pub fn delete_recording(
         &self,
         key_or_id: &str,
         actor: &str,
     ) -> Result<RecordingRow, CatalogueError> {
-        let recording = self
-            .recording(key_or_id)?
-            .ok_or_else(|| CatalogueError::NotFound {
-                what: "recording",
-                name: key_or_id.to_owned(),
-            })?;
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute(
-            "DELETE FROM recordings WHERE id = ?1",
-            params![recording.id],
-        )?;
-        crate::audit::write(
-            &tx,
-            actor,
-            crate::action::RECORDING_DELETE,
-            Some(&recording.id),
-            Some(&serde_json::json!({ "path": recording.path, "size": recording.size })),
-        )?;
-        tx.commit()?;
-        Ok(recording)
+        self.db.transaction(|tx| {
+            let recording =
+                recording_in(tx, key_or_id)?.ok_or_else(|| CatalogueError::NotFound {
+                    what: "recording",
+                    name: key_or_id.to_owned(),
+                })?;
+            tx.run(
+                "DELETE FROM recordings WHERE id = ?1",
+                &values![&recording.id],
+            )?;
+            crate::audit::write(
+                tx,
+                actor,
+                crate::action::RECORDING_DELETE,
+                Some(&recording.id),
+                Some(&serde_json::json!({ "path": recording.path, "size": recording.size })),
+            )?;
+            Ok(recording)
+        })
     }
 
     /// The topics of the recordings `filter` asks about, each with its encoding and schema
@@ -779,36 +796,31 @@ impl Catalogue {
         }
         device_condition(&filter.device, &mut conditions, &mut values);
         time_conditions(filter.start, filter.end, &mut conditions, &mut values)?;
+        // Sorted by what is selected, as PostgreSQL wants of a DISTINCT query.
         let sql = format!(
             "SELECT DISTINCT c.topic, c.message_encoding, COALESCE(s.name, ''), \
              COALESCE(s.encoding, ''), s.id FROM channels c \
              JOIN recordings r ON r.id = c.recording_id \
              LEFT JOIN devices d ON d.id = r.device_id \
              LEFT JOIN schemas s ON s.id = c.schema_id {} \
-             ORDER BY c.topic, c.message_encoding, s.name, s.id",
+             ORDER BY 1, 2, 3, 5 NULLS FIRST",
             where_clause(&conditions),
         );
-        let mut statement = self.db.prepare(&sql)?;
-        let found = statement.query_map(params_from_iter(values), |row| {
-            Ok((
-                TopicRow {
-                    topic: row.get(0)?,
-                    encoding: row.get(1)?,
-                    schema_name: row.get(2)?,
-                    schema_encoding: row.get(3)?,
-                    schema: None,
-                },
-                row.get::<_, Option<i64>>(4)?,
-            ))
-        })?;
         let mut topics = Vec::new();
-        let mut schema = self
-            .db
-            .prepare_cached("SELECT data FROM schemas WHERE id = ?1")?;
-        for row in found {
-            let (mut topic, schema_id) = row?;
-            if with_schemas && let Some(id) = schema_id {
-                topic.schema = Some(schema.query_row(params![id], |row| row.get(0))?);
+        for row in self.db.rows(&sql, &values)? {
+            let mut topic = TopicRow {
+                topic: row.text(0)?,
+                encoding: row.text(1)?,
+                schema_name: row.text(2)?,
+                schema_encoding: row.text(3)?,
+                schema: None,
+            };
+            if with_schemas && let Some(id) = row.maybe_int(4)? {
+                topic.schema = self
+                    .db
+                    .row("SELECT data FROM schemas WHERE id = ?1", &values![id])?
+                    .map(|row| row.bytes(0))
+                    .transpose()?;
             }
             topics.push(topic);
         }
@@ -1137,9 +1149,12 @@ mod tests {
     fn a_schema_used_by_many_recordings_should_be_kept_once() {
         let catalogue = three();
 
-        let kept: i64 = catalogue
+        let kept = catalogue
             .db
-            .query_row("SELECT COUNT(*) FROM schemas", [], |row| row.get(0))
+            .row("SELECT COUNT(*) FROM schemas", &[])
+            .unwrap()
+            .unwrap()
+            .int(0)
             .unwrap();
 
         assert_eq!(kept, 2);

@@ -172,7 +172,7 @@ impl Drop for Minio {
 }
 
 /// Eight letters, different each call.
-fn fresh() -> String {
+pub fn fresh() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let n = COUNT.fetch_add(1, Ordering::Relaxed);

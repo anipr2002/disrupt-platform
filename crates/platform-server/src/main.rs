@@ -28,12 +28,14 @@ async fn main() -> anyhow::Result<()> {
             listen,
             data,
             bucket,
+            database,
             auth,
         } => {
             let running = start(Config {
                 listen,
                 data: data.clone(),
                 bucket,
+                database,
                 auth,
             })
             .await?;

@@ -10,7 +10,9 @@
 //! from the environment, as AWS's own tools read them, so they never show in a list of
 //! processes: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` and
 //! `AWS_ENDPOINT_URL`; and `DISRUPT_PLATFORM_PUBLIC_ENDPOINT` and
-//! `DISRUPT_PLATFORM_LINK_LIFETIME` (seconds) for its links. Sign-in is `--auth` or
+//! `DISRUPT_PLATFORM_LINK_LIFETIME` (seconds) for its links. A catalogue in PostgreSQL
+//! is `DISRUPT_PLATFORM_DATABASE`, from the environment only, as it holds a password.
+//! Sign-in is `--auth` or
 //! `DISRUPT_PLATFORM_AUTH`, the sign-in service as the server reaches it, with
 //! `DISRUPT_PLATFORM_ORGANIZATION`, and `DISRUPT_PLATFORM_AUTH_PUBLIC` and
 //! `DISRUPT_PLATFORM_AUTH_ISSUER` where people reach it at another address. Uploading
@@ -21,6 +23,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::Database;
 use crate::auth::Auth;
 use crate::bucket::{Bucket, DEFAULT_LINK_LIFETIME, S3};
 
@@ -44,6 +47,8 @@ pub enum Command {
         data: PathBuf,
         /// Where recordings are kept.
         bucket: Bucket,
+        /// The PostgreSQL its catalogue is in, if not SQLite.
+        database: Option<Database>,
         /// Sign-in, if the server has it.
         auth: Option<Auth>,
     },
@@ -79,6 +84,9 @@ disrupt-platform: the data platform's server
       DISRUPT_PLATFORM_LINK_LIFETIME seconds (60 unless given), signed for
       DISRUPT_PLATFORM_PUBLIC_ENDPOINT when the app reaches the store at another address
       than the server does.
+
+      With DISRUPT_PLATFORM_DATABASE (postgres://USER:PASSWORD@HOST/NAME), keeps the
+      catalogue in that PostgreSQL instead of FOLDER.
 
       With --auth URL (or DISRUPT_PLATFORM_AUTH), the sign-in service as the server
       reaches it, answers only requests signed in to the organisation whose ID is
@@ -165,10 +173,22 @@ pub fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Co
                 "{listen} is not this computer's own address, and with no sign-in (--auth) the server listens only on 127.0.0.1 or [::1]"
             ));
         }
+        let database = match env("DISRUPT_PLATFORM_DATABASE").filter(|u| !u.trim().is_empty()) {
+            None => None,
+            Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
+                Some(Database(url.trim().to_owned()))
+            }
+            Some(_) => {
+                return Err(
+                    "DISRUPT_PLATFORM_DATABASE is a PostgreSQL address, postgres://USER:PASSWORD@HOST/NAME".into(),
+                );
+            }
+        };
         return Ok(Command::Serve {
             listen,
             data: PathBuf::from(data),
             bucket,
+            database,
             auth,
         });
     }
@@ -287,6 +307,7 @@ mod tests {
                 listen: "127.0.0.1:4890".parse().unwrap_or_else(|_| unreachable!()),
                 data: PathBuf::from("disrupt-platform-data"),
                 bucket: Bucket::Folder,
+                database: None,
                 auth: None,
             })
         );
@@ -315,6 +336,27 @@ mod tests {
             }),
             "{said:?}"
         );
+    }
+
+    #[test]
+    fn a_catalogue_in_postgresql_should_be_named_by_the_environment_only() {
+        let env = |name: &str| {
+            (name == "DISRUPT_PLATFORM_DATABASE")
+                .then(|| "postgres://platform:secret@127.0.0.1:4893/platform".to_owned())
+        };
+        let strange =
+            |name: &str| (name == "DISRUPT_PLATFORM_DATABASE").then(|| "mysql://x".to_owned());
+
+        let said = parse(&args("serve"), env);
+        let as_flag = parse(&args("serve --database postgres://x"), none);
+
+        assert!(
+            matches!(&said, Ok(Command::Serve { database: Some(Database(url)), .. })
+                if url == "postgres://platform:secret@127.0.0.1:4893/platform"),
+            "{said:?}"
+        );
+        assert!(as_flag.is_err());
+        assert!(parse(&args("serve"), strange).is_err());
     }
 
     #[test]
@@ -419,6 +461,7 @@ mod tests {
                     secret_access_key: "secret".into(),
                     link_lifetime: Duration::from_secs(600),
                 }),
+                database: None,
                 auth: None,
             })
         );

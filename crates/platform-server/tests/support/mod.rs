@@ -11,9 +11,10 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 
 use disrupt_platform_api::Client;
-use disrupt_platform_server::{Auth, Bucket, Config, Running, start};
+use disrupt_platform_server::{Auth, Bucket, Config, Database, Running, start};
 
 pub mod minio;
+pub mod postgres;
 
 /// 2025-11-24T16:00:00Z, in nanoseconds.
 pub const T0: u64 = 1_764_000_000_000_000_000;
@@ -41,6 +42,16 @@ impl Server {
     /// A server listening on `listen`, keeping recordings in `bucket`, with sign-in
     /// through `auth` if given.
     pub fn start_on(listen: &str, bucket: Bucket, auth: Option<Auth>) -> Self {
+        Self::start_in(listen, bucket, auth, None)
+    }
+
+    /// The same, with its catalogue in the PostgreSQL `database` if given.
+    pub fn start_in(
+        listen: &str,
+        bucket: Bucket,
+        auth: Option<Auth>,
+        database: Option<Database>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -53,6 +64,7 @@ impl Server {
                 data: folder.path().to_owned(),
                 bucket,
                 auth,
+                database,
             }))
             .expect("started");
         let address = running.address();

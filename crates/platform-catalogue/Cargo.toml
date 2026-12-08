@@ -1,6 +1,6 @@
 [package]
 name = "disrupt-platform-catalogue"
-description = "The data platform's catalogue: devices, uploads, and recordings with the index read from each MCAP file's summary, in SQLite."
+description = "The data platform's catalogue: devices, uploads, and recordings with the index read from each MCAP file's summary, and the audit log, in SQLite or PostgreSQL."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -11,6 +11,9 @@ getrandom.workspace = true
 # SQLite built in, the same as `disrupt-files` reads ROS 2 bags with, so nothing has to be
 # installed and nothing new is compiled.
 rusqlite = { version = "0.43", features = ["bundled"] }
+# A team's server keeps its catalogue in the PostgreSQL its sign-in shares. The blocking
+# client, since every call of the catalogue blocks and runs off the async threads.
+postgres = "0.19"
 serde_json.workspace = true
 thiserror.workspace = true
 

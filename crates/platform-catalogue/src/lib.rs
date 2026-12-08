@@ -21,12 +21,15 @@
 //! sorts them ([`RecordingFilter`]), and their topics gathered across recordings
 //! ([`TopicFilter`]).
 //!
-//! It is SQLite, in one file, for a server on one machine. PostgreSQL, for a team's
-//! server, is to come behind the same calls. Every call blocks, so none belongs on an
-//! async thread. Times are nanoseconds since the Unix epoch, as MCAP keeps them, up to
-//! the year 2262, which is as far as SQLite's integers reach.
+//! It is SQLite, in one file, for a server on one machine ([`Catalogue::open`]), or
+//! PostgreSQL for a team's server, shared with its sign-in ([`Catalogue::connect`]),
+//! behind the same calls, which answer the same on both (`src/db.rs`). Every call
+//! blocks, so none belongs on an async thread. Times are nanoseconds since the Unix
+//! epoch, as MCAP keeps them, up to the year 2262, which is as far as SQLite's integers
+//! reach.
 
 mod audit;
+mod db;
 mod devices;
 mod recordings;
 mod schema;
@@ -34,6 +37,8 @@ mod schema;
 use std::path::Path;
 
 use rusqlite::Connection;
+
+use crate::db::Db;
 
 pub use audit::{AuditRow, action};
 pub use devices::{DeviceFilter, DeviceRow, NewDevice, valid_device_name};
@@ -59,15 +64,15 @@ pub enum CatalogueError {
     /// What was asked for clashes with what is there, in words.
     #[error("{0}")]
     Conflict(String),
-    /// SQLite failed.
+    /// The database failed, in its words.
     #[error("the catalogue failed: {0}")]
-    Database(#[from] rusqlite::Error),
+    Database(String),
 }
 
 /// The catalogue, open.
 #[derive(Debug)]
 pub struct Catalogue {
-    db: Connection,
+    db: Db,
 }
 
 impl Catalogue {
@@ -82,13 +87,27 @@ impl Catalogue {
         Self::prepared(Connection::open_in_memory()?)
     }
 
+    /// Opens the catalogue in the PostgreSQL at `url`, such as
+    /// `postgres://user:password@host/database`, making its tables if there are none and
+    /// bringing older ones up to date. Blocks.
+    pub fn connect(url: &str) -> Result<Self, CatalogueError> {
+        let db = Db::postgres(url)?;
+        if let Db::Postgres(postgres) = &db {
+            let mut postgres = postgres
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            schema::migrate_postgres(postgres.client())?;
+        }
+        Ok(Self { db })
+    }
+
     fn prepared(db: Connection) -> Result<Self, CatalogueError> {
         // Many readers beside one writer, and a recording's rows gone with it.
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         schema::migrate(&db)?;
-        Ok(Self { db })
+        Ok(Self { db: Db::Sqlite(db) })
     }
 }
 

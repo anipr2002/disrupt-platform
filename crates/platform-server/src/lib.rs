@@ -17,7 +17,8 @@
 //!   the server, and its message indexes are kept as one object beside it at upload
 //!   (`src/extract.rs`), so a timeline's first tracks take one request where a store
 //!   answers one range a request.
-//! - **The catalogue** is SQLite, in `<data>/catalogue.sqlite3`.
+//! - **The catalogue** is SQLite, in `<data>/catalogue.sqlite3`, or PostgreSQL
+//!   ([`Config::database`]), the one the sign-in service keeps its users in.
 //!
 //! With no sign-in configured, the server listens only on a loopback address and answers
 //! only programs on its own computer ([`ServerError::NotLoopback`]). With sign-in
@@ -65,10 +66,32 @@ pub struct Config {
     pub data: PathBuf,
     /// Where recordings are kept.
     pub bucket: Bucket,
+    /// The PostgreSQL the catalogue is kept in, such as
+    /// `postgres://platform:secret@127.0.0.1:4893/platform`; SQLite in `data` when not.
+    pub database: Option<Database>,
     /// Sign-in: when set, every request but the few that carry their own permission must
     /// carry a token from this sign-in service, and the server may listen beyond this
     /// computer. When not, it answers only programs on this computer, as anyone.
     pub auth: Option<Auth>,
+}
+
+/// Where a PostgreSQL is, with the password to it, which is never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Database(pub String);
+
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `postgres://user:password@host/db`: the password, if any, left out.
+        let shown = match (self.0.split_once("://"), self.0.rfind('@')) {
+            (Some((scheme, rest)), Some(at)) if at > scheme.len() + 3 => {
+                let credentials = &rest[..at - scheme.len() - 3];
+                let user = credentials.split(':').next().unwrap_or("");
+                format!("{scheme}://{user}:…@{}", &self.0[at + 1..])
+            }
+            _ => self.0.clone(),
+        };
+        f.debug_tuple("Database").field(&shown).finish()
+    }
 }
 
 /// Why the server could not start.
@@ -157,12 +180,16 @@ pub async fn start(config: Config) -> Result<Running, ServerError> {
     std::fs::create_dir_all(&config.data).map_err(folder)?;
     let bucket = bucket::open(&config.bucket, &config.data.join("bucket"))?;
     let catalogue_file = config.data.join("catalogue.sqlite3");
-    let catalogue = tokio::task::spawn_blocking(move || Catalogue::open(&catalogue_file))
-        .await
-        .map_err(|e| ServerError::Folder {
-            path: config.data.clone(),
-            why: e.to_string(),
-        })??;
+    let database = config.database.clone();
+    let catalogue = tokio::task::spawn_blocking(move || match database {
+        Some(Database(url)) => Catalogue::connect(&url),
+        None => Catalogue::open(&catalogue_file),
+    })
+    .await
+    .map_err(|e| ServerError::Folder {
+        path: config.data.clone(),
+        why: e.to_string(),
+    })??;
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|e| ServerError::Listen {
@@ -217,5 +244,23 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>, mut stopped: oneshot
                 tracing::debug!(%peer, %error, "connection ended");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Database;
+
+    #[test]
+    fn a_databases_password_should_never_be_printed() {
+        let database = Database("postgres://platform:s3cret@127.0.0.1:4893/platform".into());
+
+        let shown = format!("{database:?}");
+
+        assert!(!shown.contains("s3cret"), "{shown}");
+        assert!(
+            shown.contains("platform:…@127.0.0.1:4893/platform"),
+            "{shown}"
+        );
     }
 }

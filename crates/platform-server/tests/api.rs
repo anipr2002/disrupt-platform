@@ -471,6 +471,7 @@ fn the_server_should_refuse_to_listen_beyond_this_computer() {
         data: folder.path().to_owned(),
         bucket: Default::default(),
         auth: None,
+        database: None,
     }));
 
     assert!(
@@ -487,6 +488,7 @@ fn recordings_should_still_be_listed_after_the_server_starts_again() {
         listen: "127.0.0.1:0".parse().unwrap(),
         bucket: Default::default(),
         auth: None,
+        database: None,
         data: folder.path().to_owned(),
     };
     let path = file(folder.path(), "a.mcap", &mcap_file(T0, 1, 4096));

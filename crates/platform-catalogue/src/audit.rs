@@ -6,8 +6,7 @@
 //! and `DELETE` itself (triggers in `schema.rs`), so nothing written through any
 //! connection can take an entry back, and a recording deleted leaves its entries.
 
-use rusqlite::{Connection, params};
-
+use crate::db::{Sql, values};
 use crate::{Catalogue, CatalogueError, stored, unstored};
 
 /// What was done, as the log names it.
@@ -41,7 +40,7 @@ pub struct AuditRow {
 
 /// Writes one entry through `db`, which may be a transaction under way.
 pub(crate) fn write(
-    db: &Connection,
+    db: &dyn Sql,
     actor: &str,
     action: &str,
     subject: Option<&str>,
@@ -52,9 +51,9 @@ pub(crate) fn write(
             "an audit entry needs who did it".into(),
         ));
     }
-    db.execute(
+    db.run(
         "INSERT INTO audit_log (at, actor, action, subject, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
+        &values![
             stored(crate::devices::now_ns())?,
             actor,
             action,
@@ -82,21 +81,24 @@ impl Catalogue {
     /// first.
     pub fn audit_log(&self, after: u64, limit: u32) -> Result<Vec<AuditRow>, CatalogueError> {
         let after = i64::try_from(after).unwrap_or(i64::MAX);
-        let mut query = self.db.prepare_cached(
-            "SELECT id, at, actor, action, subject, detail FROM audit_log \
-             WHERE id > ?1 ORDER BY id LIMIT ?2",
-        )?;
-        let rows = query.query_map(params![after, limit], |row| {
-            Ok(AuditRow {
-                id: unstored(row.get(0)?),
-                at: unstored(row.get(1)?),
-                actor: row.get(2)?,
-                action: row.get(3)?,
-                subject: row.get(4)?,
-                detail: row.get(5)?,
+        self.db
+            .rows(
+                "SELECT id, at, actor, action, subject, detail FROM audit_log \
+                 WHERE id > ?1 ORDER BY id LIMIT ?2",
+                &values![after, i64::from(limit)],
+            )?
+            .iter()
+            .map(|row| {
+                Ok(AuditRow {
+                    id: unstored(row.int(0)?),
+                    at: unstored(row.int(1)?),
+                    actor: row.text(2)?,
+                    action: row.text(3)?,
+                    subject: row.maybe_text(4)?,
+                    detail: row.maybe_text(5)?,
+                })
             })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+            .collect()
     }
 }
 
@@ -159,8 +161,8 @@ mod tests {
 
         let changed = catalogue
             .db
-            .execute("UPDATE audit_log SET actor = 'usr_eve'", []);
-        let removed = catalogue.db.execute("DELETE FROM audit_log", []);
+            .run("UPDATE audit_log SET actor = 'usr_eve'", &[]);
+        let removed = catalogue.db.run("DELETE FROM audit_log", &[]);
 
         assert!(changed.unwrap_err().to_string().contains("never changed"));
         assert!(removed.unwrap_err().to_string().contains("ever removed"));

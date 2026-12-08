@@ -237,6 +237,7 @@ mod tests {
             data: folder.path().to_owned(),
             bucket: Default::default(),
             auth: None,
+            database: None,
         })
         .await
         .unwrap_or_else(|e| panic!("{e}"));
