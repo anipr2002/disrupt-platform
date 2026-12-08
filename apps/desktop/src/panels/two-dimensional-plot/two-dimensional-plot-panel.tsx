@@ -276,7 +276,15 @@ export default function TwoDimensionalPlotPanel({
         );
     });
   }, [viewNow]);
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  // The frame is forgotten as well as cancelled: an effect run again (React's strict
+  // mode does so on mounting) would otherwise find one still "pending" and never draw.
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    },
+    [],
+  );
 
   // Settings changed: draw again with them.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the settings are read through `limits` when drawing
@@ -347,13 +355,16 @@ export default function TwoDimensionalPlotPanel({
     };
   }, [data, path, redraw]);
 
+  // The canvas is there only once a path is chosen, so its listeners are attached then.
+  const drawn = Boolean(path);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `drawn` says when the canvas appears
   useEffect(() => {
     const element = canvas.current;
     if (!element) return;
     const observer = new ResizeObserver(redraw);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [redraw]);
+  }, [redraw, drawn]);
 
   const area = (event: { clientX: number; clientY: number }) =>
     areaOf(canvas.current, event);
@@ -372,6 +383,7 @@ export default function TwoDimensionalPlotPanel({
 
   const drag = useRef<{ x: number; y: number; view: Bounds } | null>(null);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `drawn` says when the canvas appears
   useEffect(() => {
     const element = canvas.current;
     if (!element) return;
@@ -388,7 +400,7 @@ export default function TwoDimensionalPlotPanel({
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, [redraw, viewNow]);
+  }, [redraw, viewNow, drawn]);
 
   const reset = () => {
     manual.current = null;

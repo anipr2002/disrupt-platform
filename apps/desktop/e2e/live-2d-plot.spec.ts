@@ -92,14 +92,26 @@ test("a 2D Plot draws a message's lines, points and polygons, zooms and resets",
   );
   await page.screenshot({ path: "test-results/two-dimensional-plot.png" });
 
+  const readout = page.getByTestId("two-dimensional-plot-readout");
   const reset = panel.getByRole("button", { name: "Reset view" });
   await expect(reset).toHaveCount(0);
   const before = await redPixels(page);
   await page.mouse.wheel(0, -400);
   await expect(reset).toBeVisible();
-  // Nearer, the line is longer on screen.
-  await expect.poll(() => redPixels(page)).toBeGreaterThan(before * 1.3);
+  // Zoomed in about the pointer: the cone under it stays put, and the cone at (8, 8)
+  // has moved away from where it was drawn.
+  await page.mouse.move(cone.x + 1, cone.y);
+  await page.mouse.move(cone.x, cone.y);
+  await expect(readout).toHaveText("cones  5, 2");
+  const far = at(8, 8);
+  await page.mouse.move(far.x, far.y);
+  await expect(readout).not.toHaveText("cones  8, 8");
   await reset.click();
   await expect(reset).toHaveCount(0);
-  await expect.poll(() => redPixels(page)).toBeLessThan(before * 1.1);
+  await page.mouse.move(far.x + 1, far.y);
+  await page.mouse.move(far.x, far.y);
+  await expect(readout).toHaveText("cones  8, 8");
+  await expect
+    .poll(async () => Math.abs((await redPixels(page)) - before))
+    .toBeLessThan(before * 0.1);
 });
