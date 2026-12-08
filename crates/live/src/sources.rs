@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use disrupt_engine::Engine;
 use serde_json::Value as Json;
@@ -709,6 +709,24 @@ impl Sources {
             )),
             None => Err(LiveError::NotConnected),
         }
+    }
+
+    /// Pauses playback of the files open and steps it to `at_ns`: every wanted message
+    /// logged up to then is handed to the processors, with no restart when it is
+    /// forward, and this returns once each has taken them, or `None` after `timeout`.
+    /// For drawing what the files show at exact moments, a frame at a time (video
+    /// export). Blocks.
+    pub fn step(&self, at_ns: u64, timeout: Duration) -> Result<Option<Playback>, LiveError> {
+        let stepper = match lock(&self.hub.current).as_ref() {
+            Some(Current::Files(files)) => files.stepper(),
+            Some(Current::Live(_)) => {
+                return Err(LiveError::NotOffered(
+                    "A live source cannot be stepped through".into(),
+                ));
+            }
+            None => return Err(LiveError::NotConnected),
+        };
+        Ok(stepper.step(at_ns, timeout))
     }
 
     /// How far playback of the files open has gone and how far behind its clock it

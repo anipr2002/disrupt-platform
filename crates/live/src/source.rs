@@ -302,6 +302,12 @@ impl Feed {
         self.dispatch.deliver(messages);
     }
 
+    /// Waits, at most `timeout`, until every processor has taken all it was handed;
+    /// false if the wait ran out.
+    pub(crate) fn settle(&self, timeout: std::time::Duration) -> bool {
+        self.dispatch.settle(timeout)
+    }
+
     /// Restarts every processor, and returns the epoch from now on.
     pub(crate) fn restart(&self, why: Why, at_ns: Option<u64>) -> u64 {
         let epoch = self.board.epoch.fetch_add(1, Ordering::AcqRel) + 1;

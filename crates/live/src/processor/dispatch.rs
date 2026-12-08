@@ -14,6 +14,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::problems::{Kind, Level, Problem};
 
@@ -39,11 +40,15 @@ struct Waiting {
     messages: usize,
     bytes: usize,
     stop: bool,
+    /// Whether its processor is taking a batch now.
+    busy: bool,
 }
 
 struct Queue {
     waiting: Mutex<Waiting>,
     wake: Condvar,
+    /// Woken when its processor has taken everything queued.
+    idle: Condvar,
     /// Messages left out because the processor had fallen behind.
     dropped: AtomicU64,
 }
@@ -69,6 +74,7 @@ impl Dispatch {
             let queue = Arc::new(Queue {
                 waiting: Mutex::new(Waiting::default()),
                 wake: Condvar::new(),
+                idle: Condvar::new(),
                 dropped: AtomicU64::new(0),
             });
             let working = Arc::clone(&queue);
@@ -124,6 +130,28 @@ impl Dispatch {
             drop(waiting);
             lane.queue.wake.notify_one();
         }
+    }
+
+    /// Waits, at most `timeout`, until every processor has taken everything handed to
+    /// it so far; false if the wait ran out.
+    pub(crate) fn settle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        for lane in &self.lanes {
+            let mut waiting = lock(&lane.queue.waiting);
+            while (waiting.busy || !waiting.items.is_empty()) && !waiting.stop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                waiting = lane
+                    .queue
+                    .idle
+                    .wait_timeout(waiting, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+        true
     }
 
     /// The processor called `name`, if there is one.
@@ -208,6 +236,7 @@ fn work(queue: &Queue, processor: &dyn Processor) {
             }
             waiting.messages = 0;
             waiting.bytes = 0;
+            waiting.busy = true;
             std::mem::take(&mut waiting.items)
         };
         // Runs of messages between restarts are given as one batch each.
@@ -226,6 +255,11 @@ fn work(queue: &Queue, processor: &dyn Processor) {
         }
         if !batch.is_empty() {
             processor.take(&batch);
+        }
+        let mut waiting = lock(&queue.waiting);
+        waiting.busy = false;
+        if waiting.items.is_empty() {
+            queue.idle.notify_all();
         }
     }
 }
@@ -281,6 +315,25 @@ mod tests {
             assert!(Instant::now() < deadline, "{what}");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn settle_should_wait_until_every_processor_has_taken_what_it_was_handed() {
+        let topic = Arc::new(Topic::new("/a", "json", None));
+        let diary = Arc::new(Diary::default());
+        let dispatch = Dispatch::start(vec![("diary", Arc::clone(&diary) as Arc<dyn Processor>)])
+            .expect("starts");
+        let gate = lock(&diary.gate);
+        dispatch.deliver(&[message(&topic, 1, 1)]);
+        dispatch.deliver(&[message(&topic, 2, 1)]);
+        // Held at the gate, it cannot have taken them.
+        let held = dispatch.settle(Duration::from_millis(50));
+        drop(gate);
+        let settled = dispatch.settle(Duration::from_secs(5));
+        assert_eq!(
+            (held, settled, lock(&diary.seen).clone()),
+            (false, true, vec!["/a@1".to_owned(), "/a@2".to_owned()])
+        );
     }
 
     #[test]

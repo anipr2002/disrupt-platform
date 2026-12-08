@@ -320,6 +320,11 @@ struct Clock {
     since: Option<Instant>,
     /// A seek to make, before anything else.
     seek: Option<u64>,
+    /// A step to make while paused: every message up to this time handed on, with no
+    /// restart, as playing to it would ([`Files::stepper`]).
+    step: Option<u64>,
+    /// Steps made since the files were opened, so one waiting for its own knows it.
+    steps_done: u64,
     /// The topics panels want changed.
     wanted_changed: bool,
     stop: bool,
@@ -372,6 +377,8 @@ struct Shared {
     end_ns: u64,
     clock: Mutex<Clock>,
     wake: Condvar,
+    /// Woken each time a step is done.
+    stepped: Condvar,
 }
 
 impl Shared {
@@ -452,11 +459,14 @@ impl Files {
                 since: None,
                 // Opening shows each wanted topic's first message, as a seek to the start.
                 seek: Some(start_ns),
+                step: None,
+                steps_done: 0,
                 wanted_changed: false,
                 stop: false,
                 failed: None,
             }),
             wake: Condvar::new(),
+            stepped: Condvar::new(),
         });
         let stats = Arc::new(Mutex::new(PlayerStats::default()));
         let thread = {
@@ -667,6 +677,14 @@ impl Files {
         playback
     }
 
+    /// A way to step playback that holds nothing of the source open while it waits.
+    pub(crate) fn stepper(&self) -> Stepper {
+        Stepper {
+            shared: Arc::clone(&self.shared),
+            feed: self.feed.clone(),
+        }
+    }
+
     /// The recordings open.
     pub(crate) fn recorded(&self) -> &Arc<Recorded> {
         &self.recorded
@@ -680,6 +698,51 @@ impl Files {
     /// How far the player has gone, for measuring.
     pub(crate) fn stats(&self) -> PlayerStats {
         *lock(&self.stats)
+    }
+}
+
+/// Steps the playback of files open, frame by frame, for exporting what they show
+/// exactly (`disrupt_video_export`).
+pub(crate) struct Stepper {
+    shared: Arc<Shared>,
+    feed: Feed,
+}
+
+impl Stepper {
+    /// Pauses playback and moves it to `at_ns`, kept within the recording, handing every
+    /// wanted message logged up to then to the processors, and waits, at most
+    /// `timeout`, until each has taken them. Forward, nothing restarts, as if it had
+    /// played there; back, it seeks, which restarts them. Says where playback stands
+    /// then, or `None` if the wait ran out.
+    pub(crate) fn step(&self, at_ns: u64, timeout: Duration) -> Option<Playback> {
+        let deadline = Instant::now() + timeout;
+        let end = self.shared.end_ns;
+        let at_ns = at_ns.clamp(self.shared.start_ns, end);
+        let mut clock = lock(&self.shared.clock);
+        clock.set_playing(false, end);
+        if at_ns < clock.at_ns {
+            clock.seek = Some(at_ns);
+        }
+        clock.at_ns = at_ns;
+        clock.step = Some(at_ns);
+        let ticket = clock.steps_done + 1;
+        self.shared.wake.notify_all();
+        while clock.steps_done < ticket && !clock.stop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            clock = self
+                .shared
+                .stepped
+                .wait_timeout(clock, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        let playback = self.shared.playback(&clock);
+        drop(clock);
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.feed.settle(left).then_some(playback)
     }
 }
 
@@ -737,6 +800,20 @@ impl Player {
                 let fresh: BTreeSet<String> = wanted.difference(&before).cloned().collect();
                 self.backfill(&fresh, done_ns);
                 reading = self.read_from(wanted, done_ns);
+                continue;
+            }
+            if let Some(to) = clock.step.take() {
+                drop(clock);
+                if to > done_ns {
+                    if let Some(reading) = reading.as_mut() {
+                        self.hand_on_until(reading, to);
+                    }
+                    done_ns = to;
+                }
+                let mut clock = lock(&self.shared.clock);
+                clock.steps_done += 1;
+                drop(clock);
+                self.shared.stepped.notify_all();
                 continue;
             }
             if !clock.playing {
@@ -838,6 +915,36 @@ impl Player {
             log_time: message.log_time,
             received_ns: now_ns(),
             data: message.data,
+        }
+    }
+
+    /// Hands on every message `reading` has logged up to `to`, in batches.
+    fn hand_on_until(&self, reading: &mut Reading, to: u64) {
+        loop {
+            let mut batch = Vec::new();
+            while batch.len() < MOST_AT_ONCE {
+                match reading.messages.peek() {
+                    Some(Ok(message)) if message.log_time <= to => {}
+                    Some(Err(_)) => {
+                        if let Some(Err(error)) = reading.messages.next() {
+                            lock(&self.shared.clock).failed = Some(error.to_string());
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+                if let Some(Ok(message)) = reading.messages.next() {
+                    batch.push(self.message(message));
+                }
+            }
+            let full = batch.len() == MOST_AT_ONCE;
+            if !batch.is_empty() {
+                self.feed.deliver(&batch);
+                lock(&self.stats).delivered += batch.len() as u64;
+            }
+            if !full {
+                return;
+            }
         }
     }
 
@@ -956,6 +1063,68 @@ mod tests {
 
     fn seen(diary: &Diary) -> Vec<String> {
         lock(&diary.0).clone()
+    }
+
+    #[test]
+    fn step_should_hand_on_every_message_up_to_its_time_with_no_restart() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 10), &["/v", "/w"]);
+        until("opened", || seen(&diary).len() >= 3);
+
+        let playback = files
+            .stepper()
+            .step(1_020_000_000, Duration::from_secs(5))
+            .expect("stepped");
+        // Taken by the processor before the step was answered.
+        assert_eq!(
+            seen(&diary),
+            [
+                "opened None",
+                "seek Some(1000000000)",
+                "/v@1000000000",
+                "/w@1005000000",
+                "/v@1010000000",
+                "/w@1015000000",
+                "/v@1020000000",
+            ]
+        );
+        assert_eq!((playback.at_ns, playback.playing), (1_020_000_000, false));
+    }
+
+    #[test]
+    fn step_should_pause_playback_where_it_steps_to() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 100), &["/v"]);
+        until("opened", || seen(&diary).len() >= 3);
+        files.change(PlaybackChange {
+            playing: Some(true),
+            speed: Some(0.01),
+            ..PlaybackChange::default()
+        });
+
+        let stepped = files
+            .stepper()
+            .step(1_500_000_000, Duration::from_secs(5))
+            .map(|p| (p.at_ns, p.playing));
+        std::thread::sleep(Duration::from_millis(50));
+        let status = files.status(0).playback.map(|p| (p.at_ns, p.playing));
+        assert_eq!(
+            (stepped, status),
+            (Some((1_500_000_000, false)), Some((1_500_000_000, false)))
+        );
+    }
+
+    #[test]
+    fn step_back_should_seek_and_restart_the_processors() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (files, diary) = files(&recording(folder.path(), 10), &["/v"]);
+        until("opened", || seen(&diary).len() >= 3);
+        let stepper = files.stepper();
+        stepper.step(1_050_000_000, Duration::from_secs(5));
+        lock(&diary.0).clear();
+
+        stepper.step(1_020_000_000, Duration::from_secs(5));
+        assert_eq!(seen(&diary), ["seek Some(1020000000)", "/v@1020000000"]);
     }
 
     #[test]
