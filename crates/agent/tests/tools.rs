@@ -195,6 +195,8 @@ async fn an_agent_should_see_every_tool() {
         [
             "machine",
             "signals",
+            "source",
+            "message",
             "read",
             "log",
             "image",
