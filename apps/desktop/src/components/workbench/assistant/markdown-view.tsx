@@ -106,7 +106,7 @@ function BlockView({ block, tail }: { block: Block; tail?: ReactNode }) {
                 <tr
                   // biome-ignore lint/suspicious/noArrayIndexKey: rows are only added to the end
                   key={index}
-                  className="shadow-[inset_0_1px_0_rgba(0,0,0,0.06)]"
+                  className="shadow-[inset_0_1px_0_rgb(var(--ink,0_0_0)/0.06)]"
                 >
                   {row.map((cell, column) => (
                     <td
@@ -158,7 +158,7 @@ function CodeBlock({
 }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="group relative rounded-xl bg-zinc-50 shadow-[0_0_0_1px_rgba(0,0,0,0.05)]">
+    <div className="group relative rounded-xl bg-zinc-50 shadow-[0_0_0_1px_rgb(var(--ink,0_0_0)/0.05)]">
       <div className="flex h-7 items-center pr-1 pl-3 text-[11.5px] text-zinc-400">
         <span className="flex-1">{lang}</span>
         <button

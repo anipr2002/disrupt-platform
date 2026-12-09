@@ -4,6 +4,7 @@ import {
   bridgeRows,
   bridgeTitle,
   forgetBridge,
+  homeWays,
   MOST_BRIDGES,
   parseHomeWay,
   parseRecentBridges,
@@ -258,5 +259,20 @@ describe("parseHomeWay", () => {
   it("should open on a ROS bridge when what was kept is not a way", () => {
     expect(parseHomeWay("")).toBe("bridge");
     expect(parseHomeWay("machine")).toBe("bridge");
+  });
+});
+
+describe("homeWays", () => {
+  it("should offer a recording, a bridge and a viam-server while Viam's pages are shown", () => {
+    expect(homeWays(true)).toEqual(["files", "bridge", "viam"]);
+  });
+
+  it("should offer no viam-server while Viam's pages are hidden", () => {
+    expect(homeWays(false)).toEqual(["files", "bridge"]);
+  });
+
+  it("should open on a bridge, not a viam-server kept from before, while it is hidden", () => {
+    expect(parseHomeWay("viam", false)).toBe("bridge");
+    expect(parseHomeWay("files", false)).toBe("files");
   });
 });

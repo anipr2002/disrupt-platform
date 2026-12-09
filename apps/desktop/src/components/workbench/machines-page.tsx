@@ -44,6 +44,7 @@ import {
   knownKeyId,
   type RecentMachine,
 } from "@/lib/workbench/recent-machines";
+import { viamPagesShown } from "@/lib/workbench/route";
 import type { MadeMachinesControls } from "@/lib/workbench/use-made-machines";
 import { KeyIcon } from "../icons/bulk/key";
 import { PlusIcon } from "../icons/bulk/plus";
@@ -147,11 +148,13 @@ export function MachinesPage({
   // Making a machine shows its form in place of the address field.
   const [adding, setAdding] = useState(false);
   // Which way in is offered: a recording, a ROS bridge or a viam-server, as last taken.
+  // Shown only once the window is here, so read from its address directly.
+  const viam = viamPagesShown();
   const [way, setWayNow] = useState<HomeWay>(() => {
     try {
-      return parseHomeWay(localStorage.getItem(HOME_WAY_KEY));
+      return parseHomeWay(localStorage.getItem(HOME_WAY_KEY), viam);
     } catch {
-      return parseHomeWay(null);
+      return parseHomeWay(null, viam);
     }
   });
   // Whether a recording is opened from files or from a server's list, as last chosen.
@@ -194,7 +197,7 @@ export function MachinesPage({
   useImperativeHandle(ref, () => ({
     focusAddress: () => {
       setAdding(false);
-      setWay("viam");
+      setWay(viam ? "viam" : "bridge");
       // After the form above has given way to the field.
       requestAnimationFrame(() => field.current?.focus());
     },
@@ -344,7 +347,7 @@ export function MachinesPage({
   return (
     <Page
       title="Machines"
-      lead={firstRun && <Welcome />}
+      lead={<Welcome firstRun={firstRun} />}
       description="Robots on viam-server or ROS, and recordings of them."
       action={
         !adding &&
@@ -373,7 +376,7 @@ export function MachinesPage({
           />
         ) : (
           <>
-            <WayPicker way={way} onWay={setWay} />
+            <WayPicker way={way} onWay={setWay} viam={viam} />
             {way === "files" ? (
               <RecordingForm
                 key="files"
@@ -397,6 +400,7 @@ export function MachinesPage({
                 launch={bridges.launch}
                 onStartHere={bridges.startHere}
                 onStopHere={bridges.stopHere}
+                onLookAgain={bridges.lookAgain}
                 onStarted={onOpenBridge}
               />
             ) : (
@@ -688,20 +692,26 @@ function Row({
 }
 
 /**
- * The app's name over the home screen until something is set up: the one time the
- * person has nothing of their own to look at. The mark's arms close under the pointer.
+ * The app's name over the home screen, always (the owner's ask, 2026-12-08), with what
+ * it is for beneath it until something is set up: the one time the person has nothing
+ * of their own to look at. The mark's arms close under the pointer.
  */
-function Welcome() {
+function Welcome({ firstRun }: { firstRun: boolean }) {
   return (
     <div data-testid="welcome" className="mt-6 mb-10">
       <div className="group/brand flex w-fit items-center gap-2.5">
         <BrandMark className="h-10" />
         <Wordmark className="h-10" />
       </div>
-      <p className="mt-3 max-w-md text-[15px] text-pretty text-zinc-500">
-        What your robot is doing, live from ROS and viam-server or from a
-        recording, on this computer.
-      </p>
+      {firstRun && (
+        <p
+          data-testid="welcome-words"
+          className="mt-3 max-w-md text-[15px] text-pretty text-zinc-500"
+        >
+          What your robot is doing, live from ROS and viam-server or from a
+          recording, on this computer.
+        </p>
+      )}
     </div>
   );
 }

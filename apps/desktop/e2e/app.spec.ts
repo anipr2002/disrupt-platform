@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { frameCount } from "./helpers";
+import { contrastOn, css, frameCount } from "./helpers";
 
 /**
  * The app around the pages: it opens on its machines, a sidebar leads everywhere, and
@@ -45,11 +45,12 @@ test("opens on the machines, ready to type a ROS bridge's address", async ({
   await page.screenshot({ path: "test-results/home.png" });
 });
 
-test("opens with the app's name until something is set up", async ({
+test("opens with the app's name, and what it is for until something is set up", async ({
   page,
 }) => {
   const welcome = page.getByTestId("welcome");
   await expect(welcome.getByRole("img", { name: "Disrupt" })).toBeVisible();
+  await expect(welcome.getByTestId("welcome-words")).toBeVisible();
   await expect(title(page, "Machines")).toBeVisible();
 
   // Once a bridge has been opened, the home screen is the person's own.
@@ -62,7 +63,9 @@ test("opens with the app's name until something is set up", async ({
   await page.reload();
 
   await expect(title(page, "Machines")).toBeVisible();
-  await expect(welcome).toHaveCount(0);
+  await expect(welcome.getByRole("img", { name: "Disrupt" })).toBeVisible();
+  await expect(welcome.getByTestId("welcome-words")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/home-set-up.png" });
 });
 
 test("lifts the launch screen once the engine answers", async ({ page }) => {
@@ -129,7 +132,18 @@ test("names the app and its version in the shortcuts sheet", async ({
   await page.screenshot({ path: "test-results/shortcuts-about.png" });
 });
 
+test("offers no viam-server until Viam's pages are shown", async ({ page }) => {
+  await expect(page.getByTestId("source-kind-files")).toBeVisible();
+  await expect(page.getByTestId("connect-bridge")).toBeVisible();
+  await expect(page.getByTestId("connect-viam")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/home-ways.png" });
+
+  await page.goto("/?viam=1");
+  await expect(page.getByTestId("connect-viam")).toBeVisible();
+});
+
 test("opens on the way chosen last, after a reload", async ({ page }) => {
+  await page.goto("/?viam=1");
   await page.getByTestId("connect-viam").click();
   await expect(page.getByLabel("Machine address")).toBeFocused();
 
@@ -164,6 +178,79 @@ test("opens the demo from the list, with its pages under its name", async ({
   await expect(page.getByTestId("sidebar-machine")).toHaveText("Demo signals");
   await expect(place(page, "Timeline")).toHaveAttribute("aria-current", "page");
   await page.screenshot({ path: "test-results/demo-timeline.png" });
+});
+
+test("frames every page with a dark sidebar whose words and icons can be read", async ({
+  page,
+}) => {
+  await machines(page)
+    .getByRole("button", { name: /^Demo signals/ })
+    .click();
+  await expect(page.getByTestId("sidebar-machine")).toHaveText("Demo signals");
+  const rail = sidebar(page);
+  const railColour = await css(rail, "background-color");
+
+  // Dark: white words on it stand out more than black ones would.
+  expect(await contrastOn(page, "#fff", [railColour])).toBeGreaterThan(15);
+  const links = rail.getByRole("link");
+  expect(await links.count()).toBeGreaterThan(2);
+  for (const link of await links.all()) {
+    const under = [railColour, await css(link, "background-color")];
+    const name = await link.textContent();
+    expect(
+      await contrastOn(page, await css(link, "color"), under),
+      `${name}'s words`,
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      await contrastOn(
+        page,
+        await css(link.locator("svg").first(), "color"),
+        under,
+      ),
+      `${name}'s icon`,
+    ).toBeGreaterThanOrEqual(3);
+  }
+  // The page is an inset: a rounded white sheet with the dark frame showing round
+  // it, and the sidebar outside it.
+  const inset = page.getByTestId("page-inset");
+  await expect(inset).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(inset).toHaveCSS("border-radius", "12px");
+  const sheet = await inset.boundingBox();
+  const frame = await rail.boundingBox();
+  const width = page.viewportSize()?.width ?? 0;
+  const height = page.viewportSize()?.height ?? 0;
+  expect(sheet && frame).toBeTruthy();
+  if (sheet && frame) {
+    expect(sheet.x).toBeGreaterThanOrEqual(frame.x + frame.width);
+    expect(sheet.y).toBe(8);
+    expect(width - (sheet.x + sheet.width)).toBe(8);
+    expect(height - (sheet.y + sheet.height)).toBe(8);
+  }
+  const heading = page.getByTestId("sidebar-machine");
+  expect(
+    await contrastOn(page, await css(heading, "color"), [railColour]),
+  ).toBeGreaterThanOrEqual(4.5);
+  await page.screenshot({ path: "test-results/brand-sidebar.png" });
+});
+
+test("opens the pages of words under the brand's wash, and the data's with none", async ({
+  page,
+}) => {
+  const wash = page.getByTestId("brand-wash");
+  await expect(wash).toBeVisible();
+  expect(await css(wash, "background-image")).toContain("radial-gradient");
+  // Behind the page, never over it: the machines list still takes the pointer.
+  await expect(
+    machines(page).getByRole("button", { name: /^Demo signals/ }),
+  ).toBeEnabled();
+  await page.screenshot({ path: "test-results/brand-wash.png" });
+
+  await machines(page)
+    .getByRole("button", { name: /^Demo signals/ })
+    .click();
+
+  await expect(page).toHaveURL(/#\/timeline$/);
+  await expect(wash).toHaveCount(0);
 });
 
 test("leaves nothing open on going home with no machine connected", async ({

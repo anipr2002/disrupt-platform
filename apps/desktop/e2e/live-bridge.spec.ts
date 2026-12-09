@@ -7,6 +7,7 @@ import {
   connectBridge,
   freePort,
   needsRos,
+  openProblems,
   PAGE,
 } from "./live-helpers";
 
@@ -262,7 +263,7 @@ test("in a small window the sidebar keeps its icons and a side panel floats over
   const before = await grid.boundingBox();
 
   // With the topics open there is no room to push the page aside.
-  await page.getByTestId("problems-toggle").click();
+  await openProblems(page);
   const problems = page.locator('[data-panel="problems"]');
   await expect(problems).toHaveAttribute("data-floating", "true");
   await expect(page.getByTestId("bridge-problems")).toBeVisible();

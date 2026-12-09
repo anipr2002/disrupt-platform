@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { addPanel, openRecording } from "./live-helpers";
+import { addPanel, openCompare, openRecording } from "./live-helpers";
 
 /**
  * Two recordings compared, through the engine of `playwright.live.config.ts`: two runs
@@ -116,7 +116,7 @@ test("two recordings compared, one slid 1.5 s by their events, line up in Plot, 
   await openRecording(page, first);
   const play = page.getByTestId("play");
   if ((await play.getAttribute("aria-label")) === "Pause") await play.click();
-  await page.getByTestId("compare").click();
+  await openCompare(page);
   await page.getByTestId("compare-paths").fill(second);
   await page.getByTestId("compare-open").click();
   await expect(page.getByTestId("compare")).toHaveAttribute(
@@ -143,7 +143,7 @@ test("two recordings compared, one slid 1.5 s by their events, line up in Plot, 
   expect(x("/scan")).toBeCloseTo(6, 3);
 
   // Lined up by the event each carries: slid 1.5 s, the same place in both.
-  await page.getByTestId("compare").click();
+  await openCompare(page);
   await expect(page.getByTestId("compare-event-a")).toContainText("go");
   await expect(page.getByTestId("compare-event-b")).toContainText("go");
   await page.getByTestId("compare-align-events").click();

@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { askForVariable } from "@/lib/dashboard/ask-variable";
 import type { DataLink } from "@/lib/datalink/client";
 import type { BridgeStatus, SourceKind } from "@/lib/live/bridge";
 import { comparedKey } from "@/lib/live/compare";
@@ -32,11 +33,20 @@ import {
   type SourceDashboardHandle,
 } from "../dashboard/source-dashboard";
 import { AlertTriangleIcon } from "../icons/bulk/alert-triangle";
+import { MoreIcon } from "../icons/bulk/more";
 import { SquareListIcon } from "../icons/bulk/square-list";
 import type { EventChange } from "../timeline/event-card";
 import { type Shown, TimelinePanel } from "../timeline/timeline-panel";
 import { DEFAULT_SPAN_NS } from "../trace-panel/trace-panel";
 import type { View } from "../trace-panel/view";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu";
 import { type PanelMotion, SidePanel } from "../ui/side-panel";
 import { ICON_BUTTON, NUMBER, PILL_BUTTON } from "../ui/styles";
 import { ComparePopover } from "./compare-popover";
@@ -85,6 +95,7 @@ export function LivePage({
   onShown,
   commandsRef,
   paletteSlot,
+  assistantSlot,
 }: {
   link: DataLink;
   status: BridgeStatus;
@@ -99,8 +110,10 @@ export function LivePage({
   onShown?: (shown: LiveShown | null) => void;
   /** Set to what the command palette does here. */
   commandsRef?: React.RefObject<((does: LiveCommand) => void) | null>;
-  /** Given the place at the end of this page's bar for the search pill. */
+  /** Given the place in the middle of this page's bar for the search pill. */
   paletteSlot?: (slot: HTMLElement | null) => void;
+  /** Given the place in this page's bar for the button that shows the assistant. */
+  assistantSlot?: (slot: HTMLElement | null) => void;
 }) {
   const key = sourceKey(status) ?? "";
   const session = useMemo(() => new SourceSession(link), [link]);
@@ -109,6 +122,7 @@ export function LivePage({
   // ── The sides ───────────────────────────────────────────────────────────────────
   const [topicsOpen, setTopicsOpen] = useState(true);
   const [problemsOpen, setProblemsOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [motion, setMotion] = useState<PanelMotion>("instant");
   useEffect(() => {
     setTopicsOpen(localStorage.getItem(TOPICS_KEY) !== "hidden");
@@ -656,59 +670,68 @@ export function LivePage({
       data-kind={status.kind ?? "none"}
       className="flex min-h-0 flex-1 flex-col"
     >
-      {/* A container, so what is in it gives way as it narrows (a side panel open beside
-        it): the title is cut first, then words go from the search pill, Add panel and
-        Problems, leaving their icons; nothing is drawn over anything. */}
+      {/* Three parts, the search in the middle of the bar whatever is either side of
+        it (the owner's ask, 2026-12-09): the source and its dashboard on the left; on
+        the right the assistant, the timeline and a menu of what is used rarely, with
+        Compare and Problems coming out of it only while they have something to say.
+        A container, so what is in it gives way as it narrows (a side panel open
+        beside it): the title is cut first, then words go from the search pill and Add
+        panel, leaving their icons; nothing is drawn over anything. */}
       <div
         data-testid="source-bar"
-        className="@container/bar flex h-11 shrink-0 items-center gap-2 border-b border-zinc-100 px-4"
+        className="brand-bar @container/bar grid h-11 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-zinc-100 px-4"
       >
-        <button
-          tabIndex={0}
-          type="button"
-          aria-label={topicsOpen ? "Hide topics" : "Show topics"}
-          aria-expanded={topicsOpen}
-          aria-controls={TOPICS_ID}
-          aria-keyshortcuts={mac ? "Meta+B" : "Control+B"}
-          title={`${topicsOpen ? "Hide" : "Show"} topics (${mac ? "⌘B" : "Ctrl+B"})`}
-          onClick={(event) =>
-            toggleTopics(event.detail === 0 ? "instant" : "slide")
-          }
-          className={`-ml-1.5 ${ICON_BUTTON}`}
-        >
-          <SquareListIcon className="size-4" />
-        </button>
-        <p
-          data-testid="bridge-state"
-          className="flex min-w-16 shrink items-center gap-2 text-[13px]"
-          title={
-            status.problem ?? (files ? status.paths.join("\n") : undefined)
-          }
-        >
-          <span
-            aria-hidden
-            className={clsx(
-              "size-1.5 shrink-0 rounded-full",
-              live && !files ? "bg-indigo-500" : "bg-zinc-300",
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            tabIndex={0}
+            type="button"
+            aria-label={topicsOpen ? "Hide topics" : "Show topics"}
+            aria-expanded={topicsOpen}
+            aria-controls={TOPICS_ID}
+            aria-keyshortcuts={mac ? "Meta+B" : "Control+B"}
+            title={`${topicsOpen ? "Hide" : "Show"} topics (${mac ? "⌘B" : "Ctrl+B"})`}
+            onClick={(event) =>
+              toggleTopics(event.detail === 0 ? "instant" : "slide")
+            }
+            className={`-ml-1.5 ${ICON_BUTTON}`}
+          >
+            <SquareListIcon className="size-4" />
+          </button>
+          <p
+            data-testid="bridge-state"
+            className="flex min-w-16 shrink items-center gap-2 text-[13px]"
+            title={
+              status.problem ?? (files ? status.paths.join("\n") : undefined)
+            }
+          >
+            <span
+              aria-hidden
+              className={clsx(
+                "size-1.5 shrink-0 rounded-full",
+                live && !files ? "bg-indigo-500" : "bg-zinc-300",
+              )}
+            />
+            <span className="truncate font-medium tracking-tighter text-zinc-900">
+              {title}
+            </span>
+            {/* How it stands is said where there is room, under this bar: in place of
+              the dashboard before it ever answers, over it once lost. The bar keeps
+              its words, so nothing in it moves when the connection does. */}
+            {files && status.problem && (
+              <span className="truncate text-zinc-500">{status.problem}</span>
             )}
-          />
-          <span className="truncate font-medium tracking-tighter text-zinc-900">
-            {title}
-          </span>
-          {/* How it stands is said where there is room, under this bar: in place of
-            the dashboard before it ever answers, over it once lost. The bar keeps
-            its words, so nothing in it moves when the connection does. */}
-          {files && status.problem && (
-            <span className="truncate text-zinc-500">{status.problem}</span>
-          )}
-        </p>
-        <div ref={setControls} className="flex min-w-0 items-center gap-2" />
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          {/* The search pill, put here by the workbench, so this page has one bar. */}
-          <div ref={paletteSlot} className="flex items-center empty:hidden" />
+          </p>
+          <div ref={setControls} className="flex min-w-0 items-center gap-2" />
+        </div>
+        {/* The search pill, put here by the workbench, so this page has one bar. */}
+        <div ref={paletteSlot} className="flex items-center justify-center" />
+        <div className="flex min-w-0 items-center justify-end gap-2">
+          <div ref={assistantSlot} className="flex items-center empty:hidden" />
           {stoppable && <SourceStop link={link} mac={mac} />}
-          {files && live && (
+          {files && live && (compareOpen || compared.length > 0) && (
             <ComparePopover
+              open={compareOpen}
+              onOpenChange={setCompareOpen}
               paths={status.paths}
               compared={compared}
               events={events}
@@ -749,44 +772,86 @@ export function LivePage({
               Timeline
             </button>
           )}
-          <button
-            tabIndex={0}
-            type="button"
-            data-testid="source-close"
-            onClick={onDisconnect}
-            className={`${PILL_BUTTON} px-2.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900`}
-          >
-            {files ? "Close" : "Disconnect"}
-          </button>
-          <button
-            tabIndex={0}
-            type="button"
-            data-testid="problems-toggle"
-            aria-expanded={problemsOpen}
-            aria-controls={PROBLEMS_ID}
-            onClick={(event) => {
-              setMotion(event.detail === 0 ? "instant" : "slide");
-              setProblemsOpen((open) => !open);
-            }}
-            className={clsx(
-              PILL_BUTTON,
-              "gap-1.5 px-2.5",
-              problemsOpen
-                ? "bg-zinc-100 text-zinc-900"
-                : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
-            )}
-          >
-            <AlertTriangleIcon className="size-3.5 text-zinc-400" />
-            <span className="@max-[60rem]/bar:sr-only">Problems</span>
-            {status.problems > 0 && (
-              <span
-                className={`text-xs text-zinc-900 ${NUMBER}`}
-                data-testid="problem-count"
+          {(status.problems > 0 || problemsOpen) && (
+            <button
+              tabIndex={0}
+              type="button"
+              data-testid="problems-toggle"
+              aria-expanded={problemsOpen}
+              aria-controls={PROBLEMS_ID}
+              title={`${problemsOpen ? "Hide" : "Show"} the problems`}
+              onClick={(event) => {
+                setMotion(event.detail === 0 ? "instant" : "slide");
+                setProblemsOpen((open) => !open);
+              }}
+              className={clsx(
+                PILL_BUTTON,
+                "gap-1.5 px-2.5",
+                problemsOpen
+                  ? "bg-zinc-100 text-zinc-900"
+                  : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
+              )}
+            >
+              <AlertTriangleIcon className="size-3.5 text-zinc-400" />
+              <span className="@max-[60rem]/bar:sr-only">Problems</span>
+              {status.problems > 0 && (
+                <span
+                  className={`text-xs text-zinc-900 ${NUMBER}`}
+                  data-testid="problem-count"
+                >
+                  {status.problems}
+                </span>
+              )}
+            </button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              data-testid="source-more"
+              aria-label="More"
+              title="Variables, compare, problems, close"
+              className={clsx(
+                ICON_BUTTON,
+                "-mr-1.5 data-popup-open:bg-zinc-100",
+              )}
+            >
+              <MoreIcon className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" side="bottom">
+              <DropdownMenuItem
+                data-testid="source-more-variables"
+                onClick={() => askForVariable()}
               >
-                {status.problems}
-              </span>
-            )}
-          </button>
+                Variables
+              </DropdownMenuItem>
+              {files && live && (
+                <DropdownMenuItem
+                  data-testid="source-more-compare"
+                  onClick={() => setCompareOpen(true)}
+                >
+                  Compare with another recording
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                data-testid="source-more-problems"
+                onClick={() => {
+                  setMotion("instant");
+                  setProblemsOpen((open) => !open);
+                }}
+              >
+                {problemsOpen ? "Hide the problems" : "Problems"}
+                {status.problems > 0 && (
+                  <DropdownMenuShortcut>{status.problems}</DropdownMenuShortcut>
+                )}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                data-testid="source-close"
+                onClick={onDisconnect}
+              >
+                {files ? "Close the recording" : "Disconnect"}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 

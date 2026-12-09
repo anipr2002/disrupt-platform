@@ -202,3 +202,64 @@ p {
     animation: none;
   }
 }
+
+/*
+ * The brand's indigo as a surface, the owner's ask (2026-12-08): a soft wash behind the
+ * top of the pages of words (`washed` in `src/lib/workbench/route.ts`), and behind the
+ * live page's two bars. Never behind a panel or a plot, so the data keeps the only
+ * strong colour; nothing drawn on these changes.
+ */
+.brand-wash {
+  background: radial-gradient(
+    900px 300px at 70% -40px,
+    var(--color-indigo-100) 0%,
+    color-mix(in oklab, var(--color-indigo-100) 50%, transparent) 40%,
+    transparent 75%
+  );
+}
+
+.brand-bar {
+  background: linear-gradient(
+    90deg,
+    var(--color-indigo-50),
+    var(--color-white) 60%
+  );
+}
+
+.brand-bar-quiet {
+  background: color-mix(
+    in oklab,
+    var(--color-indigo-50) 45%,
+    var(--color-white)
+  );
+}
+
+/*
+ * A dark surface, for the assistant's panel beside the dark sidebar (the owner's ask,
+ * 2026-12-08). The greys are turned over inside it rather than each control restyled,
+ * so every element keeps its shape and only its colours change: the darkest text
+ * becomes the lightest, the faint fills become faint lifts, and a raised surface
+ * (white outside) sits one step above the panel. Each grey keeps about the contrast
+ * it had on white. Hairlines drawn in `--ink` turn white with it.
+ */
+.surface-dark {
+  --ink: 255 255 255;
+  --color-white: oklch(21% 0.006 285.885);
+  --color-black: oklch(100% 0 0);
+  --color-zinc-50: oklch(21% 0.006 285.885);
+  --color-zinc-100: oklch(27.4% 0.006 286.033);
+  --color-zinc-200: oklch(32% 0.01 285.9);
+  --color-zinc-300: oklch(44.2% 0.017 285.786);
+  --color-zinc-400: oklch(60% 0.016 285.938);
+  --color-zinc-500: oklch(70.5% 0.015 286.067);
+  --color-zinc-600: oklch(80% 0.01 286.2);
+  --color-zinc-700: oklch(87.1% 0.006 286.286);
+  --color-zinc-800: oklch(92% 0.004 286.32);
+  --color-zinc-900: oklch(96.7% 0.001 286.375);
+  --color-zinc-950: oklch(98.5% 0 none);
+  --color-red-600: oklch(70.4% 0.191 22.216);
+  --color-red-700: oklch(80.8% 0.114 19.571);
+  background-color: oklch(14.1% 0.005 285.823);
+  color: var(--color-zinc-900);
+  color-scheme: dark;
+}

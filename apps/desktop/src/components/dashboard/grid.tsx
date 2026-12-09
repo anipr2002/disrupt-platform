@@ -999,12 +999,10 @@ export function DashboardGrid({
                       aria-keyshortcuts=","
                       title="Settings (,)"
                       onClick={() => onSettings(shown)}
-                      className={clsx(
-                        HEADER_ICON,
-                        // Always there, faint, so the way into settings is never hidden.
-                        !isFocused &&
-                          "opacity-40 group-focus-within/stack:opacity-100 group-hover/stack:opacity-100 group-data-hover/stack:opacity-100",
-                      )}
+                      // With the panel's other icons, only while it is pointed at or
+                      // holds the keyboard, so a dashboard at rest shows only its data
+                      // (the owner's ask, 2026-12-09); "," opens it from the keyboard.
+                      className={clsx(HEADER_ICON, onHover(isFocused))}
                     >
                       <GearSettingIcon className="size-3.5" />
                     </button>

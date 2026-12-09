@@ -188,3 +188,23 @@ export async function addPanel(page: Page, type: string) {
     .click();
   await expect(page.getByTestId("panel-menu")).toHaveCount(0);
 }
+
+/**
+ * Opens Compare: from its pill while a recording is compared, else from the bar's ⋯
+ * menu, where it waits while there is nothing compared (`live-page.tsx`).
+ */
+export async function openCompare(page: Page) {
+  const pill = page.getByTestId("compare");
+  if (await pill.isVisible()) await pill.click();
+  else {
+    await page.getByTestId("source-more").click();
+    await page.getByTestId("source-more-compare").click();
+  }
+  await expect(page.getByTestId("compare-popup")).toBeVisible();
+}
+
+/** Shows the problems, from the bar's ⋯ menu, where they are whether or not there are any. */
+export async function openProblems(page: Page) {
+  await page.getByTestId("source-more").click();
+  await page.getByTestId("source-more-problems").click();
+}

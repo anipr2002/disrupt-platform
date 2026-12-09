@@ -5,7 +5,9 @@ import {
   defaultRecordingName,
   durationText,
   elapsedText,
+  recordingDays,
   recordingDetail,
+  recordingTimeTitle,
   recordingTitle,
   sizeText,
   whenText,
@@ -141,6 +143,55 @@ describe("defaultRecordingName", () => {
   it("names a recording by when it started", () => {
     expect(defaultRecordingName(Number(AT / 1_000_000n), "UTC")).toBe(
       "Recording 17 Nov, 14:05",
+    );
+  });
+});
+
+describe("recordingDays", () => {
+  const MS = Number(AT / 1_000_000n);
+  const DAY = 86_400n * S;
+
+  it("should group recordings by the day they began, with each day's count and size", () => {
+    const days = recordingDays(
+      [
+        file({ file: "a", t0Ns: AT + 60n * S, bytes: 1_000_000 }),
+        file({ file: "b", t0Ns: AT, bytes: 2_000_000 }),
+        file({ file: "c", t0Ns: AT - DAY, bytes: 500_000 }),
+        file({ file: "d", t0Ns: AT - 12n * DAY }),
+      ],
+      MS + 3_600_000,
+      "UTC",
+    );
+    expect(days.map((d) => d.label)).toEqual(["Today", "Yesterday", "5 Nov"]);
+    expect(days[0].files.map((f) => f.file)).toEqual(["a", "b"]);
+    expect(days[0].summary).toBe("2 recordings · 3.00 MB");
+    expect(days[1].summary).toBe("1 recording · 500 kB");
+  });
+
+  it("should give the year of a day in another year", () => {
+    const days = recordingDays([file({ t0Ns: AT - 365n * DAY })], MS, "UTC");
+    expect(days[0].label).toBe("17 Nov 2025");
+  });
+
+  it("should put one being written with the newest day, or alone when it comes first", () => {
+    const writing = file({ file: "w", t0Ns: null, writing: true });
+    expect(
+      recordingDays([writing, file()], MS, "UTC").map((d) => d.label),
+    ).toEqual(["Now", "Today"]);
+    expect(
+      recordingDays([file(), writing], MS, "UTC")[0].files.map((f) => f.file),
+    ).toEqual(["auto/x.mcap", "w"]);
+  });
+});
+
+describe("recordingTimeTitle", () => {
+  it("should call one made on its own by the time it began", () => {
+    expect(recordingTimeTitle(file(), "UTC")).toBe("14:05:09");
+  });
+
+  it("should call a kept one by its name", () => {
+    expect(recordingTimeTitle(file({ kept: true, name: "grasp" }), "UTC")).toBe(
+      "grasp",
     );
   });
 });

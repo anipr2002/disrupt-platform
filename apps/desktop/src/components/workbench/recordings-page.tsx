@@ -16,7 +16,9 @@ import type { FindSignal, FindState, PlayFrom } from "@/lib/workbench/find";
 import {
   canPlay,
   defaultRecordingName,
+  recordingDays,
   recordingDetail,
+  recordingTimeTitle,
   recordingTitle,
 } from "@/lib/workbench/recordings";
 import type { RecordingControls } from "@/lib/workbench/use-recordings";
@@ -168,34 +170,49 @@ export function RecordingsPage({
         />
       )}
 
-      <section className="mt-8">
-        <PartTitle>Recent</PartTitle>
-        {files === null ? (
-          <p className="mt-2 text-zinc-400">Reading…</p>
-        ) : files.length === 0 ? (
-          <p className="mt-2 text-zinc-400">No recordings yet.</p>
-        ) : (
-          <ul aria-label="Recordings" className="-mx-2 mt-1">
-            {files.map((file) => (
-              <RecordingRow
-                key={file.file}
-                file={file}
-                onPlay={(episode) =>
-                  onPlay(
-                    file,
-                    episode && {
-                      t0Ns: episode.t0Ns,
-                      t1Ns: episode.t1Ns,
-                      episode,
-                    },
-                  )
-                }
-                onKeep={() => void act(() => controls.keep(file.file))}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
+      {files === null ? (
+        <p className="mt-8 text-zinc-400">Reading…</p>
+      ) : files.length === 0 ? (
+        <p className="mt-8 text-zinc-400">No recordings yet.</p>
+      ) : (
+        recordingDays(files, Date.now()).map((day) => (
+          <section
+            key={day.label}
+            aria-label={day.label}
+            data-testid="recording-day"
+            className="mt-8"
+          >
+            <div className="flex items-baseline justify-between gap-3">
+              <PartTitle>{day.label}</PartTitle>
+              <span className="text-xs text-zinc-400 tabular-nums">
+                {day.summary}
+              </span>
+            </div>
+            <ul
+              aria-label={`Recordings, ${day.label}`}
+              className="-mx-2 mt-1 flex flex-col gap-px"
+            >
+              {day.files.map((file) => (
+                <RecordingRow
+                  key={file.file}
+                  file={file}
+                  onPlay={(episode) =>
+                    onPlay(
+                      file,
+                      episode && {
+                        t0Ns: episode.t0Ns,
+                        t1Ns: episode.t1Ns,
+                        episode,
+                      },
+                    )
+                  }
+                  onKeep={() => void act(() => controls.keep(file.file))}
+                />
+              ))}
+            </ul>
+          </section>
+        ))
+      )}
 
       {status.folder && (
         <p
@@ -220,29 +237,45 @@ function RecordingRow({
   onKeep: () => void;
 }) {
   const title = recordingTitle(file);
+  // Under its day, one made on its own is called by the time it began.
+  const shortTitle = recordingTimeTitle(file);
   const playable = canPlay(file);
   const [listed, setListed] = useState(false);
   const pill = `h-7 shrink-0 rounded-full px-2.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 ${PRESS} ${FOCUS}`;
   return (
-    <li data-testid="recording" data-file={file.file}>
-      <div className="flex items-center gap-1">
+    <li
+      data-testid="recording"
+      data-file={file.file}
+      className="group/row rounded-xl has-[[data-play]:hover]:bg-zinc-50"
+    >
+      <div className="flex items-center gap-1 pr-1">
         <button
           type="button"
+          data-play
           disabled={!playable}
           aria-label={playable ? `Play back ${title}` : title}
           title={file.problem ?? undefined}
           onClick={() => onPlay()}
-          className={`grid min-w-0 flex-1 gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-zinc-50 focus-visible:bg-zinc-50 disabled:hover:bg-transparent ${FOCUS}`}
+          className={`grid min-w-0 flex-1 gap-0.5 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
         >
-          <span
-            className={clsx(
-              "truncate font-medium",
-              !playable && "text-zinc-500",
+          <span className="flex min-w-0 items-center gap-1.5">
+            {file.writing && (
+              <span
+                aria-hidden
+                className="size-1.5 shrink-0 rounded-full bg-indigo-500"
+              />
             )}
-          >
-            {title}
+            <span
+              className={clsx(
+                "truncate font-medium",
+                !playable && "text-zinc-500",
+                shortTitle !== file.name && "tabular-nums",
+              )}
+            >
+              {shortTitle}
+            </span>
           </span>
-          <span className="truncate text-xs text-zinc-500">
+          <span className="truncate text-xs text-zinc-500 tabular-nums">
             {file.problem ?? recordingDetail(file)}
           </span>
         </button>
@@ -257,12 +290,18 @@ function RecordingRow({
             {episodeCountWords(file.episodes.length)}
           </button>
         )}
-        {!file.kept && (
+        {file.kept ? (
+          <span className="shrink-0 px-2.5 text-xs text-zinc-400">Kept</span>
+        ) : (
+          // Offered under the pointer or the keyboard, so the list reads as recordings.
           <button
             type="button"
             onClick={onKeep}
             aria-label={`Keep ${title}`}
-            className={pill}
+            className={clsx(
+              pill,
+              "opacity-0 transition-opacity duration-150 group-focus-within/row:opacity-100 group-hover/row:opacity-100 motion-reduce:transition-none",
+            )}
           >
             Keep
           </button>

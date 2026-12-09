@@ -139,6 +139,13 @@ test("lists a recording by hand under its name once it ends", async ({
     .first();
   await expect(row).toContainText(MACHINE);
   await expect(row.getByRole("button", { name: /^Keep/ })).toHaveCount(0);
+  await expect(row).toContainText("Kept");
+  // Listed under the day it began, with how many that day has and their size.
+  const today = page.getByRole("region", { name: "Today" });
+  await expect(
+    today.getByTestId("recording").filter({ hasText: "bench run" }),
+  ).toHaveCount(1);
+  await expect(today).toContainText(/\d+ recordings? · [\d.]+ (kB|MB|GB)/);
   // One line, cut short, however long the folder's path.
   const folder = await page.getByTestId("recordings-folder").boundingBox();
   expect(folder?.height).toBeLessThan(20);

@@ -57,18 +57,23 @@ export function VariablesPopover({
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger
-        data-testid="variables"
-        className={clsx(
-          PILL_BUTTON,
-          "gap-1.5 px-2.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
-        )}
-      >
-        Variables
-        {names.length > 0 && (
-          <span className="text-zinc-400 tabular-nums">{names.length}</span>
-        )}
-      </Popover.Trigger>
+      {/* In the bar only while there are variables or they are being changed; else
+        opened from the page's menu or by a panel asking for one (the owner's ask,
+        2026-12-09, to quiet the bar). */}
+      {(names.length > 0 || open) && (
+        <Popover.Trigger
+          data-testid="variables"
+          className={clsx(
+            PILL_BUTTON,
+            "gap-1.5 px-2.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
+          )}
+        >
+          Variables
+          {names.length > 0 && (
+            <span className="text-zinc-400 tabular-nums">{names.length}</span>
+          )}
+        </Popover.Trigger>
+      )}
       <Popover.Portal>
         <Popover.Positioner
           side="bottom"

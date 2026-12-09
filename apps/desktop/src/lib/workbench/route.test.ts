@@ -8,6 +8,7 @@ import {
   routeHash,
   VIAM_PAGES,
   viamPagesShown,
+  washed,
 } from "./route";
 
 describe("viamPagesShown", () => {
@@ -81,5 +82,31 @@ describe("isMachinePage", () => {
   it("is true only for a page about the open machine", () => {
     expect(MACHINE_PAGES.every(isMachinePage)).toBe(true);
     expect(APP_AREAS.some(isMachinePage)).toBe(false);
+  });
+});
+
+describe("washed", () => {
+  it("should wash the pages of words with the brand's indigo", () => {
+    for (const route of [
+      "machines",
+      "agents",
+      "recordings",
+      "connect",
+    ] as const)
+      expect(washed(route), route).toBe(true);
+  });
+
+  it("should leave the data's pages with nothing behind them", () => {
+    for (const route of [
+      "live",
+      "timeline",
+      "dashboards",
+      "scene",
+      "control",
+      "tuning",
+      "logs",
+      "configure",
+    ] as const)
+      expect(washed(route), route).toBe(false);
   });
 });

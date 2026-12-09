@@ -237,10 +237,17 @@ export const HOME_WAY_KEY = "disrupt.home.way.v1";
 
 /**
  * The way kept, or a ROS bridge when none was: most people come to the app from
- * Foxglove, with a bridge to reach.
+ * Foxglove, with a bridge to reach. A viam-server is offered only while the pages of a
+ * Viam machine are (`viamPagesShown`), so one kept from before is a bridge meanwhile.
  */
-export function parseHomeWay(saved: string | null): HomeWay {
-  return saved === "files" || saved === "viam" ? saved : "bridge";
+export function parseHomeWay(saved: string | null, viamShown = true): HomeWay {
+  if (saved === "viam") return viamShown ? "viam" : "bridge";
+  return saved === "files" ? "files" : "bridge";
+}
+
+/** The ways the home screen offers, in their order. */
+export function homeWays(viamShown: boolean): HomeWay[] {
+  return viamShown ? ["files", "bridge", "viam"] : ["files", "bridge"];
 }
 
 /** Keeps `way` as the one to offer first on the home screen. */

@@ -196,6 +196,11 @@ export interface PaletteState {
   /** Whether this app keeps a folder of machines it makes, and so can make one. */
   canMake: boolean;
   /**
+   * Whether a viam-server can be connected to from the home screen: only while Viam's
+   * pages are shown (`viamPagesShown`). Unless false, it can.
+   */
+  viam?: boolean;
+  /**
    * Whether the shell on the machine is shown, or null where none can be: no
    * machine open, or a recording being played back.
    */
@@ -479,7 +484,7 @@ export function paletteItems(state: PaletteState): PaletteItem[] {
       );
     }
   }
-  if (!state.playing) {
+  if (!state.playing && (!idle || state.viam !== false)) {
     items.push(
       idle
         ? action(

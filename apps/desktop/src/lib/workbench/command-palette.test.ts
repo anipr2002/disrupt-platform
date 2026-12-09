@@ -171,6 +171,12 @@ describe("paletteItems", () => {
     expect(labels(items)).not.toContain("Switch machine");
   });
 
+  it("offers no viam-server to connect to while Viam's pages are hidden", () => {
+    expect(labels(paletteItems(state({ viam: false })))).not.toContain(
+      "Connect to a viam-server",
+    );
+  });
+
   it("offers to make a machine where this app keeps them", () => {
     expect(labels(paletteItems(state()))).toContain("New machine");
   });

@@ -204,6 +204,11 @@ test("gives the keyboard back to its button when opened from it", async ({
 });
 
 test("goes to the machines, ready to type an address", async ({ page }) => {
+  // A viam-server only while Viam's pages are shown.
+  await page.goto("/?viam=1#/");
+  await expect(
+    page.getByRole("heading", { name: "Machines", level: 1 }),
+  ).toBeVisible();
   await runFromPalette(page, "connect viam", "Connect to a viam-server");
 
   await expect(
@@ -229,6 +234,11 @@ test("goes to the machines on the way asked for: a bridge, a recording, a viam-s
   await expect(way("connect-bridge")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("bridge-address")).toBeFocused();
 
+  // A viam-server only while Viam's pages are shown.
+  await page.goto("/?viam=1#/");
+  await expect(
+    page.getByRole("heading", { name: "Machines", level: 1 }),
+  ).toBeVisible();
   await runFromPalette(page, "connect viam", "Connect to a viam-server");
   await expect(way("connect-viam")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByLabel("Machine address")).toBeFocused();

@@ -15,6 +15,7 @@ import type {
   SignalInfo,
 } from "@/lib/datalink/client";
 import { useDroppedFiles } from "@/lib/live/open-files";
+import type { Opening } from "@/lib/live/opening";
 import { keepRecordingFrom } from "@/lib/live/platform";
 import { keepHomeWay, sourceKey, sourceTitle } from "@/lib/live/recent-bridges";
 import { useBridge } from "@/lib/live/use-bridge";
@@ -78,6 +79,7 @@ import {
   ROUTE_TITLES,
   type Route,
   viamPagesShown,
+  washed,
 } from "@/lib/workbench/route";
 import { addShellProblem, isShellKey } from "@/lib/workbench/shell";
 import {
@@ -110,6 +112,7 @@ import { useUpdates } from "@/lib/workbench/use-updates";
 import { AskSparkleIcon } from "../icons/ask-sparkle";
 import { SquareListIcon } from "../icons/bulk/square-list";
 import { FileDrop } from "../live/file-drop";
+import { RecordingLoader } from "../live/recording-loader";
 import { ScenePage } from "../scene/scene-page";
 import { BrandMark } from "../ui/brand-mark";
 import {
@@ -209,6 +212,29 @@ export function Workbench() {
   // stays connected, and Stop still reaches it.
   const [played, setPlayedFile] = useState<RecordingFile | null>(null);
   const playback = usePlayback(played);
+  // One of the app's own recordings being opened, for the loading screen as any other
+  // recording is: from the press until the engine has it open, or says why not.
+  const [playedOpening, setPlayedOpening] = useState<Opening | null>(null);
+  useEffect(() => {
+    setPlayedOpening(
+      played
+        ? {
+            name: recordingTitleOf(played),
+            startedMs: performance.now(),
+            openedMs: null,
+          }
+        : null,
+    );
+  }, [played]);
+  const playedOpen = playback !== null && playback.state !== "opening";
+  useEffect(() => {
+    if (!playedOpen) return;
+    setPlayedOpening((current) =>
+      current && current.openedMs === null
+        ? { ...current, openedMs: performance.now() }
+        : current,
+    );
+  }, [playedOpen]);
   // Why the recording stopped playing, such as its link closing.
   const [playProblem, setPlayProblem] = useState<string | null>(null);
   // The episode a recording was opened at, for the plots to go to.
@@ -366,6 +392,7 @@ export function Workbench() {
   const liveCommands = useRef<((does: LiveCommand) => void) | null>(null);
   // Where the live page wants the search pill, in its own bar.
   const [paletteSlot, setPaletteSlot] = useState<HTMLElement | null>(null);
+  const [assistantSlot, setAssistantSlot] = useState<HTMLElement | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // Where the plots are in time, for the scene, which follows them.
   const cursorRef = useRef<PlotCursor | null>(null);
@@ -731,6 +758,7 @@ export function Workbench() {
       playing: played !== null,
       episode: paletteEpisode,
       canMake,
+      viam: viamPages,
       shell: shellOffered ? (shellShown ? "shown" : "hidden") : null,
       assistant: live ? (assistantShown ? "shown" : "hidden") : null,
       dashboards: page === "dashboards" ? dashboardsShown : null,
@@ -752,6 +780,7 @@ export function Workbench() {
       played,
       paletteEpisode,
       canMake,
+      viamPages,
       shellOffered,
       shellShown,
       live,
@@ -829,8 +858,40 @@ export function Workbench() {
   const effectiveListMotion =
     listMotion.page === page ? listMotion.motion : "instant";
 
+  // Shown in every page's bar: the workbench's own, or the live page's, which has one bar.
+  const assistantButton = (
+    <button
+      tabIndex={0}
+      ref={assistantToggle}
+      type="button"
+      data-testid="assistant-toggle"
+      aria-expanded={assistantShown}
+      aria-controls={ASSISTANT_PANEL_ID}
+      aria-keyshortcuts={mac ? "Meta+I" : "Control+I"}
+      title={`${assistantShown ? "Hide" : "Show"} the assistant (${mac ? "⌘I" : "Ctrl+I"})`}
+      // A click with no detail came from Enter or Space, not the pointer.
+      onClick={(event) =>
+        toggleAssistant(event.detail === 0 ? "instant" : "slide")
+      }
+      // Serena's "Ask AI": a grey slab with a sparkle that settles into the
+      // pressed surface while the panel is open, so the header always
+      // says whether the column on the right is its.
+      className={clsx(
+        ASK_BUTTON,
+        assistantShown
+          ? "bg-zinc-200/80 text-zinc-900"
+          : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200/80 hover:text-zinc-900",
+      )}
+    >
+      <AskSparkleIcon className="size-4 shrink-0" />
+      Assistant
+    </button>
+  );
+
   return (
-    <div className="flex h-dvh bg-white tracking-tight text-zinc-900">
+    // The page is an inset: a white sheet on the dark frame the sidebar and the
+    // assistant stand on, so both sit outside it (the owner's ask, 2026-12-08).
+    <div className="flex h-dvh bg-zinc-950 tracking-tight text-zinc-900">
       <Sidebar
         sections={sections}
         here={here}
@@ -853,14 +914,37 @@ export function Workbench() {
           )
         }
       />
-      <main className="relative flex min-w-0 flex-1 flex-col">
+      <main
+        data-testid="page-inset"
+        className="relative isolate my-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-white"
+      >
+        <RecordingLoader
+          opening={bridge.opening ?? playedOpening}
+          belowBar={stopOffered(status)}
+          onDone={() => {
+            bridge.doneOpening();
+            setPlayedOpening(null);
+          }}
+        />
+        {washed(here) && (
+          <div
+            aria-hidden
+            data-testid="brand-wash"
+            className="brand-wash pointer-events-none absolute inset-x-0 top-0 -z-10 h-[300px]"
+          />
+        )}
         {/* On the live page, a bar holding only the search pill would cost the data
           a row: the pill goes into the page's own bar instead. */}
         {headerless && paletteSlot ? (
-          createPortal(
-            <CommandPalette state={paletteState} onRun={runItem} />,
-            paletteSlot,
-          )
+          <>
+            {createPortal(
+              <CommandPalette state={paletteState} onRun={runItem} />,
+              paletteSlot,
+            )}
+            {live &&
+              assistantSlot &&
+              createPortal(assistantButton, assistantSlot)}
+          </>
         ) : (
           <header className="flex h-11 shrink-0 items-center gap-2 px-4">
             {/* Connect is a page with its own title; the rest are named here. */}
@@ -920,34 +1004,7 @@ export function Workbench() {
               />
             )}
             <div className="ml-auto flex min-w-0 items-center gap-3">
-              {live && (
-                <button
-                  tabIndex={0}
-                  ref={assistantToggle}
-                  type="button"
-                  data-testid="assistant-toggle"
-                  aria-expanded={assistantShown}
-                  aria-controls={ASSISTANT_PANEL_ID}
-                  aria-keyshortcuts={mac ? "Meta+I" : "Control+I"}
-                  title={`${assistantShown ? "Hide" : "Show"} the assistant (${mac ? "⌘I" : "Ctrl+I"})`}
-                  // A click with no detail came from Enter or Space, not the pointer.
-                  onClick={(event) =>
-                    toggleAssistant(event.detail === 0 ? "instant" : "slide")
-                  }
-                  // Serena's "Ask AI": a grey slab with a sparkle that settles into the
-                  // pressed surface while the panel is open, so the header always
-                  // says whether the column on the right is its.
-                  className={clsx(
-                    ASK_BUTTON,
-                    assistantShown
-                      ? "bg-zinc-200/80 text-zinc-900"
-                      : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200/80 hover:text-zinc-900",
-                  )}
-                >
-                  <AskSparkleIcon className="size-4 shrink-0" />
-                  Assistant
-                </button>
-              )}
+              {live && assistantButton}
               {shellOffered && (
                 <button
                   tabIndex={0}
@@ -1217,6 +1274,7 @@ export function Workbench() {
             onShown={setLiveShown}
             commandsRef={liveCommands}
             paletteSlot={setPaletteSlot}
+            assistantSlot={setAssistantSlot}
           />
         )}
         {live && route === "live" && !bridgeOpen && bridgeStatus && (
@@ -1329,9 +1387,9 @@ export function Workbench() {
           motion={assistantMotion}
           side="right"
           width="w-95"
-          // Every page's bar is h-11, the live page's with Stop in it; the bar keeps
-          // the room its controls need.
-          floatBelow="top-11"
+          // Every page's bar is h-11, the live page's with Stop in it, inside the
+          // inset's 8 px margin; the bar keeps the room its controls need.
+          floatBelow="top-13"
           leastMain={LEAST_BESIDE_BAR_PX}
           reveal="column"
         >

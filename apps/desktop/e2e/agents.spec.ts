@@ -6,7 +6,7 @@ import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { DataLink } from "../src/lib/datalink/client";
 import { AGENT_SOCKET, FAKE_CLAUDE_MODELS } from "./agent-socket";
-import { frameCount, plots } from "./helpers";
+import { contrastOn, css, frameCount, plots } from "./helpers";
 
 /**
  * An agent using the machine through the tool server, and the operator watching and
@@ -244,6 +244,32 @@ test("ask the assistant, which thinks, uses the app's tools on the record and an
   );
   // Answers are set at 13 px, a size for a side panel rather than a page.
   await expect(answer.locator("p").first()).toHaveCSS("font-size", "13px");
+  // The assistant stands outside the page's inset, on the dark frame, as the sidebar does.
+  const sheet = await page.getByTestId("page-inset").boundingBox();
+  const column = await assistant.boundingBox();
+  expect(sheet && column).toBeTruthy();
+  if (sheet && column)
+    expect(column.x).toBeGreaterThanOrEqual(sheet.x + sheet.width);
+  // The panel is dark beside the dark sidebar, and what it says reads on it: the
+  // question, the answer, a tool card's words and the faint line under its title.
+  const panel = await css(assistant, "background-color");
+  expect(await contrastOn(page, "#fff", [panel])).toBeGreaterThan(15);
+  const said = assistant.getByTestId("assistant-said");
+  for (const [what, words, under] of [
+    ["the question", said, [panel, await css(said, "background-color")]],
+    ["the answer", answer.locator("p").first(), [panel]],
+    [
+      "a tool card",
+      machine.getByText("Looked at the machine").first(),
+      [panel],
+    ],
+    ["the model", assistant.getByText(/^Claude Code/).first(), [panel]],
+  ] as const) {
+    expect(
+      await contrastOn(page, await css(words, "color"), [...under]),
+      what,
+    ).toBeGreaterThanOrEqual(4.5);
+  }
   await assistant.screenshot({ path: "test-results/assistant.png" });
 
   // An answer under way is stopped from the same button, while the bot works and

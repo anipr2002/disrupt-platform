@@ -9,6 +9,7 @@ import {
   type LaunchStatus,
   launching,
 } from "./launch";
+import { type Opening, openingName } from "./opening";
 import type { PlatformAccountCalls, PlatformListing } from "./platform";
 import {
   forgetBridge,
@@ -44,14 +45,26 @@ export interface BridgeControls {
   openFromServer: (server: string, recording: string) => Promise<void>;
   /** Signing in to a data platform server, through the engine. */
   serverAccount: PlatformAccountCalls;
+  /**
+   * The recording being opened, from the press until the loading screen says the page
+   * has read it (`doneOpening`); null otherwise, and at once if opening fails.
+   */
+  opening: Opening | null;
+  /** Says the page has read the recording just opened. */
+  doneOpening: () => void;
   /** Asks again at once, as after a playback change. */
   refresh: () => void;
   disconnect: () => Promise<void>;
   forget: (url: string) => void;
-  /** The bridge started on this computer, and what starting one would do. */
+  /** The bridge started from here, and every way each kind could be started. */
   launch: LaunchStatus | null;
-  /** Starts a bridge on this computer; the engine connects to it once it listens. */
-  startHere: (kind: LaunchKind) => Promise<void>;
+  /**
+   * Starts a bridge the way `way` names (in `distro`, for a new container); the engine
+   * connects to it once it listens.
+   */
+  startHere: (kind: LaunchKind, way?: string, distro?: string) => Promise<void>;
+  /** Asks Docker's contexts again, and what is installed here. */
+  lookAgain: () => Promise<void>;
   /** Stops the bridge started on this computer. */
   stopHere: () => Promise<void>;
 }
@@ -67,6 +80,7 @@ export function useBridge(
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [recent, setRecent] = useState<RecentBridge[]>([]);
   const [launch, setLaunch] = useState<LaunchStatus | null>(null);
+  const [opening, setOpening] = useState<Opening | null>(null);
   const askRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -129,12 +143,30 @@ export function useBridge(
     [link],
   );
 
-  const openFiles = useCallback(
-    async (paths: string[]) => {
+  // Every recording opened goes through here, so the loading screen covers each the
+  // same way: shown from the press, lifted at once if the engine cannot open it.
+  const open = useCallback(
+    async (name: string, paths: () => Promise<string[]>) => {
       if (!link) return;
-      setStatus(await link.sourceOpen("files", { paths }));
+      const started = performance.now();
+      const mine = { name, startedMs: started, openedMs: null };
+      setOpening(mine);
+      try {
+        setStatus(await link.sourceOpen("files", { paths: await paths() }));
+        setOpening((current) =>
+          current === mine ? { ...mine, openedMs: performance.now() } : current,
+        );
+      } catch (error) {
+        setOpening((current) => (current === mine ? null : current));
+        throw error;
+      }
     },
     [link],
+  );
+
+  const openFiles = useCallback(
+    (paths: string[]) => open(openingName(paths), async () => paths),
+    [open],
   );
 
   const serverRecordings = useCallback(
@@ -146,12 +178,12 @@ export function useBridge(
   );
 
   const openFromServer = useCallback(
-    async (server: string, recording: string) => {
-      if (!link) return;
-      const at = await link.platformLink(server, recording);
-      setStatus(await link.sourceOpen("files", { paths: [at] }));
-    },
-    [link],
+    (server: string, recording: string) =>
+      open(recording, async () => {
+        if (!link) throw new Error("the data link is not open");
+        return [await link.platformLink(server, recording)];
+      }),
+    [open, link],
   );
 
   const serverAccount = useMemo<PlatformAccountCalls>(() => {
@@ -166,6 +198,7 @@ export function useBridge(
       openPage: async (server) => linked().platformOpenPage(server),
     };
   }, [link]);
+  const doneOpening = useCallback(() => setOpening(null), []);
 
   const disconnect = useCallback(async () => {
     if (!link) return;
@@ -185,7 +218,8 @@ export function useBridge(
 
   // The bridge started here, asked about every second, and more often on its way up,
   // so the line under the form keeps up with what it prints.
-  const up = launching(launch);
+  // Faster too while Docker's contexts are being asked, so what they say shows soon.
+  const up = launching(launch) || (launch?.looking ?? false);
   useEffect(() => {
     if (!link) {
       setLaunch(null);
@@ -211,12 +245,17 @@ export function useBridge(
   }, [link, up]);
 
   const startHere = useCallback(
-    async (kind: LaunchKind) => {
+    async (kind: LaunchKind, way?: string, distro?: string) => {
       if (!link) return;
-      setLaunch(await link.sourceLaunchStart(kind));
+      setLaunch(await link.sourceLaunchStart(kind, way, distro));
     },
     [link],
   );
+
+  const lookAgain = useCallback(async () => {
+    if (!link) return;
+    setLaunch(await link.sourceLaunch(true));
+  }, [link]);
 
   const stopHere = useCallback(async () => {
     if (!link) return;
@@ -231,11 +270,14 @@ export function useBridge(
     serverRecordings,
     openFromServer,
     serverAccount,
+    opening,
+    doneOpening,
     refresh,
     disconnect,
     forget,
     launch,
     startHere,
+    lookAgain,
     stopHere,
   };
 }

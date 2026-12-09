@@ -85,6 +85,14 @@ interface Props {
   footer?: ReactNode;
 }
 
+/**
+ * The sidebar is the app's one dark surface: the brand's frame round every page, where
+ * the wordmark's white letters and indigo outline read as they do on a sticker. Pages
+ * and the data stay light. Words and icons on it are lightened to keep their contrast
+ * (checked in `e2e/app.spec.ts`); nothing in it changes shape.
+ */
+export const SIDEBAR_SURFACE = "bg-zinc-950 text-zinc-300";
+
 /** Whether a section is the open machine's, whose name may carry `failing`. */
 const isMachineSection = (section: SidebarSection) =>
   section.entries.some((entry) => entry.route !== "live") &&
@@ -121,7 +129,11 @@ export function Sidebar({
         aria-label="Places"
         data-sidebar={sidebarAttribute(choice)}
         data-sidebar-motion={motion}
-        className="flex w-[213px] shrink-0 flex-col gap-[17px] overflow-hidden px-[17px] pt-3.5 pb-4 text-[13px] shadow-[1px_0_0_rgba(0,0,0,0.06)] collapsed:w-[68px] morphing:transition-[width] morphing:duration-300 morphing:ease-out-strong"
+        data-surface="dark"
+        className={clsx(
+          "flex w-[213px] shrink-0 flex-col gap-[17px] overflow-hidden px-[17px] pt-3.5 pb-4 text-[13px] collapsed:w-[68px] morphing:transition-[width] morphing:duration-300 morphing:ease-out-strong",
+          SIDEBAR_SURFACE,
+        )}
       >
         {/* At the top, where nothing else in the window sits; the bottom-left corner is
           where Next's own badge is drawn while developing. The mark goes with the
@@ -150,7 +162,7 @@ export function Sidebar({
               className={clsx(
                 // Collapsed, the 5 px walks it back onto the line the icons sit on;
                 // it glides there with the rail.
-                "flex size-6 shrink-0 items-center justify-center rounded-[7px] text-zinc-500 transition-[background-color,color,scale] duration-150 ease-out-strong hover:bg-zinc-100 hover:text-zinc-900 active:scale-95 active:bg-zinc-200/60 collapsed:mr-[5px] morphing:transition-[background-color,color,scale,margin] morphing:duration-300 motion-reduce:transition-none motion-reduce:active:scale-100",
+                "flex size-6 shrink-0 items-center justify-center rounded-[7px] text-zinc-400 transition-[background-color,color,scale] duration-150 ease-out-strong hover:bg-white/10 hover:text-white active:scale-95 active:bg-white/15 collapsed:mr-[5px] morphing:transition-[background-color,color,scale,margin] morphing:duration-300 motion-reduce:transition-none motion-reduce:active:scale-100",
                 FOCUS,
               )}
             >
@@ -229,7 +241,7 @@ function Heading({
         <span
           data-testid="sidebar-failing"
           title={failing ?? undefined}
-          className="ml-auto flex shrink-0 pl-2 text-red-600 collapsed:ml-0 collapsed:pl-0"
+          className="ml-auto flex shrink-0 pl-2 text-red-400 collapsed:ml-0 collapsed:pl-0"
         >
           {parts.count}
           <span className={WORDS}>{parts.words}</span>
@@ -287,8 +299,8 @@ function Entry({
         // does either: it lands centred only because the rail reaches 68 px.
         "flex h-[29px] w-full items-center justify-start gap-1.5 overflow-hidden rounded-[10px] px-[8.5px] whitespace-nowrap transition-[background-color,color,scale] duration-150 ease-out-strong active:scale-[0.985] motion-reduce:transition-none motion-reduce:active:scale-100",
         here
-          ? "bg-zinc-100 font-medium text-zinc-900"
-          : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 active:bg-zinc-100",
+          ? "bg-white/10 font-medium text-white"
+          : "text-zinc-400 hover:bg-white/5 hover:text-white active:bg-white/10",
         FOCUS,
       )}
     >
@@ -296,7 +308,7 @@ function Entry({
         <Icon
           className={clsx(
             "size-4 shrink-0",
-            here ? "text-indigo-500" : "text-zinc-400",
+            here ? "text-indigo-400" : "text-zinc-500",
           )}
         />
         {dot && (
@@ -304,7 +316,7 @@ function Entry({
             aria-hidden
             data-testid="sidebar-corner-dot"
             className={clsx(
-              "size-1.5 rounded-full bg-indigo-500 ring-2 ring-white",
+              "size-1.5 rounded-full bg-indigo-400 ring-2 ring-zinc-950",
               CORNER,
             )}
           />
@@ -315,7 +327,7 @@ function Entry({
         <span
           aria-hidden
           className={clsx(
-            "ml-auto size-1.5 shrink-0 rounded-full bg-indigo-500",
+            "ml-auto size-1.5 shrink-0 rounded-full bg-indigo-400",
             WORDS,
           )}
         />
@@ -323,11 +335,11 @@ function Entry({
       {named && (
         <span
           className={clsx(
-            "ml-auto flex shrink-0 items-center gap-1.5 overflow-hidden text-indigo-600",
+            "ml-auto flex shrink-0 items-center gap-1.5 overflow-hidden text-indigo-300",
             WORDS,
           )}
         >
-          <span aria-hidden className="size-1.5 rounded-full bg-indigo-500" />
+          <span aria-hidden className="size-1.5 rounded-full bg-indigo-400" />
           <Clock startedNs={named.startedNs} />
         </span>
       )}
