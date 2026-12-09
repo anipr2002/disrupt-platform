@@ -11,8 +11,10 @@ import {
   type LaunchStatus,
   type LaunchWay,
   launchGroups,
+  launchSummary,
   wayLine,
 } from "@/lib/live/launch";
+import { ArrowDown2Icon } from "../icons/bulk/arrow-down-2";
 import {
   Select,
   SelectContent,
@@ -63,6 +65,16 @@ export function StartBridge({
     }
   }, [launch?.state, mineNow, onStarted]);
 
+  // A bridge started here, while it builds, starts, runs or has just failed, keeps
+  // its ways open so its state and Stop are in view.
+  const busy = mineNow && launch?.state !== "idle";
+  const [open, setOpen] = useState(false);
+  // and they stay open once it stops, for starting it again.
+  useEffect(() => {
+    if (busy) setOpen(true);
+  }, [busy]);
+  const shown = open || busy;
+
   const groups = launchGroups(launch, kind);
   if (!launch || groups.length === 0) return null;
   const act = (way: LaunchWay, action: string, distro: string | null) => {
@@ -78,17 +90,55 @@ export function StartBridge({
   };
   const asking =
     launch.looking && !groups.some((g) => g.id.startsWith("docker:"));
+  const running = busy && launch.state === "running";
   return (
     <section
       data-testid="start-bridge"
+      data-open={shown}
       aria-labelledby="start-bridge-title"
-      className="mt-8"
+      className="mt-8 rounded-2xl bg-zinc-50"
     >
-      <div className="flex items-baseline justify-between gap-3">
-        <h3 id="start-bridge-title" className="font-medium text-zinc-900">
-          Start {LAUNCH_PACKAGE[kind]}
-        </h3>
-        {onLookAgain && (
+      <div className="flex items-center gap-3 px-4 py-3">
+        <button
+          type="button"
+          data-testid="start-bridge-toggle"
+          aria-expanded={shown}
+          aria-controls="start-bridge-ways"
+          disabled={busy}
+          onClick={() => setOpen((was) => !was)}
+          className={`group -mx-1 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1 text-left disabled:cursor-default ${FOCUS}`}
+        >
+          <span className="min-w-0 flex-1">
+            <span
+              id="start-bridge-title"
+              className="flex items-center gap-1.5 font-medium text-zinc-900"
+            >
+              {running && (
+                <span
+                  aria-hidden
+                  className="size-1.5 shrink-0 rounded-full bg-indigo-500"
+                />
+              )}
+              Start {LAUNCH_PACKAGE[kind]} yourself
+            </span>
+            <span
+              data-testid="start-bridge-summary"
+              className="block truncate text-xs text-zinc-500"
+            >
+              {launchSummary(launch, kind)}
+            </span>
+          </span>
+          {!busy && (
+            <ArrowDown2Icon
+              aria-hidden
+              className={clsx(
+                "size-5 shrink-0 text-zinc-500 transition-transform duration-150 ease-out group-hover:text-zinc-800",
+                shown && "rotate-180",
+              )}
+            />
+          )}
+        </button>
+        {shown && onLookAgain && (
           <button
             type="button"
             data-testid="start-bridge-look"
@@ -101,26 +151,35 @@ export function StartBridge({
                 ),
               );
             }}
-            className={`${TEXT_BUTTON} text-xs disabled:no-underline`}
+            className={`${TEXT_BUTTON} shrink-0 text-xs disabled:no-underline`}
           >
             <MorphLabel>{launch.looking ? "Looking" : "Look again"}</MorphLabel>
           </button>
         )}
       </div>
-      {groups.map((group) => (
-        <WayGroup
-          key={group.id}
-          group={group}
-          kind={kind}
-          launch={launch}
-          onAct={act}
-        />
-      ))}
-      {asking && (
-        <p className="mt-4 text-xs text-zinc-500">Asking Docker what it runs</p>
+      {shown && (
+        <div
+          id="start-bridge-ways"
+          className="divide-y divide-zinc-200/70 border-t border-zinc-200/70 px-4"
+        >
+          {groups.map((group) => (
+            <WayGroup
+              key={group.id}
+              group={group}
+              kind={kind}
+              launch={launch}
+              onAct={act}
+            />
+          ))}
+          {asking && (
+            <p className="py-3 text-xs text-zinc-500">
+              Asking Docker what it runs
+            </p>
+          )}
+        </div>
       )}
       {problem && (
-        <p role="alert" className="mt-2 text-xs text-red-600">
+        <p role="alert" className="px-4 pb-3 text-xs text-red-600">
           {problem}
         </p>
       )}
@@ -140,9 +199,9 @@ function WayGroup({
   onAct: (way: LaunchWay, action: string, distro: string | null) => void;
 }) {
   return (
-    <div data-testid="launch-group" data-group={group.id} className="mt-4">
+    <div data-testid="launch-group" data-group={group.id} className="py-3">
       <p className="truncate text-xs text-zinc-500">
-        <span className="font-medium text-zinc-700">{group.title}</span>
+        <span className="font-medium text-zinc-600">{group.title}</span>
         {group.detail && <span>{` · ${group.detail}`}</span>}
       </p>
       {group.problem && (
@@ -195,7 +254,7 @@ function WayRow({
       data-testid="launch-way"
       data-way={way.id}
       data-state={line.mine ? launch.state : "idle"}
-      className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 py-2"
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-1.5"
     >
       <div className="min-w-0">
         <p className="flex min-w-0 items-center gap-1.5">
@@ -207,7 +266,7 @@ function WayRow({
           )}
           <span
             className={clsx(
-              "truncate font-medium",
+              "truncate text-sm",
               way.cannot ? "text-zinc-500" : "text-zinc-900",
             )}
           >
@@ -248,7 +307,7 @@ function WayRow({
         {output && log.length > 0 && (
           <pre
             data-testid="launch-way-output"
-            className={`mt-2 max-h-48 overflow-auto rounded-xl bg-zinc-50 px-3 py-2 text-xs leading-5 whitespace-pre-wrap break-all text-zinc-600 ${NUMBER}`}
+            className={`mt-2 max-h-48 overflow-auto rounded-xl bg-white px-3 py-2 text-xs leading-5 whitespace-pre-wrap break-all text-zinc-600 ${NUMBER}`}
           >
             {log.join("\n")}
           </pre>

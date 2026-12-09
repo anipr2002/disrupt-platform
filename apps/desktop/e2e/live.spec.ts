@@ -231,8 +231,18 @@ test("every way to start a bridge is listed, and one started under the ROS here 
 
   // This computer's ROS, and each Docker context: OrbStack with a container running
   // ROS to start beside, and a robot over ssh:// that did not answer, saying why.
+  // Folded under the form into one line saying what could start one, then opened.
   const list = page.getByTestId("start-bridge");
-  await expect(list.getByRole("heading")).toHaveText("Start foxglove_bridge");
+  const toggle = list.getByTestId("start-bridge-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(list.getByTestId("launch-group")).toHaveCount(0);
+  await expect(list.getByTestId("start-bridge-summary")).toHaveText(
+    "ROS 2 Jazzy here · 1 ROS container in Docker, OrbStack",
+    { timeout: 15_000 },
+  );
+  await page.screenshot({ path: "test-results/start-bridge-folded.png" });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   const here = list.locator('[data-testid="launch-group"][data-group="here"]');
   const jazzy = here.getByTestId("launch-way").first();
   await expect(jazzy).toContainText("ROS 2 Jazzy");
@@ -269,9 +279,14 @@ test("every way to start a bridge is listed, and one started under the ROS here 
   ).toBeVisible({ timeout: 10_000 });
   await page.screenshot({ path: "test-results/started-here.png" });
 
-  // Back home, its row says where it runs, with what it printed a press away.
+  // Back home, the ways are open on their own and its row says where it runs, with
+  // what it printed a press away.
   await page.goto(PAGE);
   await page.getByTestId("connect-bridge").click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(list.getByTestId("start-bridge-summary")).toContainText(
+    "Runs on ROS 2 Jazzy",
+  );
   await expect(jazzy).toHaveAttribute("data-state", "running");
   const words = jazzy.getByTestId("launch-way-words");
   await expect(words).toContainText(
@@ -311,6 +326,7 @@ test("a bridge started beside a container running ROS opens its topics", async (
   test.setTimeout(60_000);
   await page.goto(PAGE);
   await page.getByTestId("connect-bridge").click();
+  await page.getByTestId("start-bridge-toggle").click();
   const beside = page.locator(
     '[data-testid="launch-way"][data-way="docker:orbstack:beside:talker"]',
   );

@@ -5,6 +5,7 @@ import {
   type LaunchWay,
   launchGroups,
   launching,
+  launchSummary,
   readLaunch,
   type WireLaunch,
   wayLine,
@@ -197,5 +198,65 @@ describe("distroTitle", () => {
   it("should name ROS 1 and ROS 2 distributions as people do", () => {
     expect(distroTitle("jazzy")).toBe("ROS 2 Jazzy");
     expect(distroTitle("noetic")).toBe("ROS 1 Noetic");
+  });
+});
+
+describe("launchSummary", () => {
+  const docker = (id: string, title: string, ways: LaunchWay[]) => ({
+    id,
+    title,
+    detail: null,
+    problem: null,
+    ways,
+  });
+  const beside: LaunchWay = {
+    ...fresh,
+    id: "docker:orbstack:beside:talker",
+    title: "Beside talker",
+  };
+
+  it("should say in a few words what can start the bridge, and where", () => {
+    const many = status();
+    many.offers[0].groups.push(
+      docker("docker:orbstack", "Docker, OrbStack", [beside, fresh]),
+      docker("docker:robot", "pi@robot.local", [fresh]),
+      docker("docker:gone", "Docker", []),
+    );
+    expect(launchSummary(many, "foxglove")).toBe(
+      "ROS 2 Jazzy here · 1 ROS container in Docker, OrbStack · a new container on pi@robot.local",
+    );
+  });
+
+  it("should count more than one install here", () => {
+    const two = status();
+    two.offers[0].groups[0].ways.push({ ...jazzy, id: "ros:sourced" });
+    expect(launchSummary(two, "foxglove")).toBe("ROS 2 Jazzy and 1 more here");
+  });
+
+  it("should say when nothing can start it, and while it is still looking", () => {
+    const none = status();
+    none.offers[0].groups[0].ways = [noetic];
+    expect(launchSummary(none, "foxglove")).toBe(
+      "No ROS or Docker found to start one with",
+    );
+    expect(launchSummary({ ...none, looking: true }, "foxglove")).toBe(
+      "Looking for ROS and Docker",
+    );
+  });
+
+  it("should say how the bridge started here is getting on", () => {
+    const running = status({
+      state: "running",
+      kind: "foxglove",
+      way: "Docker, ROS 2 Jazzy beside talker",
+      wayId: beside.id,
+      url: "ws://localhost:8765",
+    });
+    expect(launchSummary(running, "foxglove")).toBe(
+      "Runs on Docker, ROS 2 Jazzy beside talker, at ws://localhost:8765",
+    );
+    expect(launchSummary(running, "rosbridge")).toBe(
+      "No ROS or Docker found to start one with",
+    );
   });
 });

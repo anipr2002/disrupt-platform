@@ -226,5 +226,57 @@ export function wayLine(
   };
 }
 
+/**
+ * The one line that stands for every way to start `kind` while they are folded away:
+ * what can start it, in a few words (`ROS 2 Jazzy here · 1 ROS container in Docker,
+ * OrbStack`), or how the bridge started here is getting on.
+ */
+export function launchSummary(
+  status: LaunchStatus | null,
+  kind: LaunchKind,
+): string {
+  if (!status) return "";
+  if (status.kind === kind && status.state !== "idle") {
+    const where = status.way ?? "";
+    switch (status.state) {
+      case "building":
+        return `Building its image for ${where}`;
+      case "starting":
+        return `Starting on ${where}`;
+      case "running":
+        return `Runs on ${where}, at ${status.url ?? ""}`;
+      case "failed":
+        return `Stopped on ${where}`;
+    }
+  }
+  const parts: string[] = [];
+  for (const group of launchGroups(status, kind)) {
+    const can = group.ways.filter((way) => !way.cannot);
+    if (can.length === 0) continue;
+    if (group.id === "here") {
+      parts.push(
+        can.length === 1
+          ? `${can[0].title} here`
+          : `${can[0].title} and ${can.length - 1} more here`,
+      );
+      continue;
+    }
+    const where =
+      group.id.startsWith("docker:") && group.title.includes("@")
+        ? `on ${group.title}`
+        : `in ${group.title}`;
+    const beside = can.filter((way) => way.id.includes(":beside:")).length;
+    parts.push(
+      beside > 0
+        ? `${beside} ROS container${beside === 1 ? "" : "s"} ${where}`
+        : `a new container ${where}`,
+    );
+  }
+  if (parts.length > 0) return parts.join(" · ");
+  return status.looking
+    ? "Looking for ROS and Docker"
+    : "No ROS or Docker found to start one with";
+}
+
 /** How often the engine is asked how the bridge started here is getting on. */
 export const LAUNCH_POLL_MS = 400;
