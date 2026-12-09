@@ -3,6 +3,7 @@
 import { Popover } from "@base-ui/react/popover";
 import { clsx } from "clsx";
 import { useMemo, useState } from "react";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import {
   type ComparedRecording,
   offsetAligning,
@@ -22,14 +23,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select";
-import {
-  FLOATING,
-  FOCUS,
-  HAIRLINE,
-  NUMBER,
-  PILL_BUTTON,
-  PRESS,
-} from "../ui/styles";
+import { FLOATING, FOCUS, NUMBER, PILL_BUTTON, PRESS } from "../ui/styles";
 
 const POPUP = `w-[26rem] origin-(--transform-origin) rounded-2xl bg-white p-3 text-[13px] tracking-tight text-zinc-900 outline-none transition-[opacity,scale] duration-150 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none ${FLOATING}`;
 const PRIMARY = `h-7 shrink-0 rounded-full bg-zinc-900 px-3 font-medium text-white hover:bg-zinc-700 disabled:opacity-60 ${PRESS} ${FOCUS}`;
@@ -367,8 +361,9 @@ function Compared({
       <div
         role="radiogroup"
         aria-label="Tracks"
-        className="mt-1.5 grid grid-cols-2 gap-0.5 rounded-full bg-zinc-100 p-0.5"
+        className="relative isolate mt-1.5 grid grid-cols-2 gap-0.5 rounded-full bg-zinc-100 p-0.5"
       >
+        <SlidingThumb on={interleaved} />
         {(
           [
             [true, "Interleaved"],
@@ -387,7 +382,7 @@ function Compared({
               "h-7 rounded-full px-3 text-[13px] transition-colors duration-150 motion-reduce:transition-none",
               FOCUS,
               interleaved === value
-                ? `bg-white font-medium text-zinc-900 ${HAIRLINE}`
+                ? "font-medium text-zinc-900"
                 : "text-zinc-500 hover:text-zinc-900",
             )}
           >

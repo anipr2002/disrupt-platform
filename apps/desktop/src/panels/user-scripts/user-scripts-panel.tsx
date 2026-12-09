@@ -18,6 +18,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import {
   FOCUS,
   ICON_BUTTON,
@@ -332,8 +333,9 @@ function ScriptView({
       <div className="flex h-36 shrink-0 flex-col shadow-[0_-1px_0_rgba(0,0,0,0.06)]">
         <div
           role="tablist"
-          className="flex shrink-0 items-center gap-1 px-2 pt-1.5"
+          className="relative isolate flex shrink-0 items-center gap-1 px-2 pt-1.5"
         >
+          <SlidingThumb on={tab} look="soft" />
           {(["problems", "logs"] as const).map((name) => (
             <button
               key={name}
@@ -344,7 +346,7 @@ function ScriptView({
               className={clsx(
                 PILL_BUTTON,
                 "gap-1.5 px-2.5 text-[12px]",
-                tab === name ? "bg-zinc-100 text-zinc-900" : "text-zinc-500",
+                tab === name ? "text-zinc-900" : "text-zinc-500",
               )}
             >
               {name === "problems" ? "Problems" : "Logs"}

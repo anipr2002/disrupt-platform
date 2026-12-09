@@ -77,3 +77,24 @@ export function resetsAt(resetsMs: number): string {
     minute: "2-digit",
   });
 }
+
+/**
+ * Whether a window's usage will last until it resets: `spent` when none is left,
+ * `short` when less of the usage is left than of the time (at the rate so far it runs
+ * out first), `enough` otherwise, and when the agent did not say how long the window is.
+ */
+export type Pace = "enough" | "short" | "spent";
+
+export function pace(left: number, timeLeft: number | null): Pace {
+  if (left <= 0) return "spent";
+  if (timeLeft !== null && left / 100 < timeLeft) return "short";
+  return "enough";
+}
+
+/** The clock time `atMs` was read at, as this computer's clock reads it: `14:02`. */
+export function readAt(atMs: number): string {
+  return new Date(atMs).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}

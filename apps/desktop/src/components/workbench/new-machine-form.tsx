@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { useState } from "react";
 import { MorphLabel } from "@/components/ui/morph-label";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type { MachineParts } from "@/lib/datalink/client";
 import { FIELD, PRIMARY, SECONDARY } from "./connect-form";
 import { PartTitle } from "./page";
@@ -76,15 +77,16 @@ export function NewMachineForm({
         onChange={(event) => setName(event.target.value)}
         className={`${FIELD} mt-2 w-full`}
       />
-      <fieldset className="mt-3 flex w-fit rounded-full bg-zinc-100 p-0.5">
+      <fieldset className="relative isolate mt-3 flex w-fit rounded-full bg-zinc-100 p-0.5">
         <legend className="sr-only">What it starts with</legend>
+        <SlidingThumb on={parts} />
         {PARTS.map((choice) => (
           <label
             key={choice.parts}
             className={clsx(
               "relative flex h-6 cursor-default items-center rounded-full px-2.5 text-xs has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
               choice.parts === parts
-                ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.06)]"
+                ? "font-medium text-zinc-900"
                 : "text-zinc-500 hover:text-zinc-900",
             )}
           >

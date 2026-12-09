@@ -13,6 +13,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import { type Aim, aimAt, type TabExtent } from "@/lib/dashboard/landing";
 import {
   activate as activateIn,
@@ -896,7 +897,7 @@ export function DashboardGrid({
               <div
                 role="tablist"
                 aria-label="Panels"
-                className="flex h-full min-w-0 flex-1 cursor-grab items-center overflow-x-auto [scrollbar-width:none] active:cursor-grabbing"
+                className="relative isolate flex h-full min-w-0 flex-1 cursor-grab items-center overflow-x-auto [scrollbar-width:none] active:cursor-grabbing"
                 // The bar beside the tabs drags the panel shown, as a title bar does.
                 onPointerDown={(event) => {
                   if (event.target !== event.currentTarget || !shown) return;
@@ -934,6 +935,15 @@ export function DashboardGrid({
                   );
                 }}
               >
+                {/* The line under the tab shown, sliding to the next; one tab needs none. */}
+                {stack.panels.length > 1 && (
+                  <SlidingThumb
+                    on={stack.panels[stack.active]?.id}
+                    look="line"
+                    inset={12}
+                    className={isFocused ? "text-indigo-500" : "text-zinc-300"}
+                  />
+                )}
                 {stack.panels.map((panel, index) => {
                   const active = index === stack.active;
                   return (

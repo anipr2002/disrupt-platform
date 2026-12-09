@@ -1306,6 +1306,7 @@ export function Workbench() {
             onNewTaken={() => setNewAsked(false)}
             bridges={bridge}
             onOpenBridge={() => go("live")}
+            mac={mac}
           />
         )}
         {live && route === "agents" && (

@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
 import { MorphLabel } from "@/components/ui/morph-label";
+import { SourceMark } from "@/components/ui/source-mark";
 import {
   distroTitle,
   LAUNCH_PACKAGE,
@@ -14,6 +15,7 @@ import {
   launchSummary,
   wayLine,
 } from "@/lib/live/launch";
+import { launchMark } from "@/lib/workbench/marks";
 import { ArrowDown2Icon } from "../icons/bulk/arrow-down-2";
 import {
   Select,
@@ -108,6 +110,7 @@ export function StartBridge({
           onClick={() => setOpen((was) => !was)}
           className={`group -mx-1 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1 text-left disabled:cursor-default ${FOCUS}`}
         >
+          <SourceMark kind={launchMark(launch, kind) ?? "ros"} size={32} />
           <span className="min-w-0 flex-1">
             <span
               id="start-bridge-title"
@@ -200,7 +203,11 @@ function WayGroup({
 }) {
   return (
     <div data-testid="launch-group" data-group={group.id} className="py-3">
-      <p className="truncate text-xs text-zinc-500">
+      <p className="flex min-w-0 items-center gap-2 truncate text-xs text-zinc-500">
+        <SourceMark
+          kind={group.id.startsWith("docker:") ? "docker" : "ros"}
+          size={20}
+        />
         <span className="font-medium text-zinc-600">{group.title}</span>
         {group.detail && <span>{` · ${group.detail}`}</span>}
       </p>

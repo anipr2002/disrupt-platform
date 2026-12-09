@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { HAIRLINE } from "../ui/styles";
 
 /**
  * One of the app's areas, such as the machines or the agents: a title, a line saying
@@ -43,3 +44,30 @@ export function Page({
 export function PartTitle({ children }: { children: ReactNode }) {
   return <h2 className="text-xs text-zinc-500">{children}</h2>;
 }
+
+/** A part of the page: a heading that reads as one, and what it says under it. */
+export function Section({
+  title,
+  aside,
+  children,
+}: {
+  title: string;
+  /** Level with the heading on its right, such as when a reading was taken. */
+  aside?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="mt-10">
+      <div className="flex items-baseline justify-between gap-4">
+        <h2 className="text-[15px] font-semibold tracking-tighter text-zinc-900">
+          {title}
+        </h2>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** A surface on the page holding one thing, edged by a hairline. */
+export const CARD = `rounded-2xl bg-white ${HAIRLINE}`;

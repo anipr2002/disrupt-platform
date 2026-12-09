@@ -558,6 +558,67 @@ test("let moves go ahead without asking once the operator allows them", async ({
   await expect(requests(page)).toHaveCount(0);
 });
 
+test("the rule chosen slides under its option after a click, and lands at once after a key", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.getByTestId("agents").click();
+  const moves = page.getByRole("group", { name: "Move its components" });
+  const thumb = moves.getByTestId("sliding-thumb");
+  const under = (name: string) =>
+    moves.evaluate((group, label) => {
+      const thumb = group.querySelector<HTMLElement>(
+        '[data-testid="sliding-thumb"]',
+      );
+      const option = [...group.querySelectorAll("label")].find(
+        (one) => one.textContent === label,
+      );
+      if (!thumb || !option) return false;
+      const a = thumb.getBoundingClientRect();
+      const b = option.getBoundingClientRect();
+      return Math.abs(a.left - b.left) < 1 && Math.abs(a.width - b.width) < 1;
+    }, name);
+  await expect.poll(() => under("Ask")).toBe(true);
+
+  // Every frame's place, read in the page so no frame is missed between round trips.
+  const watch = () =>
+    thumb.evaluate((element) => {
+      const places: number[] = [];
+      (window as unknown as { places: number[] }).places = places;
+      const started = performance.now();
+      const tick = () => {
+        places.push(
+          Math.round(new DOMMatrix(getComputedStyle(element).transform).m41),
+        );
+        if (performance.now() - started < 800) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  const between = async () => {
+    await page.waitForTimeout(900);
+    const places = await page.evaluate(
+      () => (window as unknown as { places: number[] }).places,
+    );
+    const first = places[0];
+    const last = places[places.length - 1];
+    return new Set(places.filter((x) => x !== first && x !== last)).size;
+  };
+
+  await watch();
+  await moves.getByText("Refuse", { exact: true }).click();
+  await expect(moves.getByRole("radio", { name: "Refuse" })).toBeChecked();
+  expect(await between()).toBeGreaterThan(2);
+  expect(await under("Refuse")).toBe(true);
+
+  await moves.getByRole("radio", { name: "Refuse" }).focus();
+  await watch();
+  await page.keyboard.press("ArrowLeft");
+  await expect(moves.getByRole("radio", { name: "Ask" })).toBeChecked();
+  expect(await between()).toBe(0);
+  expect(await under("Ask")).toBe(true);
+  await moves.screenshot({ path: "test-results/agents-rule-thumb.png" });
+});
+
 test("refuse a group the operator refuses, without asking", async ({
   page,
 }) => {

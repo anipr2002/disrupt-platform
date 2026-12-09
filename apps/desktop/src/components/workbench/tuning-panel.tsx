@@ -1,6 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type { DataLink, MachineSampling } from "@/lib/datalink/client";
 import { FOCUS } from "../ui/styles";
 import { Tuning } from "./tuning";
@@ -48,7 +49,11 @@ export function TuningPanel({
         Tuning
       </h2>
       {motors.length > 1 && (
-        <ul aria-label="Motors" className="-mx-1 -mt-2 flex flex-wrap gap-1">
+        <ul
+          aria-label="Motors"
+          className="relative isolate -mx-1 -mt-2 flex flex-wrap gap-1"
+        >
+          <SlidingThumb on={motor} look="tint" />
           {motors.map((name) => (
             <li key={name}>
               <button
@@ -58,7 +63,7 @@ export function TuningPanel({
                 className={clsx(
                   "h-7 rounded-full px-3",
                   name === motor
-                    ? "bg-indigo-50 font-medium text-indigo-600"
+                    ? "font-medium text-indigo-600"
                     : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900",
                   FOCUS,
                 )}

@@ -1,6 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type { Readout } from "@/lib/scene/inspect";
 import type { SceneTool } from "@/lib/scene/tools";
 import { BUILD_KEY, MOVE_KEY, TOOL_KEYS } from "@/lib/scene/tools";
@@ -51,13 +52,17 @@ const TOOLS: Array<{ tool: SceneTool; label: string; does: string }> = [
 ];
 
 /** A word on a pill, indigo while on. */
-function pill(on: boolean) {
+/**
+ * A toolbar pill. One of a group whose choice a `SlidingThumb` draws (`thumbed`) has
+ * no tint of its own when on: the thumb under it is the tint.
+ */
+function pill(on: boolean, thumbed = false) {
   return clsx(
     "relative flex h-7 items-center rounded-full px-2.5 text-[13px] whitespace-nowrap after:absolute after:inset-x-0 after:-inset-y-1.5",
     PRESS,
     FOCUS,
     on
-      ? "bg-indigo-50 text-indigo-600"
+      ? clsx("text-indigo-600", !thumbed && "bg-indigo-50")
       : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900",
   );
 }
@@ -121,20 +126,23 @@ export function SceneToolbar({
         <SquareListIcon className="size-4" />
       </button>
       <Divider />
-      {TOOLS.map(({ tool: one, label, does }) => (
-        <button
-          key={one}
-          type="button"
-          data-tool={one}
-          aria-pressed={tool === one}
-          aria-keyshortcuts={TOOL_KEYS[one]}
-          title={`${does} (${TOOL_KEYS[one]})`}
-          onClick={() => onTool(one)}
-          className={pill(tool === one)}
-        >
-          {label}
-        </button>
-      ))}
+      <span className="relative isolate flex items-center">
+        <SlidingThumb on={tool} look="tint" />
+        {TOOLS.map(({ tool: one, label, does }) => (
+          <button
+            key={one}
+            type="button"
+            data-tool={one}
+            aria-pressed={tool === one}
+            aria-keyshortcuts={TOOL_KEYS[one]}
+            title={`${does} (${TOOL_KEYS[one]})`}
+            onClick={() => onTool(one)}
+            className={pill(tool === one, true)}
+          >
+            {label}
+          </button>
+        ))}
+      </span>
       {moving && (
         <button
           type="button"

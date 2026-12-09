@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AGENT_NAMES,
+  pace,
   percentLeft,
   planWords,
   resetsIn,
@@ -91,5 +92,27 @@ describe("planWords", () => {
 describe("AGENT_NAMES", () => {
   it("names both agents as their makers do", () => {
     expect(AGENT_NAMES).toEqual({ claude: "Claude Code", codex: "Codex" });
+  });
+});
+
+describe("pace", () => {
+  it("should call a window with nothing left spent", () => {
+    expect(pace(0, 0.5)).toBe("spent");
+  });
+
+  it("should call a window short when less of its usage is left than of its time", () => {
+    expect(pace(22, 0.28)).toBe("short");
+  });
+
+  it("should call a window enough when its usage outlasts its time", () => {
+    expect(pace(81, 0.72)).toBe("enough");
+  });
+
+  it("should call a window enough when usage and time are left in equal share", () => {
+    expect(pace(50, 0.5)).toBe("enough");
+  });
+
+  it("should call a window enough when its length is not known", () => {
+    expect(pace(5, null)).toBe("enough");
   });
 });

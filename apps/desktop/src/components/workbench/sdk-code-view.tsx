@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import dynamic from "next/dynamic";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import {
   SDK_LANGUAGES,
   SDK_WORDS,
@@ -53,15 +54,16 @@ export function SdkCodeView({ target }: { target: SdkTarget }) {
 
   return (
     <div className="mt-2">
-      <fieldset className="flex w-fit rounded-full bg-zinc-100 p-0.5">
+      <fieldset className="relative isolate flex w-fit rounded-full bg-zinc-100 p-0.5">
         <legend className="sr-only">Language</legend>
+        <SlidingThumb on={language} />
         {SDK_LANGUAGES.map((choice) => (
           <label
             key={choice}
             className={clsx(
               "relative flex h-6 cursor-default items-center rounded-full px-2.5 text-xs has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
               choice === language
-                ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.06)]"
+                ? "font-medium text-zinc-900"
                 : "text-zinc-500 hover:text-zinc-900",
             )}
           >

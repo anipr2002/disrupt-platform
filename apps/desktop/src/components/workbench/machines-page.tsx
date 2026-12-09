@@ -40,6 +40,7 @@ import {
   STATE_WORDS,
 } from "@/lib/workbench/home";
 import { menuView, NO_ADDRESS, reachFor } from "@/lib/workbench/machine";
+import { machineMark } from "@/lib/workbench/marks";
 import {
   knownKeyId,
   type RecentMachine,
@@ -59,6 +60,7 @@ import {
   WayPicker,
 } from "../live/bridge-home";
 import { BrandMark, Wordmark } from "../ui/brand-mark";
+import { SourceMark } from "../ui/source-mark";
 import { FOCUS, PILL_BUTTON, PRESS } from "../ui/styles";
 import {
   AddressForm,
@@ -110,6 +112,8 @@ interface Props {
   bridges: BridgeControls;
   /** Shows the page of the ROS bridge connected or being reached. */
   onOpenBridge: () => void;
+  /** Whether this computer is a Mac, for the mark of a machine run here. */
+  mac?: boolean;
 }
 
 /**
@@ -138,6 +142,7 @@ export function MachinesPage({
   ref,
   bridges,
   onOpenBridge,
+  mac = true,
 }: Props) {
   const [address, setAddress] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -432,6 +437,7 @@ export function MachinesPage({
             <Row
               key={row.id}
               row={row}
+              mac={mac}
               // The key's own fields say what is wrong with it.
               problemShown={!(row.state !== null && asking)}
               onOpen={() => {
@@ -548,6 +554,7 @@ function DeleteQuestion({
 
 function Row({
   row,
+  mac,
   problemShown,
   onOpen,
   onForget,
@@ -555,6 +562,8 @@ function Row({
   children,
 }: {
   row: MachineRow;
+  /** Whether this computer is a Mac, for the mark of a machine run here. */
+  mac: boolean;
   problemShown: boolean;
   onOpen: () => void;
   /** Absent for the demo and the machine open now, which cannot be forgotten. */
@@ -578,99 +587,104 @@ function Row({
         type="button"
         data-recent
         onClick={onOpen}
-        className={`grid w-full gap-0.5 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
+        className={`flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
       >
-        <span className="flex min-w-0 items-center gap-1.5">
-          {row.reach === "config" && row.title === row.id ? (
-            // A file's name stays whole; its folder gives way first. The two parts are
-            // flex items, which an accessible name would part with a space, so the path
-            // is said once, whole.
-            <span title={row.id} className="flex min-w-0 font-medium">
-              <span className="sr-only">{row.id}</span>
-              <span aria-hidden="true" className="truncate text-zinc-500">
-                {pathParts(row.id).folder}
-              </span>
-              <span aria-hidden="true" className="shrink-0">
-                {pathParts(row.id).name}
-              </span>
-            </span>
-          ) : (
-            <span className="truncate font-medium">{row.title}</span>
-          )}
-          {row.keyed && (
-            <>
-              <KeyIcon className="size-3 shrink-0 text-zinc-400" />
-              <span className="sr-only">, with an API key</span>
-            </>
-          )}
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-3 text-xs">
-            {row.state ? (
-              <>
-                <span
-                  aria-hidden
-                  className={clsx(
-                    "size-1.5 rounded-full",
-                    row.state === "connected" ? "bg-indigo-500" : "bg-zinc-300",
-                  )}
-                />
-                <span
-                  data-testid="machine-row-state"
-                  className={
-                    row.state === "connected"
-                      ? "text-indigo-600"
-                      : "text-zinc-500"
-                  }
-                >
-                  {STATE_WORDS[row.state]}
+        <SourceMark kind={machineMark(row.reach, mac)} />
+        <span className="grid min-w-0 flex-1 gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {row.reach === "config" && row.title === row.id ? (
+              // A file's name stays whole; its folder gives way first. The two parts are
+              // flex items, which an accessible name would part with a space, so the path
+              // is said once, whole.
+              <span title={row.id} className="flex min-w-0 font-medium">
+                <span className="sr-only">{row.id}</span>
+                <span aria-hidden="true" className="truncate text-zinc-500">
+                  {pathParts(row.id).folder}
                 </span>
-              </>
-            ) : (
-              <span
-                className={clsx(
-                  "flex items-center gap-1.5 text-zinc-400",
-                  remove &&
-                    "transition-opacity duration-150 group-focus-within/row:opacity-0 group-hover/row:opacity-0 motion-reduce:transition-none",
-                )}
-              >
-                {row.up !== null && (
-                  <span
-                    data-testid="machine-row-up"
-                    data-up={row.up}
-                    title={
-                      row.up
-                        ? "Something answers at its address"
-                        : "Nothing answers at its address"
-                    }
-                    className="flex items-center gap-1.5"
-                  >
-                    <span
-                      aria-hidden
-                      className={clsx(
-                        "size-1.5 rounded-full",
-                        row.up ? "bg-zinc-500" : "bg-zinc-300",
-                      )}
-                    />
-                    {row.up ? (
-                      <span className="sr-only">Up</span>
-                    ) : (
-                      <span>Not answering</span>
-                    )}
-                    {!row.up && row.when && <span aria-hidden>·</span>}
-                  </span>
-                )}
-                {row.when}
+                <span aria-hidden="true" className="shrink-0">
+                  {pathParts(row.id).name}
+                </span>
               </span>
+            ) : (
+              <span className="truncate font-medium">{row.title}</span>
             )}
+            {row.keyed && (
+              <>
+                <KeyIcon className="size-3 shrink-0 text-zinc-400" />
+                <span className="sr-only">, with an API key</span>
+              </>
+            )}
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-3 text-xs">
+              {row.state ? (
+                <>
+                  <span
+                    aria-hidden
+                    className={clsx(
+                      "size-1.5 rounded-full",
+                      row.state === "connected"
+                        ? "bg-indigo-500"
+                        : "bg-zinc-300",
+                    )}
+                  />
+                  <span
+                    data-testid="machine-row-state"
+                    className={
+                      row.state === "connected"
+                        ? "text-indigo-600"
+                        : "text-zinc-500"
+                    }
+                  >
+                    {STATE_WORDS[row.state]}
+                  </span>
+                </>
+              ) : (
+                <span
+                  className={clsx(
+                    "flex items-center gap-1.5 text-zinc-400",
+                    remove &&
+                      "transition-opacity duration-150 group-focus-within/row:opacity-0 group-hover/row:opacity-0 motion-reduce:transition-none",
+                  )}
+                >
+                  {row.up !== null && (
+                    <span
+                      data-testid="machine-row-up"
+                      data-up={row.up}
+                      title={
+                        row.up
+                          ? "Something answers at its address"
+                          : "Nothing answers at its address"
+                      }
+                      className="flex items-center gap-1.5"
+                    >
+                      <span
+                        aria-hidden
+                        className={clsx(
+                          "size-1.5 rounded-full",
+                          row.up ? "bg-zinc-500" : "bg-zinc-300",
+                        )}
+                      />
+                      {row.up ? (
+                        <span className="sr-only">Up</span>
+                      ) : (
+                        <span>Not answering</span>
+                      )}
+                      {!row.up && row.when && <span aria-hidden>·</span>}
+                    </span>
+                  )}
+                  {row.when}
+                </span>
+              )}
+            </span>
           </span>
+          {detail && (
+            <span className="truncate text-xs text-zinc-500">{detail}</span>
+          )}
+          {problemShown && row.problem && (
+            <span className="break-words text-xs text-zinc-500">
+              {row.problem}
+            </span>
+          )}
         </span>
-        {detail && (
-          <span className="truncate text-xs text-zinc-500">{detail}</span>
-        )}
-        {problemShown && row.problem && (
-          <span className="break-words text-xs text-zinc-500">
-            {row.problem}
-          </span>
-        )}
       </button>
       {remove && (
         <button

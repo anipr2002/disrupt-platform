@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="assets/icon.svg" width="72" height="72" alt="">
-</p>
-
-<h1 align="center">Disrupt</h1>
+<h1 align="center">
+  <img src="assets/disrupt.svg" width="320" height="90" alt="Disrupt">
+</h1>
 
 <p align="center">
   <b>Every robot's data, live, on your own computer.</b><br>

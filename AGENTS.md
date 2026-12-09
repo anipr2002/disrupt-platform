@@ -335,10 +335,15 @@ The references and house style:
   window's security policy allows no WebAssembly. The shell's terminal is xterm.js
   (`@xterm/xterm`, MIT), also loaded with `next/dynamic` the first time the shell is
   shown. Use what is installed before adding another. Motion is CSS transitions, with
-  one exception the owner asked for: a button's label that changes with its state
+  two exceptions the owner asked for: a button's label that changes with its state
   ("Save" to "Saving", "Pin" to "Pinned") morphs through Lochie Axon's `torph` (MIT),
   always through `MorphLabel` (`src/components/ui/morph-label.tsx`), which keeps it
-  under 200 ms and still after a key press (`src/lib/last-input.ts`). No button, menu
+  under 200 ms and still after a key press (`src/lib/last-input.ts`); and the mark
+  under the chosen option of every segmented control and row of tabs slides to the
+  next one through Motion (`motion`, MIT; the owner's ask, 2026-12-08), always through
+  `SlidingThumb` (`src/components/ui/sliding-thumb.tsx`), placed once in a row that is
+  `relative isolate` and finding the chosen option by its ARIA state, so a new control
+  of either kind gets one too. No button, menu
   item or command in the palette ends in "…", whether it is under way ("Saving") or
   opens something more ("Rename", "Choose files"). Otherwise there is no
   animation library, and one should be added only for what CSS cannot do, such as

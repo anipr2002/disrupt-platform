@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MorphLabel } from "@/components/ui/morph-label";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type {
   DataLink,
   Episode,
@@ -908,15 +909,16 @@ export function TracePanel({
             <MorphLabel>{playback ? "End" : "Live"}</MorphLabel>
           </button>
 
-          <fieldset className="flex h-7 shrink-0 items-center rounded-full bg-zinc-100 p-0.5">
+          <fieldset className="relative isolate flex h-7 shrink-0 items-center rounded-full bg-zinc-100 p-0.5">
             <legend className="sr-only">Time window</legend>
+            <SlidingThumb on={presetNs} />
             {SPANS.map((span) => (
               <button
                 key={span.ns}
                 type="button"
                 aria-pressed={span.ns === presetNs}
                 onClick={() => setView(withSpan(viewRef.current, span.ns))}
-                className={`relative h-6 rounded-full px-2.5 text-[13px] whitespace-nowrap text-zinc-500 after:absolute after:inset-x-0 after:-inset-y-2 hover:text-zinc-900 aria-pressed:bg-white aria-pressed:text-zinc-900 aria-pressed:shadow-[0_0_0_1px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.08)] ${PRESS} ${FOCUS}`}
+                className={`relative h-6 rounded-full px-2.5 text-[13px] whitespace-nowrap text-zinc-500 after:absolute after:inset-x-0 after:-inset-y-2 hover:text-zinc-900 aria-pressed:text-zinc-900 ${PRESS} ${FOCUS}`}
               >
                 {span.label}
               </button>

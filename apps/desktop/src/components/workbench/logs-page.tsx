@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MorphLabel } from "@/components/ui/morph-label";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type { DataLink, LogEntry, LogLevel } from "@/lib/datalink/client";
 import { isDebug, setDebug } from "@/lib/workbench/config-parts";
 import {
@@ -125,15 +126,16 @@ export function LogsPage({
       className="flex min-h-0 flex-1 flex-col text-[13px]"
     >
       <div className="flex flex-wrap items-center gap-3 px-6 pt-1 pb-3">
-        <fieldset className="flex rounded-full bg-zinc-100 p-0.5">
+        <fieldset className="relative isolate flex rounded-full bg-zinc-100 p-0.5">
           <legend className="sr-only">Least serious level shown</legend>
+          <SlidingThumb on={search.level} />
           {LEVEL_CHOICES.map((choice) => (
             <label
               key={choice.label}
               className={clsx(
                 "relative flex h-6 cursor-default items-center rounded-full px-2.5 text-xs has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
                 choice.level === search.level
-                  ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.06)]"
+                  ? "font-medium text-zinc-900"
                   : "text-zinc-500 hover:text-zinc-900",
               )}
             >

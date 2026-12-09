@@ -31,6 +31,18 @@ in `apps/desktop/src/lib/workbench/updates.ts`.
 A release cannot be taken back from copies that have already installed it. To undo a
 bad one, release a fixed version with a higher number.
 
+## Release artwork
+
+Tauri bundles the macOS ICNS and the Linux PNGs from `apps/desktop/src-tauri/icons/`.
+That folder also holds the Windows ICO. The browser's favicon is the same icon: the
+mark on an indigo-lit tile inside a white one. Use `assets/disrupt.svg` or the
+transparent `assets/disrupt.png` for release notes and announcements.
+
+After a change to the mark or wordmark, run
+`python3 apps/desktop/scripts/make-release-assets.py` from the repository root.
+It uses the checked-in icon SVG and wordmark outlines, the project's Tauri CLI
+through pnpm, and `rsvg-convert` from librsvg. Commit the generated files together.
+
 ## The keys
 
 - **The updater key** signs every bundle. Installed copies install nothing that is not

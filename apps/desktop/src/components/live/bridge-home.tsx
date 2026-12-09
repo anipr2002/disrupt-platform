@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { MorphLabel } from "@/components/ui/morph-label";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type { LaunchKind, LaunchStatus } from "@/lib/live/launch";
 import { chooseRecordings, inDesktop } from "@/lib/live/open-files";
 import type {
@@ -24,11 +25,13 @@ import {
   type HomeWay,
   homeWays,
 } from "@/lib/live/recent-bridges";
+import { sourceMark } from "@/lib/workbench/marks";
 import { ChipsetCircuitIcon } from "../icons/bulk/chipset-circuit";
 import { FolderIcon } from "../icons/bulk/folder";
 import { TransferHorizontalyIcon } from "../icons/bulk/transfer-horizontaly";
 import { XIcon } from "../icons/bulk/x";
-import { FOCUS, HAIRLINE, PRESS } from "../ui/styles";
+import { SourceMark } from "../ui/source-mark";
+import { FOCUS, PRESS } from "../ui/styles";
 import { SECONDARY } from "../workbench/connect-form";
 import { ServerRecordings } from "./server-recordings";
 import { StartBridge } from "./start-bridge";
@@ -104,10 +107,11 @@ export function WayPicker({
       aria-label="What to open"
       onKeyDown={move}
       className={clsx(
-        "mt-6 grid gap-0.5 rounded-full bg-zinc-100 p-0.5",
+        "relative isolate mt-6 grid gap-0.5 rounded-full bg-zinc-100 p-0.5",
         ways.length === 3 ? "grid-cols-3" : "grid-cols-2",
       )}
     >
+      <SlidingThumb on={way} />
       {ways.map((w) => {
         const chosen = w.way === way;
         const Icon = w.icon;
@@ -127,7 +131,7 @@ export function WayPicker({
               "flex h-8 min-w-0 items-center justify-center gap-1.5 rounded-full px-3 text-[13px] whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none",
               FOCUS,
               chosen
-                ? `bg-white font-medium text-zinc-900 ${HAIRLINE}`
+                ? "font-medium text-zinc-900"
                 : "text-zinc-500 hover:text-zinc-900",
             )}
           >
@@ -383,7 +387,7 @@ function DropWell({
       data-testid="recording-drop"
       className="mt-8 flex items-center gap-3 rounded-2xl bg-zinc-50 px-4 py-3"
     >
-      <FolderIcon aria-hidden className="size-5 shrink-0 text-zinc-400" />
+      <SourceMark kind="recording" size={32} />
       <div className="min-w-0 flex-1">
         <p className="font-medium text-zinc-900">
           {desktop
@@ -603,47 +607,52 @@ export function BridgeRows({
                 ? `Opens ${row.title} and closes ${closes}`
                 : undefined
             }
-            className={`grid w-full gap-0.5 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
+            className={`flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
           >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate font-medium">{row.title}</span>
-              <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-3 text-xs">
-                {row.state ? (
-                  <>
-                    <span
-                      aria-hidden
-                      className={clsx(
-                        "size-1.5 rounded-full",
-                        row.state === "connected"
-                          ? "bg-indigo-500"
-                          : "bg-zinc-300",
-                      )}
-                    />
-                    <span
-                      className={
-                        row.state === "connected"
-                          ? "text-indigo-600"
-                          : "text-zinc-500"
-                      }
-                    >
-                      {row.kind === "files" && row.state === "connected"
-                        ? "Open"
-                        : BRIDGE_STATE_WORDS[row.state]}
+            <SourceMark kind={sourceMark(row.kind)} />
+            <span className="grid min-w-0 flex-1 gap-0.5">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate font-medium">{row.title}</span>
+                <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-3 text-xs">
+                  {row.state ? (
+                    <>
+                      <span
+                        aria-hidden
+                        className={clsx(
+                          "size-1.5 rounded-full",
+                          row.state === "connected"
+                            ? "bg-indigo-500"
+                            : "bg-zinc-300",
+                        )}
+                      />
+                      <span
+                        className={
+                          row.state === "connected"
+                            ? "text-indigo-600"
+                            : "text-zinc-500"
+                        }
+                      >
+                        {row.kind === "files" && row.state === "connected"
+                          ? "Open"
+                          : BRIDGE_STATE_WORDS[row.state]}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-zinc-400 transition-opacity duration-150 group-focus-within/row:opacity-0 group-hover/row:opacity-0 motion-reduce:transition-none">
+                      {row.when}
                     </span>
-                  </>
-                ) : (
-                  <span className="text-zinc-400 transition-opacity duration-150 group-focus-within/row:opacity-0 group-hover/row:opacity-0 motion-reduce:transition-none">
-                    {row.when}
-                  </span>
-                )}
+                  )}
+                </span>
               </span>
+              <span className="truncate text-xs text-zinc-500">
+                {row.detail}
+              </span>
+              {row.problem && (
+                <span className="break-words text-xs text-zinc-500">
+                  {row.problem}
+                </span>
+              )}
             </span>
-            <span className="truncate text-xs text-zinc-500">{row.detail}</span>
-            {row.problem && (
-              <span className="break-words text-xs text-zinc-500">
-                {row.problem}
-              </span>
-            )}
           </button>
           {row.state === null && (
             <button

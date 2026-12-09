@@ -177,3 +177,15 @@ export function callCountWords(shown: number, total: number): string {
 export function callMs(call: AgentCall, nowNs: bigint): number {
   return Number((call.tEndNs ?? nowNs) - call.tStartNs) / 1e6;
 }
+
+/** What a rule does to a call in its group, in a few words, under the group's name. */
+export function ruleMeaning(rule: AgentRule): string {
+  switch (rule) {
+    case "allow":
+      return "Runs at once, on the record";
+    case "ask":
+      return `Put to you first; refused if not answered in ${clock(ASK_PATIENCE_S)}`;
+    case "refuse":
+      return "Always refused";
+  }
+}

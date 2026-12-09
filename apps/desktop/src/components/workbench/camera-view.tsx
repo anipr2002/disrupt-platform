@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type { DataLink } from "@/lib/datalink/client";
 import { PictureRate, rateText, sameSources } from "@/lib/workbench/camera";
 import {
@@ -261,8 +262,9 @@ function Pills({
   onPick: (value: string) => void;
 }) {
   return (
-    <fieldset className="flex rounded-full bg-zinc-100 p-0.5">
+    <fieldset className="relative isolate flex rounded-full bg-zinc-100 p-0.5">
       <legend className="sr-only">{legend}</legend>
+      <SlidingThumb on={value} />
       {options.map((option, i) => {
         const on = option.value === value;
         return (
@@ -271,7 +273,7 @@ function Pills({
             className={clsx(
               "relative flex h-7 flex-1 cursor-default items-center justify-center rounded-full has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
               on
-                ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.06)]"
+                ? "font-medium text-zinc-900"
                 : "text-zinc-500 hover:text-zinc-900",
             )}
           >

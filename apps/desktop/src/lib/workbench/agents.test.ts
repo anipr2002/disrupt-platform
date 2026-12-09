@@ -9,6 +9,7 @@ import {
   commandText,
   connectedWords,
   holdShown,
+  ruleMeaning,
   secondsLeft,
   stateWords,
   stoppedAt,
@@ -235,5 +236,21 @@ describe("the operator's entries", () => {
 
     expect(whoWords(pretender)).toBe("Operator");
     expect(stateWords(pretender)).toBe("Failed");
+  });
+});
+
+describe("ruleMeaning", () => {
+  it("should say an allowed call runs at once", () => {
+    expect(ruleMeaning("allow")).toBe("Runs at once, on the record");
+  });
+
+  it("should say how long an asked call waits before it counts as refused", () => {
+    expect(ruleMeaning("ask")).toBe(
+      "Put to you first; refused if not answered in 2:00",
+    );
+  });
+
+  it("should say a refused call never runs", () => {
+    expect(ruleMeaning("refuse")).toBe("Always refused");
   });
 });

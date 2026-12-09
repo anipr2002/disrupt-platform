@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type { DataLink } from "@/lib/datalink/client";
 import type { Picture } from "@/lib/datalink/picture";
 import {
@@ -484,8 +485,9 @@ function Choice({
   labelOf?: (option: string) => string;
 }) {
   return (
-    <fieldset className="flex w-fit rounded-full bg-zinc-100 p-0.5">
+    <fieldset className="relative isolate flex w-fit rounded-full bg-zinc-100 p-0.5">
       <legend className="sr-only">{legend}</legend>
+      <SlidingThumb on={value} />
       {options.map((option, i) => {
         const on = option === value;
         return (
@@ -493,9 +495,7 @@ function Choice({
             key={option || i}
             className={clsx(
               "relative flex h-6 cursor-default items-center rounded-full px-2.5 has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
-              on
-                ? "bg-white text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.08)]"
-                : "text-zinc-500 hover:text-zinc-900",
+              on ? "text-zinc-900" : "text-zinc-500 hover:text-zinc-900",
               FOCUS,
             )}
           >

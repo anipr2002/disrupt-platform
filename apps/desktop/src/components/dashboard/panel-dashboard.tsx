@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import { panelForDropped } from "@/lib/dashboard/dropped";
 import {
   activatePage,
@@ -681,7 +682,12 @@ function TabPanelBar({
         className="flex shrink-0 items-center border-b border-zinc-100 bg-zinc-50/60 pr-1 [scrollbar-width:none]"
         style={{ height: ROOM.pageBar }}
       >
-        <div className="flex h-full min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]">
+        <div className="relative isolate flex h-full min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]">
+          <SlidingThumb
+            on={panel.active}
+            look="line"
+            className="text-zinc-900"
+          />
           {panel.tabs.map((page, index) => {
             const active = index === panel.active;
             const label = page.title || `Tab ${index + 1}`;
@@ -725,7 +731,7 @@ function TabPanelBar({
                     setTitle(page.title);
                     setRenaming(index);
                   }}
-                  className={`truncate outline-none ${FOCUS}`}
+                  className={`h-full truncate outline-none ${FOCUS}`}
                 >
                   {label}
                 </button>

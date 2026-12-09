@@ -3,6 +3,7 @@
 import { clsx } from "clsx";
 import { useEffect, useState } from "react";
 import { MorphLabel } from "@/components/ui/morph-label";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import type {
   DataLink,
   MachineConfig,
@@ -135,8 +136,9 @@ export function ConfigPanel({
         </button>
       </header>
 
-      <fieldset className="flex w-fit shrink-0 rounded-full bg-zinc-100 p-0.5">
+      <fieldset className="relative isolate flex w-fit shrink-0 rounded-full bg-zinc-100 p-0.5">
         <legend className="sr-only">Show</legend>
+        <SlidingThumb on={view} />
         {(
           [
             ["edit", "Edit"],
@@ -148,7 +150,7 @@ export function ConfigPanel({
             className={clsx(
               "relative flex h-6 cursor-default items-center rounded-full px-2.5 text-xs has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
               view === value
-                ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.06)]"
+                ? "font-medium text-zinc-900"
                 : "text-zinc-500 hover:text-zinc-900",
             )}
           >

@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import {
   type DataLink,
   type MachineResource,
@@ -755,15 +756,16 @@ function ModePicker({
   onChoose: (id: string) => void;
 }) {
   return (
-    <fieldset className="flex rounded-full bg-zinc-100 p-0.5">
+    <fieldset className="relative isolate flex rounded-full bg-zinc-100 p-0.5">
       <legend className="sr-only">What to do</legend>
+      <SlidingThumb on={chosen} />
       {modes.map((m) => (
         <label
           key={m.id}
           className={clsx(
             "relative flex h-7 flex-1 cursor-default items-center justify-center rounded-full has-focus-visible:ring-2 has-focus-visible:ring-indigo-300",
             m.id === chosen
-              ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_rgba(0,0,0,0.06),0_1px_2px_rgba(0,0,0,0.06)]"
+              ? "font-medium text-zinc-900"
               : "text-zinc-500 hover:text-zinc-900",
           )}
         >

@@ -295,7 +295,8 @@ Also owed to pages that exist:
 - **More pictures.** Seventeen are in; see "Pictures" below. The script also takes
   ones no page uses yet: the profile panel, the arm's controls, the form for a new
   machine, the command palette, Connect, the Recordings list and the agents' rules.
-- **A logo and a favicon.** `assets/icon.svg` is a placeholder.
+- **A logo and a favicon for the site.** Use `assets/disrupt.svg` and
+  `apps/desktop/src/app/favicon.ico` from this repository.
 - **Linux.** Pages say Linux is untested wherever they give a Linux path or shortcut.
   Remove each note as the Linux pass in [linux.md](linux.md) confirms it.
 - **A machine set up through Viam's cloud.** Connecting to one is untested, and the

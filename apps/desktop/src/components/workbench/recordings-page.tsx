@@ -22,6 +22,7 @@ import {
   recordingTitle,
 } from "@/lib/workbench/recordings";
 import type { RecordingControls } from "@/lib/workbench/use-recordings";
+import { SourceMark } from "../ui/source-mark";
 import { FOCUS, PRESS } from "../ui/styles";
 import { FIELD, PRIMARY, SECONDARY } from "./connect-form";
 import { FindRecordings } from "./find-recordings";
@@ -256,27 +257,30 @@ function RecordingRow({
           aria-label={playable ? `Play back ${title}` : title}
           title={file.problem ?? undefined}
           onClick={() => onPlay()}
-          className={`grid min-w-0 flex-1 gap-0.5 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
+          className={`flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-2 text-left focus-visible:bg-zinc-50 ${FOCUS}`}
         >
-          <span className="flex min-w-0 items-center gap-1.5">
-            {file.writing && (
-              <span
-                aria-hidden
-                className="size-1.5 shrink-0 rounded-full bg-indigo-500"
-              />
-            )}
-            <span
-              className={clsx(
-                "truncate font-medium",
-                !playable && "text-zinc-500",
-                shortTitle !== file.name && "tabular-nums",
+          <SourceMark kind="recording" />
+          <span className="grid min-w-0 flex-1 gap-0.5">
+            <span className="flex min-w-0 items-center gap-1.5">
+              {file.writing && (
+                <span
+                  aria-hidden
+                  className="size-1.5 shrink-0 rounded-full bg-indigo-500"
+                />
               )}
-            >
-              {shortTitle}
+              <span
+                className={clsx(
+                  "truncate font-medium",
+                  !playable && "text-zinc-500",
+                  shortTitle !== file.name && "tabular-nums",
+                )}
+              >
+                {shortTitle}
+              </span>
             </span>
-          </span>
-          <span className="truncate text-xs text-zinc-500 tabular-nums">
-            {file.problem ?? recordingDetail(file)}
+            <span className="truncate text-xs text-zinc-500 tabular-nums">
+              {file.problem ?? recordingDetail(file)}
+            </span>
           </span>
         </button>
         {file.episodes.length > 0 && (
