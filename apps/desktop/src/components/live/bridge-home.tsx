@@ -18,6 +18,7 @@ import {
   DEFAULT_BRIDGE,
   DEFAULT_ROSBRIDGE,
   type HomeWay,
+  homeWays,
 } from "@/lib/live/recent-bridges";
 import { ChipsetCircuitIcon } from "../icons/bulk/chipset-circuit";
 import { FolderIcon } from "../icons/bulk/folder";
@@ -63,24 +64,30 @@ const WAYS: {
 ];
 
 /**
- * The three ways onto the home screen, side by side and of equal weight: a recording,
- * a ROS bridge, a viam-server. Arrow keys move between them, as between radio buttons.
+ * The ways onto the home screen, side by side and of equal weight: a recording, a ROS
+ * bridge, and a viam-server while Viam's pages are shown (hidden for now, the owner's
+ * ask, 2026-12-09). Arrow keys move between them, as between radio buttons.
  */
 export function WayPicker({
   way,
   onWay,
+  viam = true,
 }: {
   way: HomeWay;
+  /** Whether a viam-server is offered: only while Viam's pages are shown. */
+  viam?: boolean;
   /** `focusField` is false when arrow keys moved here, so the keyboard stays put. */
   onWay: (way: HomeWay, focusField?: boolean) => void;
 }) {
+  const offered = homeWays(viam);
+  const ways = WAYS.filter((w) => offered.includes(w.way));
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     const step =
       event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (step === 0) return;
     event.preventDefault();
-    const at = WAYS.findIndex((w) => w.way === way);
-    const next = WAYS[(at + step + WAYS.length) % WAYS.length];
+    const at = ways.findIndex((w) => w.way === way);
+    const next = ways[(at + step + ways.length) % ways.length];
     if (!next) return;
     onWay(next.way, false);
     event.currentTarget
@@ -92,9 +99,12 @@ export function WayPicker({
       role="radiogroup"
       aria-label="What to open"
       onKeyDown={move}
-      className="mt-6 grid grid-cols-3 gap-0.5 rounded-full bg-zinc-100 p-0.5"
+      className={clsx(
+        "mt-6 grid gap-0.5 rounded-full bg-zinc-100 p-0.5",
+        ways.length === 3 ? "grid-cols-3" : "grid-cols-2",
+      )}
     >
-      {WAYS.map((w) => {
+      {ways.map((w) => {
         const chosen = w.way === way;
         const Icon = w.icon;
         return (
@@ -233,11 +243,7 @@ export function RecordingForm({
   const about =
     shown === "server"
       ? "Recordings a Disrupt platform server keeps, newest first. There is no sign-in yet, so a server answers only programs on its own computer."
-      : `MCAP, ROS 1 bags, ROS 2 .db3 and PX4 ULog, on this computer or at an http(s):// URL, one per line. Several open as one, merged by time.${
-          desktop
-            ? " Or drop them anywhere on the window."
-            : " Type the path: a browser cannot hand over where a dropped file is."
-        }`;
+      : "On this computer or at an http(s):// URL, one per line.";
   return (
     <div className="mt-4">
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -316,45 +322,83 @@ export function RecordingForm({
               spellCheck={false}
               className={`${FIELD} min-h-8 resize-none rounded-2xl py-1.5 leading-5`}
             />
-            {desktop && (
-              <button
-                type="button"
-                data-testid="choose-files"
-                disabled={opening}
-                onClick={() => {
-                  chooseRecordings()
-                    .then((chosen) => {
-                      if (chosen.length === 0) return;
-                      setPaths(chosen.join("\n"));
-                      open(chosen);
-                    })
-                    .catch((error: unknown) =>
-                      setProblem(
-                        error instanceof Error ? error.message : String(error),
-                      ),
-                    );
-                }}
-                className={pathsOf(paths).length === 0 ? PRIMARY : SECONDARY}
-              >
-                Choose files
-              </button>
-            )}
             <button
               type="submit"
               data-testid="bridge-connect"
               disabled={opening || pathsOf(paths).length === 0}
-              className={
-                desktop && pathsOf(paths).length === 0
-                  ? `${SECONDARY} disabled:opacity-60`
-                  : PRIMARY
-              }
+              className={PRIMARY}
             >
               <MorphLabel>{opening ? "Opening" : "Open"}</MorphLabel>
             </button>
           </div>
           <Closes title={closes} />
           <Problem text={problem} />
+          <DropWell
+            desktop={desktop}
+            choosing={opening}
+            onChoose={() => {
+              chooseRecordings()
+                .then((chosen) => {
+                  if (chosen.length === 0) return;
+                  setPaths(chosen.join("\n"));
+                  open(chosen);
+                })
+                .catch((error: unknown) =>
+                  setProblem(
+                    error instanceof Error ? error.message : String(error),
+                  ),
+                );
+            }}
+          />
         </form>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Below the field, as a bridge's ways to start one are: where a recording can come
+ * from besides a typed path, in a tinted well. In the desktop app, dropped anywhere
+ * on the window or chosen with the system's dialog; in a browser, which hands over a
+ * dropped file's name and never its place, only typed.
+ */
+function DropWell({
+  desktop,
+  choosing,
+  onChoose,
+}: {
+  desktop: boolean;
+  choosing: boolean;
+  onChoose: () => void;
+}) {
+  return (
+    <div
+      data-testid="recording-drop"
+      className="mt-8 flex items-center gap-3 rounded-2xl bg-zinc-50 px-4 py-3"
+    >
+      <FolderIcon aria-hidden className="size-5 shrink-0 text-zinc-400" />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium text-zinc-900">
+          {desktop
+            ? "Drop recordings anywhere on the window"
+            : "Type where the recordings are"}
+        </p>
+        <p className="text-xs text-pretty text-zinc-500">
+          {desktop
+            ? "MCAP, ROS 1 bags, ROS 2 .db3 and PX4 ULog. Several open as one, merged by time."
+            : "MCAP, ROS 1 bags, ROS 2 .db3 and PX4 ULog. A browser cannot hand over where a dropped file is."}
+        </p>
+      </div>
+      {desktop && (
+        <button
+          type="button"
+          data-testid="choose-files"
+          disabled={choosing}
+          onClick={onChoose}
+          className={clsx(SECONDARY, "shrink-0 bg-white hover:bg-zinc-100")}
+        >
+          Choose files
+        </button>
       )}
     </div>
   );

@@ -132,7 +132,18 @@ test("names the app and its version in the shortcuts sheet", async ({
   await page.screenshot({ path: "test-results/shortcuts-about.png" });
 });
 
+test("offers no viam-server until Viam's pages are shown", async ({ page }) => {
+  await expect(page.getByTestId("source-kind-files")).toBeVisible();
+  await expect(page.getByTestId("connect-bridge")).toBeVisible();
+  await expect(page.getByTestId("connect-viam")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/home-ways.png" });
+
+  await page.goto("/?viam=1");
+  await expect(page.getByTestId("connect-viam")).toBeVisible();
+});
+
 test("opens on the way chosen last, after a reload", async ({ page }) => {
+  await page.goto("/?viam=1");
   await page.getByTestId("connect-viam").click();
   await expect(page.getByLabel("Machine address")).toBeFocused();
 

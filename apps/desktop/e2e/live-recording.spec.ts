@@ -280,6 +280,13 @@ test("the logo fills with colour from the left while a slow recording opens", as
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto(PAGE);
     await page.getByTestId("source-kind-files").click();
+    // Below the field, as a bridge's ways to start one are: where recordings can come
+    // from, which in a browser is only a typed path.
+    await expect(page.getByTestId("recording-drop")).toContainText(
+      "Type where the recordings are",
+    );
+    await expect(page.getByTestId("choose-files")).toHaveCount(0);
+    await page.screenshot({ path: "test-results/open-a-recording.png" });
     await page.getByTestId("source-paths").fill(served.url);
     await page.getByTestId("bridge-connect").click();
     await expect(page.getByTestId("recording-loader")).toHaveAttribute(

@@ -22,7 +22,7 @@ const runningAnimations = (page: Page) =>
   );
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?viam=1");
   await page.getByTestId("connect-viam").click();
   await expect(address(page)).toBeFocused();
 });
