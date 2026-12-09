@@ -26,6 +26,7 @@ use std::time::Duration;
 use disrupt_platform_api::Credential;
 
 use crate::Database;
+use crate::UPLOAD_LIFETIME;
 use crate::auth::Auth;
 use crate::bucket::{Bucket, DEFAULT_LINK_LIFETIME, S3};
 
@@ -53,6 +54,8 @@ pub enum Command {
         database: Option<Database>,
         /// Sign-in, if the server has it.
         auth: Option<Auth>,
+        /// How long an upload link works.
+        upload_lifetime: Duration,
     },
     /// Upload recordings to a server.
     Upload {
@@ -91,6 +94,9 @@ disrupt-platform: the data platform's server
 
       With DISRUPT_PLATFORM_DATABASE (postgres://USER:PASSWORD@HOST/NAME), keeps the
       catalogue in that PostgreSQL instead of FOLDER.
+
+      An upload link works for DISRUPT_PLATFORM_UPLOAD_LIFETIME seconds after it is
+      given out (900 unless given); an upload started in time runs to its end.
 
       With --auth URL (or DISRUPT_PLATFORM_AUTH), the sign-in service as the server
       reaches it, answers only requests signed in to the organisation whose ID is
@@ -189,12 +195,22 @@ pub fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Co
                 );
             }
         };
+        let upload_lifetime = match env("DISRUPT_PLATFORM_UPLOAD_LIFETIME")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            None => UPLOAD_LIFETIME,
+            Some(seconds) => Duration::from_secs(seconds.parse().map_err(|_| {
+                format!("DISRUPT_PLATFORM_UPLOAD_LIFETIME is a number of seconds, not `{seconds}`")
+            })?),
+        };
         return Ok(Command::Serve {
             listen,
             data: PathBuf::from(data),
             bucket,
             database,
             auth,
+            upload_lifetime,
         });
     }
     if files.is_empty() {
@@ -318,6 +334,7 @@ mod tests {
                 bucket: Bucket::Folder,
                 database: None,
                 auth: None,
+                upload_lifetime: UPLOAD_LIFETIME,
             })
         );
     }
@@ -486,6 +503,7 @@ mod tests {
                 }),
                 database: None,
                 auth: None,
+                upload_lifetime: UPLOAD_LIFETIME,
             })
         );
     }
@@ -532,6 +550,28 @@ mod tests {
                 "{given}: {said:?}"
             );
         }
+    }
+
+    #[test]
+    fn upload_links_should_last_as_long_as_the_environment_says_and_fifteen_minutes_unless_it_does()
+    {
+        let lifetime = |env: &dyn Fn(&str) -> Option<String>| match parse(&args("serve"), env) {
+            Ok(Command::Serve {
+                upload_lifetime, ..
+            }) => Ok(upload_lifetime),
+            other => Err(format!("{other:?}")),
+        };
+        let given = |seconds: &'static str| {
+            move |name: &str| {
+                (name == "DISRUPT_PLATFORM_UPLOAD_LIFETIME").then(|| seconds.to_owned())
+            }
+        };
+
+        assert_eq!(lifetime(&none), Ok(Duration::from_secs(900)));
+        assert_eq!(lifetime(&given("120")), Ok(Duration::from_secs(120)));
+        assert!(
+            matches!(lifetime(&given("soon")), Err(text) if text.contains("number of seconds")),
+        );
     }
 
     #[test]

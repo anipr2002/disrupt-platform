@@ -30,6 +30,7 @@ async fn main() -> anyhow::Result<()> {
             bucket,
             database,
             auth,
+            upload_lifetime,
         } => {
             let running = start(Config {
                 listen,
@@ -37,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
                 bucket,
                 database,
                 auth,
+                upload_lifetime,
             })
             .await?;
             // Tests and scripts wait for this line, and read the port from it.

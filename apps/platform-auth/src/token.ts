@@ -3,7 +3,9 @@
  * session (a person, or a program signed in with a code) or an organisation's API key
  * (`x-api-key`). It names who (`sub`), the organisation (`org`) and the role there
  * (`role`), for the audience `disrupt-platform`, and lasts 15 minutes; the server checks
- * it against this service's published keys without asking it.
+ * it against this service's published keys without asking it. The answer also says the
+ * role, and who it is for (a person's email and name, or an API key's name), for the
+ * app to show who it is signed in as without reading the token.
  */
 import type { Pool } from "pg";
 import type { Auth } from "./auth.ts";
@@ -22,6 +24,10 @@ interface Holder {
   sub: string;
   org: string;
   role: PlatformRole;
+  /** A person's email; none for an API key. */
+  email: string | null;
+  /** A person's name, or an API key's. */
+  name: string | null;
 }
 
 async function fromApiKey(
@@ -46,7 +52,13 @@ async function fromApiKey(
   if (role === null) {
     return refused(403, "the API key gives no role the platform knows");
   }
-  return { sub: `apikey:${verified.key.id}`, org, role };
+  return {
+    sub: `apikey:${verified.key.id}`,
+    org,
+    role,
+    email: null,
+    name: verified.key.name ?? null,
+  };
 }
 
 async function fromSession(
@@ -82,7 +94,13 @@ async function fromSession(
   if (role === null) {
     return refused(403, "your role there gives no access to the platform");
   }
-  return { sub: session.user.id, org, role };
+  return {
+    sub: session.user.id,
+    org,
+    role,
+    email: session.user.email,
+    name: session.user.name || null,
+  };
 }
 
 export async function platformToken(
@@ -103,15 +121,22 @@ export async function platformToken(
     return holder;
   }
   const now = Math.floor(Date.now() / 1000);
+  const { email, name, ...claims } = holder;
   const { token } = await auth.api.signJWT({
     body: {
       payload: {
-        ...holder,
+        ...claims,
         aud: AUDIENCE,
         iat: now,
         exp: now + TOKEN_LIFETIME,
       },
     },
   });
-  return Response.json({ token, expiresIn: TOKEN_LIFETIME });
+  return Response.json({
+    token,
+    expiresIn: TOKEN_LIFETIME,
+    role: holder.role,
+    email,
+    name,
+  });
 }

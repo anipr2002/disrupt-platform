@@ -385,6 +385,7 @@ export function MachinesPage({
                 server={{
                   list: bridges.serverRecordings,
                   open: openFromServer,
+                  account: bridges.serverAccount,
                 }}
               />
             ) : way === "bridge" ? (

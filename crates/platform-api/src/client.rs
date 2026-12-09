@@ -100,11 +100,72 @@ impl std::fmt::Debug for Credential {
 /// A token for the server is asked for again this long before it expires.
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
 
+/// The client ID the app signs in by, as the sign-in service knows it
+/// (`apps/platform-auth`'s `DEVICE_CLIENT_ID`).
+pub const DEVICE_CLIENT: &str = "disrupt-app";
+
+/// A code to sign in by (RFC 8628), for a person to type on the sign-in service's page.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct DeviceCode {
+    /// What the program asks for its session with; never shown.
+    pub device_code: String,
+    /// What the person types.
+    pub user_code: String,
+    /// The page they type it on.
+    pub verification_uri: String,
+    /// The same page with the code filled in, if the service gives one.
+    #[serde(default)]
+    pub verification_uri_complete: Option<String>,
+    /// How long the code works, in seconds.
+    pub expires_in: u64,
+    /// How long to wait between asks, in seconds.
+    #[serde(default = "five")]
+    pub interval: u64,
+}
+
+fn five() -> u64 {
+    5
+}
+
+/// What asking for a code's session answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevicePoll {
+    /// Nobody has typed the code yet.
+    Waiting,
+    /// Asked too often: wait longer between asks.
+    SlowDown,
+    /// Let in: the session, to sign in with from now on.
+    SignedIn(Credential),
+    /// The person refused it.
+    Refused,
+    /// The code expired, or was never one the service gave.
+    Expired,
+}
+
+/// Who a credential signs in as, as the sign-in service says when it gives a token.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Holder {
+    /// Their role in the server's organisation: `viewer`, `member` or `admin`.
+    pub role: String,
+    /// Their email, for a person; none for an API key.
+    pub email: Option<String>,
+    /// Their name, or an API key's.
+    pub name: Option<String>,
+}
+
+/// A token held: the token, when to renew it, and who it is for.
+#[derive(Debug)]
+struct Held {
+    token: String,
+    renew_at: Instant,
+    holder: Holder,
+}
+
 /// The token for the server a credential was exchanged for, and when to renew it.
 #[derive(Debug)]
 struct Tokens {
     credential: Credential,
-    held: Mutex<Option<(String, Instant)>>,
+    held: Mutex<Option<Held>>,
 }
 
 /// A server, reached over HTTP. Every call blocks.
@@ -166,7 +227,9 @@ impl Client {
             return Ok(None);
         };
         let mut held = tokens.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((token, renew_at)) = &*held
+        if let Some(Held {
+            token, renew_at, ..
+        }) = &*held
             && Instant::now() < *renew_at
         {
             return Ok(Some(token.clone()));
@@ -207,9 +270,194 @@ impl Client {
             },
             other => other,
         })?;
-        let lasts = Duration::from_secs(given.expires_in).saturating_sub(RENEW_BEFORE);
-        *held = Some((given.token.clone(), Instant::now() + lasts));
+        // Renewed a minute early, or halfway through a token that lasts less than two.
+        let lasts = Duration::from_secs(given.expires_in);
+        let lasts = lasts
+            .checked_sub(RENEW_BEFORE)
+            .filter(|left| *left >= RENEW_BEFORE)
+            .unwrap_or(lasts / 2);
+        *held = Some(Held {
+            token: given.token.clone(),
+            renew_at: Instant::now() + lasts,
+            holder: Holder {
+                role: given.role.unwrap_or_default(),
+                email: given.email,
+                name: given.name,
+            },
+        });
         Ok(Some(given.token))
+    }
+
+    /// The token requests carry, for a reader of the server's recordings to send as
+    /// `Authorization: Bearer`; renewed when `refused` is the one held, unless another
+    /// renewed it already. `None` when the client is not signed in.
+    pub fn bearer(&self, refused: Option<&str>) -> Result<Option<String>, ClientError> {
+        if let (Some(refused), Some(tokens)) = (refused, &self.signed_in) {
+            let mut held = tokens.held.lock().unwrap_or_else(PoisonError::into_inner);
+            if held.as_ref().is_some_and(|held| held.token == refused) {
+                *held = None;
+            }
+        }
+        self.token()
+    }
+
+    /// Who the client is signed in as, asking for a token if none is held; `None` when
+    /// it is not signed in.
+    pub fn holder(&self) -> Result<Option<Holder>, ClientError> {
+        self.token()?;
+        Ok(self.signed_in.as_ref().and_then(|tokens| {
+            let held = tokens.held.lock().unwrap_or_else(PoisonError::into_inner);
+            held.as_ref().map(|held| held.holder.clone())
+        }))
+    }
+
+    /// The sign-in service the server names, or why there is none.
+    fn service(&self) -> Result<String, ClientError> {
+        let sign_in = self.sign_in()?;
+        sign_in
+            .sign_in
+            .map(|s| s.trim_end_matches('/').to_owned())
+            .ok_or_else(|| ClientError::Refused {
+                address: self.base.clone(),
+                status: 400,
+                message:
+                    "this server has no sign-in, so it answers only programs on its own computer"
+                        .into(),
+            })
+    }
+
+    /// Asks the server's sign-in service for a code to sign in by (RFC 8628's device
+    /// authorization). Answers the service's address and the code.
+    pub fn device_code(&self) -> Result<(String, DeviceCode), ClientError> {
+        let service = self.service()?;
+        let response = self
+            .agent
+            .post(&format!("{service}/api/auth/device/code"))
+            .header("Origin", &service)
+            .header("Content-Type", "application/json")
+            .send(&serde_json::json!({ "client_id": DEVICE_CLIENT }).to_string())
+            .map_err(|error| ClientError::Unreachable {
+                address: service.clone(),
+                why: error.to_string(),
+            })?;
+        let code = self.read_from(&service, response)?;
+        Ok((service, code))
+    }
+
+    /// Asks the sign-in service at `service` whether the code `device_code` was let in,
+    /// once: call it again after [`DeviceCode::interval`] while it answers
+    /// [`DevicePoll::Waiting`].
+    pub fn device_poll(&self, service: &str, device_code: &str) -> Result<DevicePoll, ClientError> {
+        let body = serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": device_code,
+            "client_id": DEVICE_CLIENT,
+        });
+        let response = self
+            .agent
+            .post(&format!("{service}/api/auth/device/token"))
+            .header("Origin", service)
+            .header("Content-Type", "application/json")
+            .send(&body.to_string())
+            .map_err(|error| ClientError::Unreachable {
+                address: service.to_owned(),
+                why: error.to_string(),
+            })?;
+        if response.status().as_u16() == 400 {
+            #[derive(serde::Deserialize)]
+            struct Refusal {
+                error: String,
+            }
+            let refusal: Refusal = self.read_any(service, response)?;
+            return match refusal.error.as_str() {
+                "authorization_pending" => Ok(DevicePoll::Waiting),
+                "slow_down" => Ok(DevicePoll::SlowDown),
+                "access_denied" => Ok(DevicePoll::Refused),
+                "expired_token" | "invalid_grant" => Ok(DevicePoll::Expired),
+                other => Err(ClientError::Refused {
+                    address: service.to_owned(),
+                    status: 400,
+                    message: format!("the sign-in refused the code: {other}"),
+                }),
+            };
+        }
+        #[derive(serde::Deserialize)]
+        struct Session {
+            access_token: String,
+        }
+        let session: Session = self.read_from(service, response)?;
+        Ok(DevicePoll::SignedIn(Credential::Session(
+            session.access_token,
+        )))
+    }
+
+    /// Ends the client's session at the server's sign-in service, so its token works no
+    /// more, and forgets the token held. Nothing is sent for an API key, which only its
+    /// organisation's admin revokes.
+    pub fn sign_out(&self) -> Result<(), ClientError> {
+        self.forget_token();
+        let Some(Credential::Session(session)) = self.signed_in.as_ref().map(|t| &t.credential)
+        else {
+            return Ok(());
+        };
+        let service = self.service()?;
+        let response = self
+            .agent
+            .post(&format!("{service}/api/auth/sign-out"))
+            .header("Origin", &service)
+            .header("Authorization", &format!("Bearer {session}"))
+            .header("Content-Type", "application/json")
+            .send("{}")
+            .map_err(|error| ClientError::Unreachable {
+                address: service.clone(),
+                why: error.to_string(),
+            })?;
+        let _: serde_json::Value = self.read_from(&service, response)?;
+        Ok(())
+    }
+
+    /// Reads an answer from `address`, which is not the server: `T` from a success, its
+    /// reason from a failure.
+    fn read_from<T: DeserializeOwned>(
+        &self,
+        address: &str,
+        response: ureq::http::Response<ureq::Body>,
+    ) -> Result<T, ClientError> {
+        self.read(response).map_err(|error| match error {
+            ClientError::Refused {
+                status, message, ..
+            } => ClientError::Refused {
+                address: address.to_owned(),
+                status,
+                message,
+            },
+            ClientError::Malformed { why, .. } => ClientError::Malformed {
+                address: address.to_owned(),
+                why,
+            },
+            other => other,
+        })
+    }
+
+    /// Reads `T` from an answer from `address`, whatever its status.
+    fn read_any<T: DeserializeOwned>(
+        &self,
+        address: &str,
+        mut response: ureq::http::Response<ureq::Body>,
+    ) -> Result<T, ClientError> {
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(MOST_ANSWER)
+            .read_to_string()
+            .map_err(|error| ClientError::Unreachable {
+                address: address.to_owned(),
+                why: error.to_string(),
+            })?;
+        serde_json::from_str(&text).map_err(|error| ClientError::Malformed {
+            address: address.to_owned(),
+            why: error.to_string(),
+        })
     }
 
     /// Forgets the token held, so the next request asks for another.
@@ -379,6 +627,12 @@ impl Client {
 struct Given {
     token: String,
     expires_in: u64,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 /// A path segment, with what would end or split it percent-encoded.

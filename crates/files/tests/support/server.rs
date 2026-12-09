@@ -23,6 +23,12 @@ pub struct Behaviour {
     pub multi: bool,
     /// Whether it answers several ranges at once with only the first.
     pub first: bool,
+    /// A token every request must carry as `Authorization: Bearer`, answered `401`
+    /// without it, as the data platform's server under sign-in does.
+    pub token: Option<String>,
+    /// Where it sends every request it lets in, answering `307` with this `Location`, as
+    /// the data platform's server sends reads on to its bucket.
+    pub redirect: Option<String>,
 }
 
 /// A request the server answered: the range asked for, if it asked for one, and every
@@ -31,6 +37,8 @@ pub struct Behaviour {
 pub struct Served {
     pub range: Option<(u64, u64)>,
     pub ranges: Vec<(u64, u64)>,
+    /// The `Authorization` header it carried, if any.
+    pub authorization: Option<String>,
 }
 
 impl Served {
@@ -125,6 +133,7 @@ fn connection(stream: TcpStream, shared: &Shared) {
     let mut writer = stream;
     loop {
         let mut ranges: Vec<(u64, u64)> = Vec::new();
+        let mut authorization = None;
         let mut lines = 0;
         loop {
             let mut line = String::new();
@@ -136,6 +145,11 @@ fn connection(stream: TcpStream, shared: &Shared) {
                 break;
             }
             lines += 1;
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("authorization")
+            {
+                authorization = Some(value.trim().to_owned());
+            }
             if let Some(value) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
                 for one in value.trim().split(',') {
                     let (first, last) = one.split_once('-').expect("a range");
@@ -157,10 +171,40 @@ fn connection(stream: TcpStream, shared: &Shared) {
             served.push(Served {
                 range,
                 ranges: ranges.clone(),
+                authorization: authorization.clone(),
             });
             served.len() - 1
         };
         let failed = shared.fail.lock().expect("unpoisoned").contains(&number);
+        let refused = shared
+            .behaviour
+            .token
+            .as_ref()
+            .is_some_and(|token| authorization.as_deref() != Some(&format!("Bearer {token}")));
+        if refused {
+            let head = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\n\r\n";
+            if writer
+                .write_all(head.as_bytes())
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
+                return;
+            }
+            continue;
+        }
+        if let Some(location) = &shared.behaviour.redirect {
+            let head = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+            );
+            if writer
+                .write_all(head.as_bytes())
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
+                return;
+            }
+            continue;
+        }
         let status = shared.behaviour.status.or(failed.then_some(500));
         let bytes = shared.file.lock().expect("unpoisoned").clone();
         let len = bytes.len() as u64;

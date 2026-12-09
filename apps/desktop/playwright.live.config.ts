@@ -62,6 +62,9 @@ export default defineConfig({
         DISRUPT_EVENTS: process.env.DISRUPT_E2E_LIVE_EVENTS,
         // Cisco's H.264 library for video export, fetched once and kept between runs.
         DISRUPT_CODECS: path.join(__dirname, "../../target/e2e-codecs"),
+        // Sessions with a platform's sign-in are kept in memory, never in the keychain
+        // of the computer the tests run on.
+        DISRUPT_PLATFORM_KEYCHAIN: "memory",
       },
       wait: { stdout: /data link listening/ },
       timeout: 300_000,

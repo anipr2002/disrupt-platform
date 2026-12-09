@@ -9,7 +9,9 @@ use base64::Engine;
 use disrupt_platform_api::{
     ClientError, ImportStatus, RecordingQuery, SortOrder, TopicQuery, UploadRequest,
 };
-use disrupt_platform_server::{Config, ServerError, start};
+use std::time::Duration;
+
+use disrupt_platform_server::{Bucket, Config, ServerError, UPLOAD_LIFETIME, start};
 use support::{SECOND, Server, T0, file, mcap_file, request};
 
 fn upload_as(
@@ -239,6 +241,60 @@ fn an_upload_link_should_take_one_file() {
     assert_eq!(first.json()["path"], "a.mcap");
     assert_eq!(again.status, 404, "{}", again.text());
     assert!(again.text().contains("used already"), "{}", again.text());
+}
+
+/// The path of a new upload link, given out by `server`, for a file called `name`.
+fn upload_path(server: &Server, name: &str) -> String {
+    let link = request(
+        server.address,
+        "POST",
+        "/v1/data/upload",
+        &[("Content-Type", "application/json")],
+        format!(r#"{{"filename":"{name}","deviceName":"rover-1"}}"#).as_bytes(),
+    )
+    .json()["link"]
+        .as_str()
+        .expect("a link")
+        .to_owned();
+    link.split_once(&server.address.to_string())
+        .expect("on the server")
+        .1
+        .to_owned()
+}
+
+#[test]
+fn an_upload_link_used_after_its_time_should_be_refused_and_nothing_kept() {
+    let server = Server::start_from(Config {
+        listen: "127.0.0.1:0".parse().expect("address"),
+        data: Default::default(),
+        bucket: Bucket::Folder,
+        database: None,
+        auth: None,
+        upload_lifetime: Duration::from_millis(200),
+    });
+    let path = upload_path(&server, "late.mcap");
+    std::thread::sleep(Duration::from_millis(400));
+
+    let late = request(server.address, "PUT", &path, &[], &mcap_file(T0, 1, 4096));
+
+    assert_eq!(late.status, 410, "{}", late.text());
+    assert!(late.text().contains("expired"), "{}", late.text());
+    assert!(server.bucket().is_empty(), "{:?}", server.bucket());
+    assert_eq!(
+        server.client().recordings(&Default::default()),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn an_upload_link_should_work_for_fifteen_minutes_unless_told_otherwise() {
+    assert_eq!(UPLOAD_LIFETIME, Duration::from_secs(15 * 60));
+    let server = Server::start();
+    let path = upload_path(&server, "soon.mcap");
+
+    let soon = request(server.address, "PUT", &path, &[], &mcap_file(T0, 1, 4096));
+
+    assert_eq!(soon.status, 200, "{}", soon.text());
 }
 
 #[test]
@@ -471,6 +527,7 @@ fn the_server_should_refuse_to_listen_beyond_this_computer() {
         data: folder.path().to_owned(),
         bucket: Default::default(),
         auth: None,
+        upload_lifetime: disrupt_platform_server::UPLOAD_LIFETIME,
         database: None,
     }));
 
@@ -488,6 +545,7 @@ fn recordings_should_still_be_listed_after_the_server_starts_again() {
         listen: "127.0.0.1:0".parse().unwrap(),
         bucket: Default::default(),
         auth: None,
+        upload_lifetime: disrupt_platform_server::UPLOAD_LIFETIME,
         database: None,
         data: folder.path().to_owned(),
     };

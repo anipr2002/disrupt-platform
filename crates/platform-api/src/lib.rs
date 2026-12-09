@@ -15,10 +15,19 @@
 //! A server with no sign-in answers only programs on its own computer. One with sign-in
 //! ([`SignIn`] says where) answers requests carrying a token from its sign-in service.
 
+mod accounts;
 mod client;
+#[cfg(any(test, feature = "stand-in"))]
+pub mod stand_in;
 mod types;
 
-pub use client::{Client, ClientError, Credential, normalise_address};
+#[cfg(feature = "keychain")]
+pub use accounts::Keychain;
+pub use accounts::{Accounts, MemoryVault, Reach, Standing, Vault};
+pub use client::{
+    Client, ClientError, Credential, DEVICE_CLIENT, DeviceCode, DevicePoll, Holder,
+    normalise_address,
+};
 pub use types::{
     ApiError, AuditEntry, Device, DeviceSummary, ImportStatus, Link, NewDevice, Recording,
     RecordingQuery, SignIn, SortOrder, StreamRequest, Topic, TopicQuery, UploadRequest,

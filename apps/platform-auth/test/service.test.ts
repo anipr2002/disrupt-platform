@@ -118,12 +118,34 @@ describe.skipIf(skip)("the sign-in service", () => {
     });
 
     expect(answered.status).toBe(200);
-    const { token } = (await answered.json()) as { token: string };
+    const { token, ...said } = (await answered.json()) as Record<
+      string,
+      unknown
+    > & { token: string };
     const claims = await verified(token);
     expect(claims.org).toBe(ORG);
     expect(claims.role).toBe("admin");
     expect(claims.aud).toBe(AUDIENCE);
     expect(Number(claims.exp) - Number(claims.iat)).toBe(900);
+    // Who it is for is said beside the token, for the app to show; not in it.
+    expect(said).toEqual({
+      expiresIn: 900,
+      role: "admin",
+      email: ADMIN.email,
+      name: expect.any(String),
+    });
+    expect(claims.email).toBeUndefined();
+  });
+
+  it("should give no token for a session once it is signed out of", async () => {
+    const session = await sessionOf(ADMIN.email, ADMIN.password);
+    const bearer = { authorization: `Bearer ${session}` };
+
+    const out = await ask("/api/auth/sign-out", json({}, bearer));
+    const after = await tokenFor({ headers: bearer });
+
+    expect(out.status).toBe(200);
+    expect(after.status).toBe(401);
   });
 
   it("should refuse a token to anyone not signed in", async () => {
@@ -258,13 +280,21 @@ describe.skipIf(skip)("the sign-in service", () => {
     const answered = await tokenFor({ headers: { "x-api-key": key } }, null);
 
     expect(answered.status).toBe(200);
-    const claims = decodeJwt(
-      ((await answered.json()) as { token: string }).token,
-    );
+    const { token, ...said } = (await answered.json()) as Record<
+      string,
+      unknown
+    > & { token: string };
+    const claims = decodeJwt(token);
     expect(claims).toMatchObject({
       sub: `apikey:${id}`,
       org: ORG,
       role: "member",
+    });
+    expect(said).toEqual({
+      expiresIn: 900,
+      role: "member",
+      email: null,
+      name: "rover-1",
     });
 
     const deleted = await ask(

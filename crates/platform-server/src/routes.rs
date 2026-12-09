@@ -85,6 +85,8 @@ pub(crate) struct Shared {
     pub(crate) address: String,
     /// Checks sign-ins, when the server has them.
     pub(crate) gate: Option<Gate>,
+    /// How long an upload link works after it is given out.
+    pub(crate) upload_lifetime: std::time::Duration,
 }
 
 /// A request refused or failed, with its status and why.
@@ -721,6 +723,17 @@ async fn receive_upload(shared: &Arc<Shared>, request: Request<Incoming>, token:
                 "this upload link was used already, or never given out: ask for another with POST /v1/data/upload",
             )
         })?;
+    let lifetime = u64::try_from(shared.upload_lifetime.as_nanos()).unwrap_or(u64::MAX);
+    if now_ns().saturating_sub(upload.created_at) > lifetime {
+        drain(request.into_body()).await;
+        return Err(Failure::new(
+            StatusCode::GONE,
+            format!(
+                "this upload link expired: links work for {} after they are given out, so ask for another with POST /v1/data/upload",
+                spoken(shared.upload_lifetime)
+            ),
+        ));
+    }
     let id = fresh_id("rec").map_err(Failure::from)?;
     let object = Path::from(format!("recordings/{id}.mcap"));
     let created_at = now_ns();
@@ -1131,6 +1144,17 @@ enum Piece {
     File(std::ops::Range<u64>),
 }
 
+/// A length of time as people say it: whole minutes when it is some, else seconds.
+fn spoken(time: std::time::Duration) -> String {
+    let seconds = time.as_secs();
+    match (seconds / 60, seconds % 60) {
+        (1, 0) => "a minute".to_owned(),
+        (minutes, 0) if minutes > 0 => format!("{minutes} minutes"),
+        _ if seconds == 1 => "a second".to_owned(),
+        _ => format!("{seconds} seconds"),
+    }
+}
+
 fn now_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1140,6 +1164,22 @@ fn now_ns() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_length_of_time_should_be_said_as_people_say_it() {
+        let said = |seconds| spoken(std::time::Duration::from_secs(seconds));
+
+        assert_eq!(
+            [said(900), said(60), said(90), said(1), said(0)],
+            [
+                "15 minutes",
+                "a minute",
+                "90 seconds",
+                "a second",
+                "0 seconds"
+            ]
+        );
+    }
 
     #[test]
     fn a_loopback_host_should_be_told_from_any_other() {

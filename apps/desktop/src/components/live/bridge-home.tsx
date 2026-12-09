@@ -15,7 +15,11 @@ import {
   launchLine,
 } from "@/lib/live/launch";
 import { chooseRecordings, inDesktop } from "@/lib/live/open-files";
-import type { PlatformListing, RecordingFrom } from "@/lib/live/platform";
+import type {
+  PlatformAccountCalls,
+  PlatformListing,
+  RecordingFrom,
+} from "@/lib/live/platform";
 import {
   BRIDGE_STATE_WORDS,
   type BridgeRow,
@@ -215,6 +219,8 @@ export function RecordingForm({
   server?: {
     list: (server: string, deviceId: string | null) => Promise<PlatformListing>;
     open: (server: string, recording: string) => Promise<void>;
+    /** Signs in to a server that wants it; without it, only open servers are listed. */
+    account?: PlatformAccountCalls;
   };
 }) {
   const [paths, setPaths] = useState("");
@@ -235,7 +241,7 @@ export function RecordingForm({
   };
   const about =
     shown === "server"
-      ? "Recordings a Disrupt platform server keeps, newest first. There is no sign-in yet, so a server answers only programs on its own computer."
+      ? "Recordings a Disrupt platform server keeps, newest first. A server without sign-in answers only programs on its own computer."
       : `MCAP, ROS 1 bags, ROS 2 .db3 and PX4 ULog, on this computer or at an http(s):// URL, one per line. Several open as one, merged by time.${
           desktop
             ? " Or drop them anywhere on the window."
@@ -280,6 +286,7 @@ export function RecordingForm({
           key="server"
           list={server.list}
           open={server.open}
+          account={server.account}
           closes={closes}
           autoFocus={autoFocus}
         />

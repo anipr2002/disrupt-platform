@@ -30,10 +30,18 @@
 //! beside it: its message indexes, as one object ([`Extract`]). The first read of exact
 //! ranges fetches it whole, in one request, and every range it holds is served from it
 //! from then on; one that fails to arrive or does not match the file is left unused.
+//!
+//! A server that wants a sign-in, as the data platform's does, is read with a token: the
+//! engine names the server's origin and what gives its tokens ([`authorize_origin`]), and
+//! every request to that origin from then on carries `Authorization: Bearer`, with the
+//! token asked for at each request so one about to expire is renewed in time. A request
+//! refused with `401` is sent once more with a token renewed. The token goes to that
+//! origin alone: not to any other, and not along a redirect, such as the platform's to a
+//! link of its bucket's, which carries its own permission.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use rayon::prelude::*;
@@ -80,6 +88,70 @@ impl Default for Http {
             timeout: Duration::from_secs(60),
         }
     }
+}
+
+/// What gives the token requests to an origin carry: given the token the server refused,
+/// if it refused one, a token renewed unless another request renewed it already; `None`
+/// when there is none to give, and the request goes without.
+pub type Tokens = Arc<dyn Fn(Option<&str>) -> Option<String> + Send + Sync>;
+
+/// What gives tokens for each origin signed in to, by origin as [`origin_of`] gives it.
+static SIGNED_IN: LazyLock<RwLock<HashMap<String, Tokens>>> = LazyLock::new(Default::default);
+
+/// Requests to the origin of `url` (its scheme, host and port), from any recording read
+/// over HTTP, carry a token from `tokens` from now on, in place of any given before.
+/// Nothing happens for a URL that is not `http` or `https`.
+pub fn authorize_origin(url: &str, tokens: Tokens) {
+    if let Some(origin) = origin_of(url) {
+        SIGNED_IN
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(origin, tokens);
+    }
+}
+
+/// Requests to the origin of `url` carry no token from now on.
+pub fn forget_origin(url: &str) {
+    if let Some(origin) = origin_of(url) {
+        SIGNED_IN
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&origin);
+    }
+}
+
+/// What gives tokens for requests to `url`, if its origin was signed in to.
+fn tokens_for(url: &str) -> Option<Tokens> {
+    let origin = origin_of(url)?;
+    SIGNED_IN
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&origin)
+        .cloned()
+}
+
+/// The origin of `url`, as browsers compare them: its scheme, host and port, in lower
+/// case and with the scheme's port written out when it has none; `None` when it is not
+/// `http` or `https`.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?.to_ascii_lowercase();
+    if host_port.is_empty() {
+        return None;
+    }
+    // A port follows the last colon, unless that colon is inside an IPv6 address.
+    let with_port = match host_port.rfind(':') {
+        Some(at) if !host_port[at..].contains(']') => host_port,
+        _ => format!("{host_port}:{default}"),
+    };
+    Some(format!("{scheme}://{with_port}"))
 }
 
 /// What a URL's fragment starts with when it names an extract of the file.
@@ -246,6 +318,9 @@ impl Remote {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(options.timeout))
             .http_status_as_error(false)
+            // A sign-in's token stays with its server: a redirect carries its own
+            // permission, as a link to the platform's bucket does.
+            .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
             .build()
             .into();
         let page = options.page.max(1);
@@ -290,6 +365,40 @@ impl Remote {
         }
     }
 
+    /// Sends `GET url`, with `range` as its `Range` header if given, carrying a token if
+    /// the URL's origin was signed in to; once again with a token renewed if the server
+    /// refuses the one sent. Blocks.
+    fn get(
+        &self,
+        url: &str,
+        range: Option<&str>,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let send = |token: Option<&str>| {
+            let mut request = self.agent.get(url);
+            if let Some(range) = range {
+                request = request
+                    .header("Range", range)
+                    .header("Accept-Encoding", "identity");
+            }
+            if let Some(token) = token {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            }
+            request.call()
+        };
+        let Some(tokens) = tokens_for(url) else {
+            return send(None);
+        };
+        let token = tokens(None);
+        let response = send(token.as_deref())?;
+        if response.status().as_u16() != 401 {
+            return Ok(response);
+        }
+        match tokens(Some(token.as_deref().unwrap_or(""))) {
+            Some(renewed) => send(Some(&renewed)),
+            None => Ok(response),
+        }
+    }
+
     /// Asks for the bytes from `first` to `last`, both included. A server that does not
     /// serve ranges may send the whole file, if it is no longer than `whole` bytes; `len`
     /// is the file's length as known, which the answer must agree with. Blocks.
@@ -301,11 +410,7 @@ impl Remote {
         whole: u64,
     ) -> Result<Answer, FileError> {
         let mut response = self
-            .agent
-            .get(&self.url)
-            .header("Range", format!("bytes={first}-{last}"))
-            .header("Accept-Encoding", "identity")
-            .call()
+            .get(&self.url, Some(&format!("bytes={first}-{last}")))
             .map_err(|e| self.error(e.to_string()))?;
         let status = response.status().as_u16();
         let header = |name: &str| {
@@ -371,6 +476,16 @@ impl Remote {
                     },
                     _ => return Err(self.error("the server refused the range asked for")),
                 }
+            }
+            401 => {
+                return Err(self.error(
+                    "the server wants a sign-in (401): sign in to it, or again if the sign-in ended",
+                ));
+            }
+            403 => {
+                return Err(self.error(
+                    "the server refused this sign-in (403): it gives no access to this file",
+                ));
             }
             other => return Err(self.error(format!("the server answered {other}"))),
         };
@@ -560,7 +675,7 @@ impl Remote {
         };
         extract.runs.get_or_init(|| {
             let fetched = (|| {
-                let mut response = self.agent.get(&extract.url).call().ok()?;
+                let mut response = self.get(&extract.url, None).ok()?;
                 if response.status().as_u16() != 200 {
                     return None;
                 }
@@ -641,13 +756,7 @@ impl Remote {
             self.multi.store(MULTI_NO, Ordering::Relaxed);
             Ok(Vec::new())
         };
-        let Ok(mut response) = self
-            .agent
-            .get(&self.url)
-            .header("Range", format!("bytes={header}"))
-            .header("Accept-Encoding", "identity")
-            .call()
-        else {
+        let Ok(mut response) = self.get(&self.url, Some(&format!("bytes={header}"))) else {
             return refused();
         };
         // Anything but a part of the file, such as the whole of it, is left unread.
@@ -942,6 +1051,38 @@ mod tests {
             split_fragment("http://s/a.mcap#disrupt-index=file%3A%2F%2F%2Fetc%2Fpasswd"),
             ("http://s/a.mcap", None),
             "only another URL over HTTP"
+        );
+    }
+
+    #[test]
+    fn an_origin_should_be_a_urls_scheme_host_and_port_in_lower_case() {
+        assert_eq!(
+            [
+                origin_of("HTTP://Data.Example.org/v1/recordings/rec_1/bytes/a.mcap"),
+                origin_of("http://127.0.0.1:4890/v1/x?y#z"),
+                origin_of("https://user:secret@data.example.org:8443"),
+                origin_of("http://[::1]:4890/v1"),
+                origin_of("http://[::1]/v1"),
+            ],
+            [
+                Some("http://data.example.org:80".to_owned()),
+                Some("http://127.0.0.1:4890".to_owned()),
+                Some("https://data.example.org:8443".to_owned()),
+                Some("http://[::1]:4890".to_owned()),
+                Some("http://[::1]:80".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_url_that_is_not_http_should_have_no_origin_to_sign_in_to() {
+        assert_eq!(
+            [
+                origin_of("ws://127.0.0.1:8765"),
+                origin_of("/tmp/a.mcap"),
+                origin_of("http://"),
+            ],
+            [None, None, None]
         );
     }
 

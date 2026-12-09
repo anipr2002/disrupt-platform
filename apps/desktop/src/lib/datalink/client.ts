@@ -31,7 +31,12 @@ import {
   readLaunch,
   type WireLaunch,
 } from "../live/launch";
-import { type PlatformListing, readListing } from "../live/platform";
+import {
+  type PlatformListing,
+  type PlatformStanding,
+  readListing,
+  readStanding,
+} from "../live/platform";
 import type { Drawings } from "../scene/drawn";
 import type { FrameSystem } from "../scene/frame-system";
 import type { MoveLimit } from "../scene/move-limit";
@@ -1301,6 +1306,7 @@ type TextReply =
   | { type: "on_screen"; id: number }
   | { type: "platform_recordings"; id: number }
   | { type: "platform_link"; id: number; link: string }
+  | { type: "platform_account"; id: number; standing: unknown }
   | { type: "error"; id: number | null; message: string; confirm?: string };
 
 /** Gives a reply to the request waiting for it, if one is. */
@@ -1410,6 +1416,11 @@ export class DataLink {
     Pending<PlatformListing>
   >();
   private readonly platformLinks = new Map<number, Pending<string>>();
+  /** Where the app stands with servers' sign-in. */
+  private readonly platformAccounts = new Map<
+    number,
+    Pending<PlatformStanding>
+  >();
   /** Catalog requests carry no id; replies arrive in the order they were asked. */
   private readonly catalogs: Pending<Catalog>[] = [];
   /** What the engine said before it closed the link, when it said anything. */
@@ -1538,6 +1549,7 @@ export class DataLink {
       this.assistantModelLists.size +
       this.platformListings.size +
       this.platformLinks.size +
+      this.platformAccounts.size +
       this.catalogs.length
     );
   }
@@ -2619,6 +2631,44 @@ export class DataLink {
     });
   }
 
+  /**
+   * Where the app stands with the sign-in of the server at `server`. The engine keeps
+   * the session, in the system's keychain; this window only hears who it is.
+   */
+  platformAccount(server: string): Promise<PlatformStanding> {
+    return this.request(this.platformAccounts, {
+      type: "platform_account",
+      server,
+    });
+  }
+
+  /**
+   * Asks the server's sign-in for a code to type on its page; the engine waits for it
+   * to be typed, and `platformAccount` then says who signed in.
+   */
+  platformSignIn(server: string): Promise<PlatformStanding> {
+    return this.request(this.platformAccounts, {
+      type: "platform_sign_in",
+      server,
+    });
+  }
+
+  /** Ends the session at the server's sign-in and forgets it, or stops waiting. */
+  platformSignOut(server: string): Promise<PlatformStanding> {
+    return this.request(this.platformAccounts, {
+      type: "platform_sign_out",
+      server,
+    });
+  }
+
+  /** Opens the page the waiting code is typed on in the system's browser. */
+  platformOpenPage(server: string): Promise<PlatformStanding> {
+    return this.request(this.platformAccounts, {
+      type: "platform_open_page",
+      server,
+    });
+  }
+
   /** Lets go of the source. */
   async sourceClose(): Promise<BridgeStatus> {
     const reply = await this.request(this.bridgeReplies, {
@@ -3180,6 +3230,10 @@ export class DataLink {
       settle(this.platformLinks, reply.id, reply.link);
       return;
     }
+    if (reply.type === "platform_account") {
+      settle(this.platformAccounts, reply.id, readStanding(reply.standing));
+      return;
+    }
     if (reply.type === "catalog") {
       this.catalogs.shift()?.resolve({
         signals: reply.signals,
@@ -3598,6 +3652,7 @@ export class DataLink {
       this.bridgeReplies,
       this.platformListings,
       this.platformLinks,
+      this.platformAccounts,
     ] as Map<number, Pending<never>>[];
   }
 

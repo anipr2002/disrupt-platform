@@ -124,6 +124,8 @@ pub struct UploadRow {
     pub key: Option<String>,
     /// Who announced it, for the audit log: `local` for one announced before sign-in.
     pub actor: String,
+    /// When its link was given out, in nanoseconds since 1970: links last only so long.
+    pub created_at: u64,
 }
 
 /// A recording to add, once its file is in the bucket and its summary read.
@@ -463,6 +465,7 @@ impl Catalogue {
             device_id: device_id.map(str::to_owned),
             key: key.map(str::to_owned),
             actor: actor.to_owned(),
+            created_at: now_ns(),
         };
         self.db.run(
             "INSERT INTO uploads (token, filename, device_id, key, created_at, actor) \
@@ -472,7 +475,7 @@ impl Catalogue {
                 &upload.filename,
                 upload.device_id.clone(),
                 upload.key.clone(),
-                stored(now_ns())?,
+                stored(upload.created_at)?,
                 &upload.actor,
             ],
         )?;
@@ -483,7 +486,7 @@ impl Catalogue {
     pub fn upload(&self, token: &str) -> Result<Option<UploadRow>, CatalogueError> {
         self.db
             .row(
-                "SELECT token, filename, device_id, key, COALESCE(actor, 'local') \
+                "SELECT token, filename, device_id, key, COALESCE(actor, 'local'), created_at \
                  FROM uploads WHERE token = ?1",
                 &values![token],
             )?
@@ -494,6 +497,7 @@ impl Catalogue {
                     device_id: row.maybe_text(2)?,
                     key: row.maybe_text(3)?,
                     actor: row.text(4)?,
+                    created_at: u64::try_from(row.int(5)?).unwrap_or(0),
                 })
             })
             .transpose()
@@ -1300,6 +1304,23 @@ mod tests {
         assert_eq!(
             catalogue.recording("drive-1").unwrap().unwrap().path,
             "drive.mcap"
+        );
+    }
+
+    #[test]
+    fn an_upload_should_say_when_its_link_was_given_out() {
+        let catalogue = Catalogue::in_memory().unwrap();
+        let before = now_ns();
+
+        let upload = catalogue
+            .add_upload("drive.mcap", None, Some("drive-1"), "local")
+            .unwrap();
+        let found = catalogue.upload(&upload.token).unwrap().unwrap();
+
+        assert!(
+            (before..=now_ns()).contains(&found.created_at),
+            "{} not between {before} and now",
+            found.created_at
         );
     }
 

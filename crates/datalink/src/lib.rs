@@ -151,6 +151,10 @@
 //! | `{"type":"video_export_cancel","id":126}` | text: a `video_export` reply, `cancelled`, once nothing is left at its destination |
 //! | `{"type":"platform_recordings","id":113,"server":"http://127.0.0.1:4890","device_id":"dev_…","start":"…","end":"…"}` | text: `{"type":"platform_recordings","id":113,"server","recordings":[…],"devices":[…],"most":2000}`: a data platform server's recordings, newest first, at most `most`, and its devices, as its API gives them (`disrupt_platform_api`); `device_id`, `start` and `end` (RFC 3339) are optional. The engine reaches the server, not the window |
 //! | `{"type":"platform_link","id":114,"server":"…","recording":"rec_…"}` | text: `{"type":"platform_link","id":114,"link":"http://…"}`, where the recording is read from by range, to open as `files` |
+//! | `{"type":"platform_account","id":122,"server":"…"}` | text: `{"type":"platform_account","id":122,"server","standing":{"state",…}}`: where the app stands with the server: `open` (it has no sign-in), `signed_out` (with `problem`, why, when something ended or refused it), `waiting` (with `code`, `page` to type it on, `expires_in` seconds), or `signed_in` (with `role`, `email`, `name`, `problem`). The engine keeps the session in the system's keychain; the window never sees it or a token |
+//! | `{"type":"platform_sign_in","id":123,"server":"…"}` | text: a `platform_account` reply, `waiting`, with a code to type on the server's sign-in page; the engine signs in once someone types it, which `platform_account` then says |
+//! | `{"type":"platform_sign_out","id":124,"server":"…"}` | text: a `platform_account` reply, `signed_out`, once the session is ended at the sign-in and forgotten here |
+//! | `{"type":"platform_open_page","id":125,"server":"…"}` | text: a `platform_account` reply, after the page the waiting code is typed on opens in the system's browser; nothing opens when no code waits |
 //! | anything invalid | text: `{"type":"error","id":1,"message":"…"}` |
 //!
 //! Agent access is how the operator sees and governs AI agents (see `disrupt_agent`).
