@@ -1,0 +1,54 @@
+{
+  "configById": {
+    "map!3k2x9": {
+      "layer": "map",
+      "zoomLevel": 18,
+      "disabledTopics": [],
+      "followTopic": "/gps/fix",
+      "topicColors": {}
+    },
+    "Plot!1wq7d": {
+      "paths": [
+        {
+          "value": "/wheels/speed.left",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/wheels/speed.right",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true,
+      "xAxisVal": "timestamp"
+    },
+    "RosOut!4m0zq": {
+      "searchTerms": [],
+      "minLogLevel": 2,
+      "topicToRender": "/rosout",
+      "nameFilter": {}
+    },
+    "acme.BatteryHealth!2v8rn": { "topic": "/battery", "cells": 6 }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": { "speed": 1 },
+  "layout": {
+    "first": {
+      "first": "map!3k2x9",
+      "second": "Plot!1wq7d",
+      "direction": "column"
+    },
+    "second": {
+      "first": "RosOut!4m0zq",
+      "second": "acme.BatteryHealth!2v8rn",
+      "direction": "column",
+      "splitPercentage": 70
+    },
+    "direction": "row",
+    "splitPercentage": 55
+  }
+}

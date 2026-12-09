@@ -1,0 +1,693 @@
+@import "tailwindcss";
+
+/* The app's type and curves (apps/desktop/src/app/globals.css). */
+@theme inline {
+  --font-sans:
+    "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono:
+    "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+/*
+ * The page is the app's: grey on white, the brand's indigo kept for the logo, and the
+ * pictures of the app cut from its own window.
+ */
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --fg: #18181b;
+  --muted: #71717a;
+  --rule: #e4e4e7;
+  --edge: clamp(16px, 3.3vw, 64px);
+  --indigo: #6366f1;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv11", "ss03";
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  letter-spacing: -0.012em;
+}
+
+/* No scrollbars anywhere; the page and the row of cards still scroll. */
+* {
+  scrollbar-width: none; /* Firefox, and Chrome and Edge from 121 */
+  -ms-overflow-style: none; /* old Edge */
+}
+
+*::-webkit-scrollbar {
+  display: none; /* Safari, and older Chrome and Edge */
+}
+
+::selection {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+/* The brand's indigo as a wash at the top of the page, as at the top of the app's. */
+.page-wash {
+  background: radial-gradient(
+    1100px 420px at 50% -120px,
+    var(--color-indigo-100) 0%,
+    color-mix(in oklab, var(--color-indigo-100) 45%, transparent) 42%,
+    transparent 78%
+  );
+}
+
+/*
+ * A drawing made at a fixed size, scaled to the width it is given, so the drawings of
+ * the app keep their proportions and their type at every width. The scale is the
+ * width over the drawing's own, a number CSS works out with tan(atan2()).
+ */
+.fit {
+  container-type: inline-size;
+  position: relative;
+  width: 100%;
+  aspect-ratio: var(--fit-w) / var(--fit-h);
+  overflow: hidden;
+}
+
+.fit > .fit-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(var(--fit-w) * 1px);
+  height: calc(var(--fit-h) * 1px);
+  transform-origin: 0 0;
+  scale: tan(atan2(100cqw, calc(var(--fit-w) * 1px)));
+}
+
+/*
+ * The ground every card draws the app on, dark: the app's own dark surface (its
+ * `.surface-dark`, apps/desktop/src/app/globals.css), with the brand's indigo washed
+ * faintly across its top. The greys are turned over inside it rather than each card
+ * restyled, so every element keeps its shape and only its colours change: the darkest
+ * text becomes the lightest, the faint fills become faint lifts, and a panel (white
+ * outside) sits a step above the ground. The tints of the log's levels and of what is
+ * selected turn over the same way: a dim wash of the colour behind a light shade of it.
+ */
+.stage {
+  --ground: oklch(15.5% 0.006 285.8);
+  --panel: oklch(21% 0.006 285.885);
+  --raised: oklch(25.5% 0.007 285.9);
+  --color-white: var(--panel);
+  --color-black: oklch(100% 0 0);
+  --color-zinc-50: oklch(23.5% 0.006 285.9);
+  --color-zinc-100: oklch(27.4% 0.006 286.033);
+  --color-zinc-200: oklch(32% 0.01 285.9);
+  --color-zinc-300: oklch(44.2% 0.017 285.786);
+  --color-zinc-400: oklch(60% 0.016 285.938);
+  --color-zinc-500: oklch(70.5% 0.015 286.067);
+  --color-zinc-600: oklch(80% 0.01 286.2);
+  --color-zinc-700: oklch(87.1% 0.006 286.286);
+  --color-zinc-800: oklch(92% 0.004 286.32);
+  --color-zinc-900: oklch(96.7% 0.001 286.375);
+  --color-zinc-950: oklch(98.5% 0 none);
+  --color-indigo-50: color-mix(
+    in oklab,
+    oklch(58.5% 0.233 277.117) 16%,
+    var(--panel)
+  );
+  --color-indigo-100: color-mix(
+    in oklab,
+    oklch(58.5% 0.233 277.117) 28%,
+    var(--panel)
+  );
+  --color-indigo-300: color-mix(
+    in oklab,
+    oklch(67.3% 0.182 276.935) 70%,
+    var(--panel)
+  );
+  --color-indigo-600: oklch(78.5% 0.115 274.713);
+  --color-indigo-700: oklch(87% 0.065 274.039);
+  --color-red-50: color-mix(
+    in oklab,
+    oklch(63.7% 0.237 25.331) 16%,
+    var(--panel)
+  );
+  --color-red-600: oklch(70.4% 0.191 22.216);
+  --color-red-700: oklch(80.8% 0.114 19.571);
+  --color-red-800: oklch(88.5% 0.062 18.334);
+  --color-amber-50: color-mix(
+    in oklab,
+    oklch(76.9% 0.188 70.08) 14%,
+    var(--panel)
+  );
+  --color-amber-800: oklch(87.9% 0.169 91.605);
+  --color-amber-900: oklch(92.4% 0.12 95.746);
+  --color-sky-50: color-mix(
+    in oklab,
+    oklch(68.5% 0.169 237.323) 16%,
+    var(--panel)
+  );
+  --color-sky-600: oklch(82.8% 0.111 230.318);
+  --color-sky-700: oklch(90.1% 0.058 230.902);
+  --color-emerald-700: oklch(84.5% 0.143 164.978);
+  --color-violet-600: oklch(81.1% 0.111 293.571);
+  background:
+    radial-gradient(
+      560px 300px at 50% -110px,
+      color-mix(in oklab, oklch(58.5% 0.233 277.117) 30%, transparent) 0%,
+      color-mix(in oklab, oklch(58.5% 0.233 277.117) 8%, transparent) 55%,
+      transparent 80%
+    ),
+    var(--ground);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.09),
+    inset 0 0 0 1px rgb(255 255 255 / 0.05);
+  color: var(--color-zinc-600);
+  color-scheme: dark;
+  font-size: 13px;
+  line-height: 1.4;
+  letter-spacing: -0.006em;
+  user-select: none;
+}
+
+/*
+ * A drafting grid under every card, lit where the indigo falls and gone before the
+ * edges, so the ground reads as a surface rather than a flat fill.
+ */
+.stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.045) 1px, transparent 1px);
+  background-size: 28px 28px;
+  background-position: -1px -1px;
+  mask-image: radial-gradient(
+    ellipse 70% 55% at 50% 22%,
+    black 0%,
+    transparent 78%
+  );
+}
+
+/*
+ * What a card shows past its focal part dissolves into the ground instead of ending
+ * in a box: a panel larger than the card, cut by the card's edge, fades out first.
+ */
+.fade-b {
+  mask-image: linear-gradient(to bottom, black 45%, transparent 96%);
+}
+
+.fade-b-soft {
+  mask-image: linear-gradient(to bottom, black 70%, transparent);
+}
+
+.fade-r {
+  mask-image: linear-gradient(to right, black 55%, transparent 98%);
+}
+
+.fade-l {
+  mask-image: linear-gradient(to left, black 55%, transparent 98%);
+}
+
+.fade-x {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 14%,
+    black 86%,
+    transparent
+  );
+}
+
+.fade-t {
+  mask-image: linear-gradient(to top, black 50%, transparent 96%);
+}
+
+/*
+ * The log's lines: gone at the top edge and clear a third of the way down, and a short
+ * fade at the foot that the newest line rises out of. Its mask also makes the list the
+ * only thing its blur layers see.
+ */
+.log-stream {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 2%,
+    black 34%,
+    black calc(100% - 24px),
+    transparent
+  );
+}
+
+/* A blur that deepens towards the top: each layer stronger, over less of the list. */
+.log-blur {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 34%;
+  pointer-events: none;
+}
+
+.log-blur > div {
+  position: absolute;
+  inset: 0;
+}
+
+.log-blur > div:nth-child(1) {
+  -webkit-backdrop-filter: blur(1px);
+  backdrop-filter: blur(1px);
+  mask-image: linear-gradient(to bottom, black 30%, transparent 100%);
+}
+
+.log-blur > div:nth-child(2) {
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  mask-image: linear-gradient(to bottom, black 20%, transparent 66%);
+}
+
+.log-blur > div:nth-child(3) {
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  mask-image: linear-gradient(to bottom, black 0%, transparent 36%);
+}
+
+/* The newest line comes into focus as the list slides up to make room for it. */
+@keyframes log-in {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+
+.log-in {
+  animation: log-in 380ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .log-in {
+    animation: none;
+  }
+}
+
+/* A picture that fills the card: sharp in the middle, gone into the ground at its edges. */
+.fade-vignette {
+  mask-image: radial-gradient(
+    ellipse 72% 68% at 50% 46%,
+    black 52%,
+    transparent 100%
+  );
+}
+
+/*
+ * A row that drifts sideways for ever: its content written twice, moved by one copy's
+ * width, so it comes round without a seam. Held still with the rest of a card at the
+ * side of its row, and for anyone who asked for less motion.
+ */
+.marquee {
+  display: flex;
+  width: max-content;
+  animation: marquee var(--marquee-s, 48s) linear infinite;
+}
+
+.marquee[data-reverse] {
+  animation-direction: reverse;
+}
+
+@keyframes marquee {
+  to {
+    translate: -50% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee {
+    animation: none;
+  }
+}
+
+.fade-br {
+  mask-image:
+    linear-gradient(to bottom, black 40%, transparent 95%),
+    linear-gradient(to right, black 60%, transparent 98%);
+  mask-composite: intersect;
+}
+
+/* A surface over a picture: the ground, thinned and blurred, with a lit top edge. */
+.glass {
+  background: color-mix(in oklab, var(--ground) 62%, transparent);
+  backdrop-filter: blur(14px) saturate(1.3);
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.08),
+    inset 0 1px 0 rgb(255 255 255 / 0.07),
+    0 12px 32px rgb(0 0 0 / 0.45);
+}
+
+/* The row of cards: scrolled sideways, each card snapped to the middle. */
+.track {
+  --card: clamp(300px, 44vw, 640px);
+  display: flex;
+  gap: 20px;
+  padding-inline: calc(50vw - var(--card) / 2);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+}
+
+.track > li {
+  flex: none;
+  width: var(--card);
+  scroll-snap-align: center;
+}
+
+/* Only the card in the middle plays; the rest hold still, its caption read first. */
+.track > li:not([data-current]) * {
+  animation-play-state: paused;
+}
+
+.track > li > p {
+  transition: opacity 200ms ease;
+}
+
+.track > li:not([data-current]) > p {
+  opacity: 0.45;
+}
+
+@media (max-width: 767px) {
+  .track {
+    --card: calc(100vw - 2 * var(--edge) - 28px);
+    gap: 12px;
+  }
+}
+
+/* The pointer the cards show, moving between what it presses. */
+.fake-cursor {
+  position: absolute;
+  z-index: 50;
+  top: 0;
+  left: 0;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.18);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.35),
+    0 2px 8px rgb(0 0 0 / 0.4);
+  backdrop-filter: blur(1px);
+  pointer-events: none;
+  transition:
+    translate 900ms var(--ease-in-out),
+    scale 120ms ease-out,
+    opacity 300ms ease;
+}
+
+.fake-cursor[data-pressed="true"] {
+  scale: 0.8;
+  background: rgb(255 255 255 / 0.3);
+}
+
+/* A live dot breathes while what it marks is still going. */
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.breathe {
+  animation: breathe 1.4s ease-in-out infinite;
+}
+
+@keyframes caret {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  50%,
+  95% {
+    opacity: 0;
+  }
+}
+
+.caret {
+  animation: caret 1.05s steps(1, end) infinite;
+}
+
+/* The assistant's word while it thinks, a highlight swept through it, as in the app. */
+.shimmer {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    #71717a 0%,
+    #71717a 32%,
+    #f4f4f5 46%,
+    #f4f4f5 54%,
+    #71717a 68%,
+    #71717a 100%
+  );
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: shine 2s cubic-bezier(0.25, 0.1, 0.25, 1) infinite;
+}
+
+@keyframes shine {
+  0%,
+  18% {
+    background-position: 100% 0;
+  }
+  82%,
+  100% {
+    background-position: 0% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .breathe,
+  .caret,
+  .shimmer {
+    animation: none;
+  }
+  .shimmer {
+    background-position: 50% 0;
+  }
+  .fake-cursor {
+    display: none;
+  }
+}
+
+/* Headings and captions rise into place once, as their section comes into view. */
+.rise {
+  opacity: 0;
+  translate: 0 12px;
+  transition:
+    opacity 700ms var(--ease-out),
+    translate 700ms var(--ease-out);
+  transition-delay: calc(var(--i, 0) * 70ms);
+}
+
+[data-seen] .rise {
+  opacity: 1;
+  translate: 0 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise {
+    opacity: 1;
+    translate: 0 0;
+    transition: none;
+  }
+  .track {
+    scroll-behavior: auto;
+  }
+}
+
+/* The hero's parts arrive once, in turn, as the page opens. */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+.rise-once {
+  animation: rise-in 700ms var(--ease-out) both;
+}
+
+/* The same, without the rise, for what must not take a transform. */
+@keyframes appear-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.appear-once {
+  animation: appear-in 700ms var(--ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise-once,
+  .appear-once {
+    animation: none;
+  }
+}
+
+/* What a tab holds, shown in place of the last: a quick cross-fade, no movement. */
+@keyframes swap-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.swap-in {
+  animation: swap-in 200ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swap-in {
+    animation: none;
+  }
+}
+
+/* A digit that rolls to its place in a column of 0 to 9, the way a counter turns. */
+.roll {
+  display: inline-block;
+  height: 1em;
+  overflow: hidden;
+  line-height: 1;
+}
+
+.roll > span {
+  display: flex;
+  flex-direction: column;
+  transition: translate 900ms var(--ease-out);
+  transition-delay: calc(var(--i, 0) * 90ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roll > span {
+    transition: none;
+  }
+}
+
+/*
+ * The app's own dark surface (its `.surface-dark`, apps/desktop/src/app/globals.css),
+ * for the assistant's column drawn over the film: the greys turned over, as on the
+ * cards' ground, but flat, with no glow or grid.
+ */
+.surface-dark {
+  --color-white: oklch(21% 0.006 285.885);
+  --color-black: oklch(100% 0 0);
+  --color-zinc-50: oklch(21% 0.006 285.885);
+  --color-zinc-100: oklch(27.4% 0.006 286.033);
+  --color-zinc-200: oklch(32% 0.01 285.9);
+  --color-zinc-300: oklch(44.2% 0.017 285.786);
+  --color-zinc-400: oklch(60% 0.016 285.938);
+  --color-zinc-500: oklch(70.5% 0.015 286.067);
+  --color-zinc-600: oklch(80% 0.01 286.2);
+  --color-zinc-700: oklch(87.1% 0.006 286.286);
+  --color-zinc-800: oklch(92% 0.004 286.32);
+  --color-zinc-900: oklch(96.7% 0.001 286.375);
+  --color-zinc-950: oklch(98.5% 0 none);
+  background-color: oklch(14.1% 0.005 285.823);
+  color: var(--color-zinc-900);
+  color-scheme: dark;
+}
+
+/* The pointer over the app's white page, where the light one would not show. */
+.fake-cursor[data-ink="dark"] {
+  background: rgb(24 24 27 / 0.12);
+  box-shadow:
+    inset 0 0 0 1px rgb(24 24 27 / 0.4),
+    0 2px 8px rgb(0 0 0 / 0.15);
+}
+
+.fake-cursor[data-ink="dark"][data-pressed="true"] {
+  background: rgb(24 24 27 / 0.24);
+}
+
+/*
+ * The film at the top of the page (`components/film/hero-film.tsx`): on a wide screen,
+ * for someone who has not asked for less motion, its track is tall enough to scroll
+ * through and the window is pinned in it; elsewhere it sits in the page with its
+ * credit under it.
+ */
+.film-credit {
+  padding-inline: var(--edge);
+}
+
+@media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
+  .film-track {
+    height: var(--film-track);
+  }
+
+  .film-stage {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .film-credit {
+    display: none;
+  }
+}
+
+/* While the film fills the screen, the page's own logo and link step aside. */
+html[data-immersed] .site-header {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/*
+ * While the page's first screen holds it, nothing scrolls and the hero's parts wait to
+ * rise until it lifts.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.page-loader[data-holding]) {
+    overflow: hidden;
+  }
+
+  body:has(.page-loader[data-holding]) :is(.rise-once, .appear-once) {
+    animation-play-state: paused;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-loader {
+    display: none;
+  }
+}
+
+/* A line run along the tracks to where something is found, once each time it is shown. */
+@keyframes sweep {
+  to {
+    translate: var(--sweep-to) 0;
+  }
+}
+
+.sweep {
+  animation: sweep 1400ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sweep {
+    display: none;
+  }
+}
