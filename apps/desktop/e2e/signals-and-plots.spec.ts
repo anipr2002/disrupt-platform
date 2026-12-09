@@ -95,18 +95,20 @@ test.describe("hiding the signal list", () => {
     page,
   }) => {
     await openPlot(page);
-    const window = page.viewportSize()?.width ?? 0;
+    // The page is a white inset beside the sidebar; the plots fill all of it.
+    const inset = await page.getByTestId("page-inset").boundingBox();
+    if (!inset) throw new Error("the page is not on screen");
     const sidebar = await page
       .getByRole("navigation", { name: "Places" })
       .boundingBox();
     if (!sidebar) throw new Error("the sidebar is not on screen");
-    const besideSidebar = sidebar.x + sidebar.width;
+    expect(inset.x).toBeGreaterThanOrEqual(sidebar.x + sidebar.width);
 
     await hideButton(page).click();
 
     await expect
       .poll(() => plotArea(page))
-      .toEqual({ x: besideSidebar, width: window - besideSidebar });
+      .toEqual({ x: inset.x, width: inset.width });
   });
 
   test("draws the traces across the whole width once hidden", async ({

@@ -725,8 +725,22 @@ test.describe("on a live source", () => {
         ((drawn.toMs - drawn.fromMs) / 1000).toFixed(3),
       );
       await expect(page.getByTestId("timeline-live")).toHaveCount(0);
-      // The assistant is offered at once, beside it, without opening the menu.
-      await expect(page.getByTestId("timeline-ask")).toBeVisible();
+      // The assistant is offered at once, beside it, without opening the menu, and
+      // clear of the range's own buttons in the names' narrow width.
+      const ask = page.getByTestId("timeline-ask");
+      await expect(ask).toBeVisible();
+      await expect(ask).toHaveAccessibleName("Ask the assistant");
+      const askBox = await ask.boundingBox();
+      const menuBox = await range
+        .getByTestId("timeline-range-menu")
+        .boundingBox();
+      const clearBox = await range
+        .getByTestId("timeline-range-clear")
+        .boundingBox();
+      if (!askBox || !menuBox || !clearBox)
+        throw new Error("the range's buttons are not on screen");
+      expect(askBox.x).toBeGreaterThanOrEqual(menuBox.x + menuBox.width);
+      expect(askBox.x).toBeGreaterThanOrEqual(clearBox.x + clearBox.width);
 
       // Its menu has no event or export, which need a recording.
       await range.getByTestId("timeline-range-menu").click();

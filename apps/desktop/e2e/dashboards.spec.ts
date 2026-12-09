@@ -310,6 +310,9 @@ const divider = (page: Page, orientation: "vertical" | "horizontal") =>
 test("adds a panel from the picker beside the one the keyboard is in, and it shows exact numbers", async ({
   page,
 }) => {
+  // Wide enough that the plot halves into two readable panels (`LEAST_WIDTH` each)
+  // inside the page's inset, rather than taking the new one as a tab.
+  await page.setViewportSize({ width: 1440, height: 800 });
   await openKnown(page);
   await panelById(page, "plot").getByTestId("dashboard-plot-body").click();
 

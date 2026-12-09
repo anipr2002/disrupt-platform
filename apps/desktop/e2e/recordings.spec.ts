@@ -631,6 +631,10 @@ test.describe("episodes", () => {
     await expect(page.getByTestId("playback")).toContainText("Playing back");
     await expect(plots(page).first()).toBeVisible();
     await expect.poll(() => frameCount(page)).toBeGreaterThan(0);
+    // The loading screen covers the page until it has lifted.
+    await expect(page.getByTestId("recording-loader")).toHaveCount(0, {
+      timeout: 30_000,
+    });
 
     await measureAcross(page, 0.8, 0.95);
     await measurement(page)

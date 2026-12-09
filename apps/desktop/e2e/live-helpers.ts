@@ -177,6 +177,10 @@ export async function openRecording(page: Page, file: string) {
     { timeout: 15_000 },
   );
   await expect(page.getByTestId("playback-bar")).toBeVisible();
+  // The loading screen covers the page until the panels have read the recording.
+  await expect(page.getByTestId("recording-loader")).toHaveCount(0, {
+    timeout: 30_000,
+  });
 }
 
 /** Adds a panel of `type` (as Foxglove names it, `Plot`, `map`) from Add panel. */
