@@ -1,0 +1,38 @@
+#!/bin/sh
+# Stands in for Docker's client for the live suite's engine (`DISRUPT_DOCKER`), as
+# `disrupt_live::launch` asks it: two contexts, OrbStack here with one container running
+# ROS 2 Jazzy (`talker`) and a robot over ssh:// that refuses, and a `run` that starts no
+# container but forwards the port it publishes to the ROS containers' foxglove_bridge,
+# saying it listens as foxglove_bridge does (`../fake-ros/jazzy/bin/forward.py`).
+here="$(cd "$(dirname "$0")" && pwd)"
+if [ "$1" = context ]; then
+  echo '{"Current":true,"DockerEndpoint":"unix:///fake/docker.sock","Name":"orbstack"}'
+  echo '{"Current":false,"DockerEndpoint":"ssh://pi@robot.invalid","Name":"robot"}'
+  exit 0
+fi
+[ "$1" = --context ] || exit 1
+context="$2"
+shift 2
+if [ "$context" = robot ]; then
+  echo "ssh: Could not resolve hostname robot.invalid: nodename nor servname provided, or not known" >&2
+  exit 255
+fi
+case "$1" in
+  info)
+    if [ "$3" = "{{.ServerVersion}}" ]; then echo 27.0; else
+      echo '{"ServerVersion":"27.0","OSType":"linux","OperatingSystem":"OrbStack","Name":"orbstack"}'
+    fi ;;
+  ps) echo 0123456789abcdef ;;
+  inspect)
+    echo '[{"Name":"/talker","State":{"Running":true},"Config":{"Image":"ros:jazzy-ros-base","Env":["ROS_DISTRO=jazzy"]},"HostConfig":{"NetworkMode":"robot_default"},"NetworkSettings":{"Networks":{"robot_default":{"IPAddress":"172.20.0.3"}}}}]' ;;
+  image) [ "$2" = ls ] && echo jazzy ;;
+  rm) ;;
+  run)
+    for arg in "$@"; do
+      case "$arg" in
+        127.0.0.1:*:*) port="${arg##*:}" ;;
+      esac
+    done
+    exec python3 -u "$here/../fake-ros/jazzy/bin/forward.py" "port:=$port" ;;
+esac
+exit 0

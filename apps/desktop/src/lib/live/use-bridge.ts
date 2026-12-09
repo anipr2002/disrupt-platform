@@ -54,10 +54,15 @@ export interface BridgeControls {
   refresh: () => void;
   disconnect: () => Promise<void>;
   forget: (url: string) => void;
-  /** The bridge started on this computer, and what starting one would do. */
+  /** The bridge started from here, and every way each kind could be started. */
   launch: LaunchStatus | null;
-  /** Starts a bridge on this computer; the engine connects to it once it listens. */
-  startHere: (kind: LaunchKind) => Promise<void>;
+  /**
+   * Starts a bridge the way `way` names (in `distro`, for a new container); the engine
+   * connects to it once it listens.
+   */
+  startHere: (kind: LaunchKind, way?: string, distro?: string) => Promise<void>;
+  /** Asks Docker's contexts again, and what is installed here. */
+  lookAgain: () => Promise<void>;
   /** Stops the bridge started on this computer. */
   stopHere: () => Promise<void>;
 }
@@ -199,7 +204,8 @@ export function useBridge(
 
   // The bridge started here, asked about every second, and more often on its way up,
   // so the line under the form keeps up with what it prints.
-  const up = launching(launch);
+  // Faster too while Docker's contexts are being asked, so what they say shows soon.
+  const up = launching(launch) || (launch?.looking ?? false);
   useEffect(() => {
     if (!link) {
       setLaunch(null);
@@ -225,12 +231,17 @@ export function useBridge(
   }, [link, up]);
 
   const startHere = useCallback(
-    async (kind: LaunchKind) => {
+    async (kind: LaunchKind, way?: string, distro?: string) => {
       if (!link) return;
-      setLaunch(await link.sourceLaunchStart(kind));
+      setLaunch(await link.sourceLaunchStart(kind, way, distro));
     },
     [link],
   );
+
+  const lookAgain = useCallback(async () => {
+    if (!link) return;
+    setLaunch(await link.sourceLaunch(true));
+  }, [link]);
 
   const stopHere = useCallback(async () => {
     if (!link) return;
@@ -251,6 +262,7 @@ export function useBridge(
     forget,
     launch,
     startHere,
+    lookAgain,
     stopHere,
   };
 }

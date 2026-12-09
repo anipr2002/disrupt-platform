@@ -222,19 +222,39 @@ test("a ROS bridge connects, lists its topics, shows a message and plots a field
   await expect(page.getByTestId("plot-panel")).toHaveCount(1);
 });
 
-test("a bridge started on this computer opens its topics, and stops", async ({
+test("every way to start a bridge is listed, and one started under the ROS here opens its topics, and stops", async ({
   page,
 }) => {
   test.setTimeout(60_000);
   await page.goto(PAGE);
   await page.getByTestId("connect-bridge").click();
 
-  // How it would run, before anything is started.
-  const words = page.getByTestId("start-here-words");
-  await expect(words).toHaveText("With ROS 2 Jazzy");
+  // This computer's ROS, and each Docker context: OrbStack with a container running
+  // ROS to start beside, and a robot over ssh:// that did not answer, saying why.
+  const list = page.getByTestId("start-bridge");
+  await expect(list.getByRole("heading")).toHaveText("Start foxglove_bridge");
+  const here = list.locator('[data-testid="launch-group"][data-group="here"]');
+  const jazzy = here.getByTestId("launch-way").first();
+  await expect(jazzy).toContainText("ROS 2 Jazzy");
+  const docker = list.locator(
+    '[data-testid="launch-group"][data-group="docker:orbstack"]',
+  );
+  await expect(docker).toContainText("Docker, OrbStack", { timeout: 15_000 });
+  await expect(
+    docker.locator('[data-way="docker:orbstack:beside:talker"]'),
+  ).toContainText("ROS 2 Jazzy, ros:jazzy-ros-base, on robot_default");
+  await expect(
+    docker.locator('[data-way="docker:orbstack:new"]'),
+  ).toContainText("Sees only what runs inside it");
+  await expect(
+    list
+      .locator('[data-testid="launch-group"][data-group="docker:robot"]')
+      .getByTestId("launch-group-problem"),
+  ).toContainText("Could not resolve hostname robot.invalid");
+  await page.screenshot({ path: "test-results/start-bridge-ways.png" });
 
   // Started, it is connected to and its page opens on the containers' topics.
-  await page.getByTestId("start-here-button").click();
+  await jazzy.getByTestId("launch-way-button").click();
   await expect(page).toHaveURL(/#\/live$/, { timeout: 20_000 });
   await expect(page.getByTestId("live")).toHaveAttribute(
     "data-state",
@@ -249,14 +269,16 @@ test("a bridge started on this computer opens its topics, and stops", async ({
   ).toBeVisible({ timeout: 10_000 });
   await page.screenshot({ path: "test-results/started-here.png" });
 
-  // Back home, it says where it runs, with what it printed a press away.
+  // Back home, its row says where it runs, with what it printed a press away.
   await page.goto(PAGE);
   await page.getByTestId("connect-bridge").click();
+  await expect(jazzy).toHaveAttribute("data-state", "running");
+  const words = jazzy.getByTestId("launch-way-words");
   await expect(words).toContainText(
-    /^foxglove_bridge runs here on ROS 2 Jazzy, at ws:\/\/localhost:\d+\. It stops when Disrupt does/,
+    /^Runs at ws:\/\/localhost:\d+\. It stops when Disrupt does/,
   );
-  await page.getByRole("button", { name: "Show its output" }).click();
-  await expect(page.getByTestId("start-here-output")).toContainText(
+  await jazzy.getByRole("button", { name: "Show its output" }).click();
+  await expect(jazzy.getByTestId("launch-way-output")).toContainText(
     "Server listening on port",
   );
 
@@ -264,8 +286,9 @@ test("a bridge started on this computer opens its topics, and stops", async ({
   const port = Number(
     /localhost:(\d+)/.exec((await words.textContent()) ?? "")?.[1],
   );
-  await page.getByTestId("start-here-button").click();
-  await expect(words).toHaveText("With ROS 2 Jazzy");
+  await jazzy.getByTestId("launch-way-button").click();
+  await expect(jazzy.getByTestId("launch-way-button")).toHaveText("Start");
+  await expect(jazzy).toHaveAttribute("data-state", "idle");
   await expect
     .poll(
       () =>
@@ -280,4 +303,29 @@ test("a bridge started on this computer opens its topics, and stops", async ({
       { timeout: 5_000 },
     )
     .toBe(false);
+});
+
+test("a bridge started beside a container running ROS opens its topics", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.goto(PAGE);
+  await page.getByTestId("connect-bridge").click();
+  const beside = page.locator(
+    '[data-testid="launch-way"][data-way="docker:orbstack:beside:talker"]',
+  );
+  await beside.getByTestId("launch-way-button").click({ timeout: 15_000 });
+  await expect(page).toHaveURL(/#\/live$/, { timeout: 20_000 });
+  await expect(
+    page
+      .getByTestId("bridge-topics")
+      .locator('[data-testid="topic-row"][data-topic="/fixture/pose"]'),
+  ).toBeVisible({ timeout: 15_000 });
+  await page.goto(PAGE);
+  await page.getByTestId("connect-bridge").click();
+  await expect(beside).toHaveAttribute("data-state", "running");
+  await expect(beside).toContainText("Beside talker");
+  await page.screenshot({ path: "test-results/start-bridge-beside.png" });
+  await beside.getByTestId("launch-way-button").click();
+  await expect(beside).toHaveAttribute("data-state", "idle");
 });

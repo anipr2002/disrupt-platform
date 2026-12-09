@@ -2662,25 +2662,33 @@ export class DataLink {
   }
 
   /**
-   * The ROS bridge started on this computer, and how starting each kind here would
-   * run, or why it cannot.
+   * The ROS bridge started from here, and every way each kind could be started; with
+   * `look`, Docker's contexts asked again first.
    */
-  async sourceLaunch(): Promise<LaunchStatus> {
+  async sourceLaunch(look = false): Promise<LaunchStatus> {
     const reply = await this.request(this.bridgeReplies, {
       type: "source_launch",
+      ...(look ? { look: true } : {}),
     });
     return readLaunch(reply as unknown as WireLaunch);
   }
 
   /**
-   * Starts a bridge on this computer, stopping one started before; answered at once.
+   * Starts a bridge the way `way` names (in `distro`, for a new container), stopping
+   * one started before; answered at once.
    * The engine connects to it once it says it listens. Rejects saying why it cannot
    * be started at all.
    */
-  async sourceLaunchStart(kind: LaunchKind): Promise<LaunchStatus> {
+  async sourceLaunchStart(
+    kind: LaunchKind,
+    way?: string,
+    distro?: string,
+  ): Promise<LaunchStatus> {
     const reply = await this.request(this.bridgeReplies, {
       type: "source_launch_start",
       kind,
+      ...(way ? { way } : {}),
+      ...(distro ? { distro } : {}),
     });
     return readLaunch(reply as unknown as WireLaunch);
   }

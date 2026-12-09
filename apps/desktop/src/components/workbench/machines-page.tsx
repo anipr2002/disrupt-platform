@@ -396,6 +396,7 @@ export function MachinesPage({
                 launch={bridges.launch}
                 onStartHere={bridges.startHere}
                 onStopHere={bridges.stopHere}
+                onLookAgain={bridges.lookAgain}
                 onStarted={onOpenBridge}
               />
             ) : (

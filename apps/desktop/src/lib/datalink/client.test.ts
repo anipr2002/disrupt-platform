@@ -2711,6 +2711,40 @@ describe("DataLink plans", () => {
 });
 
 describe("DataLink.sourceLaunch", () => {
+  it("names the way and distribution asked for, and asks Docker again when told to look", async () => {
+    const { link, socket } = await connected();
+    const starting = link.sourceLaunchStart(
+      "foxglove",
+      "docker:orbstack:new",
+      "humble",
+    );
+    const reply = (id: number) =>
+      JSON.stringify({
+        type: "source_launch",
+        id,
+        state: "idle",
+        kind: null,
+        way: null,
+        url: null,
+        problem: null,
+      });
+    socket.reply(reply(1));
+    await starting;
+    const looked = link.sourceLaunch(true);
+    socket.reply(reply(2));
+    await looked;
+    expect(socket.sent).toEqual([
+      {
+        type: "source_launch_start",
+        id: 1,
+        kind: "foxglove",
+        way: "docker:orbstack:new",
+        distro: "humble",
+      },
+      { type: "source_launch", id: 2, look: true },
+    ]);
+  });
+
   it("starts a bridge of the kind asked and reads how it stands", async () => {
     const { link, socket } = await connected();
     const starting = link.sourceLaunchStart("rosbridge");

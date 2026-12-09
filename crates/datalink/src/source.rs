@@ -184,10 +184,16 @@ pub(crate) enum Request {
     },
     SourceLaunch {
         id: u32,
+        #[serde(default)]
+        look: bool,
     },
     SourceLaunchStart {
         id: u32,
         kind: String,
+        #[serde(default)]
+        way: Option<String>,
+        #[serde(default)]
+        distro: Option<String>,
     },
     SourceLaunchStop {
         id: u32,
@@ -356,14 +362,31 @@ fn launch_reply(id: u32, status: &LaunchStatus) -> Reply {
         "state": status.state.name(),
         "kind": status.kind.map(protocol_name),
         "way": status.way,
+        "way_id": status.way_id,
         "url": status.url,
         "problem": status.problem,
         "log": status.log,
+        "looking": status.looking,
         "offers": status.offers.iter().map(|offer| json!({
             "kind": protocol_name(offer.kind),
             "way": offer.way.as_ref().ok(),
             "cannot": offer.way.as_ref().err(),
-            "caveat": offer.caveat,
+            "groups": offer.groups.iter().map(|group| json!({
+                "id": group.id,
+                "title": group.title,
+                "detail": group.detail,
+                "problem": group.problem,
+                "ways": group.ways.iter().map(|way| json!({
+                    "id": way.id,
+                    "title": way.title,
+                    "detail": way.detail,
+                    "cannot": way.cannot,
+                    "install": way.install,
+                    "caveat": way.caveat,
+                    "distros": way.distros,
+                    "built": way.built,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     }))
 }
@@ -693,8 +716,21 @@ async fn answer_later(
             Ok(()) => problems_reply(id, &sources.problems()),
             Err(e) => error(Some(id), e.to_string()),
         },
-        Request::SourceLaunch { id } => launch_reply(id, &sources.launcher().status()),
-        Request::SourceLaunchStart { id, kind } => {
+        Request::SourceLaunch { id, look } => {
+            let launcher = sources.launcher();
+            let status = if look {
+                launcher.look_again().await
+            } else {
+                launcher.status()
+            };
+            launch_reply(id, &status)
+        }
+        Request::SourceLaunchStart {
+            id,
+            kind,
+            way,
+            distro,
+        } => {
             let protocol = match Kind::from_name(&kind) {
                 Some(Kind::Foxglove) => Protocol::Foxglove,
                 Some(Kind::Rosbridge) => Protocol::Rosbridge,
@@ -706,10 +742,15 @@ async fn answer_later(
                 }
             };
             let connecting = Arc::clone(&sources);
-            match sources.launcher().start(protocol, move |url| {
-                // Said in the source's own status, as any connection that fails is.
-                let _ = connecting.connect(protocol, &url);
-            }) {
+            match sources.launcher().start(
+                protocol,
+                way.as_deref(),
+                distro.as_deref(),
+                move |url| {
+                    // Said in the source's own status, as any connection that fails is.
+                    let _ = connecting.connect(protocol, &url);
+                },
+            ) {
                 Ok(status) => launch_reply(id, &status),
                 Err(problem) => error(Some(id), problem),
             }
