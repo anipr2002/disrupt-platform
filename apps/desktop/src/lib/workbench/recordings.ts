@@ -108,3 +108,92 @@ export function canPlay(file: RecordingFile): boolean {
 export function defaultRecordingName(nowMs: number, timeZone?: string): string {
   return `Recording ${momentText(new Date(nowMs), false, timeZone)}`;
 }
+
+/** Recordings that began on one day, as the Recordings page lists them. */
+export interface RecordingDay {
+  /** `Today`, `Yesterday`, `29 Nov`, or `29 Nov 2025` in another year. */
+  label: string;
+  files: RecordingFile[];
+  /** How many there are and how much room they take: `3 recordings · 238 MB`. */
+  summary: string;
+}
+
+/** The day `date` falls on, on this computer's clock, as `YYYY-MM-DD`. */
+function dayKey(date: Date, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone,
+  }).format(date);
+}
+
+/**
+ * `files`, newest first as the engine lists them, in a group for each day they began
+ * on, in the order the days first appear. One being written, or with no time, goes
+ * with the first day listed, or in a group of its own when it comes first.
+ */
+export function recordingDays(
+  files: readonly RecordingFile[],
+  nowMs: number,
+  timeZone?: string,
+): RecordingDay[] {
+  const now = new Date(nowMs);
+  const today = dayKey(now, timeZone);
+  const yesterday = dayKey(new Date(nowMs - 86_400_000), timeZone);
+  const year = new Intl.DateTimeFormat("en-GB", { year: "numeric", timeZone });
+  const groups: { key: string; label: string; files: RecordingFile[] }[] = [];
+  for (const file of files) {
+    let key: string;
+    let label: string;
+    if (file.t0Ns === null) {
+      key = groups[0]?.key ?? "now";
+      label = groups[0]?.label ?? "Now";
+    } else {
+      const date = new Date(Number(file.t0Ns / 1_000_000n));
+      key = dayKey(date, timeZone);
+      if (key === today) label = "Today";
+      else if (key === yesterday) label = "Yesterday";
+      else {
+        label = new Intl.DateTimeFormat("en-GB", {
+          day: "numeric",
+          month: "short",
+          timeZone,
+        }).format(date);
+        if (year.format(date) !== year.format(now))
+          label = `${label} ${year.format(date)}`;
+      }
+    }
+    const group = groups.find((g) => g.key === key);
+    if (group) group.files.push(file);
+    else groups.push({ key, label, files: [file] });
+  }
+  return groups.map(({ label, files: day }) => ({
+    label,
+    files: day,
+    summary: `${day.length} recording${day.length === 1 ? "" : "s"} · ${sizeText(
+      day.reduce((sum, f) => sum + f.bytes, 0),
+    )}`,
+  }));
+}
+
+/**
+ * What a recording is called under its day: the name the operator gave a kept one,
+ * or the time it started, `11:25:41`, for one made on its own.
+ */
+export function recordingTimeTitle(
+  file: RecordingFile,
+  timeZone?: string,
+): string {
+  if (file.kept || file.t0Ns === null) return file.name;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZone,
+  }).formatToParts(new Date(Number(file.t0Ns / 1_000_000n)));
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("hour")}:${part("minute")}:${part("second")}`;
+}

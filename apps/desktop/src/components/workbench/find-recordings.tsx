@@ -43,7 +43,6 @@ import {
 } from "../ui/select";
 import { FOCUS, ICON_BUTTON, NUMBER } from "../ui/styles";
 import { FIELD, SECONDARY } from "./connect-form";
-import { PartTitle } from "./page";
 
 interface Props {
   /** The recordings listed on the page, to name those found and play them back. */
@@ -186,10 +185,19 @@ export function FindRecordings({
   };
 
   return (
-    <section className="mt-8" data-testid="find-recordings">
-      <PartTitle>Find</PartTitle>
+    <section
+      className="mt-8 rounded-2xl bg-zinc-50 px-4 py-3"
+      data-testid="find-recordings"
+      aria-labelledby="find-recordings-title"
+    >
+      <h2 id="find-recordings-title" className="font-medium text-zinc-900">
+        Find
+      </h2>
+      <p className="text-xs text-zinc-500">
+        Where a signal went above or below a value, in every recording here.
+      </p>
       <form
-        className="mt-2 flex items-center gap-2"
+        className="mt-3 flex items-center gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           void run();
