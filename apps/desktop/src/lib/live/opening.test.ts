@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   busyNow,
+  FILL_MS,
+  LEAST_SHOWN_MS,
+  liftAfterMs,
   MOST_MS,
   onBusy,
   openingName,
@@ -111,5 +114,19 @@ describe("the ledger of panels reading", () => {
     stop();
     setBusy("plot:1", true);
     expect(heard).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("liftAfterMs", () => {
+  it("should lift at once when the screen never showed", () => {
+    expect(liftAfterMs(null, 5_000)).toBe(0);
+  });
+
+  it("should stay up for the least time when the recording opened just after it showed", () => {
+    expect(liftAfterMs(1_000, 1_100)).toBe(LEAST_SHOWN_MS - 100);
+  });
+
+  it("should still let the colour fill the rest of the logo after a long wait", () => {
+    expect(liftAfterMs(1_000, 60_000)).toBe(FILL_MS.done);
   });
 });

@@ -68,6 +68,33 @@ export const FILLED: Record<OpeningPhase, number> = {
   done: 1,
 };
 
+/**
+ * How long the colour takes to reach each phase's share of the logo. Slow while
+ * waiting, so it keeps moving however long the engine takes, and unhurried once done
+ * (the owner asked for it slower, 2026-12-09).
+ */
+export const FILL_MS: Record<OpeningPhase, number> = {
+  opening: 8_000,
+  reading: 6_000,
+  done: 700,
+};
+
+/**
+ * The least time the screen stays once it has shown, so a recording that opens just
+ * after it appears does not flash the colour across and away.
+ */
+export const LEAST_SHOWN_MS = 1_200;
+
+/**
+ * How long after the opening is done the screen lifts: at once if it never showed;
+ * otherwise once the colour has filled the rest of the logo, and not before it has
+ * been up for `LEAST_SHOWN_MS`.
+ */
+export function liftAfterMs(shownAtMs: number | null, nowMs: number): number {
+  if (shownAtMs === null) return 0;
+  return Math.max(FILL_MS.done, LEAST_SHOWN_MS - (nowMs - shownAtMs));
+}
+
 /** The name of what `paths` opens: one file's name, or how many there are. */
 export function openingName(paths: readonly string[]): string {
   if (paths.length !== 1) return `${paths.length} recordings`;

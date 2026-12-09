@@ -4,7 +4,9 @@ import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
 import {
   busyNow,
+  FILL_MS,
   FILLED,
+  liftAfterMs,
   type Opening,
   type OpeningPhase,
   onBusy,
@@ -14,18 +16,9 @@ import {
 import { BrandMark, Wordmark } from "../ui/brand-mark";
 
 /** How long the screen fades in, and out once the page has read the recording. */
-const FADE_MS = 200;
+const FADE_MS = 300;
 /** How often the phase is looked at again, for the waits that no panel announces. */
 const LOOK_EVERY_MS = 100;
-/**
- * How long the colour takes to reach each phase's share of the logo. Slow while
- * waiting, so it keeps moving however long the engine takes; quick once done.
- */
-const FILL_MS: Record<OpeningPhase, number> = {
-  opening: 4_000,
-  reading: 3_000,
-  done: 250,
-};
 
 /**
  * The page while a recording opens (the owner's ask, 2026-12-08): the logo and the
@@ -48,8 +41,8 @@ export function RecordingLoader({
   const [phase, setPhase] = useState<OpeningPhase>("opening");
   const [shown, setShown] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const shownRef = useRef(false);
-  shownRef.current = shown;
+  // When the screen appeared, for how long it must stay.
+  const shownAt = useRef<number | null>(null);
   const doneRef = useRef(onDone);
   doneRef.current = onDone;
   // What it says while fading out, once the opening is over.
@@ -62,7 +55,11 @@ export function RecordingLoader({
     if (startedMs === null) return;
     setMounted(true);
     setPhase("opening");
-    const timer = setTimeout(() => setShown(true), SHOWN_AFTER_MS);
+    shownAt.current = null;
+    const timer = setTimeout(() => {
+      shownAt.current = performance.now();
+      setShown(true);
+    }, SHOWN_AFTER_MS);
     return () => clearTimeout(timer);
   }, [startedMs]);
 
@@ -85,7 +82,7 @@ export function RecordingLoader({
       if (next === "done" && finishing === null)
         finishing = setTimeout(
           () => doneRef.current(),
-          shownRef.current ? FILL_MS.done : 0,
+          liftAfterMs(shownAt.current, performance.now()),
         );
     };
     look();
@@ -116,7 +113,7 @@ export function RecordingLoader({
       aria-busy={opening !== null}
       aria-label={`Opening ${name}`}
       className={clsx(
-        "absolute inset-x-0 bottom-0 z-30 grid place-items-center bg-white transition-opacity duration-200 ease-out motion-reduce:transition-none",
+        "absolute inset-x-0 bottom-0 z-30 grid place-items-center bg-white transition-opacity duration-300 ease-out motion-reduce:transition-none",
         belowBar ? "top-11" : "top-0",
         shown ? "opacity-100" : "pointer-events-none opacity-0",
       )}
