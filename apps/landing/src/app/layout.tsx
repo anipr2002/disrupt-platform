@@ -4,11 +4,9 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/geist-mono";
 import "./globals.css";
 
-// Where the page is served, so the picture's address is absolute: Vercel names the
-// production domain at build time; elsewhere it stays relative.
-const SITE = process.env.VERCEL_PROJECT_PRODUCTION_URL
-  ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-  : "http://localhost:3300";
+// Where the page is served, so the picture's address is absolute. The bare domain
+// redirects to www, and some link previews do not follow redirects.
+const SITE = "https://www.trydisrupt.app";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE),
